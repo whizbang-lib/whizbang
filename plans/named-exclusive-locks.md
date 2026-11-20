@@ -1,399 +1,609 @@
-# Named exclusive locks held across a multi-step operation (#1390)
+# Named locks held across a multi-step operation (#1390)
 
-Status: **design, phase 1 (documentation-first). No code, no SQL.** Awaiting owner review of the open
-decisions in section 13 before any implementation. Board #1 (1.0 scope, decided 2026-10-20).
+Status: **design, phase 1 (documentation-first). No code, no SQL.** Revision 2 (2026-11-20). The owner
+asked for the full feature set: five lock kinds, saga locks, Wait mode in 1.0, deadlock detection, and
+a defined response to every fault. Awaiting review of the remaining decisions in section 16 before
+implementation. Board #1 (1.0 scope, decided 2026-10-20; start confirmed by the owner 2026-11-20).
+Migrations from **543** up (542 is held).
 
-This file is the build plan. The user-facing page will be a docs-site proposal at
-`proposals/exclusive-operations`, moving to `fundamentals/dispatcher/exclusive-operations` when it
-ships, written from sections 3 and 5 to 9.
+The user-facing page will be a docs-site proposal at `proposals/operation-locks`, moving to
+`fundamentals/dispatcher/operation-locks` when it ships, written from sections 3 to 13.
 
 ## 1. The problem
 
 Some business operations are several messages across several streams (a command, an event, a
 family-level record, a set-based update over many read models, a completion signal), and only one of
-them may be in flight at a time for a given key. Read-model checks race (the commands land on
-different streams and run in parallel), per-stream ordering does not span streams, and a saga starts
-after the triggering command was accepted, so it cannot refuse the second one. Applications hand-roll
-sequence numbers or their own lock tables, and each one re-solves atomic acquisition, release on
-completion, and recovery when the holder dies. The library should own all three.
+them, or only a bounded number, may be in flight at a time for a given key. Read-model checks race,
+per-stream ordering does not span streams, and a saga starts after its triggering command was
+accepted, so it cannot refuse the second one. Applications hand-roll sequence numbers or lock tables,
+and each re-solves atomic acquisition, release on completion, waiting, deadlock and recovery when the
+holder dies. The library should own all of it.
 
 ## 2. What exists today, and what this reuses
 
-Inventory by `git grep` over `src/` for lease, claim, epoch, advisory lock, watchdog and the dispatch
-seams. Nothing today holds exclusivity **for an operation** (as opposed to an instance or a
+Inventory by `git grep` over `src/` for lease, claim, epoch, advisory lock, keepalive, watchdog and the
+dispatch seams. Nothing today holds a lock **for an operation** (as opposed to an instance or a
 transaction) across messages and services, so this is a new primitive. Every hard part has a
 precedent the design copies.
 
 | Existing mechanism | Where | What it gives | Reused how |
 |---|---|---|---|
-| Duty role assignment (#966) | migration `173_RoleAssignments.sql`, `PgRoleElector` | A row that **is** the holding; a fencing epoch that only moves forward; a lease in **database time**; a one-statement vote; `NOTIFY` on release; `wh_assert_role_epoch` raising on a stale epoch inside the caller's transaction | Same shape, one row per held key. Differences in 4.2. |
-| Unique emission claims | migration 060, `IClaimedEmissionStore`, `PublishOnceAsync` | `INSERT ... ON CONFLICT` first-writer-wins; bounded expiry plus prune | Same atomic-statement style for acquire. |
-| Multi-stream command runs (#1358) | migration 208, `IMultiStreamCommand.RunId` | A caller-chosen operation id on the command, recording idempotent on it; a work lease that lapses on crash | The operation id is a declared property of the command, chosen by the caller (3.1). |
-| Saga completion watchdog | `BaseSagaService.TryRecoverViaWatchdogTickAsync`, `StrandedSagaSweepStep`, `SagaCompletionAbandonedEvent` | Progress-aware stall detection and abandonment with an event the application reacts to | A saga-bound holding is released by the saga's terminal events and renewed by its progress (5.3). No second stall detector. |
-| Receptor admission | `Dispatcher.AdmitReceptorAsync` (`Dispatcher.cs` ~6478), called from the generated invoker (`Generators/Templates/Snippets/DispatcherSnippets.cs` ~50) on local, cascade and inbox paths, in the receptor's own scope | The one seam that runs before every receptor on every path | Acquire runs here, as a framework-owned step beside admission (5.1). |
-| Maintenance steps | `IMaintenanceStep` | Bounded periodic work; a failing step never stops the others | The lease reaper and retention purge (5.2, 5.4). |
-| Contract test suites | `Whizbang.Testing/Contracts/*ContractTests` | One behavioral suite run against every store | `ExclusiveLockStoreContractTests` (11). |
+| Duty role assignment (#966) | migration `173_RoleAssignments.sql`, `PgRoleElector` | A row that **is** the holding; a fencing epoch; a lease in **database time**; one-statement vote; `NOTIFY` on release; `wh_assert_role_epoch`; liveness from `wh_service_instances` and `wh_instance_evictions` (`_role_void_reason`) | Holding rows, database-time leases, release `NOTIFY`, the assert contract; the liveness rule is reused unchanged for the session kind (4.5). |
+| `DutyGrantKeepalive` (#2127), `PerspectiveRebuildGuard` (#2301) | `Whizbang.Core/Startup`, `Whizbang.Core/Perspectives` | A timer that renews a held lease while a holder does one long piece of work; a rebuild guarded by a duty, not an advisory lock | The session kind's handle renews the same way (4.5). |
+| Instance-alive lock | `IInstanceAliveLockSource`, migration 055/204 | Fast death detection of a direct-connected instance | Session holdings are void as soon as their instance is judged dead. |
+| Unique emission claims | migration 060, `IClaimedEmissionStore` | One-statement `INSERT ... ON CONFLICT` first-writer-wins; bounded expiry and prune | Statement style for acquire. |
+| Multi-stream command runs (#1358) | migration 208, `MultiStreamCommandWorker` | Caller-chosen operation id (`RunId`); work every instance reaches through the database (`NOTIFY` plus poll); the ambient scope captured as a `ScopeDelta` and restored around a later handler call | Operation id; parked-command re-dispatch for Wait (8.3). |
+| Saga completion watchdog | `BaseSagaService.TryRecoverViaWatchdogTickAsync`, `StrandedSagaSweepStep` | Progress-aware stall detection; abandonment with an event | Renews and abandons saga-held locks (5). No second stall detector. |
+| Saga hooks | `BaseSagaService.TryRunHookAsync`, hook started/completed events | Named steps with a start and a terminal event | The step boundaries for step-range saga locks (5.2). |
+| Receptor admission | `Dispatcher.AdmitReceptorAsync`, called from the generated invoker (`Generators/Templates/Snippets/DispatcherSnippets.cs`) on local, cascade and inbox paths, in the receptor's own scope | The one seam that runs before every receptor on every path | Acquire runs right after it (7.1). |
+| Message priority | `WorkBucket`, `IPrioritized` | Interactive, Standard, Background, Idle on every envelope | Deadlock victim choice (9.3). |
+| Maintenance steps | `IMaintenanceStep` | Bounded periodic work; one failing step never stops the others | Lease reaper, waiter reaper, deadlock scan, purge, gauges. |
+| Audit ledger | `SystemEvents/Audit*` | Audited system events | Operator force-release is audited (12). |
+| Contract test suites | `Whizbang.Testing/Contracts/*ContractTests` | One behavioral suite against every store | `LockStoreContractTests` (14). |
 
-**Seams that look usable and are not** (found in research, recorded so nobody builds on them):
+**Seams that look usable and are not** (recorded so nobody builds on them):
 
-- `IPipelineBehavior<,>` is defined and `CommandAuditPipelineBehavior` is registered, but nothing in
-  the dispatch path resolves or runs behaviors. Acquire cannot be a pipeline behavior.
-- There is **no transaction shared** between a receptor and the outbox write of the events it
-  returns: `PublishToOutboxAsync` opens a fresh scope and flushes through `IWorkCoordinatorStrategy`.
-  The only all-or-nothing path is `DispatchOutboxCollector` folding emissions into one
-  `HandlerCommitRequest` on the composite inbox path. So "acquire commits iff the emission commits"
-  is not available for free (5.1 and D6).
-- `CascadeContext.Metadata` is not copied to child messages and is never written to the wire
-  (`_createHopMetadata` writes only the stream id; `ICascadeContextEnricher` exists but nothing
-  registers it). A grant cannot ride the cascade without new plumbing (D4).
-- On the inbox path the business receptor runs at `PostInboxInline`, after the inbox completion is
-  queued; a throw goes to the failure channel and is retried with backoff up to `MaxInboxAttempts`.
+- `IPipelineBehavior<,>` is defined and `CommandAuditPipelineBehavior` is registered, but nothing in the
+  dispatch path runs behaviors. Acquire cannot be a pipeline behavior.
+- No transaction is shared between a receptor and the outbox write of the events it returns
+  (`PublishToOutboxAsync` opens a fresh scope; the only all-or-nothing path is the composite inbox
+  path's `DispatchOutboxCollector`). "Acquire commits iff the emission commits" is not free (7.1, D6).
+- `CascadeContext.Metadata` is neither copied to child messages nor written to the wire. A grant cannot
+  ride the cascade without new plumbing, so endings name their holding by a declared operation id.
+- On the inbox path the business receptor runs at `PostInboxInline`; a throw is retried with backoff up
+  to `MaxInboxAttempts`.
 
-Rejected as the mechanism: **PostgreSQL advisory locks.** Session locks pin a direct connection per
-holding (a transaction-pooling front end cannot keep one), vanish on a database restart, and cannot
-be released by another instance. Transaction locks end at commit, long before the operation does. The
-duty-role work moved off them for these reasons.
+Rejected as the mechanism: **PostgreSQL advisory locks**, including for the connection-bound kind.
+Session locks pin a direct connection per holding (a transaction-pooling front end cannot keep one),
+vanish on a restart, and cannot be released or inspected by another instance with any context.
+Transaction locks end at commit. The duty work moved off them for these reasons.
 
-## 3. The API a consumer writes
+## 3. Declaring locks: one definition, typed references
 
-### 3.1 Declaring the operation (the least-resistance path)
-
-The operation is declared once on the command that starts it and once on each event that ends it.
-The consumer writes no acquire and no release call.
+Every lock is **defined once**, as a type, and referenced by that type everywhere. A string name never
+appears at a use site, so a typo is a compile error, and kind, ordering, scope and lease are decided in
+one place.
 
 ```csharp
-[ExclusiveOperation("activate-in-family", Key = nameof(FamilyId), OperationId = nameof(ActivationId))]
+[LockDefinition("family-activation", Kind = LockKind.Exclusive, Order = 20)]
+public sealed partial class FamilyActivationLock;
+
+[LockDefinition("catalog", Kind = LockKind.ReadWrite, Order = 10)]
+public sealed partial class CatalogLock;
+
+[LockDefinition("bulk-import-slots", Kind = LockKind.Semaphore, Permits = 4, Order = 30)]
+public sealed partial class BulkImportSlots;
+
+[LockDefinition("tenant-rollup", Kind = LockKind.Session, Order = 40, Lease = "00:00:30")]
+public sealed partial class TenantRollupLock;
+```
+
+- `Name` is the stored identity, explicit so a class rename never orphans holdings (the `[PinnedId]`
+  lesson). Unique per compilation unit and across referenced contracts (diagnostic).
+- `Kind`: `Exclusive`, `ReadWrite`, `Semaphore` (with `Permits`), `Session`. Reentrancy per operation
+  is not a kind; every operation-bound kind is reentrant by operation (4.4).
+- `Order`: the global acquisition order (9.1). Required once a definition is used anywhere that can hold
+  two locks; diagnostic otherwise.
+- `Scope`: `Tenant` (default) or `Global`. `Lease`: default `LockOptions.DefaultLease` (5 minutes; 30
+  seconds for `Session`). `OnContention`: `Reject` (default) or `Wait(timeout)` (8).
+- The generator emits a static `Definition` on the partial class and registers it; nothing is found by
+  reflection.
+
+## 4. Lock kinds
+
+### 4.1 Exclusive
+
+One holder per key.
+
+```csharp
+[TakesLock<FamilyActivationLock>(Key = nameof(FamilyId), OperationId = nameof(ActivationId))]
 public sealed record MakeItemActive(Guid ActivationId, Guid ItemId, Guid FamilyId) : ICommand;
 
-[EndsExclusiveOperation("activate-in-family", OperationId = nameof(ActivationId))]
+[ReleasesLock<FamilyActivationLock>(OperationId = nameof(ActivationId))]
 public sealed record ItemActivationCompleted(Guid ActivationId, Guid ItemId) : IEvent;
 
-[EndsExclusiveOperation("activate-in-family", OperationId = nameof(ActivationId))]
+[ReleasesLock<FamilyActivationLock>(OperationId = nameof(ActivationId))]
 public sealed record ItemActivationFailed(Guid ActivationId, Guid ItemId, string Reason) : IEvent;
 ```
 
-- `Key` names one property, or several (combined in declaration order), of the command. The
-  operation is exclusive per key.
-- `OperationId` names a `Guid` property the caller sets once per operation (a UUIDv7 minted with
-  `TrackedGuid.New()` or the application's id factory). It is the holder's identity: a redelivered or
-  retried command with the same id re-enters its own holding instead of contending with itself, and
-  an ending event names the holding it ends by it. Because every operation has a distinct id, a late
-  ending event from an operation whose holding already expired and was taken over matches nothing and
-  cannot free the newer holding. The issue's example already has such an id (the activation request);
-  multi-stream commands use `RunId`, and a saga-backed operation uses its saga id (5.3).
-- The source generator reads both attributes at compile time and emits typed key and operation-id
-  extractors into the existing message registry: no reflection (AOT).
-- Scope is the ambient tenant by default (6). `Scope = ExclusiveScope.Global` is the explicit opt-out.
-- `Lease` (default `ExclusiveOperationOptions.DefaultLease`, 5 minutes) bounds how long a holding lasts
-  with no ending and no saga progress.
-- `OnContention` (default `Reject`, 7).
+Fencing: one token per holding, from a global sequence, so tokens are monotonic per key across holders.
 
-**Enforcement** (generator diagnostics, errors from the start, next free `WHIZ` ids from the registry
-at implementation time):
+### 4.2 Read-write (shared and exclusive modes)
 
-1. `Key` names no readable property, or a property without a stable string form (accepted: `Guid`,
-   W! id value types, `string`, integral types, enums).
-2. `OperationId` missing, or not a `Guid` (or W! id) property, on either attribute.
-3. An operation name with **no** ending (no `[EndsExclusiveOperation]` and no saga binding) in the
-   compilation. An operation nothing ends is a lock only the lease frees, which is never the intent.
-4. `[EndsExclusiveOperation]` naming an undeclared operation (typo guard). Cross-service names live in
-   the shared contracts assembly that already holds both message types, so the check sees both.
-5. The command's receptor is an `ISyncReceptor`: acquire is a database call and cannot run
-   synchronously.
-6. Startup invariant (pattern of `ai-docs/startup-registration-invariants.md`): a service that
-   registers a receptor for an `[ExclusiveOperation]` command but has no lock store fails at startup
-   naming the command, rather than running unprotected. A service that owns an operation but does not
-   subscribe to one of its ending events (8) fails the same way.
-
-### 3.2 The explicit form, for keys known only after loading state
+Any number of `Shared` holders, or one `Exclusive` holder, per key.
 
 ```csharp
-public sealed class ReassignReceptor(IExclusiveOperations exclusive, IFamilyLookup lookup)
-    : IReceptor<Reassign, Reassigned> {
-  public async ValueTask<Reassigned> HandleAsync(Reassign cmd, CancellationToken ct) {
-    var family = await lookup.FamilyOfAsync(cmd.ItemId, ct);
-    await exclusive.AcquireAsync("activate-in-family", family.Id, cmd.ActivationId, ct);
-    ...
-  }
-}
+[TakesLock<CatalogLock>(Mode = LockMode.Shared, Key = nameof(CatalogId), OperationId = nameof(PricingRunId))]
+public sealed record RepriceCatalog(Guid PricingRunId, Guid CatalogId) : ICommand;
+
+[TakesLock<CatalogLock>(Mode = LockMode.Exclusive, Key = nameof(CatalogId), OperationId = nameof(RestructureId))]
+public sealed record RestructureCatalog(Guid RestructureId, Guid CatalogId) : ICommand;
 ```
 
-Same store, same compensation on throw (5.1), same release by `[EndsExclusiveOperation]`. The
-declarative form is the documented default; the explicit form is documented as the exception (D1).
+- Writer preference: once an exclusive request is waiting, new shared requests queue behind it, so a
+  stream of readers cannot starve a writer (FIFO, 8.1).
+- **No upgrade** from shared to exclusive within one operation: two readers upgrading is the textbook
+  deadlock. The generator rejects a static upgrade; the explicit API refuses one at run time (D11).
+- Fencing: every holding has its own token. The key also carries a `write_generation`, set to the
+  writer's token on each exclusive grant. `wh_assert_lock` accepts a reader's token only while its
+  holding exists and the writer's only while it is the current exclusive holding.
 
-### 3.3 What the caller sees on contention
+### 4.3 Semaphore (N holders)
 
-- **Local dispatch** (`SendAsync`, `LocalInvokeAsync`, the HTTP and GraphQL transports above them):
-  `ExclusiveOperationInProgressException` with name, key, the holder's operation id, acquired-at and
-  lease end. The transports map it to a conflict response.
-- **Inbox delivery** (the sender is in another process and cannot catch anything): the command is
-  completed without running its receptor and the framework publishes `ExclusiveOperationRefused`
-  (name, key, the refused command's message id and operation id, the holder's operation id), which the
-  sending side can subscribe to. It is not dead-lettered (it is not a failure) and not retried (a
-  contended command is a business outcome, not a transient fault). See D9.
+Up to `Permits` holders per key; each holding takes one permit.
 
-### 3.4 Fencing for the application's own writes
+```csharp
+[TakesLock<BulkImportSlots>(KeyIsScope = true, OperationId = nameof(ImportId))]
+public sealed record StartBulkImport(Guid ImportId) : ICommand;  // at most 4 imports per tenant
+```
 
-`IMessageContext.ExclusiveGrant` exposes `(name, scope, key, operationId, fencingToken)` to the
-acquiring receptor. An application that wants its own writes fenced calls
-`wh_assert_exclusive_lock(...)` in its transaction (raises a dedicated SQLSTATE when the token is no
-longer current), the same contract as `wh_assert_role_epoch`. The framework does not need the token
-for release (the operation id is enough, 3.1); it is offered for application fencing.
+`KeyIsScope = true` makes the scope itself the key (one semaphore per tenant). Fencing: a token per permit holding. Weighted permits are later (D12).
 
-## 4. Storage
+### 4.4 Reentrant per operation
 
-### 4.1 Table
+Every operation-bound kind is reentrant by operation id: a redelivered command, a retry with the same
+operation id, or a later step of the same operation acquiring the same key gets the **same** holding
+and token back, with its lease extended. There is no re-entry count: an operation holds a key until the
+operation ends (one ending releases it), which is the semantics a multi-step operation wants. For the
+session kind, re-entry is per handle owner and counted (4.5).
 
-One table per service schema. Migration **542, pending the parent's confirmation** (536 and 537 to
-541 are taken by work in flight; whichever merges second renumbers). With `.down.sql`,
-`<docs>`/`<tests>` tags per function, linted with `scripts/Lint-MigrationSql.ps1`. Additive; not in
-the bootstrap closure.
+### 4.5 Session (held while a live connection or lease is maintained)
+
+For work owned by a running process rather than by a message flow: a maintenance step, a background
+worker, a long batch, an administrative tool. The holding lives exactly as long as the holder keeps it
+alive, and drops when it stops.
+
+```csharp
+await using var held = await locks.AcquireSessionAsync<TenantRollupLock>(tenantId, ct);
+// held.Token: the fencing token. held.Lost: a CancellationToken that fires the moment the holding is lost.
+await RollUpAsync(tenantId, held.Lost);
+// DisposeAsync releases at once and NOTIFYs waiters.
+```
+
+- **Liveness** is the duty rule, reused: a session holding is valid while its lease is unexpired **and**
+  its instance is registered in `wh_service_instances` **and** not tombstoned in
+  `wh_instance_evictions`. The instance-alive lock makes a dead direct-connected instance's holdings void
+  without waiting for the lease.
+- **Keepalive**: the handle renews on a timer at a third of the lease (the `DutyGrantKeepalive` pattern),
+  on the monotonic clock, and keeps a **local deadline** = last confirmed renewal + lease minus a safety
+  margin. When a renewal fails transiently it keeps trying; when the local deadline passes without a
+  confirmed renewal, `Lost` fires **before** any other instance can be granted the key (the database
+  side waits the full lease), so the holder stops before a successor starts.
+- "Connection" means the holder's liveness, not a Postgres session: works behind a transaction pooler.
+- Fencing: token per holding, plus `wh_assert_lock` rejecting a token whose holding lapsed even when no
+  successor has taken it yet.
+- Session locks can only be taken through the explicit API; a `[TakesLock<T>]` naming a session lock is
+  a generator error, and `AcquireSessionAsync` with an operation-bound lock is a compile error (generic
+  constraint via a generated marker interface).
+
+### 4.6 Storage: one engine, one set of tables
+
+Recommended (D1): **one engine with a kind column**, not a table per kind. All kinds share acquisition,
+waiting, fencing, deadlock detection, expiry and operator tooling; only the compatibility rule differs.
 
 ```sql
-CREATE SEQUENCE __SCHEMA__.wh_exclusive_lock_tokens;   -- fencing tokens, never reused
+CREATE SEQUENCE __SCHEMA__.wh_lock_tokens;                 -- fencing tokens and request order, never reused
 
-CREATE TABLE __SCHEMA__.wh_exclusive_locks (
-  lock_name                TEXT        NOT NULL,
-  scope_key                TEXT        NOT NULL,   -- tenant id, or '' for Global
-  lock_key                 TEXT        NOT NULL,   -- canonical string form of the key
-  holder_operation_id      UUID,                   -- NULL = vacant
-  fencing_token            BIGINT,                 -- nextval on every new holding
-  acquired_at              TIMESTAMPTZ,
-  lease_expires_at         TIMESTAMPTZ,
-  lease                    INTERVAL,
-  saga_id                  UUID,                   -- set when a saga adopts the holding (5.3)
-  acquired_by_message_id   UUID,                   -- for operators
-  acquired_by_instance_id  UUID,                   -- informational; liveness is NOT tied to it
-  last_holder_operation_id UUID,
-  last_vacated_at          TIMESTAMPTZ,
-  last_vacated_reason      TEXT,                   -- released | expired | abandoned | compensated | forced
+CREATE TABLE __SCHEMA__.wh_locks (                          -- one row per locked key: the serialization point
+  lock_name        TEXT     NOT NULL,
+  scope_key        TEXT     NOT NULL,                       -- tenant id, or '' for Global
+  lock_key         TEXT     NOT NULL,
+  kind             SMALLINT NOT NULL,                       -- exclusive | readwrite | semaphore | session
+  permits          INT      NOT NULL,                       -- 1, or N for a semaphore
+  shared_held      INT      NOT NULL DEFAULT 0,
+  exclusive_token  BIGINT,                                  -- the current exclusive holding, if any
+  write_generation BIGINT,
+  waiters          INT      NOT NULL DEFAULT 0,
   PRIMARY KEY (lock_name, scope_key, lock_key)
 );
+
+CREATE TABLE __SCHEMA__.wh_lock_holdings (                  -- one row per holder
+  token              BIGINT PRIMARY KEY,                    -- nextval(wh_lock_tokens)
+  lock_name, scope_key, lock_key,                           -- FK to wh_locks
+  mode               SMALLINT NOT NULL,                     -- shared | exclusive
+  holder_kind        SMALLINT NOT NULL,                     -- operation | saga | session
+  operation_id       UUID,                                  -- operation and saga holders
+  saga_name TEXT, saga_id UUID, saga_step_through TEXT,     -- saga holders (5)
+  holder_instance_id UUID,                                  -- session holders; informational for the rest
+  priority           SMALLINT NOT NULL,                     -- WorkBucket of the acquiring message
+  acquired_at        TIMESTAMPTZ NOT NULL,
+  lease              INTERVAL NOT NULL,
+  lease_expires_at   TIMESTAMPTZ NOT NULL,
+  acquired_by_message_id UUID
+);
+-- one holding per (operation, key): re-entry finds it
+CREATE UNIQUE INDEX ... ON wh_lock_holdings (lock_name, scope_key, lock_key, operation_id) WHERE operation_id IS NOT NULL;
 -- release by operation id
-CREATE UNIQUE INDEX ... ON wh_exclusive_locks (lock_name, scope_key, holder_operation_id)
-  WHERE holder_operation_id IS NOT NULL;
--- the reaper
-CREATE INDEX ... ON wh_exclusive_locks (lease_expires_at) WHERE holder_operation_id IS NOT NULL;
+CREATE INDEX ... ON wh_lock_holdings (operation_id) WHERE operation_id IS NOT NULL;
+-- reaper
+CREATE INDEX ... ON wh_lock_holdings (lease_expires_at);
+
+CREATE TABLE __SCHEMA__.wh_lock_waiters (                   -- slice 8
+  request_seq      BIGINT PRIMARY KEY,                      -- nextval(wh_lock_tokens): FIFO order
+  lock_name, scope_key, lock_key, mode,
+  operation_id     UUID,                                    -- or NULL for a session waiter
+  waiter_kind      SMALLINT NOT NULL,                       -- local | parked
+  waiter_instance_id UUID,                                  -- local waiters: who is blocked
+  parked_message   JSONB,                                   -- parked waiters: the command, its envelope and ScopeDelta
+  priority         SMALLINT NOT NULL,
+  requested_at     TIMESTAMPTZ NOT NULL,
+  deadline         TIMESTAMPTZ NOT NULL,
+  granted_token    BIGINT,                                  -- set by hand-off (8.2)
+  pickup_expires_at TIMESTAMPTZ
+);
+
+CREATE TABLE __SCHEMA__.wh_lock_history (                   -- vacancies, for status and audit; bounded retention
+  token, lock_name, scope_key, lock_key, operation_id, holder_instance_id,
+  acquired_at, vacated_at, reason TEXT, actor TEXT          -- released | expired | compensated | abandoned
+);                                                          -- | deadlock_victim | holder_dead | forced | failover_suspect
 ```
 
-### 4.2 Why it differs from `wh_role_assignments`
+- The `wh_locks` row is locked (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING` or `FOR UPDATE`) by
+  every acquire, release and grant for that key, so compatibility checks never race. Different keys
+  never contend.
+- One kind per name: a `wh_locks` row whose kind or permits disagree with the caller's definition raises
+  (a deployment that changed a definition while holdings exist). Startup reports definitions whose
+  stored kind differs (D13).
+- `wh_locks` rows with no holdings and no waiters, and history rows, are purged by retention (bounded).
+  Tokens come from a sequence, so purging never lets a token repeat.
 
-- **The holder is an operation, not an instance.** A role is valid while its instance lives. An
-  operation outlives the instance that started it (its next step runs anywhere), so validity is the
-  lease alone, never `wh_service_instances` or evictions. Killing the acquiring pod does not free the
-  lock; only an ending, the lease, the saga watchdog or an operator does.
-- **The fencing token comes from a sequence, not a per-row counter.** Business keys are unbounded, so
-  vacant rows are purged (5.4). A per-row epoch would restart after a purge; a sequence never goes
-  backwards.
-- **No advisory lock in the acquire.** `INSERT ... ON CONFLICT (lock_name, scope_key, lock_key) DO
-  UPDATE ... WHERE vacant OR lease expired OR holder = this operation RETURNING ...` is atomic on the
-  primary key. The role vote needed an advisory lock because it also read other tables; this does not.
-- **One holding per operation per name**, enforced by the partial unique index. An operation that
-  needs two keys of the same name is two operations; documented.
-
-### 4.3 Functions
+### 4.7 Functions (all one statement from the client; all time is `now()`)
 
 | Function | Does |
 |---|---|
-| `wh_acquire_exclusive_lock(name, scope, key, operation_id, lease, message_id, instance_id)` | One statement. Grants a vacant or expired row (new token), or re-enters the caller's own holding (same token, lease extended), else returns the current holder. Taking over an expired holding records it in `last_vacated_*` and returns it, so the expiry is reported once. |
-| `wh_release_exclusive_lock(name, scope, operation_id, reason)` | Vacates the row this operation holds, if any. Not held is a no-op that reports `not_held`. `NOTIFY wh_exclusive_lock_released` with the key, for waiters (7). |
-| `wh_compensate_exclusive_lock(name, scope, key, fencing_token)` | Vacates only when the token matches; used when the acquiring receptor throws (5.1). |
-| `wh_attach_exclusive_lock_saga(name, scope, operation_id, saga_id)` / `wh_renew_exclusive_lock_for_saga(saga_id)` | Saga binding and progress renewal (5.3). |
-| `wh_assert_exclusive_lock(name, scope, key, fencing_token)` | Raises a dedicated SQLSTATE when the token is not current (3.4). |
-| `wh_reap_expired_exclusive_locks(batch)` | Vacates up to `batch` expired holdings, `FOR UPDATE SKIP LOCKED`, returning them. |
-| `wh_purge_vacant_exclusive_locks(older_than, batch)` | Retention, bounded. |
-| `wh_exclusive_lock_status(...)` | Read-only operator view. |
+| `wh_lock_acquire(requests[], operation_id, holder_kind, instance_id, priority, lease, message_id)` | Acquires one **or several** keys all-or-nothing, in `Order` then key order (9.1). Per key: re-entry, grant when compatible and nobody waits ahead (FIFO), take over expired or void holdings (recording why), else report the blockers. |
+| `wh_lock_enqueue(...)` | Records a waiter, runs the deadlock check (9.2), returns its `request_seq` or the cycle. |
+| `wh_lock_release_operation(operation_id, reason)` | Releases every holding of an operation (saga step-range releases name the key). Hands off to waiters (8.2), `NOTIFY wh_lock_released`. Not held is a no-op reporting `not_held`. |
+| `wh_lock_release_token(token, reason)` | Session release, compensation and forced release. A stale token is a no-op. |
+| `wh_lock_renew(tokens[])` | Session keepalive and saga renewal; refuses a lapsed or void holding. |
+| `wh_lock_assert(token)` | Raises SQLSTATE `WHL01` when the token is not a current valid holding (application fencing). |
+| `wh_lock_reap(batch)` | Expired and void holdings, waiters past deadline, unclaimed hand-offs; returns them for events. `FOR UPDATE SKIP LOCKED`, bounded. |
+| `wh_lock_wait_graph()` / `wh_lock_find_cycles(limit)` | Deadlock scan (9.2). |
+| `wh_lock_status(...)`, `wh_lock_waiters_status(...)` | Operator views (12). |
 
-Every time comparison uses `now()`. Nothing touches `process_work_batch` or the claim paths: a service
-that declares no exclusive operation pays nothing.
+Nothing touches `process_work_batch` or the claim paths. A service that defines no lock pays nothing.
 
-## 5. Lifecycle
+## 5. Sagas
 
-### 5.1 Acquire and release in the pipeline
+### 5.1 Lifetime locks
 
-**Acquire** runs in the generated invoker of an `[ExclusiveOperation]` command's receptor, right
-after `AdmitReceptorAsync` admits it and before `HandleAsync`, in the receptor's own scope. That one
-place covers local dispatch, cascade and the inbox path on the receiving service. It never runs at the
-sender's outbox: the decision point is where the receptor runs. It is emitted by the generator only
-for commands that carry the attribute, so there is nothing to register and nothing to forget, and a
-command without the attribute pays nothing.
+```csharp
+[Saga("BulkImport")]
+[HoldsLock<BulkImportSlots>(Key = SagaLockKey.Scope)]                    // a semaphore permit for the saga's life
+[HoldsLock<CatalogLock>(Mode = LockMode.Shared, Key = SagaLockKey.EntityId)]
+public partial class BulkImportSaga;
+```
 
-**Atomicity.** The research shows no transaction is shared between the receptor and the write of its
-emitted events, so the rule is implemented as **acquire, then compensate**:
+- `Key` is `SagaLockKey.EntityId` (default), `SagaLockKey.SagaId`, `SagaLockKey.Scope`, or a key the
+  initiating receptor supplies (`SagaContext.LockKeys`).
+- Acquired by `InitiateSagaAsync`, before the initiated event is emitted, all of the saga's lifetime
+  locks in one all-or-nothing call. The operation id is the saga id. Contention follows the definition:
+  `Reject` throws `LockContendedException` from `InitiateSagaAsync`, which fails the initiating receptor
+  the way any refusal does (7.3); `Wait` parks the initiating command (8.3).
+- Released by the saga's terminal events (`ISagaCompletedEvent`, `ISagaRolledBackEvent`,
+  `ISagaCompletionAbandonedEvent`), from the framework's own receptors for those events.
 
-- Acquire commits in its own statement. If `HandleAsync` throws, or the emission of its returned
-  messages fails before the dispatch returns, the step calls `wh_compensate_exclusive_lock` with the
-  grant's token in a `finally` path, so nothing is held for an operation that did not start.
-- The remaining window is a process that dies **between** acquire and the outbox commit. On the inbox
-  path that is harmless: the inbox lease lapses, the command is redelivered, and the retry re-enters
-  its own holding (same operation id). On local dispatch the command itself is lost with the process;
-  the holding lingers until its lease ends and is then reported as `ExclusiveLockExpired`. D6 records
-  the stronger alternative (folding the acquire into the commit) and why it is not recommended for 1.0.
+### 5.2 Step-range locks
 
-**Release** runs when an `[EndsExclusiveOperation]` event is processed in the service that owns the
-operation, at that event's `PostLifecycle` stage (after its perspectives in that service applied, so
-the next operation sees finished read models; D7). The framework reads the operation id with the
-generated extractor and calls `wh_release_exclusive_lock`. It is idempotent: a duplicate ending, or a
-late ending of an operation whose holding was already taken over, holds nothing and changes nothing
-(counted as `not_held`).
+```csharp
+[HoldsLock<CatalogLock>(Mode = LockMode.Exclusive, Key = SagaLockKey.EntityId,
+                        FromStep = "Restructure", ThroughStep = "Reindex")]
+```
 
-### 5.2 Crash, timeout, redelivery
+Steps are saga hooks. `TryRunHookAsync` acquires before the `FromStep` hook's started event, and the
+`ThroughStep` hook's completed event (succeeded or failed) releases. A failed hook in the range releases
+at once (the range ended). The generator checks both step names exist among the saga's declared hooks
+and that ranges for the same lock do not overlap.
 
-| Situation | What happens |
-|---|---|
-| Receptor throws | Compensation releases by token. The inbox retries per its policy; each retry acquires again. |
-| Process dies after acquire, before the outbox commit | Inbox: redelivery re-enters the holding. Local: the holding expires by lease and is reported. |
-| Process dies after the commit | The holding stays. The operation's next messages continue on other instances; the ending releases. Instance death is never a reason to release. |
-| The operation never ends (a lost message, a step that fails without emitting the failure event) | The lease expires. The reaper maintenance step vacates expired holdings (bounded batch per cycle) and publishes `ExclusiveLockExpired` (name, scope, key, operation id, held-for). The next acquire would take over an expired holding by itself; the reaper exists so the expiry is reported promptly even when nobody asks for the key. |
-| Same command redelivered, or the caller retries with the same operation id | Re-enters: same token, lease extended. |
-| A different operation for the same key | Contention policy (7). |
-| Ending event after expiry and takeover | Its operation id holds nothing; no-op, counted, logged at Information with both operation ids. |
-| Database restart | Holdings are rows; they survive. |
+### 5.3 Watchdog
 
-### 5.3 Sagas
+- Each watchdog tick that observes progress renews every holding of the saga (`wh_lock_renew` by saga
+  id). A slow saga keeps its locks; a stuck one stops renewing.
+- Abandonment releases with reason `abandoned`, and the application gets both
+  `SagaCompletionAbandonedEvent` and `LockLost` (11).
+- A saga whose lock is lost for any other reason (expiry, deadlock victim, forced release) is told
+  through its `OnLockLost` hook (11.1); the default for a saga is to request rollback
+  (`RollbackSagaAsync`), so its compensation runs. Configurable per lock: `OnLost = SagaLockLoss.Rollback |
+  Continue | Abandon`.
 
-When a saga is initiated by the receptor of an exclusive command (`InitiateSagaAsync` while a grant is
-in the receptor's scope), the framework attaches the saga id to the holding. From then on:
+## 6. Who can take locks
 
-- The saga's terminal events (`ISagaCompletedEvent`, `ISagaRolledBackEvent`,
-  `ISagaCompletionAbandonedEvent`) end the operation; diagnostic 3 accepts a saga binding as the
-  ending. The simplest declaration is `OperationId` = the saga id.
-- The watchdog renews the lease on each tick that observes progress and releases with reason
-  `abandoned` when it abandons the saga. A slow saga keeps its lock; a stuck one loses it on the
-  horizon the watchdog already uses (`MaxConsecutiveStalls`), and the application gets both
-  `SagaCompletionAbandonedEvent` and `ExclusiveLockExpired`. This is the issue's "recovery reuses the
-  saga watchdog", with no second stall detector.
-
-### 5.4 Retention
-
-Vacant rows are purged after `VacantRetention` (default 7 days, matching multi-stream runs) by the
-same maintenance step, bounded per cycle. Safe because tokens come from a sequence.
-
-## 6. Scope and tenancy
-
-The scope is the tenant the receptor runs under (`IScopeContextAccessor.Current.Scope.TenantId`), the
-source collective scopes key by. An exclusive command processed with **no** tenant fails closed with a
-typed error unless the operation is declared `Scope = ExclusiveScope.Global`. Two tenants never contend
-by accident, and a missing scope never silently widens to global. The release runs under the ending
-event's tenant; an ending event processed under a different tenant holds nothing (and is counted).
-
-## 7. Contention policy
-
-| Policy | Behavior | Ships |
+| Place | Verdict | Why |
 |---|---|---|
-| `Reject` (default) | Local: `ExclusiveOperationInProgressException`. Inbox: completed without running, `ExclusiveOperationRefused` published (3.3). | 1.0 |
-| `Wait(timeout)` | Local: waits for `NOTIFY wh_exclusive_lock_released` on the key (poll as backstop) up to the timeout, then rejects. Inbox: the row is rescheduled through `scheduled_for` with backoff instead of holding the inbox lease, **not** counted toward `MaxInboxAttempts` (a new "deferred" outcome beside failure), and rejected once the timeout from first receipt passes. | After 1.0 unless the owner wants it in (D2) |
-| `Queue` | Not built. Documented alternative: route the operation's commands through one stream, which gives FIFO without a lock. | Docs only (D2) |
+| Command receptors, declarative `[TakesLock<T>]` | **Yes, 1.0** | The decision point; the default path. |
+| Receptors, explicit `ILocks.AcquireAsync<T>(key, operationId)` | **Yes, 1.0** | Keys known only after loading state. Same engine and release rule; documented as the exception. |
+| Sagas, lifetime and step range | **Yes, 1.0** | Section 5. |
+| Multi-stream commands | **Yes, 1.0** | `OperationId = nameof(RunId)`; the run-completed event releases. Free once commands are covered. |
+| Cross-service operations | **Yes, 1.0, owned by one service** | The service handling the command owns the lock; endings travel as events (7.4). No lock spanning databases. |
+| Maintenance steps, background workers, admin tools | **Yes, 1.0, session kind** | Process-owned work; 4.5. Existing per-window claims (`FleetClaim`) stay: a once-per-window claim is already the right shape and is not migrated. |
+| HTTP and GraphQL mutations | **Yes, through their commands** | The transports map `LockContendedException` to 409 and a deadlock refusal to 409 with a reason. No separate API. |
+| Scheduled messages and schedules | **Yes, through their commands** | Nothing extra. |
+| Event receptors (`[TakesLock<T>]` on an event) | **No** | An event already happened and cannot be refused or parked without breaking its stream. Generator error pointing to a command. |
+| Perspective apply | **No** | The hottest path; a wait inside apply stalls the worker and can wait on events queued behind it on the same stream. Perspectives stay deterministic replays of events. |
+| Perspective rebuilds | **Later** | `PerspectiveRebuildGuard` already serializes rebuilds through a duty. The useful addition is a read-write lock between a rebuild (exclusive) and operations that must not run during one (shared); worth doing once the engine exists, not needed for 1.0. |
+| Signal handlers, lifecycle-stage receptors other than the business one | **No** | Infrastructure paths with no operation identity; a hold there has no ending. |
 
-## 8. Cross-service operations
+## 7. The pipeline
 
-The service that handles the `[ExclusiveOperation]` command owns the operation: the lock table is in
-its schema. Completion may be observed elsewhere: the `[EndsExclusiveOperation]` event is published,
-and the owning service releases when it receives it. The generator adds the owning service's
-subscription to each ending event (the same way receptors subscribe), and startup invariant 6 fails a
-service that owns an operation but does not receive one of its endings. Because release goes by
-operation id carried in the event, nothing needs to cross the wire beyond the event itself.
+### 7.1 Acquire
 
-There is no lock spanning service databases and none is proposed: one owner per operation name,
-decided by where the command is handled.
+Acquire runs in the generated invoker of a `[TakesLock<T>]` command's receptor, right after
+`AdmitReceptorAsync` admits it and before `HandleAsync`, in the receptor's own scope. That one place
+covers local dispatch, cascade and the inbox path. A command with several `[TakesLock<T>]` acquires them
+in one all-or-nothing call in declared `Order` (9.1). It never runs at the sender's outbox.
 
-## 9. Observability
+**Atomicity: acquire, then compensate** (D6). Acquire commits in its own statement. If `HandleAsync`
+throws, or the emission of its returned messages fails before the dispatch returns, the invoker
+releases every holding the call granted (by token, reason `compensated`) in a `finally` path. Re-entered
+holdings are not compensated (they belong to earlier steps). The residual window, a process dying
+between acquire and the outbox commit, is harmless on the inbox path (redelivery re-enters) and on local
+dispatch costs one lease, reported as `LockExpired`.
 
-- **Metrics** (`WhizbangMetrics`; tags lock name and outcome only, never key or tenant, to bound
-  cardinality): `whizbang.exclusive.acquire` (granted, reentered, contended, took_over_expired),
-  `whizbang.exclusive.release` (released, not_held, compensated, abandoned), `whizbang.exclusive.expired`,
-  `whizbang.exclusive.held_duration` and `whizbang.exclusive.wait_duration` histograms, an observable
-  gauge of holdings per name read on the maintenance cycle.
-- **Events**: `ExclusiveLockExpired` and `ExclusiveOperationRefused` always (the application must be able
-  to react). `ExclusiveLockAcquired` and `ExclusiveLockReleased` as opt-in system events (D5).
-- **Logs**: contention at Information with both operation ids; expiry at Warning; not-held release at
-  Information.
-- **Status**: `wh_exclusive_lock_status()` and a C# reader for the diagnostics endpoint: who holds
-  what, since when, lease remaining, last vacancy and why.
-- **Tracing**: acquire, compensate and release are spans on the dispatch activity.
-- **Operator release**: `IExclusiveOperations.ForceReleaseAsync(name, scope, key, reason)` records
-  reason `forced` and publishes `ExclusiveLockReleased` regardless of the opt-in.
+### 7.2 Release
 
-## 10. Interaction summary
+When a `[ReleasesLock<T>]` event is processed in the owning service, at its `PostLifecycle` stage (after
+its perspectives there applied, D7), the framework releases the operation's holdings of that lock by the
+generated operation-id extractor. Idempotent: a duplicate or late ending holds nothing (`not_held`).
+
+### 7.3 Contention outcomes
+
+- **Local dispatch**: `LockContendedException` (definition, key, the blocking holders' operation ids,
+  their lease ends). Deadlock victims get `LockDeadlockException`, a subtype.
+- **Inbox delivery**: the command is completed without running and `LockRequestRefused` is published
+  (definition, key, refused message id and operation id, reason `contended` | `timeout` | `deadlock` |
+  `canceled`, the blockers). Not dead-lettered (not a failure), not retried (not transient). D9.
+
+### 7.4 Cross-service
+
+The service that handles the command owns the lock (its schema holds the rows). The ending event is
+published and the owning service releases when it receives it; the generator adds the owning service's
+subscription to every ending of a lock it takes. A startup invariant fails a service that takes a lock
+whose endings it does not receive.
+
+### 7.5 Fenced steps
+
+A later step of an operation, in the owning service, can declare that it runs only while the operation
+still holds the lock:
+
+```csharp
+[RequiresLock<FamilyActivationLock>(OperationId = nameof(ActivationId))]
+public sealed record WriteFamilyRecord(Guid ActivationId, Guid FamilyId) : ICommand;
+```
+
+The invoker checks the holding (re-entry by operation id, which also extends the lease) before the
+receptor. A lost holding refuses the step with reason `lost` and raises the operation's `OnLockLost`
+(11.1). Applications fence their own writes with `wh_lock_assert(token)` in their transaction; the
+token is on `IMessageContext.LockGrants` for the acquiring receptor and for fenced steps.
+
+## 8. Wait mode
+
+### 8.1 Fairness
+
+FIFO by `request_seq` (a database sequence, not timestamps, so order is exact and clock-free). A key is
+granted to a new request only when it is compatible **and** no earlier waiter it would conflict with is
+queued; shared requests behind a queued exclusive request wait (writer preference). Semaphore waiters are
+granted in order as permits free.
+
+### 8.2 Hand-off
+
+Release grants to the head waiters inside the same statement: the waiter row gets `granted_token` and a
+short `pickup_expires_at`, the holding is created for it, and `NOTIFY wh_lock_released` wakes it. A local
+waiter picks up and proceeds; a parked command is re-dispatched (8.3). An unclaimed hand-off lapses at
+`pickup_expires_at`, is reaped as `stuck_waiter`, and the next waiter is granted. A waiter is never left
+holding a key it is not using for longer than the pickup window.
+
+### 8.3 Local waits and parked commands
+
+- **Local dispatch**: the caller awaits a grant through the existing notification listener (poll as
+  backstop) until the definition's timeout or the caller's `CancellationToken`. Timeout raises
+  `LockContendedException` with reason `timeout`; cancellation deletes the waiter row and throws
+  `OperationCanceledException`.
+- **Inbox delivery, the deferred outcome** (D10). Recommended: **park, do not defer the inbox row.** The
+  command, its envelope and its `ScopeDelta` are stored on the waiter row, the inbox message completes,
+  and on grant any instance re-dispatches the parked command locally (the multi-stream worker pattern:
+  `NOTIFY` plus poll, scope restored around the call). The re-dispatched command re-enters its granted
+  holding by operation id and runs. Why not reschedule the inbox row through `scheduled_for`: a deferred
+  row stays at the head of its stream and blocks later messages on that stream, and if the holder's
+  ending is queued behind it on the same stream, the wait never ends: a deadlock no lock graph can see.
+  Parking also avoids touching the inbox hot path and keeps `MaxInboxAttempts` meaning faults only.
+  Parked commands are ordered by the lock queue, not by their stream; documented.
+- Timeout for a parked command: reaped at its deadline, `LockRequestRefused` with reason `timeout`.
+- Cancellation for a parked command: `ILocks.CancelWaitAsync(operationId)` or the operator tool;
+  `LockRequestRefused` with reason `canceled`.
+- Startup validates that a definition's wait timeout is positive and bounded (`LockOptions.MaxWait`).
+
+## 9. Deadlock and circular wait
+
+### 9.1 Prevention by declared order
+
+- Every definition has an `Order`. A multi-lock acquire (several `[TakesLock<T>]`, a saga's lifetime set,
+  an explicit `AcquireAsync` of several) is one all-or-nothing call in `(Order, key)` order: a request
+  never holds part of a set while waiting for the rest, so it cannot be in a cycle.
+- Cycles remain possible only when an operation holds a lock from an earlier step and a later step waits
+  for another. Rule: **a later step may only acquire a lock with a higher `Order` than every lock the
+  operation already holds.**
+- **Build time** (generator, errors): a saga step range acquiring a lock whose `Order` is not above the
+  saga's lifetime locks and earlier ranges; a fenced step (`[RequiresLock]`) plus `[TakesLock]` on the
+  same message in the wrong order; two definitions with the same `Order` (ties make the order partial);
+  a definition with no `Order` used where two locks can be held.
+- **Run time**: the explicit API refuses an out-of-order acquire for an operation that holds a
+  higher-ordered lock, with `LockOrderViolationException`, before it can wait. Message flows the build
+  cannot see (a step in another service) are caught here.
+
+### 9.2 Detection
+
+Prevention leaves explicit-API misuse caught at run time and anything across services the order rule
+cannot see, so detection backs it up.
+
+- **Wait-for graph**: an edge from a waiting operation to each operation holding a conflicting holding
+  of its key, or queued ahead of it with a conflicting mode. Built from `wh_lock_waiters` and
+  `wh_lock_holdings` only.
+- **On enqueue**: `wh_lock_enqueue` takes a schema-scoped transaction advisory lock on the wait graph
+  (serializing enqueues only, never grants or releases), then walks the graph from the new waiter with a
+  depth-bounded recursive query. A cycle through the new waiter is resolved at once (9.3).
+- **Periodic scan**: a maintenance step runs `wh_lock_find_cycles(limit)` each cycle as the backstop
+  (cycles formed through a hand-off, a re-entry, or a fenced step), bounded per cycle.
+
+### 9.3 Victim and outcome
+
+- **Victim**, deterministic: the lowest priority bucket (`Idle` before `Background` before `Standard`
+  before `Interactive`), then the youngest operation (highest `request_seq` of its oldest holding or
+  request). Same inputs, same victim, on every instance and in the scan. A victim that is also the only
+  member of its priority is still chosen if youngest; repeated victimization of one operation is counted.
+- **What the victim gets**: its pending wait is refused (`LockDeadlockException` locally,
+  `LockRequestRefused` reason `deadlock` when parked), **and** every holding of the victim operation that
+  is in the cycle is released with reason `deadlock_victim`, because the cycle does not break otherwise.
+  Its later writes are fenced off by token, and its `OnLockLost` runs: for a saga the default rolls back
+  (compensation); for a plain operation the application decides (retry with a new operation id, or report).
+- Events: `LockDeadlockDetected` (the cycle, the victim, why it was chosen). Metric
+  `whizbang.locks.deadlocks`.
+
+## 10. Kinds compared
+
+| | Exclusive | Read-write | Semaphore | Reentrant | Session |
+|---|---|---|---|---|---|
+| Holders per key | 1 | N shared or 1 exclusive | `Permits` | (property of the operation kinds) | 1 (any mode allowed by its definition kind) |
+| Holder identity | operation id | operation id | operation id | same operation id re-enters | instance plus handle |
+| Declared on | command, saga | command, saga | command, saga | automatic | explicit API only |
+| Ends by | `[ReleasesLock]`, saga terminal, compensation, lease | same | same | same | `DisposeAsync`, lapse, instance death |
+| Fencing | token per holding | token per holding + `write_generation` | token per permit | same token on re-entry | token; void once the local deadline passes |
+| Liveness | lease (instance death does not release) | lease | lease | lease | lease **and** instance alive |
+
+## 11. Faults: response, hooks, signals
+
+### 11.1 Hooks
+
+- `ILockLostHandler<TLock>`: a receptor-style handler the generator wires for each definition that has
+  one, invoked with `LockLost` (definition, key, operation id, token, reason, the replacing holder if
+  any). For sagas, `OnLost` (5.3). For session holders, `held.Lost` fires in process.
+- `ILockEventObserver` for application-wide observation (all lock events), optional.
+
+### 11.2 Fault table
+
+| Fault | Response | Event | Metric | Suggested alert |
+|---|---|---|---|---|
+| Deadlock | 9.3: victim refused and its cycle holdings released, others proceed | `LockDeadlockDetected`, `LockLost` | `whizbang.locks.deadlocks` | any in 15 minutes |
+| Lease expires while the holder still works | Holding reaped (or taken over); the old holder's fenced steps and `wh_lock_assert` writes fail; `OnLockLost` runs; its eventual ending is `not_held` | `LockExpired`, `LockLost` | `whizbang.locks.expired`, `whizbang.locks.fenced_rejections` | expired > 0 |
+| Holder process dies (operation kinds) | Nothing: the operation continues on other instances; only an ending or the lease frees it | none | `whizbang.locks.held_age` | held age above 2x lease |
+| Holder process dies (session) | Void as soon as the instance is judged dead (eviction, unregistration, alive lock), else at lease end; reaped; waiters granted | `LockLost` reason `holder_dead` | `whizbang.locks.session_lost` | per definition |
+| Database failover | On the first statement after a timeline change the store (a) advances `wh_lock_tokens` by a large gap so no token from the lost tail can repeat, (b) marks holdings acquired in the last `FailoverSuspectWindow` as `failover_suspect` and raises `LockLost` for them when the operation's ending never arrives, (c) publishes `LockStoreFailedOver`. With synchronous replication nothing is lost; with asynchronous replication a granted holding can vanish and a second operation can be granted (documented; D14) | `LockStoreFailedOver` | `whizbang.locks.failovers` | any |
+| Clock issues | All lease and deadline arithmetic is database `now()`; process clocks never decide. Local wait timeouts and session local deadlines use the monotonic clock. A database clock step at failover changes leases by the step, bounded by NTP; leases are minimums, documented | none | none | none |
+| Lost connection (session) | Keepalive retries transient failures; at the local deadline `held.Lost` fires before the database would grant a successor; on reconnect the handle does not silently re-acquire | `LockLost` reason `connection_lost` | `whizbang.locks.session_lost` | per definition |
+| Release by a stale token | No-op; counted; Information log with both tokens | none | `whizbang.locks.release` outcome `stale` | none |
+| Stuck waiter (waiter gone, deadline passed, hand-off unclaimed) | Reaped; next waiter granted; a parked command past its deadline is refused | `LockRequestRefused` reason `timeout` or `stuck_waiter` | `whizbang.locks.waiters_reaped`, `whizbang.locks.wait_duration` | wait p95 above the timeout half |
+| Contention | 7.3 | `LockRequestRefused` (inbox) | `whizbang.locks.acquire` outcome `contended` | rate per definition |
+| Definition changed with holdings live | Acquire raises; startup reports | `LockDefinitionMismatch` | none | any |
+| Lock store unreachable | Acquire fails as a database fault: the inbox retries per its policy; local dispatch throws; no lock is assumed | none | `whizbang.locks.store_errors` | existing database alerts |
+
+Metric tags are definition name and outcome only, never key or tenant (cardinality).
+
+## 12. Observability and operator tools
+
+- **Events** always published: `LockExpired`, `LockLost`, `LockRequestRefused`, `LockDeadlockDetected`,
+  `LockStoreFailedOver`, `LockForceReleased` (audited). Opt-in system events: `LockAcquired`,
+  `LockReleased`, `LockWaitStarted` (a busy operation would double its write volume otherwise; D5).
+- **Metrics** (`WhizbangMetrics`): acquire, release, wait duration, held duration, held age gauge,
+  holdings and waiters per definition (gauges read on the maintenance cycle), expired, deadlocks,
+  fenced rejections, failovers, store errors.
+- **Tracing**: acquire, wait, compensate and release spans on the dispatch activity.
+- **Operator API** `ILockAdmin` (and the matching SQL functions): `ListHoldingsAsync` and
+  `ListWaitersAsync` (filter by definition, tenant, key, operation, age), `ExplainAsync(key)` (holders,
+  queue, wait-for edges), `ForceReleaseAsync(token or operation id, reason, actor)` and
+  `CancelWaitAsync`. Force-release requires a reason and actor, writes `wh_lock_history`, publishes the
+  audited `LockForceReleased`, and raises `LockLost` for the holder. Surfaced on the diagnostics endpoint
+  read-only; mutation only through the API.
+- **Docs**: an alert rules section with the table in 11.2.
+
+## 13. Interaction summary
 
 | Area | Interaction |
 |---|---|
-| Outbox | Unchanged. Acquire runs before the receptor; compensation covers a failed emission. |
-| Inbox | Acquire at receptor invocation on the receiving side; inbox dedupe means a processed command never re-acquires. `Reject` completes the message and publishes a refusal. `Wait` needs a deferred, not-counted retry outcome (7). |
-| Perspectives | Not involved in acquire. Release at the ending event's `PostLifecycle` in the owning service. |
-| Sagas | 5.3. |
-| Multi-instance claims, leases, partition ownership | Untouched. Any instance acquires, any instance releases. |
-| Multi-stream commands | `[ExclusiveOperation(..., OperationId = nameof(RunId))]`; the run-completed event ends it. |
-| Receptor interceptors | Admission runs first; a denied command never acquires. |
+| Outbox | Unchanged. Acquire before the receptor; compensation covers a failed emission. |
+| Inbox | Acquire at receptor invocation; dedupe means a processed command never re-acquires. Reject and wait both complete the inbox message (refused or parked); no change to inbox SQL. |
+| Perspectives | Not involved; release at the ending's `PostLifecycle` in the owning service. |
+| Sagas | Section 5. |
+| Claims, work leases, partition ownership, duties | Untouched. Session liveness reads the same instance tables as duties. |
+| Multi-stream commands | Section 6. |
+| Receptor interceptors | Admission first; a denied command never acquires. |
+| Priority | The acquiring message's bucket is stored and drives victim choice. |
 
-## 11. Test strategy
+## 14. Test strategy
 
-Strict red/green per slice, 100% line and branch coverage of new code, no clock reads, no sleeps.
+Strict red/green per slice; 100% line and branch coverage of new code; no clock reads, no sleeps; every
+design choice locked by a test that fails if it flips.
 
-- **Contract suite** `ExclusiveLockStoreContractTests` in `Whizbang.Testing/Contracts`, run against the
-  in-memory store (`FakeTimeProvider`) and the Postgres stores (EF Core and Dapper): grant, re-entry,
-  contention, release by operation id, compensation by token, expired takeover, reaper and purge bounds,
-  a purge never letting a token repeat.
-- **SQL tests** per function; time advanced by shifting stored timestamps back (the `_ageAsync` pattern
-  of `RoleAssignmentSqlTests`).
-- **Generator tests**: extractors for each accepted key type; each diagnostic fires on its bad input
-  and is silent on the good one.
-- **Dispatcher unit tests** (`Whizbang.Core.Unit.Dispatcher.Tests`): acquire after admission and before
-  the receptor on local, cascade and inbox invokers; compensation on throw and on failed emission;
-  `Reject` on each path; missing tenant fails closed; a denied command never acquires.
-- **Integration (Postgres)**: N concurrent commands for one key across two instances, exactly one runs;
-  the acquiring instance killed mid-operation and the ending processed on the other releases; lease
-  expiry reaped and reported once; a late ending after takeover leaves the new holding intact.
-- **Multi-service** (`MultiServiceHarness`): command handled in A, ending emitted in B, A releases.
-- **Sagas**: holding renewed by progress ticks, released on completion, released as `abandoned`.
-- **Design-choice locks** (a test that fails if the choice flips): Reject is the default; tenant is the
-  default scope; instance death does not release; release by operation id never frees another
-  operation's holding; the inbox refusal is neither retried nor dead-lettered.
+- **Contract suite** `LockStoreContractTests` (in-memory store on `FakeTimeProvider`; Postgres for EF Core
+  and Dapper): every kind's compatibility table, re-entry, all-or-nothing multi-acquire, release by
+  operation and by token, compensation, takeover, FIFO and writer preference, hand-off and pickup lapse,
+  enqueue cycle detection, victim rule, fencing assert per kind, purge never repeating a token.
+- **SQL tests** per function; time advanced by shifting stored timestamps back (`_ageAsync`).
+- **Generator tests**: each diagnostic fires on its bad input and stays silent on the good one; extractors
+  per key type; order checks.
+- **Dispatcher unit tests** (`Whizbang.Core.Unit.Dispatcher.Tests`): acquire after admission on each
+  invoker path; compensation; refusal on each path; tenant fails closed; fenced steps.
+- **Integration**: N concurrent commands across two instances (exactly one exclusive, at most N semaphore,
+  shared plus exclusive exclusion); acquiring instance killed, ending on the other releases; expiry with a
+  fenced late write rejected; a two-operation cycle detected on enqueue and by the scan with the
+  documented victim; parked command granted and run on another instance; stuck hand-off reaped; session
+  holder's instance evicted voids at once.
+- **Failover**: a timeline change simulated by the store's detection seam (the promotion itself is the
+  chaos suite's job), asserting the sequence gap and the suspect marking.
+- **Multi-service** (`MultiServiceHarness`): command in A, ending in B, A releases; parked command in A
+  granted after B's ending.
+- **Sagas**: lifetime and step-range acquire and release; watchdog renew; abandonment; `OnLost` rollback.
 
-## 12. Slices
+## 15. Slices (PR-sized, dependency order, each shippable)
 
-1. Docs-site proposal page (docs repo, by the parent session).
-2. Core contracts (attributes, `IExclusiveOperations`, `IExclusiveLockStore`, grant, exception,
-   refusal and expiry events, options) and the in-memory store with the contract suite.
-3. Migration 542 (pending confirmation), Postgres stores for EF Core and Dapper, SQL tests.
-4. Generator: extractors, registry entries, diagnostics 1 to 5.
-5. Invoker acquire and compensation, release at `PostLifecycle`, ending subscriptions, startup
-   invariant 6, inbox refusal; integration and multi-service tests.
-6. Reaper and purge maintenance step, expiry event, metrics, status reader, force release.
-7. Saga binding.
-8. `Wait` (if D2 brings it into 1.0).
+Points are Fibonacci on the `size-story` rubric. Each slice ships behind nothing: it adds a capability
+that works on its own, with its docs-site page section in the companion docs PR.
 
-Rough size: slices 2 to 7 are about three weeks of focused work; slice 8 about one more.
+| # | Slice | Depends on | Points | Release |
+|---|---|---|---|---|
+| 0 | Docs-site proposal page (whole feature) | none | 3 | 1.0 |
+| 1 | Definitions and contracts: `[LockDefinition]`, kinds, `ILocks`, `ILockAdmin` shape, exceptions, events, options; in-memory engine for exclusive, read-write, semaphore and re-entry (no waiting); contract suite | 0 | 8 | 1.0 |
+| 2 | Migration 543: `wh_locks`, `wh_lock_holdings`, `wh_lock_history`, acquire (incl. all-or-nothing multi), release, assert, status; Postgres stores for EF Core and Dapper; SQL tests | 1 | 8 | 1.0 |
+| 3 | Generator: definitions, `[TakesLock<T>]` / `[ReleasesLock<T>]` / `[RequiresLock<T>]`, extractors, diagnostics (key, operation id, endings, sync receptor, event receptor, session misuse, upgrade, order ties) | 1 | 8 | 1.0 |
+| 4 | Dispatcher: acquire in the invoker, compensation, release at `PostLifecycle`, ending subscriptions, fenced steps, Reject on local and inbox (`LockRequestRefused`), tenant fail-closed, startup invariants, transport 409 mapping; integration and multi-service tests | 2, 3 | 13 | 1.0 |
+| 5 | Expiry and loss: reaper and purge maintenance step, `LockExpired`, `LockLost`, `ILockLostHandler<T>`, metrics, `ILockAdmin` list/explain/force-release (audited), alert docs | 4 | 8 | 1.0 |
+| 6 | Sagas: lifetime and step-range locks, watchdog renew and abandon, `OnLost` rollback | 5 | 8 | 1.0 |
+| 7 | Wait: migration 544 `wh_lock_waiters`, FIFO and writer preference, hand-off with pickup lease, local wait with timeout and cancellation, parked commands and their re-dispatch worker, stuck-waiter reaping | 5 | 13 | 1.0 |
+| 8 | Deadlock: runtime order check, enqueue cycle check, periodic scan, victim rule, victim outcomes, `LockDeadlockDetected`; build-time order diagnostics for sagas and fenced steps | 6, 7 | 8 | 1.0 |
+| 9 | Session kind: migration 545 (session columns and liveness function reusing `_role_void_reason` rules), `AcquireSessionAsync` handle, keepalive, local deadline, `Lost`; maintenance-step usage sample | 5 (and 7 for waiting sessions) | 8 | 1.0 |
+| 10 | Failover handling: timeline detection seam, token gap, suspect marking, `LockStoreFailedOver` | 2 | 5 | 1.0 |
+| 11 | Perspective-rebuild read-write integration | 9 | 5 | Later |
+| 12 | Weighted semaphore permits; per-item saga locks; grant propagation through cascade context (endings without a declared operation id) | 8 | 8 | Later |
 
-## 13. Open decisions, with a recommendation each
+1.0 total: about 90 points across 11 PRs (0 to 10). Slices 6, 7, 9 and 10 can run in parallel once 5 has
+merged (each takes its own migration number at the time; 543 is the first). Each SQL slice takes the
+next free number after 543 when it is written, and renumbers if another bundle merges first.
 
-- **D1. Declarative, explicit, or both?** Recommend **both**: the attributes as the documented default,
-  `IExclusiveOperations.AcquireAsync` for keys known only after loading state, one store and one
-  release rule behind both.
-- **D2. Default on contention, Wait, Queue.** Recommend **Reject** as the default and the only policy in
-  1.0; `Wait` after 1.0 (its inbox form needs a new deferred retry outcome); **no Queue**, with "route
-  the operation's commands through one stream" documented as the serialize-in-order pattern.
-- **D3. Lease renewal.** Recommend a fixed lease per operation, renewed only by the saga watchdog when a
-  saga is bound. Rejected: renewal by every message of the operation (a write per step on the hot path,
-  and it would need the lock table in every service).
-- **D4. How an ending names its holding.** Recommend a **declared operation id property** on the
-  command and on every ending event (3.1), enforced by the generator. Rejected for 1.0: carrying the
-  grant in the cascade automatically, because cascade metadata today is neither copied to children nor
-  written to the wire; building that is a general "operation context" feature worth its own issue.
-  Release by key alone is rejected outright (it can free a newer operation's holding).
-- **D5. Which events always publish.** Recommend `ExclusiveLockExpired` and `ExclusiveOperationRefused`
-  always, `ExclusiveLockAcquired`/`Released` opt-in system events, metrics for everything.
-- **D6. Atomicity.** Recommend **acquire then compensate** (5.1). The alternative, folding the acquire
-  into the commit through `DispatchOutboxCollector` and `HandlerCommitRequest`, would need the receptor's
-  emission to commit in one transaction on every path; today only the composite inbox path does that, so
-  it would mean reworking local dispatch persistence. The residual window (local dispatch, process death
-  between acquire and commit) costs one lease of unavailability and is reported.
-- **D7. Release point.** Recommend the ending event's `PostLifecycle` in the owning service. Not waiting
-  for other services' perspectives.
-- **D8. Migration number.** 542, pending the parent's confirmation.
-- **D9. Refusal on the inbox path.** Recommend completing the command and publishing
-  `ExclusiveOperationRefused`; not a dead letter (not a failure), not a retry (not transient). The
-  alternative, a new dead-letter reason, puts business outcomes into an operator queue.
-- **D10. Scheduling.** The 2026-10-20 decision deferred this design until every other open 1.0 issue
-  closed or the owner said to start. This plan was started on the parent session's instruction; the
-  owner should confirm that implementation may begin now.
+## 16. Remaining decisions, with a recommendation each
+
+Settled by the owner's 2026-11-20 brief: all five kinds, saga locks, Wait in 1.0, deadlock detection and
+the fault catalogue are in scope; migrations from 543. Still open:
+
+- **D1. Storage shape.** Recommend one engine with a kind column (4.6). Separate tables per kind would
+  duplicate waiting, deadlock, expiry and tooling four times.
+- **D2. Default contention policy.** Recommend `Reject` as the default for every definition, with `Wait`
+  opt-in per definition. A default wait hides contention and creates parked work nobody asked for.
+- **D3. Lease renewal for operation kinds.** Recommend fixed lease, renewed by re-entry (a later step or
+  fenced step acquiring again) and by the saga watchdog. Not by every message of the operation.
+- **D4. Endings name the holding by a declared operation id.** Recommend yes for 1.0 (generator-enforced);
+  cascade propagation is slice 12.
+- **D5. Which events always publish.** Recommend the six in section 12 always, the rest opt-in.
+- **D6. Atomicity.** Recommend acquire-then-compensate; folding acquire into the emission commit would
+  require reworking local dispatch persistence.
+- **D7. Release point.** The ending's `PostLifecycle` in the owning service.
+- **D9. Inbox refusal.** Complete the command and publish `LockRequestRefused`; not a dead letter, not a
+  retry.
+- **D10. Inbox wait.** Recommend parking the command on the waiter row over a deferred inbox row, for the
+  hidden stream-order deadlock in 8.3. The brief named "the inbox deferred-retry outcome"; this is the
+  owner's call because it changes where a waiting command lives.
+- **D11. Shared-to-exclusive upgrade.** Recommend refusing it at build and run time.
+- **D12. Weighted semaphores.** Recommend later.
+- **D13. A definition changed while holdings exist** (kind or permits). Recommend refusing acquires of
+  the changed definition until its holdings drain, with a startup report; never reinterpreting live rows.
+- **D14. Asynchronous-replica failover.** Recommend documenting that the guarantee is exact only with
+  synchronous replication, plus the mitigation in 11.2. A stronger guarantee would need a consensus store
+  outside Postgres, out of proportion for 1.0.
+- **D15. Victim rule.** Recommend lowest priority bucket, then youngest operation (9.3).
