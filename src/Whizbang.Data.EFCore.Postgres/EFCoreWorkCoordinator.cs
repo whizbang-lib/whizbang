@@ -381,10 +381,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var schema = _resolveSchema(typeof(OutboxRecord));
     var functionName = BuildSchemaQualifiedName(schema, "record_heartbeat");
 
-    // #2323: the metadata with this build's stored form level, which the trim gate counts.
+    // #2323: the metadata with this build's stored form level, which the trim gate counts. #2518: and whether this process
+    // writes strongly-typed ids into this schema's documents as UUID strings, which its own gate decides.
     var heartbeatConnection = (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection();
     var store = SharedVectorFields.Store(heartbeatConnection.Database, schema);
-    var metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store));
+    string metadataJson;
+    using (Perspectives.StrongIdDocumentTarget.Of(_dbContext, schema)) {
+      metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store));
+    }
 
     // record_heartbeat returns BOOLEAN (migration 106): false means this instance_id has been
     // tombstoned in wh_instance_evictions and the caller must stop heartbeating. ExecuteSqlRawAsync
