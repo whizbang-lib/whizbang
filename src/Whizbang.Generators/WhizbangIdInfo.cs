@@ -50,6 +50,8 @@ public enum DiscoverySource {
 /// next to <c>AcceptAnyVersion = true</c> can be reported (WHIZ039).</param>
 /// <param name="OutOfRangeVersionBits">The bits of the written <c>Versions</c> outside versions 1 to 8, which name no
 /// version and are reported (WHIZ044); zero when there are none.</param>
+/// <param name="DeclaresIsAccepted">True if the id type, as written, already declares a member named
+/// <c>IsAccepted</c>, which the generated id declares for its version rule (WHIZ045).</param>
 /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdTypeInfoTests.cs</tests>
 public sealed record WhizbangIdInfo(
   string TypeName,
@@ -61,7 +63,8 @@ public sealed record WhizbangIdInfo(
   string? PinnedId = null,
   int Versions = UuidVersionMask.V7,
   bool DeclaresVersions = false,
-  int OutOfRangeVersionBits = 0
+  int OutOfRangeVersionBits = 0,
+  bool DeclaresIsAccepted = false
 ) {
   /// <summary>
   /// Gets the fully qualified name of the ID type (Namespace.TypeName).
@@ -75,9 +78,9 @@ public sealed record WhizbangIdInfo(
   /// Two WhizbangIdInfo instances are equal if they have the same FullyQualifiedName, version rule and PinnedId.
   /// </summary>
   /// <remarks>
-  /// AcceptAnyVersion, Versions and PinnedId change the generated code, and DeclaresVersions and OutOfRangeVersionBits
-  /// the diagnostics, so they take part: an id whose option or pin changed must not compare equal to the cached one, or
-  /// the incremental pipeline would keep the old output.
+  /// AcceptAnyVersion, Versions and PinnedId change the generated code, and DeclaresVersions, OutOfRangeVersionBits and
+  /// DeclaresIsAccepted the diagnostics, so they take part: an id whose option or pin changed must not compare equal to
+  /// the cached one, or the incremental pipeline would keep the old output.
   /// </remarks>
   /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdInfoEqualityTests.cs</tests>
   public bool Equals(WhizbangIdInfo? other) =>
@@ -87,7 +90,8 @@ public sealed record WhizbangIdInfo(
     && PinnedId == other.PinnedId
     && Versions == other.Versions
     && DeclaresVersions == other.DeclaresVersions
-    && OutOfRangeVersionBits == other.OutOfRangeVersionBits;
+    && OutOfRangeVersionBits == other.OutOfRangeVersionBits
+    && DeclaresIsAccepted == other.DeclaresIsAccepted;
 
   /// <summary>
   /// Hash code based on FullyQualifiedName, the version rule and PinnedId.
@@ -98,6 +102,7 @@ public sealed record WhizbangIdInfo(
     hash = (hash * 397) ^ (PinnedId?.GetHashCode() ?? 0);
     hash = (hash * 397) ^ Versions;
     hash = (hash * 397) ^ DeclaresVersions.GetHashCode();
-    return (hash * 397) ^ OutOfRangeVersionBits;
+    hash = (hash * 397) ^ OutOfRangeVersionBits;
+    return (hash * 397) ^ DeclaresIsAccepted.GetHashCode();
   }
 }
