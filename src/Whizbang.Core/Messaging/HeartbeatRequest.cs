@@ -128,7 +128,7 @@ public sealed record HeartbeatRequest(
   /// <returns>The metadata as JSON text.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
   public string MetadataJson(long sharedVectorFieldsObserved) =>
-    MetadataJson(sharedVectorFieldsObserved, Whizbang.Core.Perspectives.WhizbangIdDocumentForm.ProcessWritesUuidString);
+    MetadataJson(sharedVectorFieldsObserved, Whizbang.Core.Perspectives.WhizbangIdDocumentForm.WritesUuidString);
 
   /// <summary>
   /// The metadata the heartbeat records for this instance: <see cref="Metadata"/>'s keys, with
