@@ -135,7 +135,8 @@ public sealed record HeartbeatRequest(
   /// <see cref="STORED_FORM_LEVEL_KEY"/> set to <see cref="STORED_FORM_LEVEL"/> (#2323),
   /// <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> set to <see cref="PARTITION_OWNERSHIP_LEVEL"/> (#2555),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
-  /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518). Every driver writes
+  /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518): a driver whose store
+  /// writes a strongly-typed id as its UUID string whatever the gate says (the Dapper driver) passes true. Every driver writes
   /// this, so no caller can leave the markers out or set them. Metadata that is not a JSON object is replaced by the
   /// markers alone.
   /// </summary>
@@ -145,7 +146,8 @@ public sealed record HeartbeatRequest(
   /// <returns>The metadata as JSON text.</returns>
   /// <docs>data/event-store#trim-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
-  internal string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings) {
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStrongIdDocumentGateTests.cs:TheDapperHeartbeat_SaysItWritesTheUuidString_FromItsFirstBeatAsync</tests>
+  public string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings) {
     using var buffer = new System.IO.MemoryStream();
     using (var writer = new Utf8JsonWriter(buffer)) {
       writer.WriteStartObject();
