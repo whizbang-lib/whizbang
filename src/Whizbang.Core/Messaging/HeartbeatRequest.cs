@@ -56,14 +56,33 @@ public sealed record HeartbeatRequest(
   public const string STORED_FORM_LEVEL_KEY = "stored_form_level";
 
   /// <summary>
-  /// The stored form level this build reads: 1 reads stored metadata that leaves out the message id and hop scope its row
-  /// holds (#2323); 2 also reads event bodies whose vectors are stored packed binary32 (#2625). Monotonic: a later stored
-  /// form raises it, never this one, and each level reads every form a lower level reads.
+  /// The stored form level this build reads. Each level reads everything the levels below it read:
+  /// <list type="bullet">
+  ///   <item>1 reads stored metadata that leaves out the message id and hop scope its row holds (#2323);</item>
+  ///   <item>2 reads event bodies whose vectors are stored packed binary32 (#2625);</item>
+  ///   <item>3 reads a strongly-typed id inside a perspective document stored as its UUID string (#2518).</item>
+  /// </list>
+  /// Monotonic: a later stored form raises it, never lowers it. Each gate asks for the level its form needs, so a gate
+  /// for level 1 opens for an instance at level 3.
   /// </summary>
   /// <docs>data/event-store#trim-gate</docs>
   /// <docs>data/event-store#packing-gate</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StoredFormLevel_IsTwo_TheLevelThatReadsTrimmedRowsAndPackedVectorsAsync</tests>
-  public const int STORED_FORM_LEVEL = 2;
+  /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StoredFormLevel_IsThree_TheLevelThatReadsStrongIdsAsUuidStringsAsync</tests>
+  public const int STORED_FORM_LEVEL = 3;
+
+  /// <summary>
+  /// The key in the registry row's metadata that says this instance writes a strongly-typed id inside a perspective
+  /// document as its UUID string (#2518), present with the value <see cref="STRONG_ID_DOCUMENT_FORM_UUID_STRING"/> once
+  /// it does (<see cref="Whizbang.Core.Perspectives.WhizbangIdDocumentForm"/>). The stored-form rewrite starts only once
+  /// every live instance says so, so no instance writes the object form behind it.
+  /// </summary>
+  /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:MetadataJson_SaysItWritesUuidStrings_OnlyOnceItDoesAsync</tests>
+  public const string STRONG_ID_DOCUMENT_FORM_KEY = "strong_id_document_form";
+
+  /// <summary>The value of <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> for an instance that writes the UUID string.</summary>
+  public const string STRONG_ID_DOCUMENT_FORM_UUID_STRING = "uuid-string";
 
   /// <summary>
   /// The key in the registry row's metadata (<c>wh_service_instances.metadata</c>) that says which partition ownership
@@ -101,30 +120,48 @@ public sealed record HeartbeatRequest(
   public string MetadataJson() => MetadataJson(0);
 
   /// <summary>
-  /// The metadata the heartbeat records for this instance: <see cref="Metadata"/>'s keys, with
-  /// <see cref="STORED_FORM_LEVEL_KEY"/> set to <see cref="STORED_FORM_LEVEL"/> (#2323) and
-  /// <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> set to <see cref="PARTITION_OWNERSHIP_LEVEL"/> (#2555). Every driver writes this, so no
-  /// caller can leave the marker out. Metadata that is not a JSON object is replaced by the marker alone.
-  /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> is set to <paramref name="sharedVectorFieldsObserved"/> (#2631).
+  /// The metadata the heartbeat records for this instance, saying the strong-id document form this process writes
+  /// (<see cref="MetadataJson(long, bool)"/>).
   /// </summary>
   /// <param name="sharedVectorFieldsObserved">The largest shared vector field state number this instance read in the
   /// store it beats in; zero, which holds back every drop, when it read none.</param>
   /// <returns>The metadata as JSON text.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
+  public string MetadataJson(long sharedVectorFieldsObserved) =>
+    MetadataJson(sharedVectorFieldsObserved, Whizbang.Core.Perspectives.WhizbangIdDocumentForm.ProcessWritesUuidString);
+
+  /// <summary>
+  /// The metadata the heartbeat records for this instance: <see cref="Metadata"/>'s keys, with
+  /// <see cref="STORED_FORM_LEVEL_KEY"/> set to <see cref="STORED_FORM_LEVEL"/> (#2323),
+  /// <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> set to <see cref="PARTITION_OWNERSHIP_LEVEL"/> (#2555),
+  /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
+  /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518). Every driver writes
+  /// this, so no caller can leave the markers out or set them. Metadata that is not a JSON object is replaced by the
+  /// markers alone.
+  /// </summary>
+  /// <param name="sharedVectorFieldsObserved">The largest shared vector field state number this instance read in the
+  /// store it beats in; zero, which holds back every drop, when it read none.</param>
+  /// <param name="writesUuidStrings">Whether this process writes strongly-typed ids as UUID strings.</param>
+  /// <returns>The metadata as JSON text.</returns>
   /// <docs>data/event-store#trim-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
-  public string MetadataJson(long sharedVectorFieldsObserved) {
+  internal string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings) {
     using var buffer = new System.IO.MemoryStream();
     using (var writer = new Utf8JsonWriter(buffer)) {
       writer.WriteStartObject();
       if (Metadata is { ValueKind: JsonValueKind.Object } given) {
         foreach (var property in given.EnumerateObject()
-                   .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY))) {
+                   .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
+                     or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY))) {
           property.WriteTo(writer);
         }
       }
       writer.WriteNumber(STORED_FORM_LEVEL_KEY, STORED_FORM_LEVEL);
       writer.WriteNumber(PARTITION_OWNERSHIP_LEVEL_KEY, PARTITION_OWNERSHIP_LEVEL);
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
+      if (writesUuidStrings) {
+        writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);
+      }
       writer.WriteEndObject();
     }
     return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
