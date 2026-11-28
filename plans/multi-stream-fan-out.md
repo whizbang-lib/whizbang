@@ -232,9 +232,13 @@ below is produced by holding a worker at a named point, never by a delay.
   by a compiling mutant of the code it guards, which it killed. Writing the "adding a fan-out rebuilds nothing" lock
   found that it did not hold: the stream-integrity coverage audit read the fan-out's `perspective` association to
   `__collective__` and reported the history stored before the release as a sink gap on every stream holding the type,
-  asking every audit for a rebuild of the sink. The audit now leaves the sink out (no migration). Still open: received
-  fan-outs stored out of their producer's order apply live in store order, so the live row can differ from its rebuild
-  (found while locking the received-event order; reported, not fixed).
+  asking every audit for a rebuild of the sink. The audit now leaves the sink out (no migration). Locking the received-event
+  order found that received fan-outs stored out of their producer's order applied live in store order, so the live row
+  could differ from its rebuild (#2651, decided the same shape as #2622): migration 790 extends
+  `wh_rewind_fan_out_rows_applied_late` so the sink, after it applies a received fan-out that precedes in its producer's
+  order an applied fan-out of the perspective's types on the key stream, rewinds the rows it reaches from their last own
+  event before it. Sink path only; in-order delivery reads one key stream (0.04 ms, 13 buffers warm on a million events)
+  and writes nothing.
 
 ## Rolling deploy
 
