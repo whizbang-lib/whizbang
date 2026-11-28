@@ -690,8 +690,9 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         sb.AppendLine($"      entity.Property<byte[]?>(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
         sb.AppendLine($"        .HasColumnName(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
         sb.AppendLine("        .HasColumnType(\"bytea\");");
+        // The vector table, which a search over the settled field is driven by: its vector index is the declared one.
+        sb.AppendLine($"      global::Whizbang.Data.EFCore.Postgres.SharedVectorModel.Map(modelBuilder, \"{SharedVectorSql.VectorTable(tableName, field.ColumnName)}\", {field.VectorDimensions.GetValueOrDefault()});");
         sb.AppendLine();
-        // The declared vector index is on the vector table, which the model does not map.
         continue;
       }
 

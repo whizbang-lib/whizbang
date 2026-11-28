@@ -57,6 +57,17 @@ public class SharedVectorPlanScenarioTests : EFCoreTestBase {
       """);
     var inlineLoad = await _timedAsync(conn, _load(INLINE));
     var sharedLoad = await _timedAsync(conn, _load(SHARED));
+    // The same load into an inline table whose vector index exists already, as an import into a live table meets it, and
+    // into a shared field with no vector index.
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, INLINE + "_ix");
+    await _executeAsync(conn, $"ALTER TABLE {INLINE}_ix ALTER COLUMN embedding TYPE vector({DIMENSIONS})");
+    await _executeAsync(conn, $"CREATE INDEX ix_{INLINE}_ix_vec ON {INLINE}_ix USING hnsw (embedding vector_cosine_ops)");
+    var indexedInlineLoad = await _timedAsync(conn, _load(INLINE + "_ix"));
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, SHARED + "_nx");
+    await _executeAsync(conn, $"ALTER TABLE {SHARED}_nx ALTER COLUMN embedding TYPE vector({DIMENSIONS})");
+    await _executeAsync(conn,
+      $"SELECT wh_share_vector_field('{SHARED}_nx', 'embedding', '{SHARED}_nx__embedding_vectors', {DIMENSIONS}, '{SHARED}_nx__read', NULL, NULL)");
+    var unindexedSharedLoad = await _timedAsync(conn, _load(SHARED + "_nx"));
     await _executeAsync(conn, $"CREATE INDEX ix_{INLINE}_embedding_vec ON {INLINE} USING hnsw (embedding vector_cosine_ops)");
     foreach (var table in new[] { INLINE, SHARED, SHARED + "__embedding_vectors" }) {
       await _executeAsync(conn, $"VACUUM ANALYZE {table}");
@@ -71,7 +82,8 @@ public class SharedVectorPlanScenarioTests : EFCoreTestBase {
 
     var report = new List<string> {
       $"rows {ROWS}, distinct vectors {DISTINCT}, dimensions {DIMENSIONS}",
-      $"load: inline {inlineLoad} ms, shared {sharedLoad} ms",
+      $"load: inline, no index {inlineLoad} ms; inline, index present {indexedInlineLoad} ms; "
+        + $"shared, index present {sharedLoad} ms; shared, no index {unindexedSharedLoad} ms",
       $"size: inline {inlineBytes:N0} B; shared rows {sharedRowBytes:N0} B + vectors {vectorBytes:N0} B = {sharedRowBytes + vectorBytes:N0} B",
       await _planAsync(conn, "by-id read, inline", $"SELECT embedding::real[] FROM {INLINE} WHERE id = '{inlineId}'"),
       await _planAsync(conn, "by-id read, shared view", $"SELECT embedding::real[] FROM {SHARED}__read WHERE id = '{id}'"),
@@ -80,8 +92,9 @@ public class SharedVectorPlanScenarioTests : EFCoreTestBase {
       await _planAsync(conn, "document only, shared view", $"SELECT data FROM {SHARED}__read WHERE id = '{id}'"),
       await _planAsync(conn, "top-10 cosine, inline", $"SELECT id FROM {INLINE} ORDER BY embedding <=> {QUERY} LIMIT 10"),
       await _planAsync(conn, "top-10 cosine, shared view", $"SELECT id FROM {SHARED}__read ORDER BY embedding <=> {QUERY} LIMIT 10"),
-      await _planAsync(conn, "top-10 cosine with vector, shared view",
-        $"SELECT id FROM {SHARED}__read WHERE embedding IS NOT NULL ORDER BY embedding <=> {QUERY} LIMIT 10"),
+      await _planAsync(conn, "top-10 cosine, shared, driven by the vector table (the search the framework runs)",
+        $"SELECT r.id FROM {SHARED}__read r JOIN {SHARED}__embedding_vectors v ON r.embedding_hash = v.vector_hash "
+        + $"ORDER BY v.vector <=> {QUERY} LIMIT 10", widen: true),
       await _planAsync(conn, "exact top-10 cosine, inline (no index)",
         $"SELECT id FROM {INLINE} ORDER BY embedding <=> {QUERY} LIMIT 10", exact: true),
       await _planAsync(conn, "exact top-10 cosine, shared view (no index)",
@@ -105,8 +118,12 @@ public class SharedVectorPlanScenarioTests : EFCoreTestBase {
     return (long)TimeProvider.System.GetElapsedTime(started).TotalMilliseconds;
   }
 
-  private static async Task<string> _planAsync(NpgsqlConnection conn, string name, string sql, bool exact = false) {
+  private static async Task<string> _planAsync(NpgsqlConnection conn, string name, string sql, bool exact = false, bool widen = false) {
     await using var transaction = await conn.BeginTransactionAsync();
+    if (widen) {
+      await using var wider = new NpgsqlCommand(Whizbang.Data.EFCore.Postgres.QueryTranslation.SharedVectorCommandInterceptor.WIDEN, conn, transaction);
+      await wider.ExecuteNonQueryAsync();
+    }
     if (exact) {
       await using var off = new NpgsqlCommand("SET LOCAL enable_indexscan = off", conn, transaction);
       await off.ExecuteNonQueryAsync();

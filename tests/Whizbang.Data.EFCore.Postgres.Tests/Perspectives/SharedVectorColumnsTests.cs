@@ -29,4 +29,28 @@ public class SharedVectorColumnsTests {
       "COALESCE(embedding, (SELECT wb_v.vector FROM wh_per_docs__embedding_vectors wb_v WHERE wb_v.vector_hash = embedding_hash))::real[]")
       .Because("a bare table names its vector table bare, resolved where the table is");
   }
+
+  [Test]
+  [NotInParallel(SharedVectorStates.KEY)]
+  public async Task AFrameworkRead_SelectsAVectorFromEitherPlace_WhileItIsSharedOrConvertingOut_AndTheColumnOtherwiseAsync() {
+    var store = Whizbang.Core.Perspectives.SharedVectorFields.Store("db", "app");
+    Whizbang.Core.Perspectives.SharedVectorFields.Replace(store, [
+      new Whizbang.Core.Perspectives.SharedVectorFieldState("wh_per_off", "embedding",
+        Whizbang.Core.Perspectives.SharedVectorFieldState.CONVERTING_OUT, "wh_per_off__read", 4)]);
+    try {
+      var shared = SharedVectorColumns.SelectVector(
+        new Whizbang.Core.Perspectives.SplitPhysicalColumn("embedding", true) { IsSharedVector = true }, "db", "wh_per_on");
+      var off = SharedVectorColumns.SelectVector(new Whizbang.Core.Perspectives.SplitPhysicalColumn("embedding", true), "db", "\"app\".\"wh_per_off\"");
+      var elsewhere = SharedVectorColumns.SelectVector(new Whizbang.Core.Perspectives.SplitPhysicalColumn("embedding", true), "db", "wh_per_off");
+      var plain = SharedVectorColumns.SelectVector(new Whizbang.Core.Perspectives.SplitPhysicalColumn("embedding", true), "db", "app.wh_per_plain");
+
+      await Assert.That(shared).IsEqualTo(SharedVectorColumns.Select("embedding", "wh_per_on"));
+      await Assert.That(off).IsEqualTo(SharedVectorColumns.Select("embedding", "\"app\".\"wh_per_off\""))
+        .Because("the field was turned off and some rows still hold a reference in that store");
+      await Assert.That(elsewhere).IsEqualTo("embedding::real[]").Because("in the public schema the field is not converting");
+      await Assert.That(plain).IsEqualTo("embedding::real[]");
+    } finally {
+      Whizbang.Core.Perspectives.SharedVectorFields.Replace(store, []);
+    }
+  }
 }

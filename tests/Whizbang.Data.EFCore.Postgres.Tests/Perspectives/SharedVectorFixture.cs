@@ -28,6 +28,17 @@ public sealed class InlineVectorDocument {
 }
 
 /// <summary>
+/// The shared table's model as a build that no longer declares the field shared maps it (#2631): to the table itself,
+/// with no reference column, its column an ordinary vector.
+/// </summary>
+[SuppressIndexAdvisory("test fixture; the table holds a handful of rows")]
+public sealed class UnsharedVectorDocument {
+  public float[]? Embedding { get; set; }
+
+  public string Title { get; set; } = "";
+}
+
+/// <summary>
 /// The two tables, mapped as the generators map them (#2629): a vector perspective in a context of its own would join
 /// every generated context in this assembly, and every context here would then need pgvector. The shared row is mapped
 /// to its read view, with its table recorded and the reference as a shadow property; the schema is the
@@ -51,9 +62,16 @@ public sealed class SharedVectorDbContext : DbContext {
       entity.HasAnnotation("Whizbang:PerspectiveTable", SHARED_TABLE);
       _row(entity);
       entity.Property<byte[]?>("embedding_hash").HasColumnName("embedding_hash").HasColumnType("bytea");
+      // As the generated configuration maps the field's vector table, which a search over a settled field is driven by.
+      SharedVectorModel.Map(modelBuilder, SHARED_TABLE + "__embedding_vectors", 3);
     });
     modelBuilder.Entity<PerspectiveRow<InlineVectorDocument>>(entity => {
       entity.ToTable(INLINE_TABLE);
+      _row(entity);
+    });
+    // The build that turned the shared field off maps the same table as an ordinary one.
+    modelBuilder.Entity<PerspectiveRow<UnsharedVectorDocument>>(entity => {
+      entity.ToTable(SHARED_TABLE);
       _row(entity);
     });
     // As every generated context does: the documents' temporals are stored as numbers.
@@ -81,7 +99,7 @@ public sealed class SharedVectorDbContext : DbContext {
   public static DbContextOptions<SharedVectorDbContext> Options(NpgsqlDataSource dataSource) =>
     new DbContextOptionsBuilder<SharedVectorDbContext>()
       .UseNpgsql(dataSource, o => o.UseVector())
-      .AddInterceptors(new PhysicalFieldQueryInterceptor(), new PhysicalFieldMaterializationInterceptor())
+      .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
 
@@ -109,6 +127,7 @@ public sealed class SharedVectorDbContext : DbContext {
     }
     _register<SharedVectorDocument>(shared: true, (d, v) => d.Embedding = v);
     _register<InlineVectorDocument>(shared: false, (d, v) => d.Embedding = v);
+    _register<UnsharedVectorDocument>(shared: false, (d, v) => d.Embedding = v);
   }
 
   private static void _register<TModel>(bool shared, Action<TModel, float[]?> set) where TModel : class {

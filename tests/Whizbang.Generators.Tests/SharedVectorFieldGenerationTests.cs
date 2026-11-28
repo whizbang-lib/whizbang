@@ -147,7 +147,10 @@ public class SharedVectorFieldGenerationTests {
     await Assert.That(configuration).Contains($"entity.HasAnnotation(\"Whizbang:PerspectiveTable\", \"{TABLE}\");");
     await Assert.That(configuration).Contains("entity.Property<byte[]?>(\"embedding_hash\")");
     await Assert.That(configuration).DoesNotContain("_embedding_vec\")")
-      .Because("the declared index is on the vector table, which the model does not map");
+      .Because("the declared index is on the vector table, not the row");
+    await Assert.That(configuration).Contains(
+      $"global::Whizbang.Data.EFCore.Postgres.SharedVectorModel.Map(modelBuilder, \"{TABLE}__embedding_vectors\", 1536);")
+      .Because("a search over the settled field is driven by the vector table, which its vector index serves");
   }
 
   [Test]
@@ -160,6 +163,7 @@ public class SharedVectorFieldGenerationTests {
     await Assert.That(configuration).DoesNotContain("__read");
     await Assert.That(configuration).DoesNotContain("Whizbang:PerspectiveTable");
     await Assert.That(configuration).DoesNotContain("_hash");
+    await Assert.That(configuration).DoesNotContain("SharedVectorModel");
   }
 
   // ===== The runner: what every writer writes, what a raw reader reads =====

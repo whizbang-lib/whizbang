@@ -32,12 +32,30 @@ a shared field is mapped to its read view as its table (`ToTable("<table>__read"
 table (a test fails on any other `GetTableName()` call). The view reads the vector with a scalar subquery
 (`COALESCE(t.c, (SELECT ...))`), one FROM item, so it is automatically updatable for a delete, an `INSTEAD OF` trigger
 forwards inserts and updates to the table, and it reads either place at all times (which the conversions rely on).
-Measured (`SharedVectorPlanScenarioTests`, 20,000 rows of 768 dimensions from 2,000 distinct vectors): 94.3 MB inline
-against 20.7 MB shared (78% smaller); load 0.16 s against 5.3 s; by-id read 0.032 against 0.026 ms; exact top-10 cosine 37
-against 58 ms; with an HNSW index 0.6 ms inline against 60 ms shared, because a search through the view cannot use an
-index on the vector table. The declared index is still built on the vector table (V6 scope); the search extensions over a
-shared field are exact. Open for the owner: whether a shared field should refuse `[Indexed]` (analyzer) or the search
-extensions should gain a shared-aware nearest-vector form that uses it.
+Search (decided 2026-11-28, coordinator): an `OrderBy*Distance` over a settled shared field is driven by the vector
+table (`SharedVectorSearch`): the vectors joined to their rows by the reference, ordered by the vector's distance, the
+query's filters applied in the join, so the declared HNSW or IVFFlat index orders the candidates and the plan stops at the
+limit. The statement is tagged and `SharedVectorCommandInterceptor` puts a `DO` block before it that widens the scan for
+the batch's implicit transaction: `hnsw.iterative_scan = strict_order` and `ivfflat.iterative_scan = relaxed_order` on
+pgvector 0.8 and later (the test container runs 0.8.1), `hnsw.ef_search = 1000` and `ivfflat.probes = 64` on an earlier
+one (the docs claim 0.7). EF Core translates neither the conversion that types the projected join as ordered nor a ThenBy
+after a projection, so `SharedVectorOrderingRewriter` moves a ThenBy under the projection and drops the conversion. The
+framework chooses the path from the field's state (`SharedVectorFields`, read at start and after every heartbeat): a field
+converting in is ranked from either place through the view. Only rows that hold a vector are ranked, as an inline vector
+index ranks them.
+
+Measured again (2026-11-28, `SharedVectorPlanScenarioTests`, local PostgreSQL 17, pgvector 0.8.1, 20,000 rows of 768
+dimensions from 2,000 distinct vectors): size 94.2 MB inline against 20.7 MB shared. Top-10 cosine with an HNSW index:
+0.88 ms inline; shared 84 ms through the view before, 2.9 ms driven by the vector table now (index scan on the vector
+table, then the reference index). Exact top-10: 97 ms inline, 81 ms shared. By-id read: 0.030 ms inline, 0.038 ms through
+the view, 0.014 ms as the stores read it. Load: the earlier "33x slower" compared a shared field whose vector table had
+its HNSW index with an inline table that had none. Like for like: no vector index, 0.40 s inline against 0.26 s shared;
+index present, 12.9 s inline against 5.9 s shared, because only the 2,000 distinct vectors enter the index. Trigger
+profile (same data, no index, psql): inline 140 ms; hash only 111 ms; hash and insert 150 ms; insert first then lock 255
+ms (before); lock first then insert 205 ms (now: most writes repeat a stored vector and cost one key probe). A
+statement-level path with transition tables was not taken: only a row trigger can rewrite the row before it is stored,
+and an after-statement pass would write every row twice. Hashing within a statement is not cached: it costs about a
+fifth of the trigger (hash only against inline) and a per-statement cache would need state the trigger does not have.
 
 V7 (#2630) as built: migration 771's `wh_reclaim_shared_vectors(table, column, batch)` walks the vector table in key
 order from a cursor in `wh_shared_vector_fields.reclaim_after`; candidates are every key of the window with no reference
@@ -46,13 +64,18 @@ and re-checked in a statement of their own before the delete. The `shared-vector
 
 V8 (#2631) as built: migration 772. Turning on: `wh_share_vector_field` over a table with inline vectors records the field
 `converting_in` and journals `<table>.<column>:shared-vectors`; the maintenance step moves the rows (`UPDATE ... SET c = c`,
-which the trigger shares) in id order from `convert_after`. Turning off: the perspective registry now lists a shared
-field's reference column, so a field whose table the registry describes without it is started `converting_out`
-(`wh_unshare_undeclared_vector_fields`) by the registry convergence both drivers run at start, and finished there in
-committed batches before the start goes on, because the unshared build reads the column directly; a failure stops the
-start (`StoredFormConversionBlockedException`). Finishing drops the reference column, the view, the trigger and, once no
-foreign key references it, the vector table. Every shared vector journal row records the versions the start ran under
-(`wh_record_shared_vector_conversions`), so the rollback gate stands an older build down across it.
+which the trigger shares) in id order from `convert_after`. Turning off (reworked 2026-11-28, coordinator: a start must never wait on it): the
+perspective registry lists a shared field's reference column, so a field whose table the registry describes without it
+is turned `converting_out` (`wh_unshare_undeclared_vector_fields`) by the registry convergence both drivers run at start,
+which moves no row. The trigger stays and keeps a write's vector inline; the maintenance step writes each referenced
+vector back in batches; the build that turned the field off reads the table through the view (the EF Core command
+interceptor rewrites a query's FROM to it, and the stores' own reads select the vector from either place), chosen from the
+state it read. A field whose rows all hold their vector again is `converted_out`; `wh_drop_settled_shared_vector_fields`
+drops its view, reference column and vector table only once every live instance's heartbeat reports a state number at or
+past it (`shared_vector_fields_observed`; an instance that declares the field shared never reports past it). Every shared
+vector journal row records the versions that started it (`wh_record_shared_vector_conversions`), so the rollback gate
+stands an older build down across it.
+
 Release: 1.0 (Release 1.0 Planning board). Part of the storage program ([storage-reclamation.md](storage-reclamation.md));
 related to #2438 (shared event bodies stored once by content hash). Tracking: #2333 (question, accepted); each slice
 below is drafted to be filed as its own issue.
