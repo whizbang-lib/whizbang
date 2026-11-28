@@ -91,6 +91,31 @@ public class PerspectiveFanOutAnalyzerTests {
     await Assert.That(reported[0].GetMessage(CultureInfo.InvariantCulture)).Contains("OrderSummaryProjection");
   }
 
+  /// <summary>
+  /// The decision (#2275): <c>Targets</c> is a declared, indexed key column, never an arbitrary expression. The key form
+  /// keeps the live update and the replay index-backed; a predicate would make a rebuild scan every foreign event. A
+  /// predicate over the key, a call and a choice between two keys are each refused, and the generator registers none.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-key-only</docs>
+  [Test]
+  [Arguments("FanOut.By<OrderSummary>(o => o.CustomerId == Guid.Empty)", "o.CustomerId == Guid.Empty")]
+  [Arguments("FanOut.By<OrderSummary>(o => o.CustomerName.StartsWith(\"A\"))", "o.CustomerName.StartsWith(\"A\")")]
+  [Arguments("FanOut.By<OrderSummary>(o => o.OptionalCustomerId ?? o.CustomerId)", "o.OptionalCustomerId ?? o.CustomerId")]
+  [RequiresAssemblyFiles]
+  [RequiresUnreferencedCode("Finds the analyzers by reflection.")]
+  public async Task Whiz124_APredicateInsteadOfAKey_IsAnError_AndNothingIsRegisteredAsync(string targets, string located) {
+    var source = _fanOut(targets);
+
+    var reported = await ReportedAsync(source, "WHIZ124");
+
+    await Assert.That(reported.Length).IsEqualTo(1).Because("only the key form is a fan-out's target");
+    await Assert.That(reported[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
+    await Assert.That(LocatedText(reported[0])).IsEqualTo(located);
+    var result = GeneratorTestHelper.RunGenerator<PerspectiveFanOutDiscoveryGenerator>(source);
+    await Assert.That(GeneratorTestHelper.GetAllGeneratedSources(result)).IsEmpty()
+      .Because("a target that is not a key is never registered, so nothing applies it");
+  }
+
   [Test]
   [Arguments("DocumentOnlyId", "WHIZ125")]
   [Arguments("UnindexedId", "WHIZ126")]
