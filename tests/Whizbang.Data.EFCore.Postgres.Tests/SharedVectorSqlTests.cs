@@ -139,6 +139,32 @@ public class SharedVectorSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task WritesThroughTheView_ReachTheTable_AndShareTheirVectorAsync() {
+    await using var conn = await _openAsync();
+    await _createTableAsync(conn);
+    await _shareAsync(conn);
+    var id = Guid.CreateVersion7();
+
+    await _executeAsync(conn, $"""
+      INSERT INTO {VIEW} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
+      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, @v::real[]::vector, NULL)
+      """, ("id", id), ("v", _oneTwoThree));
+    var inserted = await _scalarAsync<float[]>(conn, $"SELECT embedding::real[] FROM {VIEW} WHERE id = @id", ("id", id));
+    await _executeAsync(conn, $"UPDATE {VIEW} SET embedding = @v::real[]::vector WHERE id = @id", ("id", id), ("v", _fourFiveSix));
+    var updated = await _scalarAsync<float[]>(conn, $"SELECT embedding::real[] FROM {VIEW} WHERE id = @id", ("id", id));
+    await _executeAsync(conn, $"UPDATE {VIEW} SET version = 2 WHERE id = @id", ("id", id));
+    var kept = await _scalarAsync<float[]>(conn, $"SELECT embedding::real[] FROM {VIEW} WHERE id = @id", ("id", id));
+    await _executeAsync(conn, $"DELETE FROM {VIEW} WHERE id = @id", ("id", id));
+
+    await Assert.That(inserted).IsEquivalentTo(_oneTwoThree);
+    await Assert.That(updated).IsEquivalentTo(_fourFiveSix);
+    await Assert.That(kept).IsEquivalentTo(_fourFiveSix).Because("an update that leaves the vector alone writes back the one it read");
+    await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM {TABLE} WHERE embedding IS NOT NULL")).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM {TABLE}")).IsEqualTo(0L)
+      .Because("a delete through the view deletes the row");
+  }
+
+  [Test]
   public async Task AHashColumnOfAnotherType_IsRefused_NamingTheColumnAsync() {
     await using var conn = await _openAsync();
     await _createTableAsync(conn);

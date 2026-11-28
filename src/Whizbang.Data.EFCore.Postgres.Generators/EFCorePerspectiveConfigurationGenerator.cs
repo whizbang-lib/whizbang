@@ -699,8 +699,11 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
     }
 
     if (physicalFields.Any(f => f.IsSharedVector)) {
-      // Writes go to the table; reads go to its read view, which reads each shared vector from its vector table.
-      sb.AppendLine($"      entity.ToView(\"{SharedVectorSql.View(tableName)}\");");
+      // The row is mapped to its read view, which reads each shared vector where it is and writes through to the table
+      // (EF Core 10 cannot read a JSON complex property of a row mapped to a table and a view at once). The table is
+      // recorded for the framework's own SQL, which addresses the table itself.
+      sb.AppendLine($"      entity.ToTable(\"{SharedVectorSql.View(tableName)}\");");
+      sb.AppendLine($"      entity.HasAnnotation(\"{SharedVectorSql.TABLE_ANNOTATION}\", \"{tableName}\");");
       sb.AppendLine();
     }
 

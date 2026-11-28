@@ -126,13 +126,14 @@ public class SharedVectorFieldGenerationTests {
 
   [Test]
   [RequiresAssemblyFiles()]
-  public async Task EFCore_ASharedField_MapsTheRowToTheViewForReads_AndTheReferenceAsAShadowPropertyAsync() {
+  public async Task EFCore_ASharedField_MapsTheRowToItsReadView_RecordsItsTable_AndMapsTheReferenceAsync() {
     var result = GeneratorTestHelper.RunGenerator<EFCorePerspectiveConfigurationGenerator>(
       _model("[VectorField(1536, Shared = true)]\n      [Indexed]"));
 
     var configuration = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangModelBuilderExtensions.g.cs");
 
-    await Assert.That(configuration).Contains($"entity.ToView(\"{VIEW}\");");
+    await Assert.That(configuration).Contains($"entity.ToTable(\"{VIEW}\");");
+    await Assert.That(configuration).Contains($"entity.HasAnnotation(\"Whizbang:PerspectiveTable\", \"{TABLE}\");");
     await Assert.That(configuration).Contains("entity.Property<byte[]?>(\"embedding_hash\")");
     await Assert.That(configuration).DoesNotContain("_embedding_vec\")")
       .Because("the declared index is on the vector table, which the model does not map");
@@ -145,7 +146,8 @@ public class SharedVectorFieldGenerationTests {
 
     var configuration = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangModelBuilderExtensions.g.cs");
 
-    await Assert.That(configuration).DoesNotContain("ToView(");
+    await Assert.That(configuration).DoesNotContain("__read");
+    await Assert.That(configuration).DoesNotContain("Whizbang:PerspectiveTable");
     await Assert.That(configuration).DoesNotContain("_hash");
   }
 

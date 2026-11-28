@@ -89,7 +89,7 @@ public static class DictionaryPairsRewrite {
     var tables = ImmutableArray.CreateBuilder<DictionaryPairsTable>();
     foreach (var entityType in model.GetEntityTypes()) {
       if (!entityType.ClrType.IsGenericType || entityType.ClrType.GetGenericTypeDefinition() != typeof(PerspectiveRow<>)
-          || entityType.GetTableName() is not { } table) {
+          || PerspectiveRowTables.TableOf(entityType) is not { } table) {
         continue;
       }
       var paths = PathsOf(entityType, documentOptions);

@@ -65,7 +65,9 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       string shadow, Guid id, CancellationToken cancellationToken) {
     SplitPhysicalFieldRegistry.TryGet<TModel>(out var split);
     var columns = split?.Columns ?? [];
-    var physical = string.Concat(columns.Select(c => ", " + (c.IsVector ? c.Name + "::real[]" : c.Name)));
+    // A shared vector (#2629) is read from the vector table its reference names, which is the live table's.
+    var live = columns.Any(c => c.IsSharedVector) ? PerspectiveRowVersionSql.MappedTable<TModel>(_context) : null;
+    var physical = string.Concat(columns.Select(c => ", " + _selectColumn(c, live)));
     var connection = (Npgsql.NpgsqlConnection)_context.Database.GetDbConnection();
     var opened = connection.State != System.Data.ConnectionState.Open;
     if (opened) {
@@ -89,6 +91,14 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       model = split.Hydrate(model, new Whizbang.Data.Postgres.Perspectives.NpgsqlPhysicalColumnReader(reader, columns, options));
     }
     return (model, metadata);
+  }
+
+  /// <summary>A promoted column as the redirected read selects it: a vector as its components, a shared one by its reference.</summary>
+  private static string _selectColumn(SplitPhysicalColumn column, string? liveTable) {
+    if (column.IsSharedVector) {
+      return Whizbang.Data.Postgres.Perspectives.SharedVectorColumns.Select(column.Name, liveTable!);
+    }
+    return column.IsVector ? column.Name + "::real[]" : column.Name;
   }
 
   /// <summary>Closes a connection this store opened, and leaves one it found open as it was.</summary>

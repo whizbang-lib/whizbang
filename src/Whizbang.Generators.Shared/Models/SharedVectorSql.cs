@@ -21,6 +21,12 @@ namespace Whizbang.Generators.Shared.Models;
 /// <tests>tests/Whizbang.Generators.Tests/SharedVectorFieldGenerationTests.cs</tests>
 /// <tests>tests/Whizbang.Generators.Tests/SharedVectorSqlTests.cs</tests>
 public static class SharedVectorSql {
+  /// <summary>
+  /// The EF Core annotation that records the table of a row mapped to its read view: the table the framework's own SQL
+  /// addresses (a version read, a set-based write, a rebuild's redirect).
+  /// </summary>
+  public const string TABLE_ANNOTATION = "Whizbang:PerspectiveTable";
+
   /// <summary>The column of the perspective table that holds a shared field's reference: its column plus <c>_hash</c>.</summary>
   public static string HashColumn(string column) => column + "_hash";
 

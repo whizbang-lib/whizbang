@@ -317,6 +317,11 @@ public static class DapperCollectiveSpecCompiler<TModel> where TModel : class {
           // The Dapper per-event write sends a vector as its text form for the column to parse; so does this.
           Parameters[paramName] = CollectivePhysicalColumns.VectorText(value as float[]);
           Columns.Add(new ColumnAssignment(propertyName, physical.ColumnName, "@" + paramName + "::vector"));
+          if (physical.IsSharedVector) {
+            // A shared vector's reference is set to null beside it (#2629): the trigger writes the new vector's hash, and
+            // a null vector leaves the reference cleared.
+            Columns.Add(new ColumnAssignment(propertyName, physical.ColumnName + "_hash", "NULL"));
+          }
         } else if (physical.IsJsonbColumn) {
           // The whole value as its JSON, cast to jsonb; null clears the column, as the per-event write of a null does.
           Parameters[paramName] = value is null ? null : JsonSerializer.Serialize(value, value.GetType(), _jsonOptions);

@@ -28,13 +28,18 @@
 --                                   columns, because the runner's physical values carry c_hash as a null beside the
 --                                   vector: in an upsert that meets its row, EXCLUDED holds what the insert trigger
 --                                   computed, so the conflict path copies the new hash from EXCLUDED.c_hash.
---                the read view      <t>__read (the name the generator gives, recorded here): every column of t, with c
---                                   read from the vector table through a left join on c_hash. The EF Core model maps
---                                   the row to t for writes and to the view for reads, so a lens query, a hydrator
---                                   and a vector search read the vector where it is; the left join is removed by the
---                                   planner from any query that does not read c, because vector_hash is unique. The
---                                   view is redefined only when its definition changes (a whizbang:<md5> comment), so
---                                   a column added to t later is read through it.
+--                the read view      <t>__read (the name the generator gives, recorded here): every column of t in
+--                                   order, with c read as the row's own value or else the vector c_hash names (a scalar
+--                                   subquery: a query that does not read c never runs it, and a conversion part done
+--                                   reads either place). One FROM item, so the view is automatically updatable for a
+--                                   delete; an insert or an update through it is forwarded to t by an INSTEAD OF
+--                                   trigger, where t's own trigger shares the vector. The EF Core model maps the row to
+--                                   the view (EF Core 10 cannot read a JSON complex property of a row mapped to a table
+--                                   and a view at once), and records t as the table the framework's own SQL addresses,
+--                                   so a lens query, the hydrators and the vector search read the vector unchanged. The
+--                                   view is redefined only when its definition or the table under it changes (a
+--                                   whizbang:<md5> comment over both), so a column added to t later is read through it,
+--                                   and a table swapped in under t's name is the one it reads.
 --                the record         one wh_shared_vector_fields row per shared field, read by the trigger and the view
 --                                   definers, the table swapper (a rebuild's shadow table gets the foreign keys and the
 --                                   trigger; the view follows the swapped table) and the reclaim sweep.
@@ -161,7 +166,8 @@ BEGIN
   IF v_body = '' THEN
     EXECUTE format('DROP TRIGGER IF EXISTS wh_share_vectors ON %I.%I', v_schema, v_on);
     IF p_on IS NULL THEN
-      EXECUTE format('DROP FUNCTION IF EXISTS %I.%I()', v_schema, v_function);
+      -- CASCADE: a rebuild's kept previous table carries the same trigger, which goes with the function.
+      EXECUTE format('DROP FUNCTION IF EXISTS %I.%I() CASCADE', v_schema, v_function);
     END IF;
     RETURN;
   END IF;
@@ -180,22 +186,24 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_define_shared_vector_trigger(TEXT, TEXT) IS
   'Issue #2629: (re)defines the trigger that moves a table''s shared vectors into their vector tables under a key-share lock.';
 
--- (Re)defines p_table's read view: every column of the table, each shared field's column read from its vector table
--- (and, while the field converts between forms, from either place). Redefined only when the definition changed.
+-- (Re)defines p_table's read view: every column of the table in order, each shared field's column read as the row's own
+-- value or, when it holds none, the vector its reference names (a scalar subquery, so the view has one FROM item and
+-- stays automatically updatable for a delete; an insert or update through it is forwarded to the table by an INSTEAD OF
+-- trigger). Redefined only when the definition or the table under it changed.
 -- <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:Wiring_IsIdempotent_AndAColumnAddedLater_IsReadThroughTheViewAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:TwoRowsWithTheSameVector_StoreOneVectorRow_AndEachReadsItBackBitExactAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:WritesThroughTheView_ReachTheTable_AndShareTheirVectorAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_define_shared_vector_view(p_table TEXT)
 RETURNS VOID AS $$
 DECLARE
   v_schema TEXT := __SCHEMA__._wh_shared_vector_schema();
   v_view TEXT;
   v_columns TEXT;
-  v_joins TEXT := '';
+  v_names TEXT;
+  v_values TEXT;
   v_sql TEXT;
   v_tag TEXT;
-  v_field RECORD;
-  v_n INTEGER := 0;
 BEGIN
   SELECT min(f.view_name) INTO v_view FROM __SCHEMA__.wh_shared_vector_fields f WHERE f.table_name = p_table;
   IF v_view IS NULL THEN
@@ -204,26 +212,20 @@ BEGIN
 
   SELECT string_agg(
            CASE WHEN f.column_name IS NULL THEN format('t.%I', a.attname)
-                WHEN f.state = 'shared' THEN format('v%s.vector AS %I', f.n, a.attname)
-                ELSE format('COALESCE(t.%I, v%s.vector) AS %I', a.attname, f.n, a.attname) END,
-           ', ' ORDER BY a.attnum)
-    INTO v_columns
+                ELSE format('COALESCE(t.%I, (SELECT v.vector FROM %I.%I v WHERE v.vector_hash = t.%I)) AS %I',
+                       a.attname, v_schema, f.vector_table, a.attname || '_hash', a.attname) END,
+           ', ' ORDER BY a.attnum),
+         string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum),
+         string_agg(format('NEW.%I', a.attname), ', ' ORDER BY a.attnum)
+    INTO v_columns, v_names, v_values
   FROM pg_attribute a
-  LEFT JOIN (SELECT s.column_name, s.state, row_number() OVER (ORDER BY s.column_name) AS n
-             FROM __SCHEMA__.wh_shared_vector_fields s WHERE s.table_name = p_table) f ON f.column_name = a.attname
+  LEFT JOIN __SCHEMA__.wh_shared_vector_fields f ON f.table_name = p_table AND f.column_name = a.attname
   WHERE a.attrelid = format('%I.%I', v_schema, p_table)::regclass AND a.attnum > 0 AND NOT a.attisdropped;
 
-  FOR v_field IN
-    SELECT s.column_name, s.vector_table FROM __SCHEMA__.wh_shared_vector_fields s
-    WHERE s.table_name = p_table ORDER BY s.column_name
-  LOOP
-    v_n := v_n + 1;
-    v_joins := v_joins || format(' LEFT JOIN %I.%I v%s ON v%s.vector_hash = t.%I',
-      v_schema, v_field.vector_table, v_n, v_n, v_field.column_name || '_hash');
-  END LOOP;
-
-  v_sql := format('SELECT %s FROM %I.%I t%s', v_columns, v_schema, p_table, v_joins);
-  v_tag := 'whizbang:' || md5(v_sql);
+  v_sql := format('SELECT %s FROM %I.%I t', v_columns, v_schema, p_table);
+  -- The table's oid is part of the tag: a table swapped in under the same name (a column-copy migration renames the old
+  -- one away, and the view would follow it) gets the view defined over it.
+  v_tag := 'whizbang:' || md5(v_sql || ':' || format('%I.%I', v_schema, p_table)::regclass::oid::text);
   IF to_regclass(format('%I.%I', v_schema, v_view)) IS NOT NULL
      AND obj_description(format('%I.%I', v_schema, v_view)::regclass, 'pg_class') = v_tag THEN
     RETURN;
@@ -231,11 +233,25 @@ BEGIN
   EXECUTE format('DROP VIEW IF EXISTS %I.%I', v_schema, v_view);
   EXECUTE format('CREATE VIEW %I.%I AS %s', v_schema, v_view, v_sql);
   EXECUTE format('COMMENT ON VIEW %I.%I IS %L', v_schema, v_view, v_tag);
+  -- An insert or update through the view (Entity Framework's change tracker, which maps the row to it) is written to the
+  -- table, whose own trigger shares the vector; a delete needs nothing, the view being automatically updatable for it.
+  EXECUTE format($fn$CREATE OR REPLACE FUNCTION %I.%I() RETURNS trigger LANGUAGE plpgsql AS $wb$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO %I.%I (%s) VALUES (%s);
+  ELSE
+    UPDATE %I.%I SET (%s) = ROW(%s) WHERE id = OLD.id;
+  END IF;
+  RETURN NEW;
+END $wb$ $fn$, v_schema, __SCHEMA__._wh_shared_vector_trigger_name(p_table) || '_v',
+    v_schema, p_table, v_names, v_values, v_schema, p_table, v_names, v_values);
+  EXECUTE format('CREATE TRIGGER wh_write_through INSTEAD OF INSERT OR UPDATE ON %I.%I FOR EACH ROW EXECUTE FUNCTION %I.%I()',
+    v_schema, v_view, v_schema, __SCHEMA__._wh_shared_vector_trigger_name(p_table) || '_v');
 END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_define_shared_vector_view(TEXT) IS
-  'Issue #2629: (re)defines a table''s read view, which reads each shared field''s vector from its vector table.';
+  'Issue #2629: (re)defines a table''s read view, which reads each shared field''s vector where it is, and writes through.';
 
 -- Drops p_table's read view, before a rebuild's swap drops or renames the table it reads; the swap defines it again.
 -- <docs>fundamentals/perspectives/vector-fields#shared-vectors-and-rebuilds</docs>
@@ -249,6 +265,7 @@ BEGIN
   SELECT min(f.view_name) INTO v_view FROM __SCHEMA__.wh_shared_vector_fields f WHERE f.table_name = p_table;
   IF v_view IS NOT NULL THEN
     EXECUTE format('DROP VIEW IF EXISTS %I.%I', v_schema, v_view);
+    EXECUTE format('DROP FUNCTION IF EXISTS %I.%I()', v_schema, __SCHEMA__._wh_shared_vector_trigger_name(p_table) || '_v');
   END IF;
 END;
 $$ LANGUAGE plpgsql;

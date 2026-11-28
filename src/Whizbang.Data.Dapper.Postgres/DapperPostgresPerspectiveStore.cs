@@ -46,7 +46,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   public async Task<TModel?> GetByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) {
     SplitPhysicalFieldRegistry.TryGet<TModel>(out var split);
     // Validated before anything is opened: a column name goes into the statement text.
-    var physicalSelect = string.Concat((split?.Columns ?? []).Select(c => $", {_selectColumn(c)}"));
+    var physicalSelect = string.Concat((split?.Columns ?? []).Select(c => $", {_selectColumn(c, tableName)}"));
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
 
@@ -71,9 +71,13 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   /// A promoted column as it is selected. A vector is read as its components, the form the model holds; it is
   /// written as text the column's type parses, so reading it back needs the cast.
   /// </summary>
-  private static string _selectColumn(SplitPhysicalColumn column) {
+  /// <remarks>A shared vector (#2629) is read from the vector table its reference names, the live table's.</remarks>
+  private static string _selectColumn(SplitPhysicalColumn column, string liveTable) {
     if (!_isPlainIdentifier(column.Name)) {
       throw new InvalidOperationException($"'{column.Name}' is not a plain column name.");
+    }
+    if (column.IsSharedVector) {
+      return SharedVectorColumns.Select(column.Name, liveTable);
     }
     return column.IsVector ? $"{column.Name}::real[]" : column.Name;
   }

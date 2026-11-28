@@ -11,6 +11,21 @@ application rolled back on the same library is not stood down; the paths are wri
 maintenance step before it asks the gate; exports read through the SQL `wh_event_body_wire_form` (redelivery
 selection and trace store), found by a machine-derived inventory test. Owner decision 2026-11-27: `List<float>` and
 `ReadOnlyMemory<float>` are vectors only when marked `[VectorField]`.
+V6 (#2629) as built (feat/2629-shared-vectors, 2026-11-28), where it differs from the design below: the sharing is done by
+the database, not by each writer. Migration 770's `wh_share_vector_field`, called once per shared field by both drivers'
+generated schema, creates the vector table, the `<column>_hash` reference with its foreign key (NOT VALID: added empty),
+a BEFORE INSERT OR UPDATE trigger that moves any vector a write puts in the row's column into the vector table (insert
+ON CONFLICT DO NOTHING, else FOR KEY SHARE, retried if the sweep deleted it in between) and writes the hash, and a read
+view `<table>__read` that joins it back. The row keeps its `<column>` (always empty once written), so every writer keeps
+writing the column it always wrote and cannot bypass sharing; the runner's physical values carry `<column>_hash` as a null
+beside the vector, so an upsert's conflict path copies the hash its insert trigger computed from EXCLUDED. EF Core maps the
+row to the table for writes and to the view for reads (`ToTable` + `ToView`), so the search extensions, the hydrators and
+lens queries are unchanged; the Dapper store and the EF store's raw redirected read select the vector by its reference.
+The hash is computed in SQL only (`sha256` of `vector_send` without its 4-byte header), pinned to SHA-256 of the
+big-endian binary32 bits by a test; no C# hash exists, because nothing in C# needs it. The table swapper gives a
+rebuild's shadow the foreign keys and the trigger (`wh_attach_shared_vectors`) and redefines the view after the swap.
+A collective that sets a shared vector is supported rather than refused: it writes the reference as a null beside the
+vector, as every writer does.
 Release: 1.0 (Release 1.0 Planning board). Part of the storage program ([storage-reclamation.md](storage-reclamation.md));
 related to #2438 (shared event bodies stored once by content hash). Tracking: #2333 (question, accepted); each slice
 below is drafted to be filed as its own issue.
