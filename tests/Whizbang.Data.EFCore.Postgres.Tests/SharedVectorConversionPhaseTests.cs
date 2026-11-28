@@ -71,6 +71,9 @@ public class SharedVectorConversionPhaseTests : EFCoreTestBase {
       PerspectiveRegistryCurrency.ConvergeAsync(conn, "public", [], 30, null, NullLogger.Instance, CancellationToken.None));
 
     await Assert.That(refusal!.Message).Contains("could not be converted back to its inline form in public");
+    await Assert.That(() => PerspectiveRegistryCurrency.ConvergeAsync(
+        () => new NpgsqlConnection(ConnectionString), "public", [], 30, null, NullLogger.Instance, CancellationToken.None))
+      .Throws<StoredFormConversionBlockedException>().Because("the convergence that opens its own connection stops the start too");
   }
 
   [Test]

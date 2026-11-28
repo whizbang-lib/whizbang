@@ -64,7 +64,8 @@ public static partial class SharedVectorConversion {
     // A schema the shared vector migrations have not reached has nothing shared to convert.
     await using (var present = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection) { CommandTimeout = commandTimeoutSeconds }) {
       present.Parameters.AddWithValue(PgIdentifier.Qualify(schema, "wh_shared_vector_fields"));
-      if (await present.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true) {
+      var exists = (bool)(await present.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+      if (!exists) {
         return 0;
       }
     }
