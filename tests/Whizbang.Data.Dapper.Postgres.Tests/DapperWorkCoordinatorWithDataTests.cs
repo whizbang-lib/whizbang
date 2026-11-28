@@ -967,10 +967,11 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
 
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    // Completed (2) with RewindRequired (32): a trigger is only kept while the rewind flag is set (migration 664).
     await conn.ExecuteAsync(@"
       INSERT INTO wh_perspective_cursors
         (stream_id, perspective_name, last_event_id, status, rewind_trigger_event_id)
-      VALUES (@s, @p, @le, 2, @rt)",
+      VALUES (@s, @p, @le, 34, @rt)",
       new { s = streamId, p = perspectiveName, le = lastEventId, rt = rewindTriggerId });
 
     var info = await c.GetPerspectiveCursorAsync(streamId, perspectiveName);
@@ -980,7 +981,7 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
     await Assert.That(cursor.StreamId).IsEqualTo(streamId);
     await Assert.That(cursor.PerspectiveName).IsEqualTo(perspectiveName);
     await Assert.That(cursor.LastEventId).IsEqualTo(lastEventId);
-    await Assert.That(cursor.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(cursor.Status).IsEqualTo(PerspectiveProcessingStatus.Completed | PerspectiveProcessingStatus.RewindRequired);
     await Assert.That(cursor.RewindTriggerEventId).IsEqualTo(rewindTriggerId);
   }
 }
