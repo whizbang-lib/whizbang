@@ -187,6 +187,38 @@ public class FanOutRoutingSqlTests : EFCoreTestBase {
     await Assert.That(await _bodiesAsync(conn, renamed)).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// The decision (#2275): adding a fan-out to a deployed perspective rebuilds nothing. The release writes the fan-out
+  /// type's route to the sink, and the history stored before it was never routed there. The stream-integrity audit must
+  /// not read that history as a perspective that never folded it: it would report a gap on every stream that holds the
+  /// type and ask, every audit, for a rebuild of the sink, which has no runner and no rows of its own to rebuild.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-rebuild-on-add</docs>
+  [Test]
+  public async Task AddingAFanOut_ToADeployedService_ReportsNoCoverageGap_ForHistoryStoredBeforeItAsync() {
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, SERVICE, handled: null, fanOuts: []);
+    var placed = await _emitOutboxAsync(conn, PLACED, flags: 0);
+    var renamed = await _emitOutboxAsync(conn, RENAMED, flags: 0);
+    await Assert.That(await _rowsAsync(conn, renamed, SINK)).IsEqualTo(0L).Because("before the release nothing routes it to the sink");
+    // Settled history: stamped, older than the settle window, and drained.
+    await _executeAsync(conn, "SELECT stamp_pending_commit_sequences()");
+    await _executeAsync(conn, "UPDATE wh_event_store SET created_at = NOW() - INTERVAL '2 hours'");
+    await _executeAsync(conn, "DELETE FROM wh_perspective_events");
+
+    // The release that adds the fan-out.
+    await _registerAsync(conn, SERVICE, handled: null, fanOuts: [RENAMED]);
+    await using var ctx = CreateDbContext();
+    var gaps = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+      ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions())
+      .GetPerspectiveCoverageGapsAsync(TimeSpan.FromMinutes(60), 100);
+
+    await Assert.That(gaps.Select(g => (g.PerspectiveName, g.StreamId)).ToList())
+      .IsEquivalentTo([(ORDERS, await _streamOfAsync(conn, placed))])
+      .Because("the order's own perspective never folded its history, which the audit reports (the control); the sink "
+        + "owes the customer stream nothing, so adding a fan-out asks for no rebuild");
+  }
+
   // ---------- helpers ----------
 
   /// <summary>A connection to a schema with no association yet, so each case registers exactly the services it is about.</summary>
