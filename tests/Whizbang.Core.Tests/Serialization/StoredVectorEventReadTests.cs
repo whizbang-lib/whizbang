@@ -203,7 +203,10 @@ public class StoredVectorEventReadTests {
 
   [Test]
   public async Task EveryRegisteredTypeOfThisAssembly_HasASampleAsync() {
-    var registered = StoredVectorPaths.EventTypes().Where(static t => t.Assembly == typeof(StoredVectorEventReadTests).Assembly);
+    // The generator registers event types only; StoredVectorPathsTests registers plain probe records by hand into the
+    // same process-wide registry, so whether they are present depends on test order. Only the generated ones need a sample.
+    var registered = StoredVectorPaths.EventTypes()
+      .Where(static t => t.Assembly == typeof(StoredVectorEventReadTests).Assembly && typeof(IEvent).IsAssignableFrom(t));
 
     await Assert.That(registered).IsEquivalentTo(_samples.Keys)
       .Because("each registered path is checked against a real serialized instance of its type, so none may go unchecked");
