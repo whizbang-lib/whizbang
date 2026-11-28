@@ -592,7 +592,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         VectorDimensions: dimensions,
         VectorDistanceMetric: distanceMetric,
         VectorIndexType: indexType,
-        VectorIndexLists: indexLists
+        VectorIndexLists: indexLists,
+        IsSharedVector: VectorFieldDiscovery.IsShared(attribute)
     );
   }
 
@@ -683,7 +684,24 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       }
       sb.AppendLine();
 
+      if (field.IsSharedVector) {
+        // A shared vector (#2629): the row holds its reference, written as a null beside the vector so every writer
+        // names both columns; the trigger moves the vector into the vector table and writes the hash.
+        sb.AppendLine($"      entity.Property<byte[]?>(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
+        sb.AppendLine($"        .HasColumnName(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
+        sb.AppendLine("        .HasColumnType(\"bytea\");");
+        sb.AppendLine();
+        // The declared vector index is on the vector table, which the model does not map.
+        continue;
+      }
+
       _appendPhysicalFieldIndexes(sb, field, tableName);
+    }
+
+    if (physicalFields.Any(f => f.IsSharedVector)) {
+      // Writes go to the table; reads go to its read view, which reads each shared vector from its vector table.
+      sb.AppendLine($"      entity.ToView(\"{SharedVectorSql.View(tableName)}\");");
+      sb.AppendLine();
     }
 
     return sb.ToString();

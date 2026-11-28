@@ -53,6 +53,21 @@ public static class PerspectivePhysicalFieldRegistry {
   }
 
   /// <summary>
+  /// Marks a registered vector field as a <c>[VectorField(Shared = true)]</c> (#2629): the generated runner calls it after
+  /// <see cref="Register"/> for each shared field, so a collective that sets the field writes its reference beside it.
+  /// </summary>
+  /// <param name="modelType">The perspective model.</param>
+  /// <param name="propertyName">The model property, already registered.</param>
+  /// <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectivePhysicalFieldRegistryTests.cs:MarkSharedVector_MarksARegisteredField_AndIgnoresOneThatIsNotAsync</tests>
+  public static void MarkSharedVector(Type modelType, string propertyName) {
+    ArgumentNullException.ThrowIfNull(modelType);
+    if (_fields.TryGetValue((modelType, propertyName), out var field)) {
+      _fields[(modelType, propertyName)] = field with { IsSharedVector = true };
+    }
+  }
+
+  /// <summary>
   /// The physical field registered for a model's column, if there is one: for a writer that has the column name
   /// rather than the property, such as a store binding a column's value.
   /// </summary>
@@ -126,4 +141,12 @@ public readonly record struct PerspectivePhysicalField(
     string PropertyName, string ColumnName, bool InDocument, bool IsVector, Type? ScalarType = null, string? ColumnType = null) {
   /// <summary>Whether the column is <c>jsonb</c>, the only column type a keyed-array upsert can target.</summary>
   public bool IsJsonbColumn => string.Equals(ColumnType?.Trim(), "jsonb", StringComparison.OrdinalIgnoreCase);
+
+  /// <summary>
+  /// Whether the field is a <c>[VectorField(Shared = true)]</c> (#2629): its vector lives in the field's vector table and
+  /// the row holds a reference, which a write that sets the column writes as a null beside it.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectivePhysicalColumnIntegrationTests.cs</tests>
+  public bool IsSharedVector { get; init; }
 }

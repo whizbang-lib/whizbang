@@ -85,7 +85,8 @@ internal sealed record PhysicalFieldInfoCompact(
     string? EnumScalarType = null,
     string? ColumnType = null,
     string TypeName = "object",
-    bool IsInitOnly = false
+    bool IsInitOnly = false,
+    bool IsSharedVector = false
 );
 
 /// <summary>
