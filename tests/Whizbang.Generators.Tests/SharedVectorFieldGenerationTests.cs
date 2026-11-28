@@ -113,6 +113,17 @@ public class SharedVectorFieldGenerationTests {
   }
 
   [Test]
+  public async Task EFCore_ASharedFieldPastTheIndexableDimensions_IsWiredWithoutAnIndex_AsAnInlineOneWouldBeAsync() {
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(
+      _model("[VectorField(3072, Shared = true)]\n      [Indexed]"));
+
+    var schema = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions")).SourceText.ToString();
+
+    await Assert.That(schema).Contains($"wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 3072, '{VIEW}', NULL, NULL);")
+      .Because("no pgvector index serves more than 2000 dimensions of vector, so none is declared on the vector table");
+  }
+
+  [Test]
   public async Task EFCore_AFieldWithoutShared_GeneratesExactlyTodaysSchemaAsync() {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(_model("[VectorField(1536)]\n      [Indexed]"));
 

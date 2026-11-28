@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Pgvector;
@@ -8,7 +9,10 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.EFCore.Postgres.Collective;
+using Whizbang.Data.Postgres.Collective;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
@@ -122,6 +126,42 @@ public class SharedVectorFieldTests : EFCoreTestBase {
     await Assert.That(afterUpsert).IsEquivalentTo(_east).Because("the upsert's conflict path copies the hash its insert computed");
     await Assert.That(cleared[0].Status).IsEqualTo(PerspectiveWriteStatus.Written);
     await Assert.That(await _readVectorAsync(id)).IsNull().Because("an update that writes no vector clears the reference");
+  }
+
+  [Test]
+  public async Task ACollectiveThatSetsTheVector_SharesIt_AndOneThatClearsIt_ClearsTheReferenceAsync() {
+    var id = Guid.CreateVersion7();
+    await _upsertSharedAsync(id, "collective", _north);
+    await _scalarAsync<int>($"UPDATE {_sharedTable} SET scope = '{{\"t\": \"t-A\"}}'::jsonb RETURNING 1");
+
+    await _applyAsync(new SharedVectorSpec(s => s.SetProperty(m => m.Embedding, _east)));
+    var set = await _readVectorAsync(id);
+    await _applyAsync(new SharedVectorSpec(s => s.SetProperty(m => m.Embedding, (float[]?)null)));
+
+    await Assert.That(set).IsEquivalentTo(_east).Because("the collective's vector is shared like any write's");
+    await Assert.That(await _inlineVectorsAsync()).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<byte[]?>($"SELECT embedding_hash FROM {_sharedTable} WHERE id = @id", ("id", id))).IsNull()
+      .Because("a collective that sets no vector writes the reference as a null beside it");
+  }
+
+  private sealed record SharedVectorSpec(
+      Expression<Action<ICollectiveSetters<SharedVectorDocument>>> Setters,
+      Expression<Func<PerspectiveRow<SharedVectorDocument>, bool>>? Where = null) : ICollectiveSpec<SharedVectorDocument>;
+
+  private sealed record SharedVectorCollectiveEvent : ICollectiveEvent {
+    public required CollectiveScope Scope { get; init; }
+  }
+
+  private sealed class SpecHandler;
+
+  private async Task<int> _applyAsync(ICollectiveSpec<SharedVectorDocument> spec) {
+    var entry = new CollectiveApplyEntry(
+      typeof(SharedVectorDocument), typeof(SharedVectorCollectiveEvent), typeof(SpecHandler), "Apply",
+      CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq, (_, _, _) => spec);
+    await using var context = _context();
+    return await CollectiveEventApplier<SharedVectorDocument>.ApplyAsync(
+      entry, new SpecHandler(), new SharedVectorCollectiveEvent { Scope = new TenantCollectiveScope("t-A") },
+      new TenantCollectiveScopeResolver(), context, Guid.NewGuid(), CollectiveApplyOptions.Default);
   }
 
   // ===== helpers =====
