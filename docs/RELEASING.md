@@ -381,6 +381,9 @@ The version steps in `reusable-version.yml`, `start-release.yml` and `release.ym
 - **The JSON names.** GitVersion 7 renamed `PreReleaseTag` (`alpha.855`) to `PreReleaseLabel`, and
   the old `PreReleaseLabel` (`alpha`) to `PreReleaseLabelName`. A step that reads a removed name gets
   `null` from `jq` and no error, so the version would lose its prerelease suffix without failing.
+  The same holds for a step output: a read of `steps.<id>.outputs.<name>` that the step never wrote is
+  an empty string, also without an error. `.github/scripts/Find-UnwrittenStepOutputs.ps1` (and its
+  tests) fails any such read in a workflow or composite action (#2648).
 
 GitVersion 7 computes the same versions as 6.2 did on every branch shape: develop alphas, main,
 `release/v*` branches with and without beta and rc tags, a current-line hotfix branch, `hotfix/*` and
@@ -889,7 +892,9 @@ PR may conflict when the lines have diverged; resolve it like any PR.
 | A job in a release run failed for a flaky test | a real flake | Re-run the failed jobs to unblock, **and** fix the flake in a PR (flakes are fixed on sight, never parked) |
 
 `dry_run` on `release.yml` defaults to `true`: a dispatch without `-f dry_run=false` reports success
-and publishes nothing.
+and publishes nothing. Its **Plan · Version (dry run)** job prints the version, informational version,
+branch and commit from GitVersion's own output for the dispatched ref; before #2648 its GitVersion step
+wrote only the SemVer, so an `auto` dry run printed `..` and blank details.
 
 ---
 

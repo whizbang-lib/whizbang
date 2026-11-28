@@ -1,6 +1,7 @@
 #!/usr/bin/env pwsh
 # Copyright (c) whizbang-lib contributors.
 # SPDX-License-Identifier: MIT
+# Step outputs: any-os, linux, compile, analyze, linux-docker, pool
 
 #Requires -Version 7.0
 

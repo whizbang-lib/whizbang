@@ -1,6 +1,7 @@
 #!/usr/bin/env pwsh
 # Copyright (c) whizbang-lib contributors.
 # SPDX-License-Identifier: MIT
+# Step outputs: run-id, artifact-name
 
 #Requires -Version 7.0
 
