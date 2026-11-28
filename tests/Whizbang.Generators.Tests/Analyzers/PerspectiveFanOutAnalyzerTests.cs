@@ -116,6 +116,8 @@ public class PerspectiveFanOutAnalyzerTests {
       .Because("a target that is not a key is never registered, so nothing applies it");
   }
 
+  /// <summary>Locks the decided fan-out choice (key only, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-key-only</docs>
   [Test]
   [Arguments("DocumentOnlyId", "WHIZ125")]
   [Arguments("UnindexedId", "WHIZ126")]
@@ -240,6 +242,8 @@ public class PerspectiveFanOutAnalyzerTests {
     await Assert.That(await ReportedAsync(source, "WHIZ124")).IsEmpty();
   }
 
+  /// <summary>Locks the decided fan-out choice (key from own events, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-key-from-own-events</docs>
   [Test]
   [RequiresAssemblyFiles]
   [RequiresUnreferencedCode("Finds the analyzers by reflection.")]

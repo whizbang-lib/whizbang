@@ -101,6 +101,8 @@ public class FanOutCollectiveDispatchTests {
     await Assert.That(() => new FanOutCollectiveEvent(new CustomerRenamed("Ada"), Guid.NewGuid(), null!)).Throws<ArgumentNullException>();
   }
 
+  /// <summary>Locks the decided fan-out choice (tenant, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-tenant</docs>
   [Test]
   public async Task ScopeFilter_MatchesTheRowsWhoseKeyIsTheStream_InTheEventsTenantOnlyAsync() {
     var customer = Guid.NewGuid();
@@ -175,6 +177,8 @@ public class FanOutCollectiveDispatchTests {
     await Assert.That(() => resolver.EnterContext(new TenantScope(TENANT))).Throws<ArgumentException>();
   }
 
+  /// <summary>Locks the decided fan-out choice (one path, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-one-path</docs>
   [Test]
   public async Task DispatchAsync_AFanOut_RunsOnlyTheFanOutEntriesOfItsEventAsync() {
     var executor = new CountingExecutor();

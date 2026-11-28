@@ -40,7 +40,10 @@ public partial class FanOutReplayIntegrationTests {
     await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd");
   }
 
-  // The runner folded OrderMoved, committed after the rename, before the sink applied the rename: the update lands last.
+  /// <summary>
+  /// The runner folded OrderMoved, committed after the rename, before the sink applied the rename: the update lands last.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-late-rewinds</docs>
   [Test]
   public async Task Live_TheSinkAppliesAnOlderRenameAfterTheOrdersNewerEvent_RewindsTheOrder_AsReplayAsync() {
     await using var sp = _buildServices();
@@ -88,9 +91,12 @@ public partial class FanOutReplayIntegrationTests {
     await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd");
   }
 
-  // The race the sink's update and a runner's write can run (#2622): the runner reads the customer's stream, finds no
-  // rename, and before it writes the order the sink commits a rename whose update finds no row with the customer yet.
-  // Produced by holding the runner at its read of the customer's stream while the sink commits, then letting it write.
+  /// <summary>
+  /// The race the sink's update and a runner's write can run (#2622): the runner reads the customer's stream, finds no
+  /// rename, and before it writes the order the sink commits a rename whose update finds no row with the customer yet.
+  /// Produced by holding the runner at its read of the customer's stream while the sink commits, then letting it write.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-lookup-not-lock</docs>
   [Test]
   public async Task Live_TheSinkCommitsARenameBetweenTheOrdersReadAndItsWrite_TheOrderIsRewound_AsReplayAsync() {
     await using var sp = _buildServices();
@@ -111,7 +117,10 @@ public partial class FanOutReplayIntegrationTests {
     await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd");
   }
 
-  // No miss, no write: a live batch whose row holds every applied fan-out of its key flags nothing.
+  /// <summary>
+  /// No miss, no write: a live batch whose row holds every applied fan-out of its key flags nothing.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-lookup-not-lock</docs>
   [Test]
   public async Task Live_ABatchThatMissedNoFanOut_FlagsNoRewindAsync() {
     await using var sp = _buildServices();

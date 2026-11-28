@@ -304,7 +304,10 @@ public class FanOutReplayApplierTests {
 
   private static Guid _mintedAt(int second) => Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddSeconds(second));
 
-  // The decision (#2275): a received stream's events follow ReplayEventOrder, the producer's order.
+  /// <summary>
+  /// The decision (#2275): a received stream's events follow ReplayEventOrder, the producer's order.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
   [Test]
   public async Task InterleaveFanOutsAsync_PutsAReceivedStreamsFanOutsInItsProducersOrderAsync() {
     var (customer, producer) = (Guid.CreateVersion7(), Guid.CreateVersion7());
@@ -374,6 +377,8 @@ public class FanOutReplayApplierTests {
 
   // ===== the in-memory apply =====
 
+  /// <summary>Locks the decided fan-out choice (commit order, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-commit-order</docs>
   [Test]
   public async Task ApplyInMemory_FoldsAFanOut_OnlyWhileTheRowsKeyHoldsItsStream_ThroughEachFanOutOfItsTypeAsync() {
     var (customer, other) = (Guid.CreateVersion7(), Guid.CreateVersion7());

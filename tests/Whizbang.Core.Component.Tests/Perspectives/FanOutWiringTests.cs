@@ -64,6 +64,8 @@ public class FanOutWiringTests {
     await new PerspectiveFanOutWiringValidator(services).StartAsync(CancellationToken.None);
   }
 
+  /// <summary>Locks the decided fan-out choice (ef core only, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-ef-core-only</docs>
   [Test]
   public async Task Validator_AFanOutWithNoCollectiveDispatcher_RefusesTheHost_NamingTheModelAndTheLineAsync() {
     await using var services = _services([_fanOut<OrderSummary>("wh_per_order_summary")], withDispatcher: false);

@@ -66,6 +66,8 @@ public class PerspectiveFanOutPurityTests {
       }
       """;
 
+  /// <summary>Locks the decided fan-out choice (pure apply, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-pure-apply</docs>
   [Test]
   [Arguments("private readonly string _prefix = \"x\";", "return new Spec<OrderSummary>(s => s.SetProperty(o => o.CustomerName, _prefix + e.Name));", "_prefix")]
   [Arguments("public string Prefix { get; set; } = \"\";", "return new Spec<OrderSummary>(s => s.SetProperty(o => o.CustomerName, this.Prefix));", "this")]

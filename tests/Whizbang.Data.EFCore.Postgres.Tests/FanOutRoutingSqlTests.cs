@@ -34,6 +34,8 @@ public class FanOutRoutingSqlTests : EFCoreTestBase {
   private const string ORDERS = "Orders.OrderSummaryProjection";
   private const string COLLECTIVE = "Contracts.ArchiveJobsCollective, Contracts";
 
+  /// <summary>Locks the decided fan-out choice (one path, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-one-path</docs>
   [Test]
   public async Task Outbox_AFanOutEvent_GetsOneSinkRow_ThoughItCarriesNoCollectiveFlagAsync() {
     await using var conn = await _openAsync();

@@ -64,6 +64,8 @@ public class FanOutApplyEFCoreTests : EFCoreTestBase {
       .Because("the rows are found by the key's column, which its index serves, never by a scan of the documents");
   }
 
+  /// <summary>Locks the decided fan-out choice (tenant, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-tenant</docs>
   [Test]
   public async Task ARename_InOneTenant_LeavesTheSameCustomerIdInAnotherTenantAloneAsync() {
     var customer = Guid.NewGuid();
@@ -109,6 +111,8 @@ public class FanOutApplyEFCoreTests : EFCoreTestBase {
     await Assert.That((await _namesAsync()).Values.Distinct()).IsEquivalentTo(["Ada"]);
   }
 
+  /// <summary>Locks the decided fan-out choice (no purge, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-purge</docs>
   [Test]
   public async Task ADelete_MarksTheCustomersOrders_AndRemovesNoneAsync() {
     var customer = Guid.NewGuid();
