@@ -408,8 +408,9 @@ public static class PostgresDriverExtensions {
         // <docs>data/event-store#packing-history</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StoredVectorConversionStep>(
           StoredVectorConversionStep.FromServices));
-        // TURNKEY: #2630: the shared vector fields' maintenance: the vectors no row references any more are reclaimed, in
-        // batches that resume, under the maintainer duty.
+        // TURNKEY: #2630, #2631: the shared vector fields' maintenance: the rows of a field whose Shared was turned on or
+        // off are converted in the background, a field turned off has its objects dropped once every instance has seen it
+        // settle, and the vectors no row references any more are reclaimed, in batches that resume, under the maintainer duty.
         // <docs>fundamentals/perspectives/vector-fields#reclaiming-shared-vectors</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SharedVectorMaintenanceStep>(
           SharedVectorMaintenanceStep.FromServices));

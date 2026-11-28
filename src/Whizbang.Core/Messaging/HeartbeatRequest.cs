@@ -83,27 +83,48 @@ public sealed record HeartbeatRequest(
   public const int PARTITION_OWNERSHIP_LEVEL = 1;
 
   /// <summary>
+  /// The metadata key of the largest shared vector field state number this instance has read (#2631,
+  /// <see cref="Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence"/>, which the driver passes to
+  /// <see cref="MetadataJson(long)"/> for the store it beats in): a field turned off has its read view
+  /// and vector table dropped only once every live instance reports at least the number of the state that settled it.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SharedVectorFieldsTests.cs:TheHeartbeat_ReportsTheNumberItIsGiven_InPlaceOfTheCallersOwnAsync</tests>
+  public const string SHARED_VECTOR_FIELDS_OBSERVED_KEY = "shared_vector_fields_observed";
+
+  /// <summary>
+  /// The metadata for an instance that has read no shared vector field state: <see cref="MetadataJson(long)"/> with zero,
+  /// which holds back the drop of every field turned off.
+  /// </summary>
+  /// <returns>The metadata as JSON text.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
+  public string MetadataJson() => MetadataJson(0);
+
+  /// <summary>
   /// The metadata the heartbeat records for this instance: <see cref="Metadata"/>'s keys, with
   /// <see cref="STORED_FORM_LEVEL_KEY"/> set to <see cref="STORED_FORM_LEVEL"/> (#2323) and
   /// <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> set to <see cref="PARTITION_OWNERSHIP_LEVEL"/> (#2555). Every driver writes this, so no
   /// caller can leave the marker out. Metadata that is not a JSON object is replaced by the marker alone.
+  /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> is set to <paramref name="sharedVectorFieldsObserved"/> (#2631).
   /// </summary>
+  /// <param name="sharedVectorFieldsObserved">The largest shared vector field state number this instance read in the
+  /// store it beats in; zero, which holds back every drop, when it read none.</param>
   /// <returns>The metadata as JSON text.</returns>
   /// <docs>data/event-store#trim-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
-  public string MetadataJson() {
+  public string MetadataJson(long sharedVectorFieldsObserved) {
     using var buffer = new System.IO.MemoryStream();
     using (var writer = new Utf8JsonWriter(buffer)) {
       writer.WriteStartObject();
       if (Metadata is { ValueKind: JsonValueKind.Object } given) {
-        foreach (var property in given.EnumerateObject()) {
-          if (property.Name != STORED_FORM_LEVEL_KEY && property.Name != PARTITION_OWNERSHIP_LEVEL_KEY) {
-            property.WriteTo(writer);
-          }
+        foreach (var property in given.EnumerateObject()
+                   .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY))) {
+          property.WriteTo(writer);
         }
       }
       writer.WriteNumber(STORED_FORM_LEVEL_KEY, STORED_FORM_LEVEL);
       writer.WriteNumber(PARTITION_OWNERSHIP_LEVEL_KEY, PARTITION_OWNERSHIP_LEVEL);
+      writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       writer.WriteEndObject();
     }
     return System.Text.Encoding.UTF8.GetString(buffer.ToArray());

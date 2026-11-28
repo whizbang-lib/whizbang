@@ -14,4 +14,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_define_shared_vector_trigger');
 SELECT __SCHEMA__.drop_all_overloads('_wh_shared_vector_trigger_name');
 SELECT __SCHEMA__.drop_all_overloads('_wh_vector_extension_schema');
 SELECT __SCHEMA__.drop_all_overloads('_wh_shared_vector_schema');
+SELECT __SCHEMA__.drop_all_overloads('wh_shared_vector_field_states');
 DROP TABLE IF EXISTS __SCHEMA__.wh_shared_vector_fields;
+SELECT __SCHEMA__.drop_all_overloads('_wh_number_shared_vector_field_state');
+DROP SEQUENCE IF EXISTS __SCHEMA__.wh_shared_vector_field_state_seq;

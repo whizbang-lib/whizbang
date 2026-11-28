@@ -16,12 +16,17 @@
 --                                 once the walk finds no inline row the state is shared.
 --                shared           every row holds a reference.
 --                converting_out   the field is no longer declared shared (the perspective registry the schema pass
---                                 wrote lists no reference column for it). The trigger stops sharing it, so writes keep
---                                 their vector inline; the walk writes each referenced vector back into its row and
---                                 clears the reference; the view reads either place, as it always does. When no
---                                 reference is left, the
---                                 foreign key, the reference column and (once no table references it) the vector table
---                                 are dropped, and the record with them: the table is the unshared field's again.
+--                                 wrote lists no reference column for it). The trigger stays, and stops sharing it: a
+--                                 write keeps its vector inline and clears the reference. The maintenance walk writes
+--                                 each referenced vector back into its row and clears the reference; the view reads
+--                                 either place, and every instance of the build that no longer shares the field reads
+--                                 the table through it while the state is open. Start is never held for it.
+--                converted_out    every row holds its vector again. Once every live instance's heartbeat says it read
+--                                 this state, wh_drop_settled_shared_vector_fields drops the view, the reference
+--                                 column with its foreign key and (once no table references it) the vector table, and
+--                                 the record with them: the table is the unshared field's again.
+--              Every state a field enters is numbered (770's state_sequence), and every instance reads the states on
+--              each heartbeat and reports the largest number it read.
 --              Each conversion is a row in wh_stored_form_migrations named '<table>.<column>:shared-vectors' or
 --              '<table>.<column>:inline-vectors', with the library and application versions that started it, so the
 --              rollback gate stands an older build down across it. A conversion interrupted at any point resumes from
@@ -36,7 +41,8 @@
 -- Dependencies: 770 (wh_shared_vector_fields, wh_share_vector_field, the trigger and view definers), 176 and 385
 --               (wh_stored_form_migrations)
 -- Objects: wh_shared_vector_fields, _wh_shared_vector_journal_name, wh_share_vector_field, wh_unshare_vector_field,
---          wh_unshare_undeclared_vector_fields, wh_convert_shared_vectors, wh_record_shared_vector_conversions
+--          wh_unshare_undeclared_vector_fields, wh_convert_shared_vectors, wh_record_shared_vector_conversions,
+--          wh_drop_settled_shared_vector_fields
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_shared_vector_journal_name');
@@ -45,6 +51,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_unshare_vector_field');
 SELECT __SCHEMA__.drop_all_overloads('wh_unshare_undeclared_vector_fields');
 SELECT __SCHEMA__.drop_all_overloads('wh_convert_shared_vectors');
 SELECT __SCHEMA__.drop_all_overloads('wh_record_shared_vector_conversions');
+SELECT __SCHEMA__.drop_all_overloads('wh_drop_settled_shared_vector_fields');
 
 ALTER TABLE __SCHEMA__.wh_shared_vector_fields ADD COLUMN IF NOT EXISTS convert_after UUID NULL;
 
@@ -56,7 +63,7 @@ COMMENT ON COLUMN __SCHEMA__.wh_shared_vector_fields.convert_after IS
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TurningSharedOn_OverInlineRows_ReadsBothPlacesMidway_ResumesAfterOneBatch_AndSettlesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_shared_vector_journal_name(p_table TEXT, p_column TEXT, p_state TEXT)
 RETURNS TEXT AS $$
-  SELECT p_table || '.' || p_column || CASE WHEN p_state = 'converting_out' THEN ':inline-vectors' ELSE ':shared-vectors' END;
+  SELECT p_table || '.' || p_column || CASE WHEN p_state IN ('converting_out', 'converted_out') THEN ':inline-vectors' ELSE ':shared-vectors' END;
 $$ LANGUAGE sql IMMUTABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_shared_vector_journal_name(TEXT, TEXT, TEXT) IS
@@ -112,7 +119,7 @@ BEGIN
 
   SELECT f.state INTO v_state FROM __SCHEMA__.wh_shared_vector_fields f
   WHERE f.table_name = p_table AND f.column_name = p_column;
-  IF v_state IS NULL OR v_state = 'converting_out' THEN
+  IF v_state IS NULL OR v_state IN ('converting_out', 'converted_out') THEN
     EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I IS NOT NULL)', v_schema, p_table, p_column) INTO v_inline;
   END IF;
 
@@ -120,9 +127,9 @@ BEGIN
   VALUES (p_table, p_column, p_vector_table, p_view, p_dimensions, CASE WHEN v_inline THEN 'converting_in' ELSE 'shared' END)
   ON CONFLICT (table_name, column_name) DO UPDATE
     SET vector_table = EXCLUDED.vector_table, view_name = EXCLUDED.view_name, dimensions = EXCLUDED.dimensions,
-        state = CASE WHEN __SCHEMA__.wh_shared_vector_fields.state = 'converting_out'
+        state = CASE WHEN __SCHEMA__.wh_shared_vector_fields.state IN ('converting_out', 'converted_out')
                      THEN EXCLUDED.state ELSE __SCHEMA__.wh_shared_vector_fields.state END,
-        convert_after = CASE WHEN __SCHEMA__.wh_shared_vector_fields.state = 'converting_out'
+        convert_after = CASE WHEN __SCHEMA__.wh_shared_vector_fields.state IN ('converting_out', 'converted_out')
                              THEN NULL ELSE __SCHEMA__.wh_shared_vector_fields.convert_after END;
 
   IF v_inline THEN
@@ -142,12 +149,12 @@ COMMENT ON FUNCTION __SCHEMA__.wh_share_vector_field(TEXT, TEXT, TEXT, INTEGER, 
 -- Starts converting a field that is no longer declared shared back to its inline form: the trigger stops sharing it,
 -- the view reads either place, and the conversion is journaled. Does nothing for a field that is not recorded shared.
 -- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TurningSharedOff_RestoresTheInlineColumnWithTheExactVectors_AndDropsTheSharedObjectsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TurningSharedOff_RestoresTheInlineColumnWithTheExactVectors_ThenDropsTheSharedObjectsOnceSeenAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_unshare_vector_field(p_table TEXT, p_column TEXT)
 RETURNS VOID AS $$
 BEGIN
   UPDATE __SCHEMA__.wh_shared_vector_fields f SET state = 'converting_out', convert_after = NULL
-  WHERE f.table_name = p_table AND f.column_name = p_column AND f.state <> 'converting_out';
+  WHERE f.table_name = p_table AND f.column_name = p_column AND f.state NOT IN ('converting_out', 'converted_out');
   IF NOT FOUND THEN
     RETURN;
   END IF;
@@ -162,7 +169,9 @@ COMMENT ON FUNCTION __SCHEMA__.wh_unshare_vector_field(TEXT, TEXT) IS
   'Issue #2631: starts converting a field no longer declared shared back to its inline form.';
 
 -- Starts converting back every shared field whose table the perspective registry describes without the field's
--- reference column: the build that wrote the registry no longer declares it shared. Returns how many it started.
+-- reference column: the build that wrote the registry no longer declares it shared. Keeps the view of every table with a
+-- field converting out over the table's current columns. Returns how many it started. Moves no row: the start that
+-- calls it is never held by a conversion.
 -- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:AFieldTheRegistryNoLongerDescribesShared_IsConvertedOut_AndOneItDoes_IsLeftAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_unshare_undeclared_vector_fields()
@@ -173,7 +182,7 @@ DECLARE
 BEGIN
   FOR v_field IN
     SELECT f.table_name, f.column_name FROM __SCHEMA__.wh_shared_vector_fields f
-    WHERE f.state <> 'converting_out'
+    WHERE f.state NOT IN ('converting_out', 'converted_out')
       AND EXISTS (SELECT 1 FROM __SCHEMA__.wh_perspective_registry r WHERE r.table_name = f.table_name)
       AND NOT EXISTS (
         SELECT 1 FROM __SCHEMA__.wh_perspective_registry r
@@ -183,6 +192,13 @@ BEGIN
   LOOP
     PERFORM __SCHEMA__.wh_unshare_vector_field(v_field.table_name, v_field.column_name);
     v_started := v_started + 1;
+  END LOOP;
+  -- The build that turned the fields off reads their tables through the view until they settle, so the view is kept
+  -- over the columns its schema pass gave the table (redefined only when they changed).
+  FOR v_field IN
+    SELECT DISTINCT f.table_name FROM __SCHEMA__.wh_shared_vector_fields f WHERE f.state = 'converting_out' ORDER BY 1
+  LOOP
+    PERFORM __SCHEMA__.wh_define_shared_vector_view(v_field.table_name);
   END LOOP;
   RETURN v_started;
 END;
@@ -197,7 +213,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_unshare_undeclared_vector_fields() IS
 -- settles the conversion; one that finds rows written there meanwhile starts again from the beginning.
 -- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TurningSharedOn_OverInlineRows_ReadsBothPlacesMidway_ResumesAfterOneBatch_AndSettlesAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TurningSharedOff_RestoresTheInlineColumnWithTheExactVectors_AndDropsTheSharedObjectsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TurningSharedOff_RestoresTheInlineColumnWithTheExactVectors_ThenDropsTheSharedObjectsOnceSeenAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:AFieldThatIsNotConverting_ConvertsNothing_AndIsFinishedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_convert_shared_vectors(p_table TEXT, p_column TEXT, p_batch INTEGER)
 RETURNS TABLE(rows_converted BIGINT, finished BOOLEAN) AS $$
@@ -213,7 +229,7 @@ BEGIN
   SELECT f.state, f.vector_table, f.convert_after INTO v_field
   FROM __SCHEMA__.wh_shared_vector_fields f WHERE f.table_name = p_table AND f.column_name = p_column
   FOR UPDATE;
-  IF NOT FOUND OR v_field.state = 'shared' THEN
+  IF NOT FOUND OR v_field.state IN ('shared', 'converted_out') THEN
     RETURN QUERY SELECT 0::BIGINT, TRUE;
     RETURN;
   END IF;
@@ -259,15 +275,11 @@ BEGIN
     UPDATE __SCHEMA__.wh_shared_vector_fields f SET state = 'shared', convert_after = NULL
     WHERE f.table_name = p_table AND f.column_name = p_column;
   ELSE
-    PERFORM __SCHEMA__.wh_drop_shared_vector_view(p_table);
-    DELETE FROM __SCHEMA__.wh_shared_vector_fields f WHERE f.table_name = p_table AND f.column_name = p_column;
-    EXECUTE format('ALTER TABLE %I.%I DROP COLUMN IF EXISTS %I', v_schema, p_table, v_hash);
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype = 'f'
-                   AND c.confrelid = format('%I.%I', v_schema, v_field.vector_table)::regclass) THEN
-      EXECUTE format('DROP TABLE IF EXISTS %I.%I', v_schema, v_field.vector_table);
-    END IF;
-    PERFORM __SCHEMA__.wh_define_shared_vector_trigger(p_table);
-    PERFORM __SCHEMA__.wh_define_shared_vector_view(p_table);
+    -- Every row holds its vector again. The view, the trigger and the vector table stay until every live instance has
+    -- read that the field settled (wh_drop_settled_shared_vector_fields): an instance still reading through the view
+    -- would otherwise fail.
+    UPDATE __SCHEMA__.wh_shared_vector_fields f SET state = 'converted_out', convert_after = NULL
+    WHERE f.table_name = p_table AND f.column_name = p_column;
   END IF;
   RETURN QUERY SELECT v_converted, TRUE;
 END;
@@ -275,6 +287,53 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_convert_shared_vectors(TEXT, TEXT, INTEGER) IS
   'Issue #2631: one batch of a shared vector field''s conversion between its inline and its shared form.';
+
+-- Drops the objects of every field turned off whose rows all hold their vectors again (converted_out), once every live
+-- instance's heartbeat says it has read that state (shared_vector_fields_observed at least the state's number): no
+-- instance reads through the view any more, and none of them declares the field shared (such an instance never reports
+-- a number past the state of a field it declares shared). The view goes, then the record, the reference column with its
+-- foreign key and, once no table references it, the vector table; the trigger and the view are redefined for the
+-- table's other shared fields, or dropped with the last. An instance whose heartbeat carries no number is a build from
+-- before shared vectors, which never reads through a view. Returns how many fields it dropped.
+-- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:ATurnedOffField_IsDroppedOnlyOnceEveryLiveInstanceHasReadThatItSettledAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_drop_settled_shared_vector_fields()
+RETURNS INTEGER AS $$
+DECLARE
+  v_schema TEXT := __SCHEMA__._wh_shared_vector_schema();
+  v_field RECORD;
+  v_dropped INTEGER := 0;
+BEGIN
+  FOR v_field IN
+    SELECT f.table_name, f.column_name, f.vector_table FROM __SCHEMA__.wh_shared_vector_fields f
+    WHERE f.state = 'converted_out'
+      AND NOT EXISTS (
+        SELECT 1 FROM __SCHEMA__.wh_service_instances si
+        WHERE si.instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l)
+          AND jsonb_typeof(si.metadata -> 'shared_vector_fields_observed') = 'number'
+          AND (si.metadata ->> 'shared_vector_fields_observed')::NUMERIC < f.state_sequence)
+    ORDER BY f.table_name, f.column_name
+    FOR UPDATE OF f SKIP LOCKED
+  LOOP
+    PERFORM __SCHEMA__.wh_drop_shared_vector_view(v_field.table_name);
+    DELETE FROM __SCHEMA__.wh_shared_vector_fields f
+    WHERE f.table_name = v_field.table_name AND f.column_name = v_field.column_name;
+    EXECUTE format('ALTER TABLE %I.%I DROP COLUMN IF EXISTS %I', v_schema, v_field.table_name, v_field.column_name || '_hash');
+    IF to_regclass(format('%I.%I', v_schema, v_field.vector_table)) IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype = 'f'
+                       AND c.confrelid = format('%I.%I', v_schema, v_field.vector_table)::regclass) THEN
+      EXECUTE format('DROP TABLE %I.%I', v_schema, v_field.vector_table);
+    END IF;
+    PERFORM __SCHEMA__.wh_define_shared_vector_trigger(v_field.table_name);
+    PERFORM __SCHEMA__.wh_define_shared_vector_view(v_field.table_name);
+    v_dropped := v_dropped + 1;
+  END LOOP;
+  RETURN v_dropped;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_drop_settled_shared_vector_fields() IS
+  'Issue #2631: drops the objects of each field turned off once every live instance has read that its rows settled.';
 
 -- Records the library and application versions on every shared vector conversion that has not recorded who started
 -- it, so the rollback gate stands an older build down across it (#2131). Returns how many it recorded.

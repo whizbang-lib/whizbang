@@ -17,10 +17,10 @@
 --                                   row written from then on is checked). The column c stays, and is always empty
 --                                   once a write has been made: a SQL null costs one bit.
 --                the trigger        BEFORE INSERT OR UPDATE on t, one function per table: a write that puts a vector
---                                   in c has it inserted into the vector table (ON CONFLICT DO NOTHING), a key-share
---                                   lock taken on it when it was already there, its hash written to c_hash and c
---                                   cleared. The lock is what stops the reclaim sweep (771) deleting the vector between
---                                   the insert and the commit of the row that references it. Every writer of either
+--                                   in c takes a key-share lock on it in the vector table, or, when it is not there,
+--                                   inserts it (ON CONFLICT DO NOTHING, retried should another session's insert or the
+--                                   sweep's delete win), then writes its hash to c_hash and clears c. The lock is
+--                                   what stops the reclaim sweep (771) deleting the vector between the insert and the commit of the row that references it. Every writer of either
 --                                   driver writes c, so none can bypass the sharing: the set-based writer, the
 --                                   per-stream upserts, the change tracker, COPY into a rebuild's shadow table.
 --                                   A write that leaves c out (a version bump, a fill) keeps the reference. A write
@@ -58,7 +58,8 @@
 -- Dependencies: none
 -- Objects: wh_shared_vector_fields, _wh_shared_vector_schema, _wh_vector_extension_schema, _wh_shared_vector_trigger_name,
 --          wh_define_shared_vector_trigger, wh_define_shared_vector_view, wh_drop_shared_vector_view,
---          wh_attach_shared_vectors, wh_share_vector_field
+--          wh_attach_shared_vectors, wh_share_vector_field, wh_shared_vector_field_state_seq,
+--          _wh_number_shared_vector_field_state, wh_shared_vector_field_states
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 -- Exactly one overload per framework function (OverloadGuardsCoverEveryDefinitionSiteTests).
@@ -70,6 +71,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_define_shared_vector_view');
 SELECT __SCHEMA__.drop_all_overloads('wh_drop_shared_vector_view');
 SELECT __SCHEMA__.drop_all_overloads('wh_attach_shared_vectors');
 SELECT __SCHEMA__.drop_all_overloads('wh_share_vector_field');
+SELECT __SCHEMA__.drop_all_overloads('wh_shared_vector_field_states');
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_shared_vector_fields (
   table_name TEXT NOT NULL,
@@ -77,10 +79,43 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_shared_vector_fields (
   vector_table TEXT NOT NULL,
   view_name TEXT NOT NULL,
   dimensions INTEGER NOT NULL,
-  state TEXT NOT NULL DEFAULT 'shared' CHECK (state IN ('shared', 'converting_in', 'converting_out')),
+  state TEXT NOT NULL DEFAULT 'shared' CHECK (state IN ('shared', 'converting_in', 'converting_out', 'converted_out')),
   registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  state_sequence BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (table_name, column_name)
 );
+
+-- Every state a field enters is numbered, from one sequence, so an instance can say which states it has read (the
+-- largest number it read rides its heartbeat), and a field turned off has its objects dropped only once every live
+-- instance has read that it settled (772).
+CREATE SEQUENCE IF NOT EXISTS __SCHEMA__.wh_shared_vector_field_state_seq;
+
+-- Numbers the state a field enters.
+-- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:EveryStateAFieldEnters_IsNumberedInOrderAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_number_shared_vector_field_state()
+RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR NEW.state IS DISTINCT FROM OLD.state THEN
+    NEW.state_sequence := nextval('__SCHEMA__.wh_shared_vector_field_state_seq');
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER wh_number_state BEFORE INSERT OR UPDATE ON __SCHEMA__.wh_shared_vector_fields
+  FOR EACH ROW EXECUTE FUNCTION __SCHEMA__._wh_number_shared_vector_field_state();
+
+-- What every instance reads of the fields' states, on each heartbeat and at start: the framework chooses each field's
+-- read path from it (an index-driven search only over a settled field; the read view while a field converts out).
+-- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:EveryStateAFieldEnters_IsNumberedInOrderAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_shared_vector_field_states()
+RETURNS JSONB AS $$
+  SELECT COALESCE(jsonb_agg(jsonb_build_array(f.table_name, f.column_name, f.state, f.view_name, f.state_sequence)
+                            ORDER BY f.table_name, f.column_name), '[]'::jsonb)
+  FROM __SCHEMA__.wh_shared_vector_fields f;
+$$ LANGUAGE sql STABLE;
 
 COMMENT ON TABLE __SCHEMA__.wh_shared_vector_fields IS
   'Issue #2629: one row per [VectorField(Shared = true)] field: the perspective table, the field''s column, its vector '
@@ -128,8 +163,8 @@ COMMENT ON FUNCTION __SCHEMA__._wh_shared_vector_trigger_name(TEXT) IS
   'Issue #2629: the name of the trigger function that moves a table''s shared vectors into their vector tables.';
 
 -- (Re)defines the trigger function that moves the vectors of p_table's shared fields into their vector tables, and
--- attaches it to p_on (p_table itself, or a rebuild's shadow table of the same columns). A field converting out of
--- sharing is left inline. With no field left to share, the trigger and its function are dropped from p_table.
+-- attaches it to p_on (p_table itself, or a rebuild's shadow table of the same columns). A field turned off keeps the
+-- trigger until its objects are dropped: a write leaves the vector inline and clears the reference. With no field left to share, the trigger and its function are dropped from p_table.
 -- <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:TwoRowsWithTheSameVector_StoreOneVectorRow_AndEachReadsItBackBitExactAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:AnUpsertThatReplacesTheVector_ReferencesTheNewOne_AndOneThatClearsIt_ClearsTheReferenceAsync</tests>
@@ -144,16 +179,27 @@ DECLARE
   v_field RECORD;
 BEGIN
   FOR v_field IN
-    SELECT f.column_name, f.vector_table FROM __SCHEMA__.wh_shared_vector_fields f
-    WHERE f.table_name = p_table AND f.state <> 'converting_out' ORDER BY f.column_name
+    SELECT f.column_name, f.vector_table, f.state FROM __SCHEMA__.wh_shared_vector_fields f
+    WHERE f.table_name = p_table ORDER BY f.column_name
   LOOP
+    IF v_field.state IN ('converting_out', 'converted_out') THEN
+      -- Turned off: a write keeps its vector inline and drops the reference, so no new one is made while the rows are
+      -- moved back, and the read view reads the row's own value first.
+      v_body := v_body || format($body$
+  IF NEW.%1$I IS NOT NULL THEN
+    NEW.%2$I := NULL;
+  END IF;$body$, v_field.column_name, v_field.column_name || '_hash');
+      CONTINUE;
+    END IF;
     v_body := v_body || format($body$
   IF NEW.%1$I IS NOT NULL THEN
     v_hash := sha256(substring(%3$I.vector_send(NEW.%1$I) FROM 5));
+    -- The lock first: most writes repeat a vector already stored, which then costs one probe of the key. Only a new
+    -- vector is inserted, and the row this transaction inserted needs no lock (no other session can see it).
     LOOP
-      INSERT INTO %4$I.%2$I (vector_hash, vector) VALUES (v_hash, NEW.%1$I) ON CONFLICT DO NOTHING;
-      EXIT WHEN FOUND;
       PERFORM 1 FROM %4$I.%2$I WHERE vector_hash = v_hash FOR KEY SHARE;
+      EXIT WHEN FOUND;
+      INSERT INTO %4$I.%2$I (vector_hash, vector) VALUES (v_hash, NEW.%1$I) ON CONFLICT DO NOTHING;
       EXIT WHEN FOUND;
     END LOOP;
     NEW.%5$I := v_hash;

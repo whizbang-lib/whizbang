@@ -6,6 +6,7 @@
 -- left part done keeps reading in both places through its view; the journal keeps its rows.
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
+SELECT __SCHEMA__.drop_all_overloads('wh_drop_settled_shared_vector_fields');
 SELECT __SCHEMA__.drop_all_overloads('wh_record_shared_vector_conversions');
 SELECT __SCHEMA__.drop_all_overloads('wh_convert_shared_vectors');
 SELECT __SCHEMA__.drop_all_overloads('wh_unshare_undeclared_vector_fields');

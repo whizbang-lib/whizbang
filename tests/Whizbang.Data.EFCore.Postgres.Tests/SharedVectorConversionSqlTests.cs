@@ -84,7 +84,7 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task TurningSharedOff_RestoresTheInlineColumnWithTheExactVectors_AndDropsTheSharedObjectsAsync() {
+  public async Task TurningSharedOff_RestoresTheInlineColumnWithTheExactVectors_ThenDropsTheSharedObjectsOnceSeenAsync() {
     await using var conn = await _openAsync();
     await SharedVectorSqlTests.CreateItemsTableAsync(conn, TABLE);
     await _shareAsync(conn);
@@ -96,14 +96,26 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
     ids.Add(writtenDuring);
     var writtenDuringReference = await SharedVectorSqlTests._scalarAsync<byte[]?>(conn,
       $"SELECT embedding_hash FROM {TABLE} WHERE id = @id", ("id", writtenDuring));
+    var triggersWhileConverting = await _triggersAsync(conn);
     var first = await _convertAsync(conn, 2);
     var readMidway = await _readAllAsync(conn, ids);
     var rest = await _convertAsync(conn, 10);
+    var settled = await _stateAsync(conn);
+    var viewWhileSettled = await SharedVectorSqlTests._scalarAsync<string?>(conn, $"SELECT to_regclass('{VIEW}')::text");
+    var again = await _convertAsync(conn, 10);
+    var dropped = await SharedVectorSqlTests._scalarAsync<int>(conn, "SELECT wh_drop_settled_shared_vector_fields()");
 
     await Assert.That(writtenDuringReference).IsNull().Because("once a field converts out, a write keeps its vector inline");
+    await Assert.That(triggersWhileConverting).IsEqualTo(2L)
+      .Because("the trigger stays while the field converts out (it clears a write's reference), beside the view's");
     await Assert.That(first).IsEqualTo((2L, false));
     await _assertBitsAsync(readMidway, ids.Count - 1);
     await Assert.That(rest.Finished).IsTrue();
+    await Assert.That(settled).IsEqualTo("converted_out");
+    await Assert.That(viewWhileSettled).IsEqualTo(VIEW)
+      .Because("the view stays until every live instance has read that the field settled");
+    await Assert.That(again).IsEqualTo((0L, true)).Because("a settled field has nothing left to convert");
+    await Assert.That(dropped).IsEqualTo(1).Because("no live instance holds it back");
     var inline = new List<float[]>();
     foreach (var id in ids) {
       inline.Add(await SharedVectorSqlTests._scalarAsync<float[]>(conn, $"SELECT embedding::real[] FROM {TABLE} WHERE id = @id", ("id", id)));
@@ -134,8 +146,10 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
 
     await SharedVectorSqlTests._executeAsync(conn, $"SELECT wh_unshare_vector_field('{TABLE}', 'embedding')");
     var done = await _convertAsync(conn, 10);
+    var dropped = await SharedVectorSqlTests._scalarAsync<int>(conn, "SELECT wh_drop_settled_shared_vector_fields()");
 
     await Assert.That(done.Finished).IsTrue();
+    await Assert.That(dropped).IsEqualTo(1);
     await Assert.That(await SharedVectorSqlTests._scalarAsync<string?>(conn, $"SELECT to_regclass('{VECTORS}')::text")).IsEqualTo(VECTORS);
   }
 
@@ -236,6 +250,61 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
     }
     return ids;
   }
+
+  [Test]
+  public async Task ATurnedOffField_IsDroppedOnlyOnceEveryLiveInstanceHasReadThatItSettledAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, TABLE);
+    await _shareAsync(conn);
+    await _insertInlineAsync(conn);
+    await SharedVectorSqlTests._executeAsync(conn, $"SELECT wh_unshare_vector_field('{TABLE}', 'embedding')");
+    await _convertAsync(conn, 100);
+    var settledAt = await SharedVectorSqlTests._scalarAsync<long>(conn,
+      $"SELECT state_sequence FROM wh_shared_vector_fields WHERE table_name = '{TABLE}'");
+    var behind = Guid.CreateVersion7();
+    var older = Guid.CreateVersion7();
+    await _beatAsync(conn, behind, $"{{\"shared_vector_fields_observed\":{settledAt - 1}}}");
+    await _beatAsync(conn, older, "{}");
+
+    var heldBack = await SharedVectorSqlTests._scalarAsync<int>(conn, "SELECT wh_drop_settled_shared_vector_fields()");
+    var viewHeld = await SharedVectorSqlTests._scalarAsync<string?>(conn, $"SELECT to_regclass('{VIEW}')::text");
+    await _beatAsync(conn, behind, $"{{\"shared_vector_fields_observed\":{settledAt}}}");
+    var released = await SharedVectorSqlTests._scalarAsync<int>(conn, "SELECT wh_drop_settled_shared_vector_fields()");
+
+    await Assert.That(heldBack).IsEqualTo(0).Because("a live instance has not read that the field settled, and may read through the view");
+    await Assert.That(viewHeld).IsEqualTo(VIEW);
+    await Assert.That(released).IsEqualTo(1)
+      .Because("every live instance has read it; one that reports no number is a build that never reads through a view");
+    await Assert.That(await SharedVectorSqlTests._scalarAsync<string?>(conn, $"SELECT to_regclass('{VIEW}')::text")).IsNull();
+  }
+
+  [Test]
+  public async Task EveryStateAFieldEnters_IsNumberedInOrder_AndEveryInstanceReadsThemAllAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, TABLE);
+    await _shareAsync(conn);
+    var shared = await _sequenceAsync(conn);
+    await SharedVectorSqlTests._executeAsync(conn, $"UPDATE wh_shared_vector_fields SET dimensions = 3 WHERE table_name = '{TABLE}'");
+    var unchanged = await _sequenceAsync(conn);
+    await SharedVectorSqlTests._executeAsync(conn, $"SELECT wh_unshare_vector_field('{TABLE}', 'embedding')");
+    var off = await _sequenceAsync(conn);
+    var states = await SharedVectorSqlTests._scalarAsync<string>(conn, "SELECT wh_shared_vector_field_states()::text");
+
+    await Assert.That(shared).IsGreaterThan(0L);
+    await Assert.That(unchanged).IsEqualTo(shared).Because("only a change of state is numbered");
+    await Assert.That(off).IsGreaterThan(shared);
+    await Assert.That(states).IsEqualTo($"""[["{TABLE}", "embedding", "converting_out", "{VIEW}", {off}]]""");
+  }
+
+  private static Task<long> _sequenceAsync(NpgsqlConnection conn) =>
+    SharedVectorSqlTests._scalarAsync<long>(conn, $"SELECT state_sequence FROM wh_shared_vector_fields WHERE table_name = '{TABLE}'");
+
+  private static Task<long> _triggersAsync(NpgsqlConnection conn) =>
+    SharedVectorSqlTests._scalarAsync<long>(conn,
+      $"SELECT count(*) FROM pg_trigger WHERE tgrelid IN ('{TABLE}'::regclass, '{VIEW}'::regclass) AND NOT tgisinternal");
+
+  private static Task _beatAsync(NpgsqlConnection conn, Guid instance, string metadata) =>
+    SharedVectorSqlTests._executeAsync(conn, "SELECT record_heartbeat(@id, 'svc', 'host', 1, @m::jsonb)", ("id", instance), ("m", metadata));
 
   private static Task _insertAsync(NpgsqlConnection conn, Guid id, float[] vector) =>
     SharedVectorSqlTests._executeAsync(conn, $"""

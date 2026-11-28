@@ -49,9 +49,31 @@ public static class SharedVectorColumns {
     ArgumentException.ThrowIfNullOrWhiteSpace(liveTable);
     var dot = liveTable.LastIndexOf('.');
     var prefix = liveTable[..(dot + 1)];
-    var last = liveTable[(dot + 1)..];
-    var bare = last.Length >= 2 && last[0] == '"' && last[^1] == '"' ? last[1..^1] : last;
+    var bare = _unquote(liveTable[(dot + 1)..]);
     return $"COALESCE({column}, (SELECT wb_v.vector FROM {prefix}{VectorTable(bare, column)} wb_v "
       + $"WHERE wb_v.vector_hash = {column}_hash))::real[]";
   }
+
+  /// <summary>
+  /// A promoted vector column as a framework read selects it: from either place when the field is shared, or turned off
+  /// with some rows still holding a reference in <paramref name="database"/> (#2631, which
+  /// <see cref="Whizbang.Core.Perspectives.SharedVectorFields"/> says); otherwise the column itself. Both as components.
+  /// </summary>
+  /// <param name="column">The promoted column; a vector.</param>
+  /// <param name="database">The database the read runs in.</param>
+  /// <param name="liveTable">The live table, as the statement names it (optionally schema-qualified and quoted).</param>
+  /// <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SharedVectorColumnsTests.cs</tests>
+  public static string SelectVector(Whizbang.Core.Perspectives.SplitPhysicalColumn column, string database, string liveTable) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(liveTable);
+    var dot = liveTable.LastIndexOf('.');
+    var schema = dot < 0 ? null : _unquote(liveTable[..dot]);
+    var table = _unquote(liveTable[(dot + 1)..]);
+    var bothPlaces = column.IsSharedVector || Whizbang.Core.Perspectives.SharedVectorFields.IsConvertingOut(
+      Whizbang.Core.Perspectives.SharedVectorFields.Store(database, schema), table, column.Name);
+    return bothPlaces ? Select(column.Name, liveTable) : column.Name + "::real[]";
+  }
+
+  private static string _unquote(string identifier) =>
+    identifier.Length >= 2 && identifier[0] == '"' && identifier[^1] == '"' ? identifier[1..^1] : identifier;
 }
