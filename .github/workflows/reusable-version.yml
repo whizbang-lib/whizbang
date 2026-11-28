@@ -169,6 +169,10 @@ jobs:
           echo "semVer=$SEMVER" >> "$GITHUB_OUTPUT"
           echo "fullSemVer=$FULLSEMVER" >> "$GITHUB_OUTPUT"
           echo "preReleaseTag=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          # The job's major, minor and patch outputs read these; without them they were empty (#2648).
+          echo "major=$(jq -r '.Major' "$OUTFILE")" >> "$GITHUB_OUTPUT"
+          echo "minor=$(jq -r '.Minor' "$OUTFILE")" >> "$GITHUB_OUTPUT"
+          echo "patch=$(jq -r '.Patch' "$OUTFILE")" >> "$GITHUB_OUTPUT"
         continue-on-error: true
 
       - name: Fallback Version (if GitVersion fails)

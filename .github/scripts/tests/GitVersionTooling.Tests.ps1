@@ -97,7 +97,9 @@ Describe 'GitVersion tooling' {
   It 'reads no output variable GitVersion 7 renamed or removed' {
     $bad = @(foreach ($wf in $Workflows) {
         for ($i = 0; $i -lt $wf.Lines.Count; $i++) {
-          if ($wf.Lines[$i] -match "jq[^|]*'\.(PreReleaseTag|PreReleaseTagWithDash|CommitsSinceVersionSource)\b") {
+          # A JSON path (jq '.PreReleaseTag', or a helper's .PreReleaseTag argument). Case-sensitive, so the
+          # workflows' own lower-camel output names (outputs.preReleaseTag) are not mistaken for one.
+          if ($wf.Lines[$i] -cmatch '(?<![\w.])\.(PreReleaseTag|PreReleaseTagWithDash|CommitsSinceVersionSource)\b') {
             "$($wf.Name):$($i + 1): $($wf.Lines[$i].Trim())"
           }
         }
