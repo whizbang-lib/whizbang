@@ -332,7 +332,8 @@ This is load-bearing and easy to get wrong, so it's worth proving:
 
 - The highest tag is `v0.2450.0`, and it is **not** reachable by ancestry from `develop` (it lives on
   the main-side merge commit, which is never merged back — see [branching](#branching-model-gitflow)).
-- Yet develop computes `0.2451.0-alpha.75` (GitVersion 6.2 with this repo's `GitVersion.yml`).
+- Yet develop computes `0.2451.0-alpha.75` (GitVersion 6.2 with this repo's `GitVersion.yml`; GitVersion 7
+  computes the same versions, #2642).
 
 The only way `0.2451.0` can appear is GitVersion taking `v0.2450.0` (the highest tag anywhere in the
 repo) and applying develop's `increment: Minor` + `label: alpha` + commit height. A prerelease tag
@@ -362,6 +363,35 @@ flowchart LR
   writes*). It is a ruleset of its own because a bypass applies to every rule in a ruleset: in the
   first one, the app could also move or delete tags.
 - A **lower** version (a backport tag `< highest`) will not advance the mainline base — correct.
+
+### The GitVersion tool (GitVersion 7)
+
+The version steps in `reusable-version.yml`, `start-release.yml` and `release.yml` install GitVersion
+7.0.x with `gittools/actions/gitversion/setup` v5 (#2642). Four things move together, and
+`.github/scripts/tests/GitVersionTooling.Tests.ps1` fails when one drifts:
+
+- **The action major and `versionSpec`.** Setup action v5 accepts only GitVersion 7.0.x; v4 installed 6.x.
+- **The `GitVersion.yml` layout.** GitVersion 7 reads settings nested under `calculation` (and
+  `output`), and rejects the flat GitVersion 6 file with `GVCONFIG_LAYOUT`. GitVersion 6 rejects the
+  nested one. Convert with `dotnet-gitversion config migrate`; check with
+  `dotnet-gitversion config validate --config GitVersion.yml`.
+- **The command line.** GitVersion 7 takes POSIX arguments only: `--config`, `--output file`,
+  `--output-file`, `--show-variable`, `--no-cache`. CI also passes `--telemetry-opt-out`, because
+  GitVersion 7 samples CLI usage by default.
+- **The JSON names.** GitVersion 7 renamed `PreReleaseTag` (`alpha.855`) to `PreReleaseLabel`, and
+  the old `PreReleaseLabel` (`alpha`) to `PreReleaseLabelName`. A step that reads a removed name gets
+  `null` from `jq` and no error, so the version would lose its prerelease suffix without failing.
+
+GitVersion 7 computes the same versions as 6.2 did on every branch shape: develop alphas, main,
+`release/v*` branches with and without beta and rc tags, a current-line hotfix branch, `hotfix/*` and
+`fix/*` branches into it, feature branches and a pull request merge ref, both locally and with the
+GitHub Actions environment. To compare two GitVersion versions, put each one's file at
+`GitVersion.yml` in the repository root and pass `--no-cache` (`/nocache` before 7). GitVersion
+6.2 ignores `/config` when the file has any other name and silently computes with its built-in
+defaults, so a comparison against a renamed file compares against the defaults.
+
+A branch cut before the move keeps its own workflows and its flat `GitVersion.yml`, so it keeps
+running GitVersion 6.2 and stays consistent.
 
 ---
 
