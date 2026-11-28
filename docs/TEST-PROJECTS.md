@@ -116,7 +116,7 @@ the tags that were already broken, each with a reason.
 
 ## Projects
 
-### Unit (40)
+### Unit (41)
 
 `tests/`: `Whizbang.CLI.Tests`, `Whizbang.Core.Tests`,
 `Whizbang.Core.Unit.Dispatcher.Tests`, `Whizbang.Core.Unit.Messaging.Tests`, `Whizbang.Core.Unit.Perspectives.Tests`,
@@ -145,6 +145,8 @@ holds tests is never linked, so a test that needs another test class's members l
 despite the name, a unit project),
 `ECommerce.InventoryWorker.Tests`, `ECommerce.NotificationWorker.Tests`, `ECommerce.OrderService.Tests`,
 `ECommerce.PaymentWorker.Tests`, `ECommerce.ShippingWorker.Tests`.
+
+`samples/CustomerFanOut/`: `CustomerFanOut.Sample.Tests` (the fan-out sample through the public API).
 
 ### Component (17)
 

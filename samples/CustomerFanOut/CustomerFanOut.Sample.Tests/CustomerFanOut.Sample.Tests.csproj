@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>CustomerFanOut.Sample.Tests</RootNamespace>
+    <!-- Unit: one flow, no infrastructure. The sample's perspective folded through the framework's public fan-out API. -->
+    <WhizbangTestType>Unit</WhizbangTestType>
+    <WhizbangTestTags>Unit</WhizbangTestTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CustomerFanOut.Sample/CustomerFanOut.Sample.csproj" />
+    <!-- The in-memory executor a replay folds a fan-out with, which the Postgres drivers share. -->
+    <ProjectReference Include="../../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
+  </ItemGroup>
+
+</Project>
