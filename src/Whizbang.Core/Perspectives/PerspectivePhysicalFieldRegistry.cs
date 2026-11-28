@@ -147,6 +147,6 @@ public readonly record struct PerspectivePhysicalField(
   /// the row holds a reference, which a write that sets the column writes as a null beside it.
   /// </summary>
   /// <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectivePhysicalColumnIntegrationTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSharedVectorFieldTests.cs:ACollectiveThatSetsTheVector_SharesIt_AndOneThatClearsIt_ClearsTheReferenceAsync</tests>
   public bool IsSharedVector { get; init; }
 }

@@ -1,6 +1,6 @@
 # Vector storage savings, lossless (#2333)
 
-Status: in progress. V1 (#2624) merged. V2 (#2625, migration 720) and V3 (#2626, migration 721) merged (#2641). V4
+Status: in progress. V6 to V8 (#2629, #2630, #2631, migrations 770 to 772) implemented on feat/2629-shared-vectors (2026-11-28). V1 (#2624) merged. V2 (#2625, migration 720) and V3 (#2626, migration 721) merged (#2641). V4
 (#2627, migration 750) and V5 (#2628) implemented on feat/2627-pack-vectors (2026-11-28). Direction and decisions by the owner on 2026-11-21, 2026-11-25 and 2026-11-27.
 
 V2/V3 as built, where they differ from the design below: the switch is the journal row itself
@@ -25,7 +25,34 @@ The hash is computed in SQL only (`sha256` of `vector_send` without its 4-byte h
 big-endian binary32 bits by a test; no C# hash exists, because nothing in C# needs it. The table swapper gives a
 rebuild's shadow the foreign keys and the trigger (`wh_attach_shared_vectors`) and redefines the view after the swap.
 A collective that sets a shared vector is supported rather than refused: it writes the reference as a null beside the
-vector, as every writer does.
+vector, as every writer does. EF Core 10 cannot materialize a row whose `ComplexProperty().ToJson()` columns are mapped to
+both a table and a view (`ToView`, `ToSqlQuery` and `SplitToView` all fail, KeyNotFound on `DefaultTable`), so a row with
+a shared field is mapped to its read view as its table (`ToTable("<table>__read")`) and the real table is recorded as the
+`Whizbang:PerspectiveTable` annotation, read by `PerspectiveRowTables.TableOf` at every framework site that addresses the
+table (a test fails on any other `GetTableName()` call). The view reads the vector with a scalar subquery
+(`COALESCE(t.c, (SELECT ...))`), one FROM item, so it is automatically updatable for a delete, an `INSTEAD OF` trigger
+forwards inserts and updates to the table, and it reads either place at all times (which the conversions rely on).
+Measured (`SharedVectorPlanScenarioTests`, 20,000 rows of 768 dimensions from 2,000 distinct vectors): 94.3 MB inline
+against 20.7 MB shared (78% smaller); load 0.16 s against 5.3 s; by-id read 0.032 against 0.026 ms; exact top-10 cosine 37
+against 58 ms; with an HNSW index 0.6 ms inline against 60 ms shared, because a search through the view cannot use an
+index on the vector table. The declared index is still built on the vector table (V6 scope); the search extensions over a
+shared field are exact. Open for the owner: whether a shared field should refuse `[Indexed]` (analyzer) or the search
+extensions should gain a shared-aware nearest-vector form that uses it.
+
+V7 (#2630) as built: migration 771's `wh_reclaim_shared_vectors(table, column, batch)` walks the vector table in key
+order from a cursor in `wh_shared_vector_fields.reclaim_after`; candidates are every key of the window with no reference
+in any foreign key on the vector table (the live table's and a kept previous table's), locked `FOR UPDATE SKIP LOCKED`
+and re-checked in a statement of their own before the delete. The `shared-vectors` maintenance step (both drivers) runs it.
+
+V8 (#2631) as built: migration 772. Turning on: `wh_share_vector_field` over a table with inline vectors records the field
+`converting_in` and journals `<table>.<column>:shared-vectors`; the maintenance step moves the rows (`UPDATE ... SET c = c`,
+which the trigger shares) in id order from `convert_after`. Turning off: the perspective registry now lists a shared
+field's reference column, so a field whose table the registry describes without it is started `converting_out`
+(`wh_unshare_undeclared_vector_fields`) by the registry convergence both drivers run at start, and finished there in
+committed batches before the start goes on, because the unshared build reads the column directly; a failure stops the
+start (`StoredFormConversionBlockedException`). Finishing drops the reference column, the view, the trigger and, once no
+foreign key references it, the vector table. Every shared vector journal row records the versions the start ran under
+(`wh_record_shared_vector_conversions`), so the rollback gate stands an older build down across it.
 Release: 1.0 (Release 1.0 Planning board). Part of the storage program ([storage-reclamation.md](storage-reclamation.md));
 related to #2438 (shared event bodies stored once by content hash). Tracking: #2333 (question, accepted); each slice
 below is drafted to be filed as its own issue.
