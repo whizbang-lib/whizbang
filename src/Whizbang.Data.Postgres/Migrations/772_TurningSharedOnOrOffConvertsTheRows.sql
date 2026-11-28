@@ -127,7 +127,7 @@ BEGIN
 
   IF v_inline THEN
     INSERT INTO __SCHEMA__.wh_stored_form_migrations (name, table_name, kind, declared_at, first_applied_at, last_applied_at)
-    VALUES (__SCHEMA__._wh_shared_vector_journal_name(p_table, p_column, 'converting_in'), p_table, 'perspective', NOW(), NOW(), NOW())
+    VALUES (__SCHEMA__._wh_shared_vector_journal_name(p_table, p_column, 'converting_in'), p_table, __CATEGORY_PERSPECTIVE__, NOW(), NOW(), NOW())
     ON CONFLICT (name) DO UPDATE SET settled_at = NULL, last_applied_at = NOW();
   END IF;
 
@@ -152,7 +152,7 @@ BEGIN
     RETURN;
   END IF;
   INSERT INTO __SCHEMA__.wh_stored_form_migrations (name, table_name, kind, declared_at, first_applied_at, last_applied_at)
-  VALUES (__SCHEMA__._wh_shared_vector_journal_name(p_table, p_column, 'converting_out'), p_table, 'perspective', NOW(), NOW(), NOW())
+  VALUES (__SCHEMA__._wh_shared_vector_journal_name(p_table, p_column, 'converting_out'), p_table, __CATEGORY_PERSPECTIVE__, NOW(), NOW(), NOW())
   ON CONFLICT (name) DO UPDATE SET settled_at = NULL, last_applied_at = NOW();
   PERFORM __SCHEMA__.wh_define_shared_vector_trigger(p_table);
 END;
@@ -279,7 +279,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_convert_shared_vectors(TEXT, TEXT, INTEGER) IS
 -- Records the library and application versions on every shared vector conversion that has not recorded who started
 -- it, so the rollback gate stands an older build down across it (#2131). Returns how many it recorded.
 -- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TheJournal_RecordsTheVersionsThatStartedTheConversion_AndKeepsThemAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:TheJournal_RecordsTheVersionsThatStartedTheConversion_AndARollbackAcrossItStandsDownAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_record_shared_vector_conversions(p_library_version TEXT, p_application_version TEXT)
 RETURNS INTEGER AS $$
 DECLARE

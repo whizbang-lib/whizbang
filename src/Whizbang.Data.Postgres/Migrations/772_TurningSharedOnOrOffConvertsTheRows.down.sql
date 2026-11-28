@@ -11,10 +11,13 @@ SELECT __SCHEMA__.drop_all_overloads('wh_convert_shared_vectors');
 SELECT __SCHEMA__.drop_all_overloads('wh_unshare_undeclared_vector_fields');
 SELECT __SCHEMA__.drop_all_overloads('wh_unshare_vector_field');
 SELECT __SCHEMA__.drop_all_overloads('_wh_shared_vector_journal_name');
+-- RECLAIM: not required: wh_shared_vector_fields holds one small row per shared vector field.
 ALTER TABLE IF EXISTS __SCHEMA__.wh_shared_vector_fields DROP COLUMN IF EXISTS convert_after;
 SELECT __SCHEMA__.drop_all_overloads('wh_share_vector_field');
 
 -- 770's definition, which wires a field without starting a conversion.
+-- <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:TwoRowsWithTheSameVector_StoreOneVectorRow_AndEachReadsItBackBitExactAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_share_vector_field(
   p_table TEXT,
   p_column TEXT,

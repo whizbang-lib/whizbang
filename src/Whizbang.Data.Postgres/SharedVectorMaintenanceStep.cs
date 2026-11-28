@@ -14,13 +14,18 @@ namespace Whizbang.Data.Postgres;
 /// <param name="Batches">The reclaim batches it ran.</param>
 /// <param name="VectorsScanned">The vector keys the batches read.</param>
 /// <param name="VectorsReclaimed">The unreferenced vectors it deleted.</param>
+/// <param name="RowsConverted">The rows of fields turned shared over inline rows it moved into their vector tables.</param>
 /// <docs>fundamentals/perspectives/vector-fields#reclaiming-shared-vectors</docs>
-public readonly record struct SharedVectorMaintenanceResult(int Fields, int Batches, long VectorsScanned, long VectorsReclaimed);
+/// <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
+public readonly record struct SharedVectorMaintenanceResult(
+  int Fields, int Batches, long VectorsScanned, long VectorsReclaimed, long RowsConverted = 0);
 
 /// <summary>
-/// The maintenance work of <c>[VectorField(Shared = true)]</c> fields (#2630): each cycle walks every shared field's
-/// vector table in batches and deletes the vectors no row references any more (migration 771's
-/// <c>wh_reclaim_shared_vectors</c>). A walk resumes where the last cycle stopped, and a vector a writer holds is kept.
+/// The maintenance work of <c>[VectorField(Shared = true)]</c> fields: each cycle first moves the inline rows of every
+/// field turned shared over rows into its vector table (#2631, migration 772's <c>wh_convert_shared_vectors</c>), then
+/// walks every shared field's vector table in batches and deletes the vectors no row references any more (#2630,
+/// migration 771's <c>wh_reclaim_shared_vectors</c>). Both resume where the last cycle stopped, under one batch limit, and
+/// a vector a writer holds is kept.
 /// </summary>
 /// <docs>fundamentals/perspectives/vector-fields#reclaiming-shared-vectors</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorReclaimSqlTests.cs:TheMaintenanceStep_SweepsEverySharedField_UntilEachWalkFinishesAsync</tests>
@@ -73,7 +78,19 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
     var batches = 0;
     long scanned = 0;
     long reclaimed = 0;
-    foreach (var (table, column) in fields) {
+    long converted = 0;
+    foreach (var (table, column, _) in fields.Where(f => f.State == CONVERTING_IN)) {
+      var done = false;
+      while (!done && batches < _maxBatches) {
+        await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+        var (rows, finished) = await SharedVectorConversion.BatchAsync(
+          connection, database.Schema, table, column, _batchSize, connection.CommandTimeout, cancellationToken).ConfigureAwait(false);
+        converted += rows;
+        done = finished;
+        batches++;
+      }
+    }
+    foreach (var (table, column, _) in fields) {
       var finished = false;
       while (!finished && batches < _maxBatches) {
         await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
@@ -90,26 +107,28 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
         batches++;
       }
     }
-    if (reclaimed > 0) {
-      LogReclaimed(_logger, reclaimed, scanned, fields.Count);
+    if (reclaimed > 0 || converted > 0) {
+      LogMaintained(_logger, converted, reclaimed, scanned, fields.Count);
     }
-    return new SharedVectorMaintenanceResult(fields.Count, batches, scanned, reclaimed);
+    return new SharedVectorMaintenanceResult(fields.Count, batches, scanned, reclaimed, converted);
   }
 
-  private static async Task<List<(string Table, string Column)>> _fieldsAsync(
+  private const string CONVERTING_IN = "converting_in";
+
+  private static async Task<List<(string Table, string Column, string State)>> _fieldsAsync(
       PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
-    var fields = new List<(string, string)>();
+    var fields = new List<(string, string, string)>();
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT table_name, column_name FROM {prefix}wh_shared_vector_fields ORDER BY table_name, column_name", connection);
+      $"SELECT table_name, column_name, state FROM {prefix}wh_shared_vector_fields ORDER BY table_name, column_name", connection);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      fields.Add((reader.GetString(0), reader.GetString(1)));
+      fields.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
     }
     return fields;
   }
 
   [LoggerMessage(Level = LogLevel.Information,
-    Message = "Reclaimed {Reclaimed} unreferenced shared vectors ({Scanned} read) across {Fields} shared vector fields")]
-  private static partial void LogReclaimed(ILogger logger, long reclaimed, long scanned, int fields);
+    Message = "Moved {Converted} inline rows into vector tables and reclaimed {Reclaimed} unreferenced shared vectors ({Scanned} read) across {Fields} shared vector fields")]
+  private static partial void LogMaintained(ILogger logger, long converted, long reclaimed, long scanned, int fields);
 }

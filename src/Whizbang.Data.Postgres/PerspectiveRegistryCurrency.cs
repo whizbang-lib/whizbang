@@ -103,7 +103,7 @@ public static partial class PerspectiveRegistryCurrency {
       await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
       return await _convergeOpenAsync(connection, schema, payloads, commandTimeoutSeconds, services, log, cancellationToken)
         .ConfigureAwait(false);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException and not StoredFormConversionBlockedException) {
       LogFailed(log, ex, schema);
       return PerspectiveRegistryConvergence.Failed;
     }
@@ -137,7 +137,7 @@ public static partial class PerspectiveRegistryCurrency {
       }
       return await _convergeOpenAsync(connection, schema, payloads, commandTimeoutSeconds, services, log, cancellationToken)
         .ConfigureAwait(false);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException and not StoredFormConversionBlockedException) {
       LogFailed(log, ex, schema);
       return PerspectiveRegistryConvergence.Failed;
     } finally {
@@ -148,13 +148,19 @@ public static partial class PerspectiveRegistryCurrency {
   }
 
   /// <summary>The check, then the reconcile under the lock when the registry differs, on an open connection.</summary>
+  /// <remarks>
+  /// Once the registry describes this build, every shared vector field it no longer declares shared is converted back
+  /// to its inline form before the start goes on (#2631, <see cref="SharedVectorConversion"/>): this build reads the
+  /// field's column directly. A conversion that fails stops the start rather than being reported as a failed check.
+  /// </remarks>
   private static async Task<PerspectiveRegistryConvergence> _convergeOpenAsync(
       NpgsqlConnection connection, string schema, IReadOnlyList<PerspectiveRegistryPayload> payloads,
-      int commandTimeoutSeconds, IServiceProvider? services, ILogger log, CancellationToken cancellationToken) =>
-    await _reconcileIfStaleAsync(connection, schema, payloads, commandTimeoutSeconds, services, log, cancellationToken)
-      .ConfigureAwait(false)
-      ? PerspectiveRegistryConvergence.Reconciled
-      : PerspectiveRegistryConvergence.Current;
+      int commandTimeoutSeconds, IServiceProvider? services, ILogger log, CancellationToken cancellationToken) {
+    var reconciled = await _reconcileIfStaleAsync(connection, schema, payloads, commandTimeoutSeconds, services, log, cancellationToken)
+      .ConfigureAwait(false);
+    await SharedVectorConversion.ConvertOutAsync(connection, schema, commandTimeoutSeconds, log, cancellationToken).ConfigureAwait(false);
+    return reconciled ? PerspectiveRegistryConvergence.Reconciled : PerspectiveRegistryConvergence.Current;
+  }
 
   private static async Task<bool> _reconcileIfStaleAsync(
       NpgsqlConnection connection, string schema, IReadOnlyList<PerspectiveRegistryPayload> payloads,

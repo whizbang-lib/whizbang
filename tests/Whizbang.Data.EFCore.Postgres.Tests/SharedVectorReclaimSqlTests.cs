@@ -146,6 +146,27 @@ public class SharedVectorReclaimSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task TheMaintenanceStep_ConvertsAFieldTurnedSharedOverInlineRows_InBatchesThatResumeAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, TABLE);
+    for (var i = 0; i < 5; i++) {
+      await _insertAsync(conn, Guid.CreateVersion7(), $"[{i},3,3]", withReference: false);
+    }
+    await SharedVectorSqlTests._executeAsync(conn,
+      $"SELECT wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 3, '{TABLE}__read', NULL, NULL)");
+
+    var limited = await new SharedVectorMaintenanceStep(NullLogger.Instance, batchSize: 2, maxBatches: 1).RunOnceAsync(_services(), CancellationToken.None);
+    var inlineAfterOne = await SharedVectorSqlTests._scalarAsync<long>(conn, $"SELECT count(*) FROM {TABLE} WHERE embedding IS NOT NULL");
+    var rest = await new SharedVectorMaintenanceStep(NullLogger.Instance, batchSize: 2, maxBatches: 10).RunOnceAsync(_services(), CancellationToken.None);
+
+    await Assert.That(limited.RowsConverted).IsEqualTo(2L).Because("a cycle stops at its batch limit");
+    await Assert.That(inlineAfterOne).IsEqualTo(3L);
+    await Assert.That(rest.RowsConverted).IsEqualTo(3L).Because("the next cycle resumes after the rows already moved");
+    await Assert.That(await SharedVectorSqlTests._scalarAsync<string>(conn,
+      $"SELECT state FROM wh_shared_vector_fields WHERE table_name = '{TABLE}'")).IsEqualTo("shared");
+  }
+
+  [Test]
   public async Task TheMaintenanceStep_IsTheSameFromServices_WithOrWithoutALogger_AndRunsAsAStepAsync() {
     await using var conn = await _openAsync();
     await _wireAsync(conn);
@@ -172,12 +193,13 @@ public class SharedVectorReclaimSqlTests : EFCoreTestBase {
       $"SELECT wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 3, '{TABLE}__read', NULL, NULL)");
   }
 
-  private static async Task _insertAsync(NpgsqlConnection conn, Guid id, string vector, NpgsqlTransaction? transaction = null, string table = TABLE) {
+  private static async Task _insertAsync(
+      NpgsqlConnection conn, Guid id, string vector, NpgsqlTransaction? transaction = null, string table = TABLE, bool withReference = true) {
     await using var cmd = conn.CreateCommand();
     cmd.Transaction = transaction;
     cmd.CommandText = $"""
-      INSERT INTO {table} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, '{vector}'::vector, NULL)
+      INSERT INTO {table} (id, data, metadata, scope, created_at, updated_at, version, embedding{(withReference ? ", embedding_hash" : "")})
+      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, '{vector}'::vector{(withReference ? ", NULL" : "")})
       """;
     cmd.Parameters.AddWithValue(nameof(id), id);
     _ = await cmd.ExecuteNonQueryAsync();
