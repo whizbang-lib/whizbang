@@ -1603,14 +1603,43 @@ public abstract partial class Dispatcher(
     // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
     SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, cancellationToken));
 
-    // Invoke using delegate - zero reflection, strongly typed
-    var result = await invoker(message);
+    // Invoke using delegate - zero reflection, strongly typed. The handler's outbox writes are held until it returns, so a
+    // refusal drops them; the refusal itself reaches the caller as its exception (#2653).
+    var result = await _invokeHoldingWritesAsync(invoker, message, cancellationToken);
 
     // Auto-cascade: Extract and publish any IEvent instances from result (tuples, arrays, etc.)
     await _cascadeEventsFromResultAsync(result, messageType, sourceEnvelope: envelope, cancellationToken: cancellationToken);
     await ProcessTagsIfEnabledAsync(message, messageType, cancellationToken);
     await _invokeLocalRunPostLifecycleAsync(message, messageType, envelope, sourceEnvelope: null, storedId, cancellationToken);
     await _invokeImmediateDetachedReceptorsAsync(envelope, messageType);
+  }
+
+  /// <summary>
+  /// Runs a send's local handler with its outbox writes held until it returns (#2653): a refusal
+  /// (<see cref="CommandRefusedException"/>) drops them and reaches the caller; success or any other failure sends them
+  /// as before. With no outbox and no open unit of work nothing is held, so the host is still treated as outbox-less.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#a-local-caller</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCommandRefusalTests.cs</tests>
+  private ValueTask<object> _invokeHoldingWritesAsync(ReceptorInvoker<object> invoker, object message, CancellationToken cancellationToken) =>
+    DispatchOutboxCollector.Current is null && !_outboxRegistered
+      ? invoker(message)
+      : CommandRefusal.HoldingWritesAsync(
+        (Dispatcher: this, Invoker: invoker, Message: message, Token: cancellationToken),
+        static s => s.Invoker(s.Message),
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, s.Token));
+
+  /// <summary>Queues and flushes a local handler's held writes through a scope of their own, as an outbox write is.</summary>
+  private async ValueTask _releaseHeldWritesAsync(IReadOnlyList<OutboxMessage> held, CancellationToken cancellationToken) {
+    var scope = _scopeFactory.CreateAsyncScope();
+    try {
+      var strategy = scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>()
+        ?? throw new InvalidOperationException(
+          "IWorkCoordinatorStrategy is registered but resolved to nothing, so the outbox writes of a local handler cannot be queued.");
+      await CommandRefusal.QueueAndFlushAsync(strategy, held, cancellationToken).ConfigureAwait(false);
+    } finally {
+      await scope.DisposeAsync().ConfigureAwait(false);
+    }
   }
 
   /// <summary>
