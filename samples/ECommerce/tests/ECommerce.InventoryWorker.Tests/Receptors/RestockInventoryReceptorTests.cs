@@ -4,12 +4,12 @@
 using ECommerce.Contracts.Commands;
 using ECommerce.Contracts.Events;
 using ECommerce.Contracts.Lenses;
-using ECommerce.InventoryWorker.Lenses;
 using ECommerce.InventoryWorker.Receptors;
 using Microsoft.Extensions.Logging;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
+using Whizbang.Core.Perspectives;
 
 namespace ECommerce.InventoryWorker.Tests.Receptors;
 
@@ -21,9 +21,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_WithValidCommand_ReturnsInventoryRestockedEventAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -45,9 +45,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_PublishesInventoryRestockedEventAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -72,9 +72,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_SetsRestockedAtTimestampAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var beforeCall = DateTime.UtcNow;
 
@@ -99,9 +99,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_LogsInformation_AboutRestockingAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -121,9 +121,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_WithCancellationToken_CompletesSuccessfullyAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -145,9 +145,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_WithLargeQuantity_MapsCorrectlyAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -167,9 +167,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_WithZeroQuantity_MapsCorrectlyAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -189,9 +189,9 @@ public class RestockInventoryReceptorTests {
   public async Task HandleAsync_MapsNewTotalQuantityCorrectlyAsync() {
     // Arrange
     var dispatcher = new TestDispatcher();
-    var inventoryLens = new TestInventoryLens();
+    var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventoryLens, logger);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -206,12 +206,26 @@ public class RestockInventoryReceptorTests {
     // Assert - For now, NewTotalQuantity should equal QuantityAdded (no existing inventory)
     await Assert.That(result.NewTotalQuantity).IsEqualTo(50);
   }
+
+  [Test]
+  public async Task HandleAsync_AddsToTheQuantityTheStreamModelHoldsAsync() {
+    var dispatcher = new TestDispatcher();
+    var inventory = new TestInventoryStreamModel();
+    var productId = Guid.CreateVersion7();
+    inventory.SetInventory(productId, quantity: 30);
+    var receptor = new RestockInventoryReceptor(dispatcher, inventory, new TestLogger<RestockInventoryReceptor>());
+
+    var result = await receptor.HandleAsync(new RestockInventoryCommand { ProductId = productId, QuantityToAdd = 20 });
+
+    await Assert.That(result.NewTotalQuantity).IsEqualTo(50)
+      .Because("the total is the stream model's quantity, as of the product's latest events, plus the restock");
+  }
 }
 
 /// <summary>
-/// Test double for IInventoryLens that returns configurable inventory levels
+/// Test double for the stream model the receptor reads: the inventory of each product as of its latest events.
 /// </summary>
-internal class TestInventoryLens : IInventoryLens {
+internal sealed class TestInventoryStreamModel : IStreamModel<InventoryLevelDto> {
   private readonly Dictionary<Guid, InventoryLevelDto> _inventory = [];
 
   public void SetInventory(Guid productId, int quantity, int reserved = 0) {
@@ -224,18 +238,8 @@ internal class TestInventoryLens : IInventoryLens {
     };
   }
 
-  public Task<InventoryLevelDto?> GetByProductIdAsync(Guid productId, CancellationToken cancellationToken = default) {
-    _inventory.TryGetValue(productId, out var inventory);
+  public Task<InventoryLevelDto?> GetAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    _inventory.TryGetValue(streamId, out var inventory);
     return Task.FromResult(inventory);
-  }
-
-  public Task<IReadOnlyList<InventoryLevelDto>> GetAllAsync(CancellationToken cancellationToken = default) {
-    IReadOnlyList<InventoryLevelDto> result = [.. _inventory.Values];
-    return Task.FromResult(result);
-  }
-
-  public Task<IReadOnlyList<InventoryLevelDto>> GetLowStockAsync(int threshold = 10, CancellationToken cancellationToken = default) {
-    IReadOnlyList<InventoryLevelDto> result = [.. _inventory.Values.Where(i => i.Available <= threshold)];
-    return Task.FromResult(result);
   }
 }

@@ -4,33 +4,29 @@
 using ECommerce.Contracts.Commands;
 using ECommerce.Contracts.Events;
 using ECommerce.Contracts.Lenses;
-using ECommerce.InventoryWorker.Lenses;
-using ECommerce.InventoryWorker.Perspectives;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core;
-using Whizbang.Core.Perspectives.Sync;
+using Whizbang.Core.Perspectives;
 
 namespace ECommerce.InventoryWorker.Receptors;
 
-// WHIZ903 (#2640): this receptor should read IStreamModel instead of waiting for the perspective; the migration is a
-// separate change.
-#pragma warning disable WHIZ903
 /// <summary>
 /// Handles RestockInventoryCommand and publishes InventoryRestockedEvent.
-/// Uses [AwaitPerspectiveSync] to ensure the product exists in the perspective
-/// (ProductCreatedEvent has been processed) before restocking.
+/// Reads the product's inventory through IStreamModel, which folds every event committed to the product's stream onto
+/// the stored row, so a restock sent right after the product was created, or right after another restock, computes its
+/// total from the stream's latest events without waiting for the perspective to apply them.
 /// </summary>
-[AwaitPerspectiveSync(typeof(InventoryLevelsPerspective), EventTypes = [typeof(ProductCreatedEvent)])]
+/// <docs>fundamentals/perspectives/fold-on-read</docs>
 public class RestockInventoryReceptor(
   IDispatcher dispatcher,
-  IInventoryLens inventoryLens,
+  IStreamModel<InventoryLevelDto> inventory,
   ILogger<RestockInventoryReceptor> logger) : IReceptor<RestockInventoryCommand, InventoryRestockedEvent> {
   public async ValueTask<InventoryRestockedEvent> HandleAsync(
     RestockInventoryCommand message,
     CancellationToken cancellationToken = default) {
 
-    // Query current inventory level to calculate new total quantity
-    var currentInventory = await inventoryLens.GetByProductIdAsync(message.ProductId, cancellationToken);
+    // The inventory as of every event of the product's stream, applied or not
+    var currentInventory = await inventory.GetAsync(message.ProductId, cancellationToken);
 
     // Calculate new total quantity (current + added)
     // If inventory doesn't exist yet, start from 0 (defensive - should have been initialized by ProductCreatedEvent)
@@ -62,4 +58,3 @@ public class RestockInventoryReceptor(
     return inventoryRestocked;
   }
 }
-#pragma warning restore WHIZ903
