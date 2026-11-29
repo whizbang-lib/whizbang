@@ -79,7 +79,7 @@ public static partial class SharedVectorFieldStates {
   /// <param name="store">The store the heartbeat beat in, from <see cref="SharedVectorFields.Store"/>.</param>
   /// <param name="logger">Where a failed read is said.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SharedVectorTurnOffTests.cs:EveryHeartbeat_ReadsTheStates_AndTheNextOneReportsWhatItReadAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SharedVectorTurnOffTests.cs:AHeartbeatRead_WhereTheFunctionIsMissing_ReadsNone_AndOneThatFails_KeepsTheLastReadingAsync</tests>
   public static async Task RefreshAsync(DbCommand command, string prefix, string store, ILogger? logger, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(command);
     command.Parameters.Clear();

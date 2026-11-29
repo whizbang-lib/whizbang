@@ -1,5 +1,5 @@
 const string PerspectiveTablesSchema = @"-- Perspective Tables (auto-generated from PerspectiveRow<TModel> types)
--- Generated: generator v0.100.0.0
+-- Generated: generator v<version>
 -- Schema: perspectives
 
 CREATE SCHEMA IF NOT EXISTS ""perspectives"";

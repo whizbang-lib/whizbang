@@ -129,7 +129,11 @@ public class SharedVectorFieldGenerationTests {
 
     var schema = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions")).SourceText.ToString();
 
-    var tables = _section(schema, "const string PerspectiveTablesSchema = @\"", "\n\";") + "\n" + _section(schema, $"(\"{TABLE}\", @\"", "\")");
+    // The header names the generator's build version, which differs between a local build and CI; the schema is the rest.
+    var tables = string.Join("\n",
+      (_section(schema, "const string PerspectiveTablesSchema = @\"", "\n\";") + "\n" + _section(schema, $"(\"{TABLE}\", @\"", "\")"))
+        .Split('\n')
+        .Select(line => line.StartsWith("-- Generated: generator v", StringComparison.Ordinal) ? "-- Generated: generator v<version>" : line));
 
     await Assert.That(tables).IsEqualTo(_snapshot("EFCoreUnsharedVectorSchema.snapshot.txt", tables))
       .Because("an unopted field keeps the schema it had before sharing existed");

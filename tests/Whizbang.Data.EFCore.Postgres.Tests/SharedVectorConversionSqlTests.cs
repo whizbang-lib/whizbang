@@ -99,7 +99,7 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
     var triggersWhileConverting = await _triggersAsync(conn);
     var first = await _convertAsync(conn, 2);
     var readMidway = await _readAllAsync(conn, ids);
-    var rest = await _convertAsync(conn, 10);
+    var (_, finished) = await _convertAsync(conn, 10);
     var settled = await _stateAsync(conn);
     var viewWhileSettled = await SharedVectorSqlTests._scalarAsync<string?>(conn, $"SELECT to_regclass('{VIEW}')::text");
     var again = await _convertAsync(conn, 10);
@@ -110,7 +110,7 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
       .Because("the trigger stays while the field converts out (it clears a write's reference), beside the view's");
     await Assert.That(first).IsEqualTo((2L, false));
     await _assertBitsAsync(readMidway, ids.Count - 1);
-    await Assert.That(rest.Finished).IsTrue();
+    await Assert.That(finished).IsTrue();
     await Assert.That(settled).IsEqualTo("converted_out");
     await Assert.That(viewWhileSettled).IsEqualTo(VIEW)
       .Because("the view stays until every live instance has read that the field settled");
@@ -145,10 +145,10 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
     await SharedVectorSqlTests._executeAsync(conn, $"SELECT wh_attach_shared_vectors('{TABLE}', '{previous}')");
 
     await SharedVectorSqlTests._executeAsync(conn, $"SELECT wh_unshare_vector_field('{TABLE}', 'embedding')");
-    var done = await _convertAsync(conn, 10);
+    var (_, finished) = await _convertAsync(conn, 10);
     var dropped = await SharedVectorSqlTests._scalarAsync<int>(conn, "SELECT wh_drop_settled_shared_vector_fields()");
 
-    await Assert.That(done.Finished).IsTrue();
+    await Assert.That(finished).IsTrue();
     await Assert.That(dropped).IsEqualTo(1);
     await Assert.That(await SharedVectorSqlTests._scalarAsync<string?>(conn, $"SELECT to_regclass('{VECTORS}')::text")).IsEqualTo(VECTORS);
   }
@@ -165,10 +165,10 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
 
     await _shareAsync(conn);
     var state = await _stateAsync(conn);
-    var converted = await _convertAsync(conn, 10);
+    var (_, finished) = await _convertAsync(conn, 10);
 
     await Assert.That(state).IsEqualTo("converting_in").Because("the two rows the walk wrote back inline are moved again");
-    await Assert.That(converted.Finished).IsTrue();
+    await Assert.That(finished).IsTrue();
     await Assert.That(await _inlineAsync(conn)).IsEqualTo(0L);
     await Assert.That(await _stateAsync(conn)).IsEqualTo("shared");
   }

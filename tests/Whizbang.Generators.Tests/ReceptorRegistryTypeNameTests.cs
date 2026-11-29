@@ -126,16 +126,12 @@ public class ReceptorRegistryTypeNameTests {
 
   // ---- helpers ---------------------------------------------------------------------------------------------------
 
-  // The P:, M: and T: ids in the repository's BannedSymbols.txt, the list production projects build with.
+  // The P:, M: and T: ids in the repository's BannedSymbols.txt, the list production projects build with (embedded).
   private static HashSet<string> _bannedSymbolIds() {
-    var dir = new DirectoryInfo(AppContext.BaseDirectory);
-    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BannedSymbols.txt"))) {
-      dir = dir.Parent;
-    }
-    if (dir is null) {
-      throw new InvalidOperationException("BannedSymbols.txt not found above " + AppContext.BaseDirectory);
-    }
-    return [.. File.ReadAllLines(Path.Combine(dir.FullName, "BannedSymbols.txt"))
+    using var stream = typeof(ReceptorRegistryTypeNameTests).Assembly.GetManifestResourceStream("Repository/BannedSymbols.txt")
+      ?? throw new InvalidOperationException("BannedSymbols.txt is not embedded in the test assembly");
+    using var reader = new StreamReader(stream);
+    return [.. reader.ReadToEnd().Split('\n')
       .Select(line => line.Split(';')[0].Trim())
       .Where(id => id.Length > 2 && id[1] == ':' && !id.StartsWith('#'))];
   }

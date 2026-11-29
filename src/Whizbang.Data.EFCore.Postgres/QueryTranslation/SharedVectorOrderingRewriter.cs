@@ -44,7 +44,7 @@ internal sealed class SharedVectorOrderingRewriter : ExpressionVisitor {
     var matchType = select.Method.GetGenericArguments()[0];
     var key = (LambdaExpression)((UnaryExpression)node.Arguments[1]).Operand;
     var match = Expression.Parameter(matchType, "m");
-    var row = Expression.Property(match, nameof(SharedVectorMatch<object>.Row));
+    var row = Expression.Property(match, nameof(SharedVectorMatch<>.Row));
     var body = new ParameterReplacer(key.Parameters[0], row).Visit(key.Body);
     var arguments = new List<Expression> { Visit(select.Arguments[0]), Expression.Quote(Expression.Lambda(body, match)) };
     arguments.AddRange(node.Arguments.Skip(2));

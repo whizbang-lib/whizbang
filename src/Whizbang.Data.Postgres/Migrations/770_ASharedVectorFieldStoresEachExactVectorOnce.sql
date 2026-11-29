@@ -92,7 +92,7 @@ CREATE SEQUENCE IF NOT EXISTS __SCHEMA__.wh_shared_vector_field_state_seq;
 
 -- Numbers the state a field enters.
 -- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:EveryStateAFieldEnters_IsNumberedInOrderAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:EveryStateAFieldEnters_IsNumberedInOrder_AndEveryInstanceReadsThemAllAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_number_shared_vector_field_state()
 RETURNS trigger AS $$
 BEGIN
@@ -109,7 +109,7 @@ CREATE OR REPLACE TRIGGER wh_number_state BEFORE INSERT OR UPDATE ON __SCHEMA__.
 -- What every instance reads of the fields' states, on each heartbeat and at start: the framework chooses each field's
 -- read path from it (an index-driven search only over a settled field; the read view while a field converts out).
 -- <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:EveryStateAFieldEnters_IsNumberedInOrderAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorConversionSqlTests.cs:EveryStateAFieldEnters_IsNumberedInOrder_AndEveryInstanceReadsThemAllAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_shared_vector_field_states()
 RETURNS JSONB AS $$
   SELECT COALESCE(jsonb_agg(jsonb_build_array(f.table_name, f.column_name, f.state, f.view_name, f.state_sequence)

@@ -34,6 +34,9 @@
          so the runner tests read the code a runner runs with no file read at run time. -->
     <EmbeddedResource Include="..\..\src\Whizbang.Core\Perspectives\PerspectiveRunnerBase.cs"
                       LogicalName="WhizbangCore/PerspectiveRunnerBase.cs" />
+    <!-- #2652: the banned-API list production projects build with, embedded so the receptor registry test reads it
+         with no file read at run time. -->
+    <EmbeddedResource Include="..\..\BannedSymbols.txt" LogicalName="Repository/BannedSymbols.txt" />
     <!-- #2382: the registration file the EF Core generator emits, pinned byte for byte. -->
     <EmbeddedResource Include="Snapshots\*.txt" LogicalName="Whizbang.Generators.Tests.Snapshots.%(Filename)%(Extension)" />
   </ItemGroup>
