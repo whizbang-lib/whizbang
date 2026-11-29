@@ -105,10 +105,31 @@ public class SharedVectorCommandInterceptorTests {
     var otherGeneric = Expression.Convert(
       new[] { new List<int>() }.AsQueryable().Select(l => l).Expression, typeof(IOrderedQueryable<List<int>>));
     var cast = Expression.Convert(Expression.Constant(1), typeof(long));
+    var enumerable = Expression.Convert(
+      ((Expression<Func<IEnumerable<int>>>)(() => _numbers.Select(n => n))).Body, typeof(IEnumerable<int>));
 
     await Assert.That(SharedVectorOrderingRewriter.Rewrite(notGeneric)).IsEqualTo(notGeneric);
     await Assert.That(SharedVectorOrderingRewriter.Rewrite(otherGeneric)).IsEqualTo(otherGeneric);
     await Assert.That(SharedVectorOrderingRewriter.Rewrite(cast)).IsEqualTo(cast);
+    await Assert.That(SharedVectorOrderingRewriter.Rewrite(enumerable)).IsEqualTo(enumerable)
+      .Because("a Select that is not a query's is no search");
+  }
+
+  [Test]
+  public async Task AThenBy_IsMovedUnderTheSearchsProjection_KeepingAnyLambdaOfItsOwnAsync() {
+    var matches = new List<SharedVectorMatch<string>> { new() { Row = "b" }, new() { Row = "a" } }.AsQueryable();
+    var rows = matches.OrderBy(m => m.Row.Length).Select(m => m.Row);
+    var ordered = (IOrderedQueryable<string>)rows.Provider.CreateQuery<string>(
+      Expression.Convert(rows.Expression, typeof(IOrderedQueryable<string>)));
+    var query = ordered.ThenBy(r => _numbers.Count(n => n > r.Length)).ThenBy(r => r);
+
+    var rewritten = SharedVectorOrderingRewriter.Rewrite(query.Expression);
+    var result = rows.Provider.CreateQuery<string>(rewritten).ToList();
+
+    await Assert.That(rewritten).IsAssignableTo<MethodCallExpression>();
+    await Assert.That(((MethodCallExpression)rewritten).Method.Name).IsEqualTo(nameof(Queryable.Select))
+      .Because("both ThenBy calls now order the matches, under the projection back to the rows");
+    await Assert.That(result).IsEquivalentTo(["a", "b"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
   [Test]
