@@ -716,16 +716,19 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         }
       }
 
+      IReadOnlyList<OutboxMessage>? refusalOutbox = null;
       if (!stateOnly) {
-        await InvokeInboxLifecycleStageAsync(
+        refusalOutbox = await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
           "PreInbox", ct, detachedCancellationToken: stoppingToken);
         LogDiagPreInboxReturned(_logger, work.MessageId);
       }
 
       // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
-      // calls commit_handler_batch.
-      var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored);
+      // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
+      // refusal event rides this completion's outbox messages: no write of its own.
+      var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,
+        newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
       await _enqueueCommitAsync(commitRequest, ct);
       LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
 
@@ -1305,7 +1308,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Lifecycle stage invocation requires the full set of stage descriptors + ambient context; bundling would obscure call-site intent.")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the full detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback; the branches are interrelated and splitting would force passing the typed envelope through helper boundaries.")]
-  internal async Task InvokeInboxLifecycleStageAsync(
+  internal async Task<IReadOnlyList<OutboxMessage>?> InvokeInboxLifecycleStageAsync(
       InboxWork work,
       IMessageEnvelope? typedEnvelope,
       IReceptorInvoker? receptorInvoker,
@@ -1322,7 +1325,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     // If left default, falls back to <paramref name="cancellationToken"/> for backward-compat.
     var detachedCt = detachedCancellationToken == default ? cancellationToken : detachedCancellationToken;
     if (typedEnvelope is null || receptorInvoker is null) {
-      return;
+      return null;
     }
     // PostInbox is where this service handles the message, so ImmediateDetached fires once, after it,
     // and after no other stage (#1386): after the detached stage when one runs (a receptor without
@@ -1361,9 +1364,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
       || RuntimeHasReceptors(runtimeMessageType, inlineStage);
     if (!hasDetached && !hasInline) {
-      return;
+      return null;
     }
 
+    IReadOnlyList<OutboxMessage>? refusalOutbox = null;
     try {
       var lifecycleContext = new LifecycleExecutionContext {
         CurrentStage = detachedStage,
@@ -1406,6 +1410,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
             }
           } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
             // graceful shutdown
+          } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
+            // #2653: a refusal is the message's outcome. Its completion is already queued (PostInbox) or about to be
+            // (PreInbox); routing it to the failure channel would race that completion and retry a refused command.
+            _endRefusalRaisedOutsideTheInvoker(work, typedEnvelope, stageName + "Detached", refused);
           } catch (Exception ex) {
             _logLifecycleError(work.MessageId, stageName + "Detached", ex);
             // Slice 7 of release/v0.645.0-alpha.1 — mirrors Slice 1's outbox fix:
@@ -1426,7 +1434,11 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // Inline: blocks until complete
       if (hasInline) {
         lifecycleContext = lifecycleContext with { CurrentStage = inlineStage };
-        await receptorInvoker.InvokeAsync(typedEnvelope, inlineStage, lifecycleContext, cancellationToken);
+        // #2653: a refusal at the inline PreInbox stage hands its refusal event back here, for the row's completion
+        using (var capture = inlineStage == LifecycleStage.PreInboxInline ? CommandRefusal.BeginCapture() : default) {
+          await receptorInvoker.InvokeAsync(typedEnvelope, inlineStage, lifecycleContext, cancellationToken);
+          refusalOutbox = capture.Messages;
+        }
         if (isHandlingStage && !hasDetached) {
           // ImmediateDetached is never part of the inbox unit of work (#1393): it starts after the handler, in its
           // own scope, and its failure is logged without failing the message
@@ -1440,6 +1452,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // receptor rejected; enough restarts would quarantine healthy traffic. The partition
       // consumer catches this and ends its loop, leaving the row for the next claim cycle.
       throw;
+    } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
+      // #2653: an invoker that let a refusal out still ends it as a refusal, never as a failure that retries it
+      _endRefusalRaisedOutsideTheInvoker(work, typedEnvelope, stageName, refused);
     } catch (Exception ex) {
       _logLifecycleError(work.MessageId, stageName, ex);
       // Slice 7 of release/v0.645.0-alpha.1 — mirrors Slice 1's outbox fix:
@@ -1454,6 +1469,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         Reason = ClassifyHandlerFailure(ex),
       }, cancellationToken);
     }
+    return refusalOutbox;
+  }
+
+  /// <summary>
+  /// Ends a refusal that reached the worker instead of ending in the receptor invoker (#2653), as the invoker would have
+  /// ended it: nothing goes to the failure channel, so the row completes, and no later stage handles the message.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#one-classifier</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCommandRefusalTests.cs</tests>
+  private void _endRefusalRaisedOutsideTheInvoker(InboxWork work, IMessageEnvelope typedEnvelope, string stageName, CommandRefusedException refused) {
+    CommandRefusal.MarkRefused(typedEnvelope, refused);
+    LogInboxStageRefused(_logger, work.MessageId, work.MessageType, stageName, refused.Code, refused.Reason);
   }
 
   /// <summary>
@@ -1540,6 +1567,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     Message = "Redelivery bundle {BundleId}: the handled ledger could not be read, so none of its {ChildCount} repaired " +
               "events can be proven never handled; each is stored state only and runs no receptor")]
   static partial void LogHandledLedgerUnavailable(ILogger logger, Guid bundleId, int childCount, Exception exception);
+
+  [LoggerMessage(EventId = 89, Level = LogLevel.Information,
+    Message = "Inbox message {MessageId} ({MessageType}) was refused at {Stage} ({Code}): {Reason}. It completes without a retry")]
+  static partial void LogInboxStageRefused(ILogger logger, Guid messageId, string messageType, string stage, string code, string reason);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "InboxDispatchWorker started: maxInboxAttempts={MaxInboxAttempts}")]
