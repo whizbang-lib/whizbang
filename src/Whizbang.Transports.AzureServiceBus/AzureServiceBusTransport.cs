@@ -177,6 +177,33 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   /// <summary>
+  /// The constructor published before <see cref="AsbAcceptorMetrics"/> was added (#2654), kept so a consumer
+  /// compiled against it still binds; it builds the same transport with no acceptor metrics.
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:ThePreviouslyPublishedConstructor_StillBuildsAWorkingTransportAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The published signature, kept unchanged for binary compatibility.")]
+  public AzureServiceBusTransport(
+    ServiceBusClient client,
+    JsonSerializerOptions jsonOptions,
+    AzureServiceBusOptions? options,
+    ILogger<AzureServiceBusTransport>? logger,
+    IServiceBusAdminClient? adminClient,
+    Whizbang.Core.Messaging.IReceptorRegistry? receptorRegistry,
+    Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry? perspectiveRegistry,
+    Whizbang.Core.Messaging.IRawReceptorRegistry? rawReceptorRegistry,
+    Whizbang.Core.Messaging.IMessageTypeBinder? typeBinder,
+    IMessageDiscardPolicy? discardPolicy,
+    IReadOnlySet<string>? absorbedNamespaces,
+    TimeProvider? timeProvider,
+    Whizbang.Core.Routing.IPoisonMessageDetector? poisonDetector,
+    Whizbang.Core.Security.ReceptorInterceptorPipeline? receptorInterceptors
+  ) : this(
+    client, jsonOptions, options, logger, adminClient, receptorRegistry, perspectiveRegistry, rawReceptorRegistry,
+    typeBinder, discardPolicy, absorbedNamespaces, timeProvider, poisonDetector, receptorInterceptors, acceptorMetrics: null) {
+  }
+
+  /// <summary>
   /// Initializes a new instance of AzureServiceBusTransport with a shared ServiceBusClient.
   /// The transport does NOT dispose the injected client - the DI container manages its lifetime.
   /// </summary>
