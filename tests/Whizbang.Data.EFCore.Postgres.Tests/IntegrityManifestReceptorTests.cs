@@ -2996,12 +2996,12 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the repair cannot be addressed without a requester identity — sending nowhere would look identical to a healthy audit");
   }
 
-  // A GRANTED bulk backfill whose origin has not yet taught its request address must be withheld
-  // at the send, after the ledger has already recorded the attempt. Distinct from the drill-down
-  // withhold beside it: that one is a stream-page ask, this one is the whole window's redelivery,
-  // and only this path can put a range-bounded RequestRedeliveryCommand on the wire.
+  // A bulk backfill whose origin has not yet taught its request address must be withheld, and
+  // (#2658) before the ledger is asked for an attempt. Distinct from the drill-down withhold beside
+  // it: that one is a stream-page ask, this one is the whole window's redelivery, and only this
+  // path can put a range-bounded RequestRedeliveryCommand on the wire.
   [Test]
-  public async Task ManifestReceptor_GrantedBulkBackfill_WithNoOriginRequestAddress_WithholdsTheSendAsync() {
+  public async Task ManifestReceptor_BulkBackfill_WithNoOriginRequestAddress_WithholdsTheAskAsync() {
     var coordinator = new AuditCoordinator {
       WindowedTypeResult = new WindowedDigestResult {
         Digests = [_typeDigest("Contracts.TypeX", 99, 98, 100)],   // local holds 100 of 5000
@@ -3040,8 +3040,7 @@ public partial class IntegrityManifestReceptorTests {
         e.Message.Contains("Repair request to 'origin-svc' withheld (Contracts.TypeX, 0 stream(s))",
           StringComparison.Ordinal)))
       .IsTrue()
-      .Because("the ledger has already burned an attempt on this bucket, so a silent withhold "
-             + "would leave the deficit un-backfilled and the spent attempt unexplained");
+      .Because("a silent withhold would leave the deficit un-backfilled with nothing to say why");
   }
 
   // The stream-scoped repair has no infrastructure check before it is called — its own guard is

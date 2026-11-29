@@ -1346,8 +1346,19 @@ public sealed partial class IntegrityManifestReceptor(
           keys[i], origin.DigestLo, origin.DigestHi, mine?.DigestLo ?? 0, mine?.DigestHi ?? 0, IsDeficit: true, deficit);
       }
       _ = await ledger.TryBeginReportBatchAsync(observations, now, cooldown, cancellationToken).ConfigureAwait(false);
-      var grants = await ledger.TryBeginRepairBatchAsync(
-        keys, now, backoff, options.MaxRepairAttemptsPerBucket, keys.Count, cancellationToken).ConfigureAwait(false);
+      // #2658: granted only once it can leave. A grant whose send was then skipped spent an attempt and recorded neither a
+      // wait nor a window, which left the type lane where nothing would ask again. Directed or not at all: without the
+      // origin's carried address the ask waits for a checkpoint to teach it.
+      var addressable = !string.IsNullOrEmpty(services.GetService<IntegrityGapTracker>()?.GetRequestTopic(message.OriginServiceId));
+      if (!addressable) {
+        foreach (var (origin, _, _) in bulkCandidates) {
+          LogRepairSkippedNoOriginTopic(logger, message.OriginServiceName, origin.EventType, 0);
+        }
+      }
+      IReadOnlyList<bool> grants = !addressable
+        ? []
+        : await ledger.TryBeginRepairBatchAsync(
+            keys, now, backoff, options.MaxRepairAttemptsPerBucket, keys.Count, cancellationToken).ConfigureAwait(false);
       var metrics = services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
       for (var i = 0; i < bulkCandidates.Count; i++) {
         var (origin, _, deficit) = bulkCandidates[i];
@@ -1365,15 +1376,15 @@ public sealed partial class IntegrityManifestReceptor(
         metrics?.RepairsRequested.Add(1,
           new KeyValuePair<string, object?>("source", "bulk"),
           new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
-        var sent = await _sendBulkBackfillRequestAsync(services, options, sender, message, origin.TenantScope, origin.EventType, cancellationToken)
+        // #2034: the bulk request answers the type lane and every per-stream drain row of the type inside its window, so
+        // those wait for it instead of re-shipping the same window beside it. #2658: recorded before it is sent, as the
+        // drain records (#2223): an answer can outrun the publish, and a send that fails leaves the type lane its window
+        // and a wait that lapses, after which the drain asks again over that window.
+        _ = await ledger.MarkAnswerPendingAsync(
+          [keys[i]], message.SinceSequence ?? 0, message.ComputedThrough,
+          now, TimeSpan.FromMinutes(options.RepairAnswerTimeoutMinutes), cancellationToken).ConfigureAwait(false);
+        await _sendBulkBackfillRequestAsync(services, options, sender, message, origin.TenantScope, origin.EventType, cancellationToken)
           .ConfigureAwait(false);
-        if (sent) {
-          // #2034: the bulk request answers the type lane and every per-stream drain row of the type inside its window,
-          // so those wait for it instead of re-shipping the same window beside it.
-          _ = await ledger.MarkAnswerPendingAsync(
-            [keys[i]], message.SinceSequence ?? 0, message.ComputedThrough,
-            now, TimeSpan.FromMinutes(options.RepairAnswerTimeoutMinutes), cancellationToken).ConfigureAwait(false);
-        }
         LogBulkBackfillRequested(logger, origin.EventType, origin.TenantScope, deficit, message.OriginServiceName);
       }
     }
@@ -1580,16 +1591,13 @@ public sealed partial class IntegrityManifestReceptor(
     string Requester,
     string Topic);
 
-  private async Task<bool> _sendBulkBackfillRequestAsync(
+  // Sent only once the caller found the origin's request address, so the tracker holds it.
+  private static async Task _sendBulkBackfillRequestAsync(
       IServiceProvider services, StreamIntegrityOptions options, ControlPlaneSender sender,
       IntegrityManifest manifest, string? tenantScope, string eventType,
       CancellationToken cancellationToken) {
     var (transport, serializer, instanceProvider, requester, topic) = sender;
-    var originRequestTopic = services.GetService<IntegrityGapTracker>()?.GetRequestTopic(manifest.OriginServiceId);
-    if (string.IsNullOrEmpty(originRequestTopic)) {
-      LogRepairSkippedNoOriginTopic(logger, manifest.OriginServiceName, eventType, 0);
-      return false;
-    }
+    var originRequestTopic = services.GetRequiredService<IntegrityGapTracker>().GetRequestTopic(manifest.OriginServiceId)!;
 
     var (fromSequence, toSequence) = IntegrityRepairSupport.RedeliveryWindow(manifest);
     // #2365: the request's span, a child of this comparison; the origin's answer and the repair join it.
@@ -1627,7 +1635,6 @@ public sealed partial class IntegrityManifestReceptor(
     await transport.PublishAsync(serialized.JsonEnvelope,
       Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestRedeliveryCommand), options), serialized.EnvelopeType,
       cancellationToken: cancellationToken).ConfigureAwait(false);
-    return true;
   }
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "One repair request: where it is answered (services, options, manifest), what it asks for (tenant, type, streams, named events) and its cancellation. A request object would only restate these fields.")]
