@@ -111,7 +111,7 @@ public class SyncEventTypeRegistryGenerator : IIncrementalGenerator {
     var eventTypesArg = attribute.NamedArguments.FirstOrDefault(na => na.Key == "EventTypes");
     var listed = eventTypesArg.Value.Kind == TypedConstantKind.Array && !eventTypesArg.Value.IsNull
       ? eventTypesArg.Value.Values
-      : ImmutableArray<TypedConstant>.Empty;
+      : [];
 
     // #2640: no event types listed means the events the perspective applies. Registering none left nothing tracked, so
     // the wait found no pending event and returned at once, having waited for nothing.
