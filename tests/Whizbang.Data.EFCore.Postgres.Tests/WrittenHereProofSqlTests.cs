@@ -122,6 +122,29 @@ public partial class WrittenHereOriginRestorationSqlTests {
       .Because("the local lane is not an origin");
   }
 
+  [Test]
+  public async Task TheProofsCalls_UnderTheCoordinatorGate_AnswerAsWithoutItAsync() {
+    // The gate a host may set bounds the coordinator's concurrent statements; each of the proof's calls takes it.
+    await using var conn = await _openAsync();
+    var proven = await _emitHereAsync(conn, StoredMetadataCorpus.Orders);
+    await _misattributeAsync(conn, proven, _billing, 7);
+    var stream = await _streamOfAsync(conn, proven);
+    await _ledgerRowAsync(conn, stream, isDeficit: false, deficitEvents: -1);
+    var ctx = CreateDbContext();
+    _proofContexts.Add(ctx);
+    using var gate = new WorkCoordinatorGate(maxConcurrent: 1, logger: Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkCoordinatorGate>.Instance);
+    var gated = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+      ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions(), gate: gate);
+
+    var candidates = await gated.IntegritySurplusCandidatesAsync(_billing, [new(_billing, TENANT, REACTION_TYPE, stream)], limit: 10);
+    var held = await gated.IntegrityHeldAsReceivedFromAsync(_billing, [proven]);
+    var moved = await gated.IntegrityRestoreProvenWrittenHereAsync(_billing, [proven]);
+
+    await Assert.That(candidates).IsEquivalentTo([proven]);
+    await Assert.That(held).IsEquivalentTo([proven]).Because("this store holds it with the asked service as its origin");
+    await Assert.That(moved).IsEqualTo(1);
+  }
+
   private EFCoreWorkCoordinator<WorkCoordinationDbContext> _efCoordinator() {
     var ctx = CreateDbContext();
     _proofContexts.Add(ctx);

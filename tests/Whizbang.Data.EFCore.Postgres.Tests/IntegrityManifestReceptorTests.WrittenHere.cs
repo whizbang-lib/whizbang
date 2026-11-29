@@ -110,9 +110,9 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]) with { ReceivedFromRequester = [proven] });
 
-    var restore = coordinator.ProvenRestores.Single();
-    await Assert.That(restore.Origin).IsEqualTo(coordinator.OriginId).Because("only rows stored under the origin that answered can move");
-    await Assert.That(restore.Ids).IsEquivalentTo([proven]);
+    var (restoredFrom, ids) = coordinator.ProvenRestores.Single();
+    await Assert.That(restoredFrom).IsEqualTo(coordinator.OriginId).Because("only rows stored under the origin that answered can move");
+    await Assert.That(ids).IsEquivalentTo([proven]);
   }
 
   [Test]

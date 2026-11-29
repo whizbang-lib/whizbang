@@ -90,10 +90,10 @@ public class LedgerRecheckWorkerTests {
     await Assert.That(request.WrittenHereCandidates).IsEquivalentTo([candidate]);
     await Assert.That(request.RequesterServiceId).IsEqualTo(coordinator.LocalServiceId)
       .Because("the origin records this service's id on what it received from here");
-    var call = coordinator.CandidateCalls.Single();
-    await Assert.That(call.Origin).IsEqualTo(origin);
-    await Assert.That(call.Keys.Single()).IsEqualTo(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", stream));
-    await Assert.That(call.Limit).IsEqualTo(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES);
+    var (calledFor, keys, limit) = coordinator.CandidateCalls.Single();
+    await Assert.That(calledFor).IsEqualTo(origin);
+    await Assert.That(keys.Single()).IsEqualTo(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", stream));
+    await Assert.That(limit).IsEqualTo(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES);
   }
 
   [Test]
