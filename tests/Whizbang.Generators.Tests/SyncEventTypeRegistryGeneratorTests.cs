@@ -458,6 +458,76 @@ public class SyncEventTypeRegistryGeneratorTests {
     await Assert.That(generatedSource).DoesNotContain("SyncEventTypeRegistrations.Register(");
   }
 
+  private const string PERSPECTIVE_SOURCE = """
+        using System;
+        using Whizbang.Core;
+        using Whizbang.Core.Perspectives;
+        using Whizbang.Core.Perspectives.Sync;
+
+        namespace TestApp {
+          public record RowAdded : IEvent { [StreamId] public Guid ListId { get; init; } public string Owner { get; init; } = ""; }
+          public record RowRemoved : IEvent { [StreamId] public Guid ListId { get; init; } }
+          public record RowsModel { [StreamId] public Guid ListId { get; init; } }
+
+          public class RowsPerspective : IPerspectiveFor<RowsModel, RowAdded, RowRemoved> {
+            public RowsModel Apply(RowsModel currentData, RowAdded @event) => currentData;
+            public RowsModel Apply(RowsModel currentData, RowRemoved @event) => currentData;
+          }
+
+          public class OwnersPerspective : IGlobalPerspectiveFor<RowsModel, string, RowAdded> {
+            public string GetPartitionKey(RowAdded @event) => @event.Owner;
+            public RowsModel Apply(RowsModel currentData, RowAdded @event) => currentData;
+          }
+
+          __RECEPTOR__
+        }
+        """;
+
+  /// <summary>
+  /// #2640: a sync with no event types listed waits for the events the perspective applies. It used to register none, so
+  /// nothing was tracked and the wait returned at once having waited for nothing.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles()]
+  [Arguments("[AwaitPerspectiveSync(typeof(RowsPerspective))]")]
+  [Arguments("[AwaitPerspectiveSync(typeof(RowsPerspective), EventTypes = null)]")]
+  [Arguments("[AwaitPerspectiveSync(typeof(RowsPerspective), EventTypes = new Type[0])]")]
+  public async Task Generator_NoEventTypesListed_RegistersTheEventsThePerspectiveAppliesAsync(string attribute) {
+    var source = PERSPECTIVE_SOURCE.Replace("__RECEPTOR__", attribute + " public class RowsReceptor { }");
+
+    var result = GeneratorTestHelper.RunGenerator<SyncEventTypeRegistryGenerator>(source);
+
+    var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, GENERATED_FILE_NAME);
+    await Assert.That(generatedSource).Contains("Register(typeof(global::TestApp.RowAdded), \"TestApp.RowsPerspective\")");
+    await Assert.That(generatedSource).Contains("Register(typeof(global::TestApp.RowRemoved), \"TestApp.RowsPerspective\")");
+    await Assert.That(_countRegistrations(generatedSource!)).IsEqualTo(2);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_NoEventTypesListed_ForAGlobalPerspective_RegistersTheEventsItAppliesAsync() {
+    var source = PERSPECTIVE_SOURCE.Replace("__RECEPTOR__", "[AwaitPerspectiveSync(typeof(OwnersPerspective))] public class OwnersReceptor { }");
+
+    var result = GeneratorTestHelper.RunGenerator<SyncEventTypeRegistryGenerator>(source);
+
+    var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, GENERATED_FILE_NAME);
+    await Assert.That(generatedSource).Contains("Register(typeof(global::TestApp.RowAdded), \"TestApp.OwnersPerspective\")");
+    await Assert.That(_countRegistrations(generatedSource!)).IsEqualTo(1);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_EventTypesListed_RegistersOnlyThoseAsync() {
+    var source = PERSPECTIVE_SOURCE.Replace(
+      "__RECEPTOR__", "[AwaitPerspectiveSync(typeof(RowsPerspective), EventTypes = new[] { typeof(RowRemoved) })] public class RowsReceptor { }");
+
+    var result = GeneratorTestHelper.RunGenerator<SyncEventTypeRegistryGenerator>(source);
+
+    var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, GENERATED_FILE_NAME);
+    await Assert.That(generatedSource).Contains("Register(typeof(global::TestApp.RowRemoved), \"TestApp.RowsPerspective\")");
+    await Assert.That(_countRegistrations(generatedSource!)).IsEqualTo(1);
+  }
+
   [Test]
   [RequiresAssemblyFiles()]
   public async Task Generator_NoEventTypesNamedArgument_SkipsMappingAsync() {
