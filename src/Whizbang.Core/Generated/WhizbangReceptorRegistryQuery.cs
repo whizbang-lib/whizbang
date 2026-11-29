@@ -118,7 +118,15 @@ public static class WhizbangReceptorRegistryQuery {
   /// uses <c>+</c> for nested types and includes the assembly (e.g., <c>"Ns.Outer+Inner, Asm"</c>).
   /// This method bridges the two formats so the drop-gate lookup works correctly.
   /// </summary>
-  internal static string NormalizeTypeName(string typeName) {
+  /// <remarks>
+  /// Public so the generated receptor registry, compiled into each consumer, compares its runtime
+  /// registrations through this same function rather than a copy of it (#2652).
+  /// </remarks>
+  /// <param name="typeName">A type name in the wire, versioned assembly-qualified, CLR or display form.</param>
+  /// <returns>The name without its assembly, nested types joined with <c>.</c>.</returns>
+  /// <docs>extending/internals/receptor-registry-query</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ReceptorRegistryTypeNameTests.cs:GeneratedRegistry_RuntimeRegistration_MatchesEveryNameFormTheRuntimeComparesAsync</tests>
+  public static string NormalizeTypeName(string typeName) {
     // Strip assembly qualifier (everything after first ", ")
     var commaIdx = typeName.IndexOf(", ", System.StringComparison.Ordinal);
     var nameOnly = commaIdx >= 0 ? typeName[..commaIdx] : typeName;

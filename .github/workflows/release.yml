@@ -171,20 +171,31 @@ jobs:
         uses: ./.github/actions/setup-dotnet-retry
 
       - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@220647997b450f3e9364b6cf6a357197f17d924b # v4.7.2
+        uses: gittools/actions/gitversion/setup@389fe43e6b0189b98c40c43553070ac029304635 # v5.0.0
         with:
-          versionSpec: '6.2.x'
+          versionSpec: '7.0.x'
 
       - name: Determine Base Version
         id: gitversion
         run: |
           OUTFILE="${RUNNER_TEMP}/gitversion.json"
-          dotnet-gitversion /config GitVersion.yml /output file /outputfile "$OUTFILE"
+          dotnet-gitversion --config GitVersion.yml --output file --output-file "$OUTFILE" --telemetry-opt-out
           sed -i '1s/^\xEF\xBB\xBF//' "$OUTFILE"
-          SEMVER=$(jq -r '.SemVer' "$OUTFILE")
-          FULLSEMVER=$(jq -r '.FullSemVer' "$OUTFILE")
-          echo "semVer=$SEMVER" >> $GITHUB_OUTPUT
-          echo "fullSemVer=$FULLSEMVER" >> $GITHUB_OUTPUT
+          # Every output this job reads comes from GitVersion's own JSON (#2648): a read of an output
+          # the step never wrote is empty, with no error. PreReleaseLabel is GitVersion 7's name for the
+          # full label (beta.1); GitVersion 6 called it PreReleaseTag.
+          gv() { jq -r "$1 // \"\" | tostring" "$OUTFILE"; }
+          {
+            echo "semVer=$(gv .SemVer)"
+            echo "fullSemVer=$(gv .FullSemVer)"
+            echo "major=$(gv .Major)"
+            echo "minor=$(gv .Minor)"
+            echo "patch=$(gv .Patch)"
+            echo "preReleaseLabel=$(gv .PreReleaseLabel)"
+            echo "informationalVersion=$(gv .InformationalVersion)"
+            echo "branchName=$(gv .BranchName)"
+            echo "sha=$(gv .Sha)"
+          } >> "$GITHUB_OUTPUT"
         continue-on-error: true
 
       - name: Fallback Version (if GitVersion fails)
@@ -199,13 +210,13 @@ jobs:
             echo "major=0" >> "$GITHUB_OUTPUT"
             echo "minor=0" >> "$GITHUB_OUTPUT"
             echo "patch=0" >> "$GITHUB_OUTPUT"
-            echo "preReleaseTag=" >> "$GITHUB_OUTPUT"
+            echo "preReleaseLabel=" >> "$GITHUB_OUTPUT"
           else
             # Default fallback
             echo "major=0" >> "$GITHUB_OUTPUT"
             echo "minor=9" >> "$GITHUB_OUTPUT"
             echo "patch=99" >> "$GITHUB_OUTPUT"
-            echo "preReleaseTag=fallback" >> "$GITHUB_OUTPUT"
+            echo "preReleaseLabel=fallback" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Calculate Final Version
@@ -217,11 +228,11 @@ jobs:
           GV_MAJOR: ${{ steps.gitversion.outputs.major }}
           GV_MINOR: ${{ steps.gitversion.outputs.minor }}
           GV_PATCH: ${{ steps.gitversion.outputs.patch }}
-          GV_PRERELEASE: ${{ steps.gitversion.outputs.preReleaseTag }}
+          GV_PRERELEASE: ${{ steps.gitversion.outputs.preReleaseLabel }}
           FB_MAJOR: ${{ steps.fallback.outputs.major }}
           FB_MINOR: ${{ steps.fallback.outputs.minor }}
           FB_PATCH: ${{ steps.fallback.outputs.patch }}
-          FB_PRERELEASE: ${{ steps.fallback.outputs.preReleaseTag }}
+          FB_PRERELEASE: ${{ steps.fallback.outputs.preReleaseLabel }}
         run: |
           # Check if explicit version was provided
           EXPLICIT_VERSION="$INPUT_VERSION"

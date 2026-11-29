@@ -1,6 +1,7 @@
 #!/usr/bin/env pwsh
 # Copyright (c) whizbang-lib contributors.
 # SPDX-License-Identifier: MIT
+# Step outputs: postgres, inmemory, rabbitmq, servicebus, azureblob, integration, component, unit
 
 #Requires -Version 7.0
 

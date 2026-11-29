@@ -58,6 +58,11 @@ Shared data: `.github/nuget-packages.txt` (the packages every full publish ships
 `.github/inert-paths.txt` (paths that cannot affect the build or tests, read through
 `.github/scripts/Test-InertDiff.ps1`). The rules of the one required check, `Gate · CI result`, are
 `.github/scripts/Test-CiResult.ps1`, with tests in `.github/scripts/tests/` run by `Test · Pipeline scripts`.
+Those tests also fail a workflow that reads a step output (`steps.<id>.outputs.<name>`) its step never writes,
+which Actions would otherwise read as an empty string (`.github/scripts/Find-UnwrittenStepOutputs.ps1`, #2648):
+a step writes an output on a `$GITHUB_OUTPUT` line, through a local action's `outputs:`, through a third-party
+action listed in that script with its declared outputs, or by a `# Step outputs: a, b` line on a repository
+script, or in a run block, that builds its names at run time.
 The build, test and analysis reusables take a `runs-on` input (JSON, default `"ubuntu-latest"`) that CI fills
 from `Plan · Pick runners` (below); every other caller leaves it unset.
 

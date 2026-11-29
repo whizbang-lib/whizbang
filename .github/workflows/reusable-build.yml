@@ -108,6 +108,7 @@ jobs:
         id: frameworks
         shell: pwsh
         run: |
+          # Step outputs: test-frameworks, sample-test-frameworks
           foreach ($output in @(
               @{ Name = 'test-frameworks'; Props = 'Directory.Build.props' },
               @{ Name = 'sample-test-frameworks'; Props = 'samples/ECommerce/Directory.Build.props' })) {
