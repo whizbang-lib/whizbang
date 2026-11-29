@@ -410,6 +410,9 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
   /// <summary>False for a store that tracks no versions (every read Unchecked).</summary>
   public bool Versioned { get; set; } = true;
 
+  /// <summary>False for a store that keeps no metadata beside a row: its metadata read answers null.</summary>
+  public bool KeepsMetadata { get; set; } = true;
+
   /// <summary>Refuses every write quietly, as the ordering guard does.</summary>
   public bool RefuseWrites { get; set; }
 
@@ -493,7 +496,7 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
   }
 
   public Task<PerspectiveMetadata?> GetMetadataByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
-    Task.FromResult(_rows.TryGetValue(streamId, out var row) ? row.Metadata : null);
+    Task.FromResult(KeepsMetadata && _rows.TryGetValue(streamId, out var row) ? row.Metadata : null);
 
   public Task<bool> TryUpsertAsync(Guid streamId, RbModel model, PerspectiveScope scope, bool forceUpdateScope,
       PerspectiveMetadata metadata, PerspectiveRowVersion expectedVersion, CancellationToken cancellationToken = default) =>

@@ -357,6 +357,34 @@ public class RunnerBaseStreamFoldTests {
   }
 
   [Test]
+  public async Task FoldAsync_ARowWhoseStoreKeepsNoMetadata_ReFoldsTheWholeStreamFromEmptyAsync() {
+    // A row with no metadata at all records no position, as a row whose metadata names no event does: it cannot say
+    // which events it holds, so it is not folded onto.
+    var harness = new RbHarness();
+    harness.Rows.Versioned = false;
+    harness.Rows.KeepsMetadata = false;
+    var first = harness.Add(harness.Marked("a"));
+    _ = harness.Add(harness.Marked("b"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "stale" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    var model = await _fold(harness).FoldAsync(harness.StreamId, []);
+
+    await Assert.That(model!.Marks).IsEqualTo("ab");
+  }
+
+  [Test]
+  public async Task FoldAsync_ARowWhosePositionIsNotAnEventId_ReFoldsTheWholeStreamFromEmptyAsync() {
+    var harness = new RbHarness();
+    _ = harness.Add(harness.Marked("a"));
+    _ = harness.Add(harness.Marked("b"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "stale" }, stampText: "not-an-event-id");
+
+    var model = await _fold(harness).FoldAsync(harness.StreamId, []);
+
+    await Assert.That(model!.Marks).IsEqualTo("ab");
+  }
+
+  [Test]
   public async Task FoldAsync_OverAStoreThatTracksNoVersions_WithNoRow_FoldsTheStreamAsync() {
     var harness = new RbHarness();
     harness.Rows.Versioned = false;
