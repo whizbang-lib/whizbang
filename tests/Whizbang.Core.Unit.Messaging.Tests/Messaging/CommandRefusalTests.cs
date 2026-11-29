@@ -1,12 +1,14 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Messaging;
@@ -68,6 +70,16 @@ public class CommandRefusalTests {
     await Assert.That(withInner.Reason).IsEqualTo("Not allowed");
     await Assert.That(withInner.InnerException).IsSameReferenceAs(inner);
     await Assert.That(bare.Reason).IsNotEmpty();
+  }
+
+  [Test]
+  public async Task Exception_StandardConstructorsWithNoMessage_GiveTheDefaultReasonAsync() {
+    var withNull = new CommandRefusedException((string?)null);
+    var withNullAndInner = new CommandRefusedException(null, new InvalidOperationException("cause"));
+
+    await Assert.That(withNull.Reason).IsEqualTo(new CommandRefusedException().Reason);
+    await Assert.That(withNullAndInner.Reason).IsEqualTo(new CommandRefusedException().Reason);
+    await Assert.That(withNullAndInner.Code).IsEqualTo(CommandRefusedException.UNSPECIFIED_CODE);
   }
 
   [Test]
@@ -133,6 +145,18 @@ public class CommandRefusalTests {
     IRefusal refusal = new CommandRefused { Code = "c", Reason = "r", CommandType = "T", CommandId = Guid.CreateVersion7() };
 
     await Assert.That(refusal is IEphemeralEvent).IsTrue();
+  }
+
+  [Test]
+  public async Task DefaultRefusal_RoundTripsThroughTheFrameworksOwnJsonContextAsync() {
+    // The default refusal must work with nothing registered by the app: the framework's own JSON context carries it.
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var refusal = new CommandRefused { Code = "c", Reason = "r", CommandType = "T, A", CommandId = Guid.CreateVersion7() };
+
+    var json = JsonSerializer.Serialize(refusal, options.GetTypeInfo(typeof(CommandRefused)));
+    var back = (CommandRefused?)JsonSerializer.Deserialize(json, options.GetTypeInfo(typeof(CommandRefused)));
+
+    await Assert.That(back).IsEqualTo(refusal);
   }
 
   private static MessageEnvelope<PlaceOrder> _envelope(PlaceOrder command) =>

@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -87,6 +88,24 @@ public class ReceptorInvokerRefusalTests {
     var invoker = new ReceptorInvoker(registry, provider);
 
     await invoker.InvokeAsync(_envelope(), STAGE);
+  }
+
+  [Test]
+  public async Task InvokeAsync_ReceptorRefuses_LogsTheRefusalAtInformationAsync() {
+    var logs = new List<(LogLevel Level, string Message)>();
+    var registry = new StageRegistry().Add(STAGE, _refusing("refuser", new CommandRefusedException("out-of-stock", "None left")));
+    await using var provider = new ServiceCollection()
+      .AddLogging(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(new ListLoggerProvider(logs)))
+      .BuildServiceProvider();
+    var invoker = new ReceptorInvoker(registry, provider);
+
+    await invoker.InvokeAsync(_envelope(), STAGE);
+
+    var refusal = logs.Where(l => l.Message.Contains("refused")).ToList();
+    await Assert.That(refusal).Count().IsEqualTo(1);
+    await Assert.That(refusal[0].Level).IsEqualTo(LogLevel.Information)
+      .Because("a refusal is an outcome an operator may want to see, not an error");
+    await Assert.That(refusal[0].Message).Contains("refuser").And.Contains("out-of-stock").And.Contains("None left");
   }
 
   [Test]
@@ -323,6 +342,24 @@ public class ReceptorInvokerRefusalTests {
     public ValueTask ProcessTagsAsync(object message, Type messageType, LifecycleStage stage, IScopeContext? scope = null, CancellationToken ct = default) {
       Calls++;
       return ValueTask.CompletedTask;
+    }
+  }
+
+  private sealed class ListLoggerProvider(List<(LogLevel Level, string Message)> sink) : ILoggerProvider {
+    public ILogger CreateLogger(string categoryName) => new ListLogger(sink);
+
+    public void Dispose() {
+      // The sink belongs to the test.
+    }
+
+    private sealed class ListLogger(List<(LogLevel Level, string Message)> sink) : ILogger {
+      public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+      public bool IsEnabled(LogLevel logLevel) => true;
+      public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+        lock (sink) {
+          sink.Add((logLevel, formatter(state, exception)));
+        }
+      }
     }
   }
 
