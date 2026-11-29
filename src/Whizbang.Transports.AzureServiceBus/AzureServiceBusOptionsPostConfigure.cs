@@ -64,6 +64,8 @@ internal sealed class AzureServiceBusOptionsPostConfigure(IConfiguration? config
     _bindBool(section, "EnableAdaptiveAcceptors", v => options.EnableAdaptiveAcceptors = v);
     _bindInt(section, "AcceptorFloor", v => options.AcceptorFloor = v);
     _bindTimeSpan(section, "AcceptorEvaluationInterval", v => options.AcceptorEvaluationInterval = v);
+    _bindTimeSpan(section, "AcceptorShrinkHoldTime", v => options.AcceptorShrinkHoldTime = v);
+    _bindInt(section, "AcceptorOrphanBudget", v => options.AcceptorOrphanBudget = v);
   }
 
   private static void _bindTimeSpan(IConfigurationSection section, string key, Action<TimeSpan> apply) {

@@ -22,8 +22,13 @@ namespace Whizbang.Transports.AzureServiceBus;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1848:Use the LoggerMessage delegates", Justification = "Subscription lifecycle logging - infrequent pause/resume/dispose operations")]
 public sealed class AzureServiceBusSubscription : ISubscription {
   private readonly ServiceBusProcessor? _processor;
-  private readonly ServiceBusSessionProcessor? _sessionProcessor;
+  private ServiceBusSessionProcessor? _sessionProcessor;
   private readonly ILogger _logger;
+  // Serializes the processor's stop, start and replacement (issue #2654), so a recycle never
+  // starts a processor a pause has just stopped, and a dispose never misses one a recycle started.
+  // Not disposed: a pause's stop that is still queued may reach it after Dispose, and a
+  // SemaphoreSlim that never allocated a wait handle holds nothing to release.
+  private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
   private bool _isDisposed;
   private SubscriptionDisconnectedEventArgs? _disconnection;
 
@@ -152,13 +157,58 @@ public sealed class AzureServiceBusSubscription : ISubscription {
   private Task _stopping = Task.CompletedTask;
 
   private async Task _stopReceivingAsync() {
+    await _lifecycleGate.WaitAsync().ConfigureAwait(false);
     try {
       await (_processor?.StopProcessingAsync() ?? _sessionProcessor!.StopProcessingAsync()).ConfigureAwait(false);
     } catch (Exception ex) {
       _logger.LogWarning(ex,
         "Paused Service Bus subscription could not stop its processor; it keeps receiving while paused, and each delivery "
         + "it takes is handed back to the broker unsettled");
+    } finally {
+      _lifecycleGate.Release();
     }
+  }
+
+  /// <summary>
+  /// Replaces the session processor with <paramref name="next"/>, which the caller has created and
+  /// wired, and closes the one it replaces. The SDK releases the receivers a concurrency decrease
+  /// orphaned only when the processor closes, so this is how the transport bounds them (issue #2654).
+  /// </summary>
+  /// <remarks>
+  /// <paramref name="next"/> is started before it takes over, so a start that fails leaves the
+  /// current processor in place. Nothing is replaced, and false is returned, when the subscription
+  /// is paused or disposed, or wraps a standard processor; the caller then disposes
+  /// <paramref name="next"/>. A close of the replaced processor that fails is logged: the
+  /// replacement already holds the subscription.
+  /// </remarks>
+  /// <param name="next">The replacement processor, wired and not yet started.</param>
+  /// <returns>True when <paramref name="next"/> now holds the subscription.</returns>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusSubscriptionTests.cs:ReplaceSessionProcessor_WhileActive_StartsTheNextAndClosesThePreviousAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusSubscriptionTests.cs:ReplaceSessionProcessor_WhilePaused_ReplacesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusSubscriptionTests.cs:ReplaceSessionProcessor_OnAStandardProcessor_ReplacesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusSubscriptionTests.cs:ReplaceSessionProcessor_PreviousFailsToClose_KeepsTheReplacementAndLogsAsync</tests>
+  internal async Task<bool> ReplaceSessionProcessorAsync(ServiceBusSessionProcessor next) {
+    ServiceBusSessionProcessor previous;
+    await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+    try {
+      if (_isDisposed || !IsActive || _sessionProcessor is null) {
+        return false;
+      }
+      await next.StartProcessingAsync().ConfigureAwait(false);
+      previous = _sessionProcessor;
+      Volatile.Write(ref _sessionProcessor, next);
+    } finally {
+      _lifecycleGate.Release();
+    }
+
+    try {
+      await previous.DisposeAsync().ConfigureAwait(false);
+    } catch (Exception ex) {
+      _logger.LogWarning(ex,
+        "Replaced Service Bus session processor failed to close; its replacement holds the subscription, and the receivers "
+        + "the replaced processor held stay allocated until it is collected");
+    }
+    return true;
   }
 
   /// <inheritdoc />
@@ -176,7 +226,12 @@ public sealed class AzureServiceBusSubscription : ISubscription {
     await _stopping.ConfigureAwait(false);
     IsActive = true;
     Resumed?.Invoke();
-    await (_processor?.StartProcessingAsync() ?? _sessionProcessor!.StartProcessingAsync()).ConfigureAwait(false);
+    await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+    try {
+      await (_processor?.StartProcessingAsync() ?? _sessionProcessor!.StartProcessingAsync()).ConfigureAwait(false);
+    } finally {
+      _lifecycleGate.Release();
+    }
     _logger.LogInformation("Resumed Service Bus subscription: its processor takes sessions and messages again");
   }
 
@@ -191,19 +246,25 @@ public sealed class AzureServiceBusSubscription : ISubscription {
     _isDisposed = true;
     IsActive = false;
 
-    // Stop processing and dispose
-    if (_isProcessing) {
-      if (_processor is not null) {
-        _processor.StopProcessingAsync().GetAwaiter().GetResult();
-      } else {
-        _sessionProcessor!.StopProcessingAsync().GetAwaiter().GetResult();
+    // A recycle in progress finishes first, so the processor disposed here is the one that holds the subscription.
+    _lifecycleGate.Wait();
+    try {
+      // Stop processing and dispose
+      if (_isProcessing) {
+        if (_processor is not null) {
+          _processor.StopProcessingAsync().GetAwaiter().GetResult();
+        } else {
+          _sessionProcessor!.StopProcessingAsync().GetAwaiter().GetResult();
+        }
       }
-    }
 
-    if (_processor is not null) {
-      _processor.DisposeAsync().AsTask().GetAwaiter().GetResult();
-    } else {
-      _sessionProcessor!.DisposeAsync().AsTask().GetAwaiter().GetResult();
+      if (_processor is not null) {
+        _processor.DisposeAsync().AsTask().GetAwaiter().GetResult();
+      } else {
+        _sessionProcessor!.DisposeAsync().AsTask().GetAwaiter().GetResult();
+      }
+    } finally {
+      _lifecycleGate.Release();
     }
 
     _logger.LogInformation("Disposed Service Bus subscription");

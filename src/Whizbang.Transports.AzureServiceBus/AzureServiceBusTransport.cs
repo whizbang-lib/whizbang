@@ -87,11 +87,121 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   private readonly Lock _projectionLock = new();
   private AsbOpsRateProjection? _idleOpsProjection;
 
-  private sealed record AcceptorGovernorRegistration(
-    AsbAcceptorGovernor Governor,
-    ServiceBusSessionProcessor Processor,
-    string TopicName,
-    string SubscriptionName);
+  // Exports each live processor's orphaned-receiver count; null when the container has no metrics.
+  private readonly AsbAcceptorMetrics? _acceptorMetrics;
+
+  /// <summary>
+  /// One governed session subscription: its governor, the processor that currently holds it (a
+  /// recycle replaces it), how to create a replacement, and the receivers the current processor has
+  /// orphaned (issue #2654).
+  /// </summary>
+  private sealed class AcceptorGovernorRegistration(AsbAcceptorGovernor governor, string topicName, string subscriptionName) {
+    private readonly Lock _sync = new();
+    private ServiceBusSessionProcessor _processor = null!;
+    private int _appliedConcurrency;
+    private int _orphanedReceivers;
+
+    public AsbAcceptorGovernor Governor { get; } = governor;
+    public string TopicName { get; } = topicName;
+    public string SubscriptionName { get; } = subscriptionName;
+
+    /// <summary>Creates and wires a session processor at the given concurrency, not yet started.</summary>
+    public Func<int, ServiceBusSessionProcessor> CreateProcessor { get; set; } = null!;
+
+    /// <summary>The subscription the processor serves; set before the registration is listed.</summary>
+    public AzureServiceBusSubscription Subscription { get; set; } = null!;
+
+    public ServiceBusSessionProcessor Processor {
+      get {
+        lock (_sync) {
+          return _processor;
+        }
+      }
+    }
+
+    public int OrphanedReceivers {
+      get {
+        lock (_sync) {
+          return _orphanedReceivers;
+        }
+      }
+    }
+
+    /// <summary>Makes <paramref name="processor"/>, created at <paramref name="concurrency"/>, the current one, with no orphans.</summary>
+    public void Bind(ServiceBusSessionProcessor processor, int concurrency) {
+      lock (_sync) {
+        _processor = processor;
+        _appliedConcurrency = concurrency;
+        _orphanedReceivers = 0;
+      }
+    }
+
+    /// <summary>
+    /// Resizes the current processor. A decrease leaves the SDK holding the surplus receivers until
+    /// the processor closes, so it is counted against the processor. Applied under the lock so
+    /// concurrent session events resize the processor in the order they decided.
+    /// </summary>
+    public void Apply(int target) {
+      lock (_sync) {
+        _processor.UpdateConcurrency(target, maxConcurrentCallsPerSession: 1);
+        if (target < _appliedConcurrency) {
+          _orphanedReceivers += _appliedConcurrency - target;
+        }
+        _appliedConcurrency = target;
+      }
+    }
+
+    /// <summary>
+    /// Brings the current processor up to the governor's concurrency when it grew while a
+    /// replacement was being started at the size read before.
+    /// </summary>
+    public void CatchUp() {
+      var target = Governor.CurrentConcurrency;
+      lock (_sync) {
+        if (target > _appliedConcurrency) {
+          _processor.UpdateConcurrency(target, maxConcurrentCallsPerSession: 1);
+          _appliedConcurrency = target;
+        }
+      }
+    }
+  }
+
+  /// <summary>
+  /// The receivers each live governed processor has orphaned, read by the
+  /// <c>whizbang.transport.asb.orphaned_receivers</c> gauge.
+  /// </summary>
+  internal IReadOnlyList<(string TopicName, string SubscriptionName, int OrphanedReceivers)> OrphanedReceiverCounts() {
+    lock (_acceptorLock) {
+      return [.. _acceptorGovernors.Select(static r => (r.TopicName, r.SubscriptionName, r.OrphanedReceivers))];
+    }
+  }
+
+  /// <summary>
+  /// The constructor published before <see cref="AsbAcceptorMetrics"/> was added (#2654), kept so a consumer
+  /// compiled against it still binds; it builds the same transport with no acceptor metrics.
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:ThePreviouslyPublishedConstructor_StillBuildsAWorkingTransportAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The published signature, kept unchanged for binary compatibility.")]
+  public AzureServiceBusTransport(
+    ServiceBusClient client,
+    JsonSerializerOptions jsonOptions,
+    AzureServiceBusOptions? options,
+    ILogger<AzureServiceBusTransport>? logger,
+    IServiceBusAdminClient? adminClient,
+    Whizbang.Core.Messaging.IReceptorRegistry? receptorRegistry,
+    Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry? perspectiveRegistry,
+    Whizbang.Core.Messaging.IRawReceptorRegistry? rawReceptorRegistry,
+    Whizbang.Core.Messaging.IMessageTypeBinder? typeBinder,
+    IMessageDiscardPolicy? discardPolicy,
+    IReadOnlySet<string>? absorbedNamespaces,
+    TimeProvider? timeProvider,
+    Whizbang.Core.Routing.IPoisonMessageDetector? poisonDetector,
+    Whizbang.Core.Security.ReceptorInterceptorPipeline? receptorInterceptors
+  ) : this(
+    client, jsonOptions, options, logger, adminClient, receptorRegistry, perspectiveRegistry, rawReceptorRegistry,
+    typeBinder, discardPolicy, absorbedNamespaces, timeProvider, poisonDetector, receptorInterceptors, acceptorMetrics: null) {
+  }
 
   /// <summary>
   /// Initializes a new instance of AzureServiceBusTransport with a shared ServiceBusClient.
@@ -117,7 +227,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     IReadOnlySet<string>? absorbedNamespaces = null,
     TimeProvider? timeProvider = null,
     Whizbang.Core.Routing.IPoisonMessageDetector? poisonDetector = null,
-    Whizbang.Core.Security.ReceptorInterceptorPipeline? receptorInterceptors = null
+    Whizbang.Core.Security.ReceptorInterceptorPipeline? receptorInterceptors = null,
+    AsbAcceptorMetrics? acceptorMetrics = null
   ) {
     // #1996: held only when an interceptor is registered, so a raw receptor otherwise costs one null check
     _receptorInterceptors = receptorInterceptors is { IsEmpty: false } ? receptorInterceptors : null;
@@ -149,6 +260,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     // fallback works without explicit DI configuration. Tests can inject a fake.
     _typeBinder = typeBinder ?? new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
     _poisonDetector = poisonDetector;
+    _acceptorMetrics = acceptorMetrics;
+    _acceptorMetrics?.Track(this);
 
     // Log admin client availability
     if (_adminClient != null) {
@@ -1111,20 +1224,21 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     TransportDestination destination,
     CancellationToken cancellationToken
   ) {
-    var sessionProcessor = _createGovernedSessionProcessor(topicName, subscriptionName, destination);
-    var subscription = new AzureServiceBusSubscription(sessionProcessor, _logger);
+    // Assigned once the first processor exists; the handlers read it only when they run.
+    AzureServiceBusSubscription subscription = null!;
+    (var sessionProcessor, subscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
+      processor.ProcessMessageAsync += args => {
+        LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
+        _recordArrival(args.Message, destination);
+        return _handleSessionBatchMessageAsync(args, batchHandler, destination, subscription);
+      };
+      // CancellationToken.None is deliberate: the throttle pause runs detached and must complete
+      // its stop/resume even after the error-handler scope (args.CancellationToken) has ended.
+      processor.ProcessErrorAsync += args => _handleProcessorErrorAsync(args, destination, subscription,
+        () => processor.StopProcessingAsync(CancellationToken.None),
+        () => processor.StartProcessingAsync(CancellationToken.None));
+    });
     _watchWhileActive(subscription, topicName, subscriptionName);
-
-    sessionProcessor.ProcessMessageAsync += args => {
-      LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
-      _recordArrival(args.Message, destination);
-      return _handleSessionBatchMessageAsync(args, batchHandler, destination, subscription);
-    };
-    // CancellationToken.None is deliberate: the throttle pause runs detached and must complete
-    // its stop/resume even after the error-handler scope (args.CancellationToken) has ended.
-    sessionProcessor.ProcessErrorAsync += args => _handleProcessorErrorAsync(args, destination, subscription,
-      () => sessionProcessor.StopProcessingAsync(CancellationToken.None),
-      () => sessionProcessor.StartProcessingAsync(CancellationToken.None));
 
     await sessionProcessor.StartProcessingAsync(cancellationToken);
     _runIdleOpsRateSelfCheck(topicName, subscriptionName);
@@ -1136,69 +1250,91 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// <see cref="AzureServiceBusOptions.EnableAdaptiveAcceptors"/> is on — an acceptor governor:
   /// the processor starts at the acceptor floor instead of the MaxConcurrentSessions ceiling,
   /// the session initialize/close hooks feed observed demand into the governor and apply its
-  /// grow/decay decisions to the RUNNING processor (so the accept that fills the last slot
+  /// growth decisions to the RUNNING processor (so the accept that fills the last slot
   /// resizes the pool in the same callback), and the shared periodic sweep re-evaluates
-  /// pools whose occupancy is not generating session events. Both session subscribe paths
-  /// (batch and non-batch) create their processor here so neither keeps a standing army.
+  /// pools whose occupancy is not generating session events and is the only evaluation that
+  /// shrinks one. Both session subscribe paths (batch and non-batch) create their processor
+  /// and its subscription here so neither keeps a standing army, and a recycle creates the
+  /// replacement through the same factory, with <paramref name="attachHandlers"/> wiring each
+  /// processor's message and error handlers (issue #2654).
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorAdaptiveWiringTests.cs</tests>
-  private ServiceBusSessionProcessor _createGovernedSessionProcessor(
+  private (ServiceBusSessionProcessor Processor, AzureServiceBusSubscription Subscription) _createGovernedSessionProcessor(
     string topicName,
     string subscriptionName,
-    TransportDestination destination
+    TransportDestination destination,
+    Action<ServiceBusSessionProcessor> attachHandlers
   ) {
     var adaptive = _options.EnableAdaptiveAcceptors;
-    AsbAcceptorGovernor? governor = adaptive
-      ? new AsbAcceptorGovernor(
-          _options.AcceptorFloor,
-          _options.MaxConcurrentSessions,
-          _options.AcceptorEvaluationInterval,
-          _timeProvider)
+    AcceptorGovernorRegistration? registration = adaptive
+      ? new AcceptorGovernorRegistration(
+          new AsbAcceptorGovernor(
+            _options.AcceptorFloor,
+            _options.MaxConcurrentSessions,
+            _options.AcceptorEvaluationInterval,
+            _options.AcceptorShrinkHoldTime,
+            _timeProvider),
+          topicName,
+          subscriptionName)
       : null;
 
-    var sessionProcessorOptions = new ServiceBusSessionProcessorOptions {
-      MaxConcurrentSessions = governor?.CurrentConcurrency ?? _options.MaxConcurrentSessions,
-      MaxConcurrentCallsPerSession = 1, // Strict FIFO within each session
-      AutoCompleteMessages = false,
-      MaxAutoLockRenewalDuration = _options.MaxAutoLockRenewalDuration,
-      PrefetchCount = _options.PrefetchCount,
-      SessionIdleTimeout = _options.SessionIdleTimeout
-    };
+    // Every processor of this subscription is made here, the first and each recycle's replacement
+    // (issue #2654), so a replacement carries the same hooks and handlers as the one it replaces.
+    ServiceBusSessionProcessor create(int maxConcurrentSessions) {
+      var sessionProcessorOptions = new ServiceBusSessionProcessorOptions {
+        MaxConcurrentSessions = maxConcurrentSessions,
+        MaxConcurrentCallsPerSession = 1, // Strict FIFO within each session
+        AutoCompleteMessages = false,
+        MaxAutoLockRenewalDuration = _options.MaxAutoLockRenewalDuration,
+        PrefetchCount = _options.PrefetchCount,
+        SessionIdleTimeout = _options.SessionIdleTimeout
+      };
 
-    var sessionProcessor = Client.CreateSessionProcessor(topicName, subscriptionName, sessionProcessorOptions);
+      var processor = Client.CreateSessionProcessor(topicName, subscriptionName, sessionProcessorOptions);
 
-    AcceptorGovernorRegistration? registration = null;
-    if (governor is not null) {
-      registration = new AcceptorGovernorRegistration(governor, sessionProcessor, topicName, subscriptionName);
-      lock (_acceptorLock) {
-        _acceptorGovernors.Add(registration);
-      }
-      _startAcceptorEvaluationLoop();
+      // Occupancy clock: stamped at session ACCEPT (when the renewal window actually starts) and
+      // cleared on natural close, so an idle-closed session's next accept starts a fresh clock
+      // instead of inheriting a stale one and rotating immediately. The same hooks are the
+      // governor's demand signal: every accept/close is an occupancy observation, and may grow
+      // the pool but never shrink it (issue #2654).
+      processor.SessionInitializingAsync += args => {
+        OnSessionInitializing(destination, args.SessionId, DateTimeOffset.UtcNow);
+        if (registration is not null) {
+          registration.Governor.OnSessionInitializing();
+          _applyAcceptorEvaluation(registration, allowShrink: false);
+        }
+        return Task.CompletedTask;
+      };
+      processor.SessionClosingAsync += args => {
+        OnSessionClosing(destination, args.SessionId);
+        if (registration is not null) {
+          registration.Governor.OnSessionClosing();
+          _applyAcceptorEvaluation(registration, allowShrink: false);
+        }
+        return Task.CompletedTask;
+      };
+
+      attachHandlers(processor);
+      return processor;
     }
 
-    // Occupancy clock: stamped at session ACCEPT (when the renewal window actually starts) and
-    // cleared on natural close, so an idle-closed session's next accept starts a fresh clock
-    // instead of inheriting a stale one and rotating immediately. The same hooks are the
-    // governor's demand signal — every accept/close is an occupancy observation.
-    sessionProcessor.SessionInitializingAsync += args => {
-      OnSessionInitializing(destination, args.SessionId, DateTimeOffset.UtcNow);
-      if (registration is not null) {
-        registration.Governor.OnSessionInitializing();
-        _applyAcceptorEvaluation(registration);
-      }
-      return Task.CompletedTask;
-    };
-    sessionProcessor.SessionClosingAsync += args => {
-      OnSessionClosing(destination, args.SessionId);
-      if (registration is not null) {
-        registration.Governor.OnSessionClosing();
-        _applyAcceptorEvaluation(registration);
-      }
-      return Task.CompletedTask;
-    };
+    if (registration is null) {
+      var standing = create(_options.MaxConcurrentSessions);
+      return (standing, new AzureServiceBusSubscription(standing, _logger));
+    }
 
-    return sessionProcessor;
+    var initialConcurrency = registration.Governor.CurrentConcurrency;
+    var sessionProcessor = create(initialConcurrency);
+    registration.CreateProcessor = create;
+    registration.Bind(sessionProcessor, initialConcurrency);
+    // Listed only once it names its subscription, so the sweep can always recycle what it finds.
+    registration.Subscription = new AzureServiceBusSubscription(sessionProcessor, _logger);
+    lock (_acceptorLock) {
+      _acceptorGovernors.Add(registration);
+    }
+    _startAcceptorEvaluationLoop();
+    return (sessionProcessor, registration.Subscription);
   }
 
   /// <summary>
@@ -1207,14 +1343,15 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// stop/recreate) and the idle ops-rate projection is refreshed so the managed-health surface
   /// tracks the pool it actually holds.
   /// </summary>
-  private void _applyAcceptorEvaluation(AcceptorGovernorRegistration registration) {
-    if (!registration.Governor.Evaluate()) {
+  private void _applyAcceptorEvaluation(AcceptorGovernorRegistration registration, bool allowShrink) {
+    var changed = allowShrink ? registration.Governor.Evaluate() : registration.Governor.EvaluateGrowth();
+    if (!changed) {
       return;
     }
 
     var target = registration.Governor.CurrentConcurrency;
     try {
-      registration.Processor.UpdateConcurrency(target, maxConcurrentCallsPerSession: 1);
+      registration.Apply(target);
     } catch (Exception ex) {
       // A disposed/closed processor cannot be resized — recovery re-subscribes with a fresh
       // processor and governor, so this registration is stale, not fatal.
@@ -1242,17 +1379,93 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// One evaluation sweep over every adaptive acceptor governor. Invoked by the periodic loop;
   /// internal so tests drive sweeps deterministically without the timer. Closed processors are
   /// dropped from the registry — recovery re-subscribes with fresh processors and governors.
+  /// The sweep is the only evaluation that may shrink a pool, and after evaluating it recycles a
+  /// processor whose orphaned receivers have passed the budget, when the moment is quiet
+  /// (issue #2654).
   /// </summary>
-  internal void EvaluateAcceptorGovernors() {
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs</tests>
+  internal async Task EvaluateAcceptorGovernorsAsync() {
     AcceptorGovernorRegistration[] snapshot;
     lock (_acceptorLock) {
       _acceptorGovernors.RemoveAll(static r => r.Processor.IsClosed);
       snapshot = [.. _acceptorGovernors];
     }
     foreach (var registration in snapshot) {
-      _applyAcceptorEvaluation(registration);
+      _applyAcceptorEvaluation(registration, allowShrink: true);
+      if (_isRecycleDue(registration)) {
+        await _recycleSessionProcessorAsync(registration);
+      }
     }
   }
+
+  /// <summary>
+  /// A processor is recycled once its orphaned receivers pass the budget, and only at a quiet
+  /// moment: no session held (nothing is handed back to the broker and no handler is interrupted),
+  /// the subscription active (a paused one stays stopped), and no throttle pause in progress (a
+  /// fresh processor would accept against the throttle, and the pause would later restart the
+  /// replaced one). A budget of zero or less turns recycling off.
+  /// </summary>
+  private bool _isRecycleDue(AcceptorGovernorRegistration registration) =>
+    _options.AcceptorOrphanBudget > 0
+    && registration.OrphanedReceivers > _options.AcceptorOrphanBudget
+    && registration.Governor.ActiveSessions == 0
+    && registration.Subscription.IsActive
+    && !_throttlePolicy.IsPauseInFlight
+    && !_disposed;
+
+  /// <summary>
+  /// Replaces a governed subscription's processor with a fresh one at the governor's current
+  /// concurrency and closes the old one, which releases every receiver its concurrency decreases
+  /// orphaned (issue #2654). A failure leaves the current processor in place and is logged; the
+  /// next quiet sweep tries again.
+  /// </summary>
+  private async Task _recycleSessionProcessorAsync(AcceptorGovernorRegistration registration) {
+    var orphaned = registration.OrphanedReceivers;
+    var concurrency = registration.Governor.CurrentConcurrency;
+    ServiceBusSessionProcessor? next = null;
+    try {
+      next = registration.CreateProcessor(concurrency);
+      if (!await registration.Subscription.ReplaceSessionProcessorAsync(next)) {
+        // Paused or disposed since the check: the replacement never started.
+        await next.DisposeAsync();
+        return;
+      }
+    } catch (Exception ex) {
+      LogAcceptorRecycleFailed(_logger, ex, registration.TopicName, registration.SubscriptionName, orphaned);
+      if (next is not null) {
+        await _disposeUnusedProcessorAsync(next);
+      }
+      return;
+    }
+
+    registration.Bind(next, concurrency);
+    // A session event on the replaced processor may have grown the pool while the replacement started.
+    registration.CatchUp();
+    _acceptorMetrics?.RecordRecycle(registration.TopicName, registration.SubscriptionName);
+    LogAcceptorProcessorRecycled(_logger, registration.TopicName, registration.SubscriptionName, orphaned, concurrency);
+  }
+
+  private async Task _disposeUnusedProcessorAsync(ServiceBusSessionProcessor processor) {
+    try {
+      await processor.DisposeAsync();
+    } catch (Exception ex) {
+      LogAcceptorReplacementDisposeFailed(_logger, ex, processor.EntityPath);
+    }
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Adaptive acceptors: recycled the session processor for {TopicName}/{SubscriptionName} to release {OrphanedReceivers} orphaned receivers; the replacement runs at concurrency {Concurrency}")]
+  private static partial void LogAcceptorProcessorRecycled(
+    ILogger logger, string topicName, string subscriptionName, int orphanedReceivers, int concurrency);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Adaptive acceptors: could not recycle the session processor for {TopicName}/{SubscriptionName}; it keeps running and holding {OrphanedReceivers} orphaned receivers, and the next quiet sweep tries again")]
+  private static partial void LogAcceptorRecycleFailed(
+    ILogger logger, Exception exception, string topicName, string subscriptionName, int orphanedReceivers);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Adaptive acceptors: a replacement session processor for {EntityPath} that never took over failed to close")]
+  private static partial void LogAcceptorReplacementDisposeFailed(ILogger logger, Exception exception, string entityPath);
 
   /// <summary>
   /// Starts the shared periodic evaluation loop (one PeriodicTimer per transport — the
@@ -1274,7 +1487,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     try {
       while (await timer.WaitForNextTickAsync(stopToken)) {
         try {
-          EvaluateAcceptorGovernors();
+          await EvaluateAcceptorGovernorsAsync();
         } catch (Exception ex) {
           // The loop must survive any sweep failure — a dead loop silently freezes every pool
           // at its last size, which is the standing army this feature exists to remove.
@@ -1628,29 +1841,31 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       if (_options.EnableSessions) {
         // Create session processor for FIFO ordering (adaptive acceptors + occupancy hooks
         // attached by the shared helper — both session subscribe paths go through it).
-        var sessionProcessor = _createGovernedSessionProcessor(topicName, subscriptionName, destination);
+        // Assigned once the first processor exists; the handlers read it only when they run.
+        AzureServiceBusSubscription sessionSubscription = null!;
+        (var sessionProcessor, sessionSubscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
+          processor.ProcessMessageAsync += async args => {
+            LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
+            _recordArrival(args.Message, destination);
+            if (!sessionSubscription.IsActive) {
+              _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
+              await _safeAbandonAsync(args);
+              return;
+            }
 
-        subscription = new AzureServiceBusSubscription(sessionProcessor, _logger);
+            await _processReceivedMessageAsync(args, handler, destination);
+          };
+
+          // Occupancy clock + adaptive-acceptor hooks are attached by _createGovernedSessionProcessor.
+
+          // CancellationToken.None is deliberate; see the batch session-processor attach site.
+          processor.ProcessErrorAsync += async args => await _handleProcessorErrorAsync(args, destination, sessionSubscription,
+            () => processor.StopProcessingAsync(CancellationToken.None),
+            () => processor.StartProcessingAsync(CancellationToken.None));
+        });
+
+        subscription = sessionSubscription;
         _watchWhileActive(subscription, topicName, subscriptionName);
-
-        sessionProcessor.ProcessMessageAsync += async args => {
-          LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
-          _recordArrival(args.Message, destination);
-          if (!subscription.IsActive) {
-            _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
-            await _safeAbandonAsync(args);
-            return;
-          }
-
-          await _processReceivedMessageAsync(args, handler, destination);
-        };
-
-        // Occupancy clock + adaptive-acceptor hooks are attached by _createGovernedSessionProcessor.
-
-        // CancellationToken.None is deliberate — see the batch session-processor attach site.
-        sessionProcessor.ProcessErrorAsync += async args => await _handleProcessorErrorAsync(args, destination, subscription,
-          () => sessionProcessor.StopProcessingAsync(CancellationToken.None),
-          () => sessionProcessor.StartProcessingAsync(CancellationToken.None));
 
         await sessionProcessor.StartProcessingAsync(cancellationToken);
         _runIdleOpsRateSelfCheck(topicName, subscriptionName);
@@ -2792,6 +3007,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       await acceptorLoopTask;
     }
     _acceptorLoopStopSource.Dispose();
+    _acceptorMetrics?.Untrack(this);
 
     // Dispose all senders
     foreach (var sender in _senders.Values) {

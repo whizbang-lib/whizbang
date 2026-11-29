@@ -513,6 +513,8 @@ Whizbang:Tracing:Verbosity
 Whizbang:Transports:AzureServiceBus
 Whizbang:Transports:AzureServiceBus:AcceptorEvaluationInterval
 Whizbang:Transports:AzureServiceBus:AcceptorFloor
+Whizbang:Transports:AzureServiceBus:AcceptorOrphanBudget
+Whizbang:Transports:AzureServiceBus:AcceptorShrinkHoldTime
 Whizbang:Transports:AzureServiceBus:AutoProvisionInfrastructure
 Whizbang:Transports:AzureServiceBus:BackoffMultiplier
 Whizbang:Transports:AzureServiceBus:Batch

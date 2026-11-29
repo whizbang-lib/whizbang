@@ -284,11 +284,14 @@ public class AzureServiceBusOptions {
   /// session processor starts at <see cref="AcceptorFloor"/> concurrent sessions, DOUBLES
   /// (capped at <see cref="MaxConcurrentSessions"/> — the ceiling) at once when active sessions
   /// fill the current pool, or when they hold at or above 80% of it for one
-  /// <see cref="AcceptorEvaluationInterval"/>, and HALVES (floored) after a full interval below
-  /// 25% occupancy, once no session is held. Concurrency changes apply to the RUNNING processor
-  /// (no stop/recreate) via the SDK's dynamic concurrency update; a shrink cancels acceptors of
-  /// the SDK's choosing, so it waits for held sessions to close rather than cancel one that is
-  /// draining its receive link after an idle timeout.
+  /// <see cref="AcceptorEvaluationInterval"/>, and steps DOWN by a quarter (floored) once
+  /// occupancy has stayed below 25% for <see cref="AcceptorShrinkHoldTime"/> and no session is
+  /// held, one step per interval. Concurrency changes apply to the RUNNING processor (no
+  /// stop/recreate) via the SDK's dynamic concurrency update; a shrink cancels acceptors of the
+  /// SDK's choosing, so it waits for held sessions to close rather than cancel one that is
+  /// draining its receive link after an idle timeout. Session events only ever grow the pool;
+  /// shrinks come from the periodic sweep alone, and a processor that has orphaned more than
+  /// <see cref="AcceptorOrphanBudget"/> receivers is recycled at a quiet moment.
   /// <para>
   /// <b>Why:</b> every idle acceptor slot re-issues a broker accept each
   /// <see cref="SessionIdleTimeout"/> — a billable namespace request with zero messages flowing.
@@ -330,6 +333,47 @@ public class AzureServiceBusOptions {
   /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:AcceptorEvaluationInterval_DefaultsToThirtySecondsAsync</tests>
   public TimeSpan AcceptorEvaluationInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+  /// <summary>
+  /// How long the adaptive acceptor pool must stay quiet (below 25% occupancy) before it first
+  /// steps down. Once it has, it keeps stepping down by a quarter per
+  /// <see cref="AcceptorEvaluationInterval"/> while it stays quiet. Shrinks happen only on the
+  /// periodic sweep, never on a session event.
+  /// <para>
+  /// <b>Why:</b> every concurrency decrease leaves the Service Bus SDK holding the surplus
+  /// receivers until the processor closes (see <see cref="AcceptorOrphanBudget"/>). A pool that
+  /// shrinks the moment a burst ends and grows again when the next one starts orphans receivers
+  /// on every burst; holding the pool through a short lull avoids most of those shrinks. Longer
+  /// keeps more idle acceptors (and their idle broker requests) after a burst; shorter shrinks
+  /// sooner and orphans more. Zero shrinks on the first quiet sweep; a negative value is treated
+  /// as zero.
+  /// </para>
+  /// Default: 5 minutes
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:AcceptorShrinkHoldTime_DefaultsToFiveMinutesAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:Sweep_QuietShorterThanTheHoldTime_KeepsThePoolAsync</tests>
+  public TimeSpan AcceptorShrinkHoldTime { get; set; } = TimeSpan.FromMinutes(5);
+
+  /// <summary>
+  /// How many orphaned receivers one session processor may accumulate before the transport
+  /// recycles it (closes it and starts a fresh processor at the same concurrency). The count is
+  /// the sum of the concurrency decreases applied to that processor since it was created, and it
+  /// is exported as the <c>whizbang.transport.asb.orphaned_receivers</c> gauge.
+  /// <para>
+  /// <b>Why:</b> the Service Bus SDK keeps every receiver a concurrency decrease removes in a list
+  /// it releases only when the processor closes, at roughly 1.2 KB each. Without a bound that is
+  /// a slow leak for the life of the process. The recycle waits for a quiet moment: an evaluation
+  /// sweep with no session held, the subscription not paused and no throttle pause in progress,
+  /// so it hands back no session and interrupts no handler. Zero or a negative value turns
+  /// recycling off (the count is still exported).
+  /// </para>
+  /// Default: 500 (about 0.6 MB per processor)
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:AcceptorOrphanBudget_DefaultsToFiveHundredAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:RepeatedGrowShrinkCycles_NoProcessorAccumulatesOrphansBeyondTheBudgetAsync</tests>
+  public int AcceptorOrphanBudget { get; set; } = 500;
 
   #endregion
 

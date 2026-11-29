@@ -61,6 +61,21 @@ public sealed class AsbThrottleBackoffPolicy(TimeSpan baseDelay, TimeSpan maxDel
     }
   }
 
+  /// <summary>
+  /// True while a throttle pause holds a processor stopped. The adaptive acceptor recycle waits
+  /// for it to end (issue #2654): a fresh processor started mid-pause would accept against the
+  /// throttle the pause exists to shed, and the pause would later restart a processor that has
+  /// already been replaced.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbThrottleBackoffPolicyTests.cs:IsPauseInFlight_TracksTheSingleFlightPauseAsync</tests>
+  public bool IsPauseInFlight {
+    get {
+      lock (_lock) {
+        return _pauseInFlight;
+      }
+    }
+  }
+
   /// <summary>Releases the single-flight pause after the processor resumes.</summary>
   public void EndPause() {
     lock (_lock) {

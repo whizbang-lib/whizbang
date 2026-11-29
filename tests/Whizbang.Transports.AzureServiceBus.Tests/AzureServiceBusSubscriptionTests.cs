@@ -295,4 +295,134 @@ public class AzureServiceBusSubscriptionTests {
   // Reads the disconnect through the interface, as the retry helper reads it (#1831).
   private static SubscriptionDisconnectedEventArgs? _disconnectionOf<TSubscription>(TSubscription subscription)
     where TSubscription : ISubscription => subscription.Disconnection;
+
+  // ===== Processor replacement (issue #2654) =====
+
+  [Test]
+  public async Task ReplaceSessionProcessor_WhileActive_StartsTheNextAndClosesThePreviousAsync() {
+    var previous = new RaisableSessionProcessor();
+    var next = new RaisableSessionProcessor();
+    var subscription = new AzureServiceBusSubscription(previous, NullLogger.Instance);
+
+    var replaced = await subscription.ReplaceSessionProcessorAsync(next);
+    await subscription.PauseAsync();
+
+    await Assert.That(replaced).IsTrue();
+    await Assert.That(next.StartProcessingAsyncCallCount).IsEqualTo(1);
+    await Assert.That(previous.CloseCallCount).IsEqualTo(1)
+      .Because("closing the replaced processor is what releases the receivers its concurrency decreases orphaned");
+    await Assert.That(next.StopProcessingAsyncCallCount).IsEqualTo(1)
+      .Because("after the replacement, pause stops the processor that holds the subscription");
+    await Assert.That(previous.StopProcessingAsyncCallCount).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task ReplaceSessionProcessor_WhilePaused_ReplacesNothingAsync() {
+    var previous = new RaisableSessionProcessor();
+    var next = new RaisableSessionProcessor();
+    var subscription = new AzureServiceBusSubscription(previous, NullLogger.Instance);
+    await subscription.PauseAsync();
+
+    var replaced = await subscription.ReplaceSessionProcessorAsync(next);
+
+    await Assert.That(replaced).IsFalse()
+      .Because("a paused subscription stays stopped until it is resumed");
+    await Assert.That(next.StartProcessingAsyncCallCount).IsEqualTo(0);
+    await Assert.That(previous.CloseCallCount).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task ReplaceSessionProcessor_AfterDispose_ReplacesNothingAsync() {
+    var previous = new RaisableSessionProcessor();
+    var next = new RaisableSessionProcessor();
+    var subscription = new AzureServiceBusSubscription(previous, NullLogger.Instance);
+    subscription.Dispose();
+
+    var replaced = await subscription.ReplaceSessionProcessorAsync(next);
+
+    await Assert.That(replaced).IsFalse();
+    await Assert.That(next.StartProcessingAsyncCallCount).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task ReplaceSessionProcessor_OnAStandardProcessor_ReplacesNothingAsync() {
+    var next = new RaisableSessionProcessor();
+    var subscription = _subscription();
+
+    var replaced = await subscription.ReplaceSessionProcessorAsync(next);
+
+    await Assert.That(replaced).IsFalse()
+      .Because("only a session processor orphans receivers when it shrinks");
+    await Assert.That(next.StartProcessingAsyncCallCount).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task ReplaceSessionProcessor_PreviousFailsToClose_KeepsTheReplacementAndLogsAsync() {
+    var previous = new RaisableSessionProcessor { CloseException = new InvalidOperationException("close failed") };
+    var next = new RaisableSessionProcessor();
+    var logger = new CapturingLogger();
+    var subscription = new AzureServiceBusSubscription(previous, logger);
+
+    var replaced = await subscription.ReplaceSessionProcessorAsync(next);
+    subscription.Dispose();
+
+    await Assert.That(replaced).IsTrue();
+    await Assert.That(logger.Messages.Any(m => m.Contains("Replaced Service Bus session processor failed to close", StringComparison.Ordinal))).IsTrue();
+    await Assert.That(next.CloseCallCount).IsEqualTo(1)
+      .Because("dispose closes the replacement, which holds the subscription");
+  }
+
+  /// <summary>A processor that reports itself running, so Dispose stops it before closing it.</summary>
+  private sealed class RunningProcessor : ServiceBusProcessor {
+    public int StopCalls { get; private set; }
+    public int CloseCalls { get; private set; }
+    public override bool IsProcessing => true;
+    public override Task StopProcessingAsync(CancellationToken cancellationToken = default) {
+      StopCalls++;
+      return Task.CompletedTask;
+    }
+    public override Task CloseAsync(CancellationToken cancellationToken = default) {
+      CloseCalls++;
+      return Task.CompletedTask;
+    }
+  }
+
+  private sealed class RunningSessionProcessor : ServiceBusSessionProcessor {
+    private readonly InertProcessor _inner = new();
+    protected override ServiceBusProcessor InnerProcessor => _inner;
+    public int StopCalls { get; private set; }
+    public int CloseCalls { get; private set; }
+    public override bool IsProcessing => true;
+    public override Task StopProcessingAsync(CancellationToken cancellationToken = default) {
+      StopCalls++;
+      return Task.CompletedTask;
+    }
+    public override Task CloseAsync(CancellationToken cancellationToken = default) {
+      CloseCalls++;
+      return Task.CompletedTask;
+    }
+  }
+
+  [Test]
+  public async Task Dispose_RunningStandardProcessor_StopsThenClosesItAsync() {
+    var processor = new RunningProcessor();
+    var subscription = new AzureServiceBusSubscription(processor, NullLogger.Instance);
+
+    subscription.Dispose();
+
+    await Assert.That(processor.StopCalls).IsEqualTo(1);
+    await Assert.That(processor.CloseCalls).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Dispose_RunningSessionProcessor_StopsThenClosesItAsync() {
+    var processor = new RunningSessionProcessor();
+    var subscription = new AzureServiceBusSubscription(processor, NullLogger.Instance);
+
+    subscription.Dispose();
+
+    await Assert.That(processor.StopCalls).IsEqualTo(1)
+      .Because("dispose waits for a recycle in progress, then stops the processor that holds the subscription");
+    await Assert.That(processor.CloseCalls).IsEqualTo(1);
+  }
 }

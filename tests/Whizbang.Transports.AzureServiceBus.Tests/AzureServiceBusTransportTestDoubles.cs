@@ -194,11 +194,24 @@ internal sealed class RaisableServiceBusClient(string fullyQualifiedNamespace = 
     return LastProcessor;
   }
 
+  /// <summary>Every session processor created, in order; a recycle adds one (#2654).</summary>
+  public List<RaisableSessionProcessor> CreatedSessionProcessors { get; } = [];
+
+  /// <summary>Called with each session processor as it is created, before it is returned; a throw
+  /// here fails the creation. Lets a test act at the moment a replacement is being made.</summary>
+  public Action<RaisableSessionProcessor>? SessionProcessorCreated { get; set; }
+
   public override ServiceBusSessionProcessor CreateSessionProcessor(
     string topicName, string subscriptionName, ServiceBusSessionProcessorOptions options = default!) {
-    LastSessionProcessor = new RaisableSessionProcessor();
+    var processor = new RaisableSessionProcessor { CreatedWithMaxConcurrentSessions = options.MaxConcurrentSessions };
+    // The mock-constructed processor reports the SDK's default concurrency until it is resized;
+    // start it at the size it was created with, as a real processor does.
+    processor.UpdateConcurrency(options.MaxConcurrentSessions, options.MaxConcurrentCallsPerSession);
+    SessionProcessorCreated?.Invoke(processor);
+    LastSessionProcessor = processor;
     LastSessionProcessorOptions = options;
-    return LastSessionProcessor;
+    CreatedSessionProcessors.Add(processor);
+    return processor;
   }
 
   public override ServiceBusSender CreateSender(string queueOrTopicName) {
@@ -317,7 +330,19 @@ internal sealed class RaisableSessionProcessor : ServiceBusSessionProcessor {
     return StopProcessingException is null ? Task.CompletedTask : Task.FromException(StopProcessingException);
   }
 
-  public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+  /// <summary>The MaxConcurrentSessions the processor was created with.</summary>
+  public int CreatedWithMaxConcurrentSessions { get; init; }
+
+  /// <summary>Total CloseAsync invocations (DisposeAsync closes).</summary>
+  public int CloseCallCount { get; private set; }
+
+  /// <summary>When set, CloseAsync (and so DisposeAsync) fails with this exception. Null by default.</summary>
+  public Exception? CloseException { get; set; }
+
+  public override Task CloseAsync(CancellationToken cancellationToken = default) {
+    CloseCallCount++;
+    return CloseException is null ? Task.CompletedTask : Task.FromException(CloseException);
+  }
 
   public Task RaiseSessionMessageAsync(ProcessSessionMessageEventArgs args) => OnProcessSessionMessageAsync(args);
 
@@ -768,4 +793,16 @@ internal sealed class RecordingProvisioningAdminClient : IServiceBusAdminClient 
         userMetadata: string.Empty);
     }
   }
+}
+
+/// <summary>
+/// A fake clock whose timers never fire, so a transport's periodic evaluation loop never runs
+/// beside a test's own sweeps: every evaluation is one the test made, in the order it made them.
+/// Delays and timers are created against a second fake clock that never advances.
+/// </summary>
+internal sealed class SweepOnlyClock : Microsoft.Extensions.Time.Testing.FakeTimeProvider {
+  private readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider _frozen = new();
+
+  public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+    _frozen.CreateTimer(callback, state, dueTime, period);
 }

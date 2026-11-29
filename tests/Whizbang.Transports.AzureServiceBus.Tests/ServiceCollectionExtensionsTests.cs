@@ -348,7 +348,9 @@ public class ServiceCollectionExtensionsTests {
       ("OpsRateWarningThresholdPerSecond", "250.5"),
       ("EnableAdaptiveAcceptors", "false"),
       ("AcceptorFloor", "6"),
-      ("AcceptorEvaluationInterval", "00:00:10")));
+      ("AcceptorEvaluationInterval", "00:00:10"),
+      ("AcceptorShrinkHoldTime", "00:02:30"),
+      ("AcceptorOrphanBudget", "123")));
 
     // Act
     services.AddAzureServiceBusTransport(FAKE_CONNECTION_STRING);
@@ -380,6 +382,8 @@ public class ServiceCollectionExtensionsTests {
     await Assert.That(options.EnableAdaptiveAcceptors).IsFalse();
     await Assert.That(options.AcceptorFloor).IsEqualTo(6);
     await Assert.That(options.AcceptorEvaluationInterval).IsEqualTo(TimeSpan.FromSeconds(10));
+    await Assert.That(options.AcceptorShrinkHoldTime).IsEqualTo(TimeSpan.FromSeconds(150));
+    await Assert.That(options.AcceptorOrphanBudget).IsEqualTo(123);
   }
 
   [Test]

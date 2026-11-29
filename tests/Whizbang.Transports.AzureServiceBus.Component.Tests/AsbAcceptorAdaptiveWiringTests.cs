@@ -27,19 +27,21 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 [Timeout(10_000)]
 public class AsbAcceptorAdaptiveWiringTests {
   private static readonly TimeSpan _window = TimeSpan.FromSeconds(30);
+  private static readonly int[] _quarterSteps = [6, 5, 4];
 
   private static (AzureServiceBusTransport Transport, RaisableServiceBusClient Client, FakeTimeProvider Time, RecordingTransportLogger Logger)
-      _createTransport(Action<AzureServiceBusOptions>? configure = null) {
+      _createTransport(Action<AzureServiceBusOptions>? configure = null, FakeTimeProvider? clock = null) {
     var options = new AzureServiceBusOptions {
       AutoProvisionInfrastructure = false,
       EnableSessions = true,
       AcceptorFloor = 4,
       MaxConcurrentSessions = 200,
       AcceptorEvaluationInterval = _window,
+      AcceptorShrinkHoldTime = _window,
     };
     configure?.Invoke(options);
     var client = new RaisableServiceBusClient();
-    var time = new FakeTimeProvider();
+    var time = clock ?? new FakeTimeProvider();
     var logger = new RecordingTransportLogger();
     var transport = new AzureServiceBusTransport(
       client, new JsonSerializerOptions(), options, logger, timeProvider: time);
@@ -153,8 +155,8 @@ public class AsbAcceptorAdaptiveWiringTests {
   }
 
   [Test]
-  public async Task QuietWindow_DecaysTheRunningProcessorBackTowardTheFloorAsync() {
-    var (transport, client, time, _) = _createTransport();
+  public async Task QuietHold_TheSweepStepsTheRunningProcessorDownToTheFloorAsync() {
+    var (transport, client, time, _) = _createTransport(clock: new SweepOnlyClock());
     await transport.InitializeAsync();
     await _subscribeBatchAsync(transport);
 
@@ -163,14 +165,20 @@ public class AsbAcceptorAdaptiveWiringTests {
     time.Advance(_window);
     await _raiseSessionInitializingAsync(client, 1);
 
-    // Then go quiet: 1 active on 8 slots stamps quiet, the window elapses, and the close of the
-    // last held session decays the pool.
-    await _raiseSessionClosingAsync(client, 4);
-    time.Advance(_window);
-    await _raiseSessionClosingAsync(client, 1);
+    // Then go quiet: every session closes, and only the sweep steps the pool down, a quarter per window.
+    await _raiseSessionClosingAsync(client, 5);
+    var afterCloses = client.LastSessionProcessor!.MaxConcurrentSessions;
+    var steps = new List<int>();
+    for (var i = 0; i < 3; i++) {
+      time.Advance(_window);
+      await transport.EvaluateAcceptorGovernorsAsync();
+      steps.Add(client.LastSessionProcessor!.MaxConcurrentSessions);
+    }
 
-    await Assert.That(client.LastSessionProcessor!.MaxConcurrentSessions).IsEqualTo(4)
-      .Because("a full quiet window hands surplus acceptors back — idle receive cost trends to the floor by construction");
+    await Assert.That(afterCloses).IsEqualTo(8)
+      .Because("a session close never shrinks the pool: every shrink orphans receivers in the SDK (#2654)");
+    await Assert.That(steps).IsEquivalentTo(_quarterSteps)
+      .Because("a quiet pool steps down by a quarter per sweep to the floor, so idle receive cost still trends to the floor");
   }
 
   [Test]
@@ -178,7 +186,7 @@ public class AsbAcceptorAdaptiveWiringTests {
     // Issue #937: sessions accepted in one burst idle out together. Shrinking the processor from
     // the first one's close hook cancels acceptors while their siblings drain their receive links,
     // and the SDK reports each canceled drain as an Error on a healthy, idle subscription.
-    var (transport, client, time, _) = _createTransport();
+    var (transport, client, time, _) = _createTransport(clock: new SweepOnlyClock());
     await transport.InitializeAsync();
     await _subscribeBatchAsync(transport);
     await _raiseSessionInitializingAsync(client, 4);
@@ -187,14 +195,18 @@ public class AsbAcceptorAdaptiveWiringTests {
 
     await _raiseSessionClosingAsync(client, 4); // 1 held — quiet stamped
     time.Advance(_window);
-    transport.EvaluateAcceptorGovernors(); // the periodic sweep, window elapsed, 1 session held
+    await transport.EvaluateAcceptorGovernorsAsync(); // the periodic sweep, window elapsed, 1 session held
     var whileHeld = client.LastSessionProcessor!.MaxConcurrentSessions;
     await _raiseSessionClosingAsync(client, 1);
+    var afterLastClose = client.LastSessionProcessor!.MaxConcurrentSessions;
+    await transport.EvaluateAcceptorGovernorsAsync();
 
     await Assert.That(whileHeld).IsEqualTo(8)
       .Because("no scale-down may land while a session is held — that session can be mid-drain after its idle timeout");
-    await Assert.That(client.LastSessionProcessor!.MaxConcurrentSessions).IsEqualTo(4)
-      .Because("the deferred decay applies as soon as the last held session has closed");
+    await Assert.That(afterLastClose).IsEqualTo(8)
+      .Because("the close of the last session does not shrink the pool either: only the sweep does (#2654)");
+    await Assert.That(client.LastSessionProcessor!.MaxConcurrentSessions).IsEqualTo(6)
+      .Because("the deferred decay applies at the first sweep after the last held session has closed");
   }
 
   [Test]
