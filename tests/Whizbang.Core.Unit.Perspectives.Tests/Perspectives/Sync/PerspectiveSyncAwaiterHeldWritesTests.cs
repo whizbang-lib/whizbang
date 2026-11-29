@@ -91,6 +91,28 @@ public class PerspectiveSyncAwaiterHeldWritesTests {
   }
 
   [Test]
+  public async Task WaitForStreamAsync_ForAnEventNotHeldOnAHeldStream_FailsAtOnceAsync() {
+    var streamId = Guid.CreateVersion7();
+    using var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox((Guid)TrackedGuid.New(), streamId));
+
+    await Assert.That(async () => await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), streamId, null, _neverEnding,
+        eventIdToAwait: (Guid)TrackedGuid.New(), ct: _canceled))
+      .ThrowsExactly<InvalidOperationException>()
+      .Because("the stream the wait is on still has a held write, whatever event it names");
+  }
+
+  [Test]
+  public async Task WaitForStreamAsync_HeldMessageHasNoStream_WaitsAsBeforeAsync() {
+    using var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox((Guid)TrackedGuid.New(), streamId: null));
+
+    var result = await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), Guid.CreateVersion7(), null, _neverEnding);
+
+    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents);
+  }
+
+  [Test]
   public async Task WaitForStreamAsync_NothingHeld_WaitsAsBeforeAsync() {
     var result = await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), Guid.CreateVersion7(), null, _neverEnding);
 
@@ -153,7 +175,7 @@ public class PerspectiveSyncAwaiterHeldWritesTests {
     DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox }
   };
 
-  private static OutboxMessage _outbox(Guid messageId, Guid streamId) => new() {
+  private static OutboxMessage _outbox(Guid messageId, Guid? streamId) => new() {
     MessageId = messageId,
     StreamId = streamId,
     Envelope = new MessageEnvelope<JsonElement> {

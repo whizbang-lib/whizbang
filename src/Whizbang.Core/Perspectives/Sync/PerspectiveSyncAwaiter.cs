@@ -611,7 +611,10 @@ public sealed partial class PerspectiveSyncAwaiter(
   /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
   private static void _throwIfAwaitingAHeldWrite(string awaited, Guid? eventId, Guid? streamId) {
-    if (DispatchOutboxCollector.Current is { } held && held.Holds(eventId, streamId)) {
+    if (DispatchOutboxCollector.Current is not { } held) {
+      return;
+    }
+    if ((eventId is { } awaitedEvent && held.HoldsMessage(awaitedEvent)) || (streamId is { } awaitedStream && held.HoldsStream(awaitedStream))) {
       throw new InvalidOperationException(
         $"This receptor is waiting for {awaited} to be applied, but what it published is still held: a receptor's " +
         "outbox writes are written only when it returns (so a refusal can drop them), and the wait could never finish. " +
