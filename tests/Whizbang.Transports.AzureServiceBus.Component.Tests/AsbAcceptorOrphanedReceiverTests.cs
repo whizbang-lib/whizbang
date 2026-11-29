@@ -504,6 +504,41 @@ public class AsbAcceptorOrphanedReceiverTests {
     return (orphaned, recycles);
   }
 
+  /// <summary>
+  /// Adding the acceptor metrics parameter must not remove the constructor published before it: a
+  /// consumer compiled against that signature binds to it by its exact parameter list, so it stays,
+  /// and a transport built through it governs its pool as any other.
+  /// </summary>
+  [Test]
+  public async Task ThePreviouslyPublishedConstructor_StillBuildsAWorkingTransportAsync() {
+    Type[] published = [
+      typeof(ServiceBusClient), typeof(JsonSerializerOptions), typeof(AzureServiceBusOptions),
+      typeof(ILogger<AzureServiceBusTransport>), typeof(IServiceBusAdminClient),
+      typeof(Whizbang.Core.Messaging.IReceptorRegistry), typeof(Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry),
+      typeof(Whizbang.Core.Messaging.IRawReceptorRegistry), typeof(Whizbang.Core.Messaging.IMessageTypeBinder),
+      typeof(Whizbang.Core.Routing.IMessageDiscardPolicy), typeof(IReadOnlySet<string>), typeof(TimeProvider),
+      typeof(Whizbang.Core.Routing.IPoisonMessageDetector), typeof(Whizbang.Core.Security.ReceptorInterceptorPipeline),
+    ];
+    var constructor = typeof(AzureServiceBusTransport).GetConstructor(published);
+    await Assert.That(constructor).IsNotNull()
+      .Because("a consumer compiled against the earlier package calls this exact constructor");
+
+    var client = new RaisableServiceBusClient();
+    var options = new AzureServiceBusOptions {
+      AutoProvisionInfrastructure = false, EnableSessions = true, AcceptorFloor = FLOOR, MaxConcurrentSessions = CEILING,
+    };
+    var transport = (AzureServiceBusTransport)constructor!.Invoke([
+      client, new JsonSerializerOptions(), options, null, null, null, null, null, null, null, null,
+      new SweepOnlyClock(), null, null,
+    ]);
+    await transport.InitializeAsync();
+    await _subscribeBatchAsync(transport);
+    await client.LastSessionProcessor!.RaiseSessionInitializingAsync(_sessionEventArgs());
+
+    await Assert.That(transport.OrphanedReceiverCounts().Count).IsEqualTo(1)
+      .Because("the earlier constructor builds the same governed transport, only without acceptor metrics");
+  }
+
   private static bool _isGaugeTopic(ReadOnlySpan<KeyValuePair<string, object?>> tags) {
     foreach (var tag in tags) {
       if (tag.Key == "topic" && (string?)tag.Value == "gauge-inbox") {
