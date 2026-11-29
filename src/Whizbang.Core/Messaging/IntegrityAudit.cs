@@ -36,6 +36,12 @@ public enum ManifestLevel {
 [PinnedId("c9f4b1e7-2a6d-4c38-9b05-7e1f8d3a6c92")]
 [SystemControlTag(Tag = Tags.SystemTags.CONTROL, Properties = [])]
 public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
+  /// <summary>
+  /// #2657: the most <see cref="WrittenHereCandidates"/> one request carries, and the most an origin looks up: the proof
+  /// is asked again on the next re-check, so one request never grows with the surplus.
+  /// </summary>
+  public const int MAX_WRITTEN_HERE_CANDIDATES = 500;
+
   /// <summary>The auditing consumer's logical name — becomes the manifests' Target.</summary>
   public required string RequesterService { get; init; }
 
@@ -134,6 +140,23 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#integrity-traces</docs>
   public string? TraceParent { get; init; }
+
+  /// <summary>
+  /// #2657: this requester's own service id, which an origin's store records as the origin of the events it received
+  /// from this requester. Sent with <see cref="WrittenHereCandidates"/>; null from a requester that predates them.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public Guid? RequesterServiceId { get; init; }
+
+  /// <summary>
+  /// #2657: events the requester stores under this origin in buckets where it counts more than this origin reported (a
+  /// surplus): events it may have written itself, that came back to it under this origin. The origin answers which of
+  /// them it holds as received from the requester (<see cref="IntegrityManifest.ReceivedFromRequester"/>), and the
+  /// requester returns exactly those to its own lane. Null or empty asks nothing; an origin that predates the field
+  /// ignores it and names nothing, so nothing moves.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? WrittenHereCandidates { get; init; }
 }
 
 /// <summary>
@@ -266,6 +289,14 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#the-pair-guard</docs>
   public bool PairHalted { get; init; }
+
+  /// <summary>
+  /// #2657: of the request's <see cref="RequestIntegrityManifest.WrittenHereCandidates"/>, the events this origin holds
+  /// as received from the requester: the proof the requester wrote them. Carried on every chunk of the answer; null when
+  /// nothing was asked or none is held so, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? ReceivedFromRequester { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

@@ -1936,6 +1936,86 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>Reads <c>wh_integrity_surplus_candidates</c> (migration 792). A failure propagates: the re-check logs it and
+  /// retries next tick.</remarks>
+  public async Task<IReadOnlyList<Guid>> IntegritySurplusCandidatesAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, int limit,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(keys);
+    if (keys.Count == 0 || limit <= 0) {
+      return [];
+    }
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_surplus_candidates");
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    _bindDivergenceKeyArrays(cmd, originServiceId, keys);
+    cmd.Parameters.AddWithValue(P_LIMIT, limit);
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT event_id FROM {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_limit)";
+#pragma warning restore S2077
+    return await _readGuidsAsync(cmd, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Reads <c>wh_integrity_held_as_received_from</c> (migration 792). A failure propagates: the manifest answer
+  /// fails and its request is retried.</remarks>
+  public async Task<IReadOnlyList<Guid>> IntegrityHeldAsReceivedFromAsync(
+      Guid requesterServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    if (eventIds.Count == 0) {
+      return [];
+    }
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_held_as_received_from");
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    cmd.Parameters.AddWithValue("p_requester_service_id", requesterServiceId);
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_event_ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = eventIds.ToArray()
+    });
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT event_id FROM {qualified}(@p_requester_service_id,@p_event_ids)";
+#pragma warning restore S2077
+    return await _readGuidsAsync(cmd, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_restore_proven_written_here</c> (migration 792) in its own statement. A failure propagates: the
+  /// manifest answer fails and is retried.</remarks>
+  public async Task<int> IntegrityRestoreProvenWrittenHereAsync(
+      Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    if (eventIds.Count == 0) {
+      return 0;
+    }
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_restore_proven_written_here");
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    cmd.Parameters.AddWithValue("p_origin_service_id", originServiceId);
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_event_ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = eventIds.ToArray()
+    });
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_event_ids)";
+#pragma warning restore S2077
+    return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  private static async Task<IReadOnlyList<Guid>> _readGuidsAsync(Npgsql.NpgsqlCommand cmd, CancellationToken cancellationToken) {
+    var ids = new List<Guid>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      ids.Add(reader.GetGuid(0));
+    }
+    return ids;
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call to <c>wh_integrity_withdraw_answer_pending</c> (migration 395). Best-effort: a withdrawal that
   /// cannot reach the ledger is logged and answers 0, and the buckets wait out their answer timeout with the attempt
   /// spent.</remarks>

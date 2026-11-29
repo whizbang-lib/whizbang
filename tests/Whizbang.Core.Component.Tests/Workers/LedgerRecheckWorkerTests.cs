@@ -74,6 +74,41 @@ public class LedgerRecheckWorkerTests {
     await Assert.That(coordinator.Claims.Single().Now).IsEqualTo(_fixedNow.AddDays(3)).Because("the pass runs at the worker's clock");
   }
 
+  /// <summary>#2657: a re-check names the events it holds under the origin in its surplus buckets, and who it is.</summary>
+  [Test]
+  public async Task RecheckTick_NamesItsSurplusCandidates_AndItsOwnId_SoTheOriginCanProveThemAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin);
+    var stream = TrackedGuid.New().Value;
+    var candidate = TrackedGuid.New().Value;
+    coordinator.Candidates.Add(candidate);
+    coordinator.Stale.Add(new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", stream, 100, 500));
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    var request = _deserializeManifestRequest(transport.Published.Single().Envelope);
+    await Assert.That(request.WrittenHereCandidates).IsEquivalentTo([candidate]);
+    await Assert.That(request.RequesterServiceId).IsEqualTo(coordinator.LocalServiceId)
+      .Because("the origin records this service's id on what it received from here");
+    var call = coordinator.CandidateCalls.Single();
+    await Assert.That(call.Origin).IsEqualTo(origin);
+    await Assert.That(call.Keys.Single()).IsEqualTo(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", stream));
+    await Assert.That(call.Limit).IsEqualTo(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES);
+  }
+
+  [Test]
+  public async Task RecheckTick_WithNoSurplusCandidates_AsksForNoProofAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin);
+    coordinator.Stale.Add(new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, 100, 500));
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    var request = _deserializeManifestRequest(transport.Published.Single().Envelope);
+    await Assert.That(request.WrittenHereCandidates).IsNull();
+    await Assert.That(request.RequesterServiceId).IsNull();
+  }
+
   /// <summary>#2262: a re-check's answer passes the generation guard too, so its ask names the recorded generation.</summary>
   [Test]
   public async Task RecheckTick_NamesTheRecordedOriginGeneration_ReadOncePerOriginAsync() {
@@ -385,6 +420,19 @@ public class LedgerRecheckWorkerTests {
 
   private sealed class RecheckCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
     public List<IntegrityRepairDrainItem> Stale { get; } = [];
+    /// <summary>#2657: this service's id, and the surplus candidates the store answers for every group.</summary>
+    public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
+    public List<Guid> Candidates { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, int Limit)> CandidateCalls { get; } = [];
+
+    public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) => Task.FromResult(LocalServiceId);
+
+    public Task<IReadOnlyList<Guid>> IntegritySurplusCandidatesAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, int limit,
+        CancellationToken cancellationToken = default) {
+      CandidateCalls.Add((originServiceId, keys, limit));
+      return Task.FromResult<IReadOnlyList<Guid>>([.. Candidates]);
+    }
     public List<(IReadOnlyList<Guid> Origins, DateTimeOffset ReportedBefore, DateTimeOffset Now, int Limit)> Claims { get; } = [];
     public ServiceBacklog? Backlog { get; set; }
     /// <summary>Thrown by the next claims, one each, before any claim is recorded.</summary>

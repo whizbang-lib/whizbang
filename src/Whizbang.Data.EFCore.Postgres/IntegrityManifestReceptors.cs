@@ -175,6 +175,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
       }
       return;
     }
+    // #2657: of the asker's candidates, the events this store holds as received from it: the proof it wrote them.
+    var receivedFromRequester = await _receivedFromRequesterAsync(coordinator, message, cancellationToken).ConfigureAwait(false);
     IReadOnlyList<StreamDigest> digests;
     var recomputed = message.UseRecompute;
     long? computedThrough = null;
@@ -309,6 +311,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held.
           RequestedEventTypes = message.Level == ManifestLevel.Streams ? eventTypes : null,
           NothingSettledAbove = nothingSettledAbove,
+          ReceivedFromRequester = receivedFromRequester,
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -372,6 +375,21 @@ public sealed partial class IntegrityManifestRequestReceptor(
     await transport.PublishAsync(serialized.JsonEnvelope,
       Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options),
       serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// #2657: which of the request's <see cref="RequestIntegrityManifest.WrittenHereCandidates"/> this store holds as
+  /// received from the requester, at most <see cref="RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES"/> of them
+  /// looked up; null when the request asked nothing (an older requester asks nothing) or none is held so.
+  /// </summary>
+  private static async Task<IReadOnlyList<Guid>?> _receivedFromRequesterAsync(
+      IWorkCoordinator coordinator, RequestIntegrityManifest message, CancellationToken cancellationToken) {
+    if (message.WrittenHereCandidates is not { Count: > 0 } candidates || message.RequesterServiceId is not Guid requester) {
+      return null;
+    }
+    var held = await coordinator.IntegrityHeldAsReceivedFromAsync(
+      requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
+    return held.Count > 0 ? held : null;
   }
 
   private static IReadOnlyList<StreamDigest> _ownedOnly(IServiceProvider services, IReadOnlyList<StreamDigest> digests) {
@@ -440,6 +458,11 @@ public sealed partial class IntegrityManifestReceptor(
   /// <inheritdoc />
   public async ValueTask HandleAsync(IntegrityManifest message, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(message);
+    // #2657: first, before any comparison (and whether or not this one runs), the events the origin holds as received
+    // from this service go back to the local lane, so the comparison that follows judges the bucket without them.
+    if (message.ReceivedFromRequester is { Count: > 0 } proven) {
+      await _returnProvenWrittenHereAsync(message, proven, cancellationToken).ConfigureAwait(false);
+    }
     if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted) {
       return;
     }
@@ -1208,6 +1231,23 @@ public sealed partial class IntegrityManifestReceptor(
   /// type complete — one comparison instead of thousands. Mismatched types escalate (capped) to a
   /// DIRECTED stream-level manifest request; reports only ever come from the stream-level compare.
   /// </summary>
+  /// <summary>
+  /// #2657: returns to the local lane exactly the events the origin named as received from this service, among those
+  /// still stored under that origin; nothing else moves.
+  /// </summary>
+  private async Task _returnProvenWrittenHereAsync(
+      IntegrityManifest message, IReadOnlyList<Guid> proven, CancellationToken cancellationToken) {
+    await using var scope = scopeFactory.CreateAsyncScope();
+    var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+    var moved = await coordinator.IntegrityRestoreProvenWrittenHereAsync(message.OriginServiceId, proven, cancellationToken)
+      .ConfigureAwait(false);
+    LogProvenWrittenHereReturned(logger, moved, proven.Count, message.OriginServiceName);
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "{Moved} of {Named} event(s) '{OriginServiceName}' holds as received from this service were stored here under its origin and are returned to the local lane")]
+  private static partial void LogProvenWrittenHereReturned(ILogger logger, int moved, int named, string originServiceName);
+
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The type-level compare matches each type's roll-up, applies the settle window, sorts the mismatches into bulk-backfill candidates and drill-down requests, applies the repair grant cap over the candidates, and addresses each drill-down to its origin's request topic. The stages share the mismatch set they narrow.")]
   private async Task<bool> _compareTypeLevelAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message,

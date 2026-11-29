@@ -79,6 +79,22 @@ public sealed partial class IntegrityLedgerRecheckWorker(
   }
 
   /// <summary>
+  /// #2657: the events this service holds under the group's origin in the group's surplus buckets, which it may have
+  /// written itself, with this service's id: the origin answers which of them it holds as received from here, and only
+  /// those move. Both null when there are none, so the request asks for no proof.
+  /// </summary>
+  private static async Task<(Guid? RequesterServiceId, IReadOnlyList<Guid>? Candidates)> _writtenHereCandidatesAsync(
+      IWorkCoordinator coordinator, Guid localServiceId, IEnumerable<IntegrityRepairDrainItem> group,
+      CancellationToken cancellationToken) {
+    var rows = group.ToList();
+    var candidates = await coordinator.IntegritySurplusCandidatesAsync(
+      rows[0].OriginServiceId,
+      rows.ConvertAll(c => new IntegrityRepairLedger.DivergenceKey(c.OriginServiceId, c.TenantScope, c.EventType, c.StreamId)),
+      RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES, cancellationToken).ConfigureAwait(false);
+    return candidates.Count > 0 ? (localServiceId, candidates) : (null, null);
+  }
+
+  /// <summary>
   /// One re-check pass now, at the worker's clock: for an operator's manual pass and for tests that drive the re-check
   /// between other steps, as <see cref="RepairDrainWorker.DrainOnceAsync"/> is for the drain.
   /// </summary>
@@ -140,6 +156,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     // #2262: a re-check's answer passes the generation guard too, so each ask names the generation recorded for its origin
     // (read once per origin: it is the origin's, not the row's).
     var knownGenerations = new Dictionary<Guid, long?>();
+    // #2657: this service's own id, which an origin records on the events it received from here; read once per tick.
+    var localServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     foreach (var group in claimed.GroupBy(c => (c.OriginServiceId, c.EventType, c.WindowFrom, c.WindowUntil))) {
       var (originName, requestTopic) = byOrigin[group.Key.OriginServiceId];
       if (!knownGenerations.TryGetValue(group.Key.OriginServiceId, out var knownGeneration)) {
@@ -151,6 +169,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       // unwindowed answer from the origin's recompute (a window opened from the start would be cut at the origin's cap and
       // prove only its slice), compared against this service's own whole-history fold of the answered streams.
       var windowed = group.Key.WindowFrom is not null;
+      var (requesterServiceId, candidates) = await _writtenHereCandidatesAsync(coordinator, localServiceId, group, cancellationToken)
+        .ConfigureAwait(false);
       var envelope = new MessageEnvelope<RequestIntegrityManifest> {
         Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
         MessageId = new MessageId(TrackedGuid.New()),
@@ -165,6 +185,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
           UntilSequence = group.Key.WindowUntil,
           MaxDigests = windowed ? _options.MaxDigestsPerManifest : null,
           Recheck = true,
+          RequesterServiceId = requesterServiceId,
+          WrittenHereCandidates = candidates,
           KnownOriginGeneration = knownGeneration,
           RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([group.Key.EventType]),
           RequestId = TrackedGuid.New(),

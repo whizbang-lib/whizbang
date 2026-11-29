@@ -3215,6 +3215,23 @@ public partial class IntegrityManifestReceptorTests {
   private sealed class AuditCoordinator : IWorkCoordinator {
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
     public Guid OriginId { get; } = TrackedGuid.New().Value;
+
+    /// <summary>#2657: the (requester, event) pairs this store holds as received from that requester.</summary>
+    public Dictionary<(Guid Requester, Guid EventId), bool> HeldAsReceived { get; } = [];
+    public List<(Guid Requester, int Count)> HeldLookups { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<Guid> Ids)> ProvenRestores { get; } = [];
+
+    public Task<IReadOnlyList<Guid>> IntegrityHeldAsReceivedFromAsync(
+        Guid requesterServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      HeldLookups.Add((requesterServiceId, eventIds.Count));
+      return Task.FromResult<IReadOnlyList<Guid>>([.. eventIds.Where(e => HeldAsReceived.ContainsKey((requesterServiceId, e)))]);
+    }
+
+    public Task<int> IntegrityRestoreProvenWrittenHereAsync(
+        Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      ProvenRestores.Add((originServiceId, eventIds));
+      return Task.FromResult(eventIds.Count);
+    }
     public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, long From, long Until)> StampedWindows { get; } = [];
 
     public Task IntegrityStampRepairWindowsAsync(
