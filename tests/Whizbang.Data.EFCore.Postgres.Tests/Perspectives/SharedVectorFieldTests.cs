@@ -185,7 +185,7 @@ public class SharedVectorFieldTests : EFCoreTestBase {
       DbContext context, string table, Guid id, string title, float[]? vector, PerspectiveRowVersion expected) =>
     new PostgresUpsertStrategy().PreparePendingWrite(context, new BaseUpsertStrategy.UpsertRowArgs<SharedVectorDocument>(
       table, id, new SharedVectorDocument { Title = title, Embedding = [] },
-      new PerspectiveMetadata { EventType = "SharedVectorDocumentNoted", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+      new PerspectiveMetadata { EventType = "SharedVectorDocumentNoted", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow }, // review-checks:allow a metadata value, nothing waits on it
       new PerspectiveScope(),
       new Dictionary<string, object?> { ["embedding"] = vector is null ? null : new Vector(vector), ["embedding_hash"] = null },
       false, expected))!;

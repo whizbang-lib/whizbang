@@ -113,9 +113,9 @@ public class SharedVectorPlanScenarioTests : EFCoreTestBase {
     """;
 
   private static async Task<long> _timedAsync(NpgsqlConnection conn, string sql) {
-    var started = TimeProvider.System.GetTimestamp();
+    var started = TimeProvider.System.GetTimestamp(); // review-checks:allow a reported load timing, never asserted on
     await _executeAsync(conn, sql);
-    return (long)TimeProvider.System.GetElapsedTime(started).TotalMilliseconds;
+    return (long)TimeProvider.System.GetElapsedTime(started).TotalMilliseconds; // review-checks:allow a reported load timing, never asserted on
   }
 
   private static async Task<string> _planAsync(NpgsqlConnection conn, string name, string sql, bool exact = false, bool widen = false) {
