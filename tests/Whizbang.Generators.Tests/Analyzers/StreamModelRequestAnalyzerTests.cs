@@ -166,4 +166,23 @@ public class Reader(IStreamModel<System.Text.StringBuilder> other, IServiceProvi
 
     await Assert.That(diagnostics.Where(d => d.Id == "WHIZ901")).IsEmpty();
   }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Analyzer_AProgramOfTopLevelStatements_AnalyzesWithoutFailingAsync() {
+    // The entry point the compiler declares for top-level statements has a parameter (args) declared nowhere in the
+    // source; the analyzer once read that parameter's location and threw on every application written this way.
+    var library = AnalyzerTestHelper.CreateCompilationWithFrameworkReferences(PRELUDE + """
+public class Reader(IStreamModel<NoPerspectiveModel> rows);
+""");
+    var program = library
+      .AddSyntaxTrees(CSharpSyntaxTree.ParseText("System.Console.WriteLine(args.Length);", (CSharpParseOptions)library.SyntaxTrees.First().Options))
+      .WithOptions(library.Options.WithOutputKind(OutputKind.ConsoleApplication));
+
+    var diagnostics = await AnalyzerTestHelper.GetDiagnosticsAsync<StreamModelRequestAnalyzer>(program);
+
+    await Assert.That(diagnostics.Where(d => d.Id == "AD0001")).IsEmpty();
+    await Assert.That(diagnostics.Count(d => d.Id == "WHIZ901")).IsEqualTo(1)
+      .Because("the rest of the program is still analyzed");
+  }
 }

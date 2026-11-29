@@ -72,10 +72,13 @@ public sealed class StreamModelRequestAnalyzer : DiagnosticAnalyzer {
         break;
       default:
         var method = (IMethodSymbol)context.Symbol;
-        // A property's accessors are the property's own; it is asked for once, as the property.
+        // A property's accessors are the property's own; it is asked for once, as the property. A parameter the compiler
+        // declares (args of the entry point top-level statements make) is in no source, and no one asks for it.
         if (method.AssociatedSymbol is null) {
           foreach (var parameter in method.Parameters) {
-            _request(parameter.Type, parameter.Locations[0], streamModel, requests);
+            if (parameter.Locations.FirstOrDefault() is { } location) {
+              _request(parameter.Type, location, streamModel, requests);
+            }
           }
         }
         break;
