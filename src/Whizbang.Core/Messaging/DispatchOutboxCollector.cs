@@ -60,6 +60,18 @@ public sealed class DispatchOutboxCollector {
     _collected.Add(message);
   }
 
+  /// <summary>
+  /// Whether this collector holds a message with id <paramref name="messageId"/>, or one on stream
+  /// <paramref name="streamId"/>. A held message is not written until the step that opened the collector ends, so
+  /// nothing inside that step can see it applied (#2653).
+  /// </summary>
+  /// <param name="messageId">A message id to look for, or null.</param>
+  /// <param name="streamId">A stream id to look for, or null.</param>
+  /// <returns><see langword="true"/> when such a message is held.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
+  internal bool Holds(Guid? messageId, Guid? streamId) =>
+    _collected.Exists(m => m.MessageId == messageId || (streamId is not null && m.StreamId == streamId));
+
   /// <summary>Disposable handle for an open collector. Disposing restores the previously-active collector.</summary>
   public readonly struct CollectingScope : IDisposable {
     private readonly DispatchOutboxCollector? _previous;
