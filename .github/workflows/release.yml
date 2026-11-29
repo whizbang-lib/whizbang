@@ -184,7 +184,7 @@ jobs:
           # Every output this job reads comes from GitVersion's own JSON (#2648): a read of an output
           # the step never wrote is empty, with no error. PreReleaseLabel is GitVersion 7's name for the
           # full label (beta.1); GitVersion 6 called it PreReleaseTag.
-          gv() { jq -r "$1 // \"\" | tostring" "$OUTFILE"; }
+          gv() { local field="$1"; jq -r "$field // \"\" | tostring" "$OUTFILE"; }
           {
             echo "semVer=$(gv .SemVer)"
             echo "fullSemVer=$(gv .FullSemVer)"

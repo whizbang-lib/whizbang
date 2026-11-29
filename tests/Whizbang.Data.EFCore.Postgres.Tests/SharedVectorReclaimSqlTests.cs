@@ -197,9 +197,9 @@ public class SharedVectorReclaimSqlTests : EFCoreTestBase {
       NpgsqlConnection conn, Guid id, string vector, NpgsqlTransaction? transaction = null, string table = TABLE, bool withReference = true) {
     await using var cmd = conn.CreateCommand();
     cmd.Transaction = transaction;
-    cmd.CommandText = $"""
-      INSERT INTO {table} (id, data, metadata, scope, created_at, updated_at, version, embedding{(withReference ? ", embedding_hash" : "")})
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, '{vector}'::vector{(withReference ? ", NULL" : "")})
+    cmd.CommandText = $$"""
+      INSERT INTO {{table}} (id, data, metadata, scope, created_at, updated_at, version, embedding{{(withReference ? ", embedding_hash" : "")}})
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, '{{vector}}'::vector{{(withReference ? ", NULL" : "")}})
       """;
     cmd.Parameters.AddWithValue(nameof(id), id);
     _ = await cmd.ExecuteNonQueryAsync();

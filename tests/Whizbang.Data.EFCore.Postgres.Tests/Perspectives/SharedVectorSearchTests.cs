@@ -208,10 +208,10 @@ public class SharedVectorSearchTests : EFCoreTestBase {
     foreach (var table in new[] { SharedVectorDbContext.SHARED_TABLE, SharedVectorDbContext.INLINE_TABLE }) {
       var reference = table == SharedVectorDbContext.SHARED_TABLE ? ", embedding_hash" : "";
       var nothing = table == SharedVectorDbContext.SHARED_TABLE ? ", NULL" : "";
-      await _executeAsync($"""
-        INSERT INTO {table} (id, data, metadata, scope, created_at, updated_at, version, embedding{reference})
-        SELECT r.id, t.data, t.metadata, jsonb_set(t.scope, '{"{t}"}', to_jsonb(r.tenant)), t.created_at, t.updated_at, 1, r.v::vector{nothing}
-        FROM sv_rows r CROSS JOIN (SELECT * FROM {SharedVectorDbContext.SHARED_TABLE} WHERE id = '{Guid.Empty}') t
+      await _executeAsync($$"""
+        INSERT INTO {{table}} (id, data, metadata, scope, created_at, updated_at, version, embedding{{reference}})
+        SELECT r.id, t.data, t.metadata, jsonb_set(t.scope, '{t}', to_jsonb(r.tenant)), t.created_at, t.updated_at, 1, r.v::vector{{nothing}}
+        FROM sv_rows r CROSS JOIN (SELECT * FROM {{SharedVectorDbContext.SHARED_TABLE}} WHERE id = '{{Guid.Empty}}') t
         """);
     }
     await _executeAsync($"DELETE FROM {SharedVectorDbContext.SHARED_TABLE} WHERE id = '{Guid.Empty}'");

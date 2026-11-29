@@ -106,10 +106,10 @@ public class SharedVectorPlanScenarioTests : EFCoreTestBase {
       .Because("with 90% of rows repeating a vector, sharing stores less");
   }
 
-  private static string _load(string table) => $"""
-    INSERT INTO {table} (id, data, metadata, scope, created_at, updated_at, version, embedding)
-    SELECT gen_random_uuid(), '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, w.v
-    FROM generate_series(1, {ROWS}) g JOIN wb_plan_vectors w ON w.n = 1 + (g * 7919) % {DISTINCT}
+  private static string _load(string table) => $$"""
+    INSERT INTO {{table}} (id, data, metadata, scope, created_at, updated_at, version, embedding)
+    SELECT gen_random_uuid(), '{}', '{}', '{}', now(), now(), 1, w.v
+    FROM generate_series(1, {{ROWS}}) g JOIN wb_plan_vectors w ON w.n = 1 + (g * 7919) % {{DISTINCT}}
     """;
 
   private static async Task<long> _timedAsync(NpgsqlConnection conn, string sql) {

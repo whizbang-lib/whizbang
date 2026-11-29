@@ -307,9 +307,9 @@ public class SharedVectorConversionSqlTests : EFCoreTestBase {
     SharedVectorSqlTests._executeAsync(conn, "SELECT record_heartbeat(@id, 'svc', 'host', 1, @m::jsonb)", ("id", instance), ("m", metadata));
 
   private static Task _insertAsync(NpgsqlConnection conn, Guid id, float[] vector) =>
-    SharedVectorSqlTests._executeAsync(conn, $"""
-      INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, version, embedding)
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, @v::real[]::vector)
+    SharedVectorSqlTests._executeAsync(conn, $$"""
+      INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, version, embedding)
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, @v::real[]::vector)
       """, ("id", id), ("v", vector));
 
   private static async Task<(long Converted, bool Finished)> _convertAsync(NpgsqlConnection conn, int batch, string table = TABLE) {

@@ -124,9 +124,9 @@ public class SharedVectorSqlTests : EFCoreTestBase {
     await _executeAsync(conn, $"ALTER TABLE {TABLE} ADD COLUMN label text");
     await _shareAsync(conn);
     var id = Guid.CreateVersion7();
-    await _executeAsync(conn, $"""
-      INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, version, label)
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, 'kept')
+    await _executeAsync(conn, $$"""
+      INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, version, label)
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, 'kept')
       """, ("id", id));
 
     await Assert.That(comment).StartsWith("whizbang:");
@@ -145,9 +145,9 @@ public class SharedVectorSqlTests : EFCoreTestBase {
     await _shareAsync(conn);
     var id = Guid.CreateVersion7();
 
-    await _executeAsync(conn, $"""
-      INSERT INTO {VIEW} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, @v::real[]::vector, NULL)
+    await _executeAsync(conn, $$"""
+      INSERT INTO {{VIEW}} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, @v::real[]::vector, NULL)
       """, ("id", id), ("v", _oneTwoThree));
     var inserted = await _scalarAsync<float[]>(conn, $"SELECT embedding::real[] FROM {VIEW} WHERE id = @id", ("id", id));
     await _executeAsync(conn, $"UPDATE {VIEW} SET embedding = @v::real[]::vector WHERE id = @id", ("id", id), ("v", _fourFiveSix));
@@ -208,18 +208,18 @@ public class SharedVectorSqlTests : EFCoreTestBase {
     _executeAsync(conn, $"SELECT wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 3, '{VIEW}', NULL, NULL)");
 
   private static Task _insertAsync(NpgsqlConnection conn, Guid id, float[] vector) =>
-    _executeAsync(conn, $"""
-      INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, @v::real[]::vector, NULL)
+    _executeAsync(conn, $$"""
+      INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, @v::real[]::vector, NULL)
       """, ("id", id), ("v", vector));
 
   // The upsert shape every writer uses: both columns named, the conflict path copying both from EXCLUDED.
   private static Task _upsertAsync(NpgsqlConnection conn, Guid id, float[]? vector) =>
-    _executeAsync(conn, $"""
-      INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, @v::real[]::vector, NULL)
+    _executeAsync(conn, $$"""
+      INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, @v::real[]::vector, NULL)
       ON CONFLICT (id) DO UPDATE SET embedding = EXCLUDED.embedding, embedding_hash = EXCLUDED.embedding_hash,
-        version = {TABLE}.version + 1
+        version = {{TABLE}}.version + 1
       """, ("id", id), ("v", (object?)vector ?? DBNull.Value));
 
   internal static byte[] _sha256(float[] vector) {

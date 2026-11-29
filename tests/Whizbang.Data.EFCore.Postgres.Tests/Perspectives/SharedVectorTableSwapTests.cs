@@ -110,9 +110,9 @@ public class SharedVectorTableSwapTests : EFCoreTestBase {
   private SharedVectorDbContext _context() => new(SharedVectorDbContext.Options(_dataSource));
 
   private async Task _insertAsync(string table, Guid id, string vector, bool withReference = true) {
-    await using var command = _dataSource.CreateCommand($"""
-      INSERT INTO {table} (id, data, metadata, scope, created_at, updated_at, version, embedding{(withReference ? ", embedding_hash" : "")})
-      VALUES (@id, '{"{}"}', '{"{}"}', '{"{}"}', now(), now(), 1, '{vector}'::vector{(withReference ? ", NULL" : "")})
+    await using var command = _dataSource.CreateCommand($$"""
+      INSERT INTO {{table}} (id, data, metadata, scope, created_at, updated_at, version, embedding{{(withReference ? ", embedding_hash" : "")}})
+      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, '{{vector}}'::vector{{(withReference ? ", NULL" : "")}})
       """);
     command.Parameters.AddWithValue(nameof(id), id);
     await command.ExecuteNonQueryAsync();
