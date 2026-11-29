@@ -35,10 +35,17 @@ public class InboxDispatchWorkerCommandRefusalTests {
   [Test]
   public async Task Dispatch_DefaultDetachedReceptorRefuses_RowCompletesAndIsNeverFailedAsync() {
     // Locks owner decision 1 (#2653) on the default receptor's stage, where the completion and the failure raced.
-    var harness = new Harness(LifecycleStage.PostInboxDetached, new CommandRefusedException("out-of-stock", "None left"));
+    // The detached receptor is held until the dispatch has returned and its lease is gone, the order a busy host sees,
+    // so the test fixes the interleaving that once let the stage end on the lease's cancellation without running.
+    var harness = new Harness(LifecycleStage.PostInboxDetached, new CommandRefusedException("out-of-stock", "None left"), gate: true);
+    using var stopping = new CancellationTokenSource();
 
-    await harness.Worker.ProcessOneInnerAsync(harness.Work, CancellationToken.None);
+    await harness.Worker.ProcessOneInnerAsync(harness.Work, stopping.Token);
+    harness.ReleaseGate();
     await harness.Worker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(harness.TokenCanceledInReceptor).IsFalse()
+      .Because("a detached stage runs on the host's stopping token, never on the dispatch's lease, which ends with it");
 
     await Assert.That(harness.Failures.All).IsEmpty()
       .Because("a refused command must not be retried, so nothing may reach the failure channel");
@@ -54,7 +61,8 @@ public class InboxDispatchWorkerCommandRefusalTests {
     var harness = new Harness(LifecycleStage.PreInboxInline, new CommandRefusedException("invalid", "Bad sku"));
     harness.AlsoRegister(LifecycleStage.PostInboxInline);
 
-    await harness.Worker.ProcessOneInnerAsync(harness.Work, CancellationToken.None);
+    using var stopping = new CancellationTokenSource();
+    await harness.Worker.ProcessOneInnerAsync(harness.Work, stopping.Token);
     await harness.Worker.DetachedWork.DrainAsync(CancellationToken.None);
 
     await Assert.That(harness.Failures.All).IsEmpty();
@@ -72,7 +80,8 @@ public class InboxDispatchWorkerCommandRefusalTests {
   public async Task Dispatch_PreInboxReceptorSucceeds_TheCompletionCarriesNoOutboxMessagesAsync() {
     var harness = new Harness(LifecycleStage.PreInboxInline, toThrow: null);
 
-    await harness.Worker.ProcessOneInnerAsync(harness.Work, CancellationToken.None);
+    using var stopping = new CancellationTokenSource();
+    await harness.Worker.ProcessOneInnerAsync(harness.Work, stopping.Token);
 
     await Assert.That(harness.Commits.All.Single().NewOutboxMessages).IsNull()
       .Because("the completion of a handled row is unchanged");
@@ -111,12 +120,19 @@ public class InboxDispatchWorkerCommandRefusalTests {
   private sealed class Harness {
     private readonly StageRegistry _registry = new();
 
-    public Harness(LifecycleStage stage, Exception? toThrow) {
-      _registry.Add(stage, new ReceptorInfo(typeof(ReserveStock), "reserve", (_, _, _, _, _) => {
+    private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Harness(LifecycleStage stage, Exception? toThrow, bool gate = false) {
+      if (!gate) {
+        _gate.SetResult();
+      }
+      _registry.Add(stage, new ReceptorInfo(typeof(ReserveStock), "reserve", async (_, _, _, _, ct) => {
+        await _gate.Task;
+        TokenCanceledInReceptor = ct.IsCancellationRequested;
         lock (Ran) {
           Ran.Add(stage);
         }
-        return toThrow is null ? ValueTask.FromResult<object?>(null) : ValueTask.FromException<object?>(toThrow);
+        return toThrow is null ? null : throw toThrow;
       }));
       var services = new ServiceCollection();
       services.AddScoped<IReceptorInvoker>(sp => new ReceptorInvoker(_registry, sp, Cascader));
@@ -131,6 +147,10 @@ public class InboxDispatchWorkerCommandRefusalTests {
     public RecordingCommitChannel Commits { get; } = new();
     public CollectingCascader Cascader { get; } = new();
     public List<LifecycleStage> Ran { get; } = [];
+    public bool TokenCanceledInReceptor { get; private set; }
+
+    /// <summary>Lets a held receptor run.</summary>
+    public void ReleaseGate() => _gate.SetResult();
 
     public void AlsoRegister(LifecycleStage stage) =>
       _registry.Add(stage, new ReceptorInfo(typeof(ReserveStock), "after-" + stage, (_, _, _, _, _) => {
