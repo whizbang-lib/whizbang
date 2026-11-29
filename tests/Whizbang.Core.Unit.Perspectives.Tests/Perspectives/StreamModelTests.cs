@@ -70,6 +70,53 @@ public class StreamModelTests {
   }
 
   [Test]
+  public async Task GetAsync_InANestedUnitOfWork_PassesWhatEveryHoldingUnitHolds_OutermostFirstAsync() {
+    // A receptor that publishes and then invokes another locally holds its event in its own unit while the nested one
+    // runs in another: both are emitted and not committed, and the nested read must see the outer's event too.
+    var outerEvent = new RbMarked { StreamId = _stream, Mark = "outer" };
+    var middleEvent = new RbMarked { StreamId = _stream, Mark = "middle" };
+    var innerEvent = new RbOther { StreamId = _stream };
+    var deserializer = new FakeDeserializer();
+    var fold = new FakeFold();
+    var streamModel = new StreamModel<RbModel>(fold, _servicesWith(deserializer));
+    var outerMessage = _event(outerEvent, deserializer);
+    var middleMessage = _event(middleEvent, deserializer);
+    var innerMessage = _event(innerEvent, deserializer);
+
+    using (var outer = DispatchOutboxCollector.BeginCollecting()) {
+      outer.Collector.Add(outerMessage);
+      using var middle = DispatchOutboxCollector.BeginCollecting();
+      middle.Collector.Add(middleMessage);
+      using var inner = DispatchOutboxCollector.BeginCollecting();
+      inner.Collector.Add(innerMessage);
+      _ = await streamModel.GetAsync(_stream);
+    }
+
+    await Assert.That(fold.Pending[0]).IsEquivalentTo([
+      new PendingStreamEvent(outerMessage.MessageId, outerEvent),
+      new PendingStreamEvent(middleMessage.MessageId, middleEvent),
+      new PendingStreamEvent(innerMessage.MessageId, innerEvent),
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task GetAsync_InANestedUnitOfWorkThatHoldsNothing_PassesTheOuterUnitsEventsAsync() {
+    var outerEvent = new RbMarked { StreamId = _stream, Mark = "outer" };
+    var deserializer = new FakeDeserializer();
+    var fold = new FakeFold();
+    var streamModel = new StreamModel<RbModel>(fold, _servicesWith(deserializer));
+    var outerMessage = _event(outerEvent, deserializer);
+
+    using (var outer = DispatchOutboxCollector.BeginCollecting()) {
+      outer.Collector.Add(outerMessage);
+      using var inner = DispatchOutboxCollector.BeginCollecting();
+      _ = await streamModel.GetAsync(_stream);
+    }
+
+    await Assert.That(fold.Pending[0]).IsEquivalentTo([new PendingStreamEvent(outerMessage.MessageId, outerEvent)]);
+  }
+
+  [Test]
   public async Task GetAsync_LeavesOutWhatIsNotAnEventOfThisStreamThatThePerspectiveFoldsAsync() {
     var other = TrackedGuid.New().Value;
     var deserializer = new FakeDeserializer();

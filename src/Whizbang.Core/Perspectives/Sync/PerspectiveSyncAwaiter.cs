@@ -604,21 +604,22 @@ public sealed partial class PerspectiveSyncAwaiter(
   private static partial void LogSyncDebugNoEventsFound(ILogger logger, Guid streamId);
 
   /// <summary>
-  /// Throws when the wait is for something the current step still holds (#2653): a receptor's outbox writes are held
-  /// until it returns, so a receptor that publishes and then waits in its own body for what it published to be applied
-  /// would wait out its whole timeout. It fails at once instead, saying why.
+  /// Throws when the wait is for something the current step, or any step it runs inside, still holds (#2653): a
+  /// receptor's outbox writes are held until it returns, so a receptor that publishes and then waits in its own body (or
+  /// in a receptor it invokes locally) for what it published to be applied would wait out its whole timeout. It fails at
+  /// once instead, saying why.
   /// </summary>
   /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
   private static void _throwIfAwaitingAHeldWrite(string awaited, Guid? eventId, Guid? streamId) {
-    if (DispatchOutboxCollector.Current is not { } held) {
-      return;
-    }
-    if ((eventId is { } awaitedEvent && held.HoldsMessage(awaitedEvent)) || (streamId is { } awaitedStream && held.HoldsStream(awaitedStream))) {
-      throw new InvalidOperationException(
-        $"This receptor is waiting for {awaited} to be applied, but what it published is still held: a receptor's " +
-        "outbox writes are written only when it returns (so a refusal can drop them), and the wait could never finish. " +
-        "Wait after the receptor returns, in a later stage or in the caller, or use the state the receptor computed.");
+    // A nested step's wait is for a write any step around it may hold, so the whole chain of holding collectors is asked
+    for (var held = DispatchOutboxCollector.Current; held is not null; held = held.Outer) {
+      if ((eventId is { } awaitedEvent && held.HoldsMessage(awaitedEvent)) || (streamId is { } awaitedStream && held.HoldsStream(awaitedStream))) {
+        throw new InvalidOperationException(
+          $"This receptor is waiting for {awaited} to be applied, but what it published is still held: a receptor's " +
+          "outbox writes are written only when it returns (so a refusal can drop them), and the wait could never finish. " +
+          "Wait after the receptor returns, in a later stage or in the caller, or use the state the receptor computed.");
+      }
     }
   }
 

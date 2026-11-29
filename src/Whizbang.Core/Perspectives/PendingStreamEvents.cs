@@ -17,28 +17,44 @@ namespace Whizbang.Core.Perspectives;
 internal static class PendingStreamEvents {
   /// <summary>
   /// The pending events of <paramref name="streamId"/> whose types are <paramref name="eventTypes"/>, in the order they
-  /// were emitted; none when no unit of work is open.
+  /// were emitted; none when no unit of work is open. A nested unit (a receptor invoked locally from inside another)
+  /// holds its own writes while every unit around it still holds theirs, so the events come from the whole chain of
+  /// holding collectors, outermost first: what the outer units emitted was emitted before the nested one began.
   /// </summary>
   public static IReadOnlyList<PendingStreamEvent> Of(Guid streamId, IReadOnlyList<Type> eventTypes, IServiceProvider services) {
-    if (DispatchOutboxCollector.Current is not { } collector) {
+    if (DispatchOutboxCollector.Current is not { } innermost) {
       return [];
     }
-    List<PendingStreamEvent>? pending = null;
-    Dictionary<string, Type>? folded = null;
-    ILifecycleMessageDeserializer? deserializer = null;
-    foreach (var message in collector.Collected) {
-      if (!message.IsEvent || message.StreamId != streamId) {
-        continue;
+    var reader = new Reader(streamId, eventTypes, services);
+    reader.Read(innermost);
+    return reader.Pending ?? [];
+  }
+
+  /// <summary>Reads a chain of holding collectors, building its lookups only once a message needs them.</summary>
+  private sealed class Reader(Guid streamId, IReadOnlyList<Type> eventTypes, IServiceProvider services) {
+    private Dictionary<string, Type>? _folded;
+    private ILifecycleMessageDeserializer? _deserializer;
+
+    public List<PendingStreamEvent>? Pending { get; private set; }
+
+    /// <summary>Reads <paramref name="collector"/> after every collector it is nested in.</summary>
+    public void Read(DispatchOutboxCollector collector) {
+      if (collector.Outer is { } outer) {
+        Read(outer);
       }
-      folded ??= EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
-      if (!EventTypeMatchingHelper.TryResolveType(folded, message.MessageType, out _)) {
-        continue;
-      }
-      deserializer ??= services.GetRequiredService<ILifecycleMessageDeserializer>();
-      if (deserializer.DeserializeFromJsonElement(message.Envelope.Payload, message.MessageType) is IEvent @event) {
-        (pending ??= []).Add(new PendingStreamEvent(message.MessageId, @event));
+      foreach (var message in collector.Collected) {
+        if (!message.IsEvent || message.StreamId != streamId) {
+          continue;
+        }
+        _folded ??= EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
+        if (!EventTypeMatchingHelper.TryResolveType(_folded, message.MessageType, out _)) {
+          continue;
+        }
+        _deserializer ??= services.GetRequiredService<ILifecycleMessageDeserializer>();
+        if (_deserializer.DeserializeFromJsonElement(message.Envelope.Payload, message.MessageType) is IEvent @event) {
+          (Pending ??= []).Add(new PendingStreamEvent(message.MessageId, @event));
+        }
       }
     }
-    return pending ?? [];
   }
 }

@@ -81,6 +81,43 @@ public class PerspectiveSyncAwaiterHeldWritesTests {
   }
 
   [Test]
+  public async Task WaitForStreamAsync_OnAStreamAnOuterStepHolds_FailsAtOnceAsync() {
+    // A receptor that publishes and then invokes another locally: the nested receptor's wait is for a write the outer
+    // one holds until it returns, which is after the nested wait, so the wait could never finish either.
+    var streamId = Guid.CreateVersion7();
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_outbox((Guid)TrackedGuid.New(), streamId));
+    using var nested = DispatchOutboxCollector.BeginCollecting();
+
+    await Assert.That(async () => await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), streamId, null, _neverEnding, ct: _canceled))
+      .ThrowsExactly<InvalidOperationException>();
+  }
+
+  [Test]
+  public async Task WaitForAppliedAsync_ForAnEventAnOuterStepHolds_FailsAtOnceAsync() {
+    var eventId = (Guid)TrackedGuid.New();
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_outbox(eventId, Guid.CreateVersion7()));
+    using var nested = DispatchOutboxCollector.BeginCollecting();
+    nested.Collector.Add(_outbox((Guid)TrackedGuid.New(), Guid.CreateVersion7()));
+
+    await Assert.That(async () => await _awaiter().WaitForAppliedAsync(typeof(HeldPerspective), eventId, _neverEnding, _canceled))
+      .ThrowsExactly<InvalidOperationException>();
+  }
+
+  [Test]
+  public async Task WaitForStreamAsync_NoStepInTheChainHoldsTheStream_WaitsAsBeforeAsync() {
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_outbox((Guid)TrackedGuid.New(), Guid.CreateVersion7()));
+    using var nested = DispatchOutboxCollector.BeginCollecting();
+    nested.Collector.Add(_outbox((Guid)TrackedGuid.New(), Guid.CreateVersion7()));
+
+    var result = await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), Guid.CreateVersion7(), null, _neverEnding);
+
+    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents);
+  }
+
+  [Test]
   public async Task WaitForStreamAsync_AnotherStreamIsHeld_WaitsAsBeforeAsync() {
     using var holding = DispatchOutboxCollector.BeginCollecting();
     holding.Collector.Add(_outbox((Guid)TrackedGuid.New(), Guid.CreateVersion7()));
