@@ -525,7 +525,10 @@ public class AsbAcceptorOrphanedReceiverTests {
 
     var client = new RaisableServiceBusClient();
     var options = new AzureServiceBusOptions {
-      AutoProvisionInfrastructure = false, EnableSessions = true, AcceptorFloor = FLOOR, MaxConcurrentSessions = CEILING,
+      AutoProvisionInfrastructure = false,
+      EnableSessions = true,
+      AcceptorFloor = FLOOR,
+      MaxConcurrentSessions = CEILING,
     };
     var transport = (AzureServiceBusTransport)constructor!.Invoke([
       client, new JsonSerializerOptions(), options, null, null, null, null, null, null, null, null,
