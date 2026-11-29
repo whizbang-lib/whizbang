@@ -62,7 +62,7 @@ namespace Whizbang.Core.Perspectives;
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseLiveApplyTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseReplayTests.cs</tests>
 /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRunnerGeneratedSizeTests.cs:ASecondPerspective_AddsOnlyItsOwnRunner_NoRunnerBaseIsGeneratedAsync</tests>
-public abstract class PerspectiveRunnerBase<TPerspective, TModel> : IPerspectiveRunner
+public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPerspectiveRunner, IPerspectiveStreamFold<TModel>
     where TPerspective : class
     where TModel : class {
   /// <summary>
