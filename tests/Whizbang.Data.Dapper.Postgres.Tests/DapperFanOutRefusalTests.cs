@@ -22,6 +22,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperSchemaInitializationRunner.cs</code-under-test>
 /// <docs>fundamentals/perspectives/multi-stream#fan-out-design-choices</docs>
 public class DapperFanOutRefusalTests {
+  /// <summary>Locks the decided fan-out choice (ef core only, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-ef-core-only</docs>
   [Test]
   [Timeout(60000)]
   public async Task ADapperHostThatDeclaresAFanOut_IsRefusedAtSchemaInitialization_BeforeItConnectsAsync(CancellationToken cancellationToken) {

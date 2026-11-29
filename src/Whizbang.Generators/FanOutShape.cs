@@ -81,6 +81,8 @@ internal static class FanOutShape {
   /// The property <paramref name="body"/> reads directly off a lambda's parameter (<c>row.Key</c>), or null for any other
   /// expression: a constant, a nested member, a method call.
   /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz124_APredicateInsteadOfAKey_IsAnError_AndNothingIsRegisteredAsync</tests>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-key-only</docs>
   internal static IPropertySymbol? MemberOfParameter(SyntaxNode body, SemanticModel model, CancellationToken ct) =>
     body is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax receiver } access
     && model.GetSymbolInfo(receiver, ct).Symbol is IParameterSymbol

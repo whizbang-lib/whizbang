@@ -351,6 +351,9 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_MergesTheStreamsFanOutsAfterTheStart_InTheTenant_AsCollectivesAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_ForAModelWithNoFanOut_OrAStartWithNoTenant_ReturnsTheEventsUntouchedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_MergesByCommitOrder_NeverByEventIdAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_PutsAReceivedStreamsFanOutsInItsProducersOrderAsync</tests>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-commit-order</docs>
   public async Task<IReadOnlyList<MessageEnvelope<IEvent>>> InterleaveFanOutsAsync(
       Type modelType,
       IReadOnlyList<MessageEnvelope<IEvent>> remaining,

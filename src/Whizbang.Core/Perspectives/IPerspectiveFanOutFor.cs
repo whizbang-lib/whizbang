@@ -59,5 +59,7 @@ public interface IPerspectiveFanOutFor<TModel, TEvent>
   /// </summary>
   /// <param name="eventData">The other stream's event.</param>
   /// <returns>The setters, as a collective apply returns them.</returns>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveFanOutNoPurgeTests.cs:NoPurge_AFanOutApplyThatReturnsAPurge_DoesNotCompileAsync</tests>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-purge</docs>
   ICollectiveSpec<TModel> Apply(TEvent eventData);
 }

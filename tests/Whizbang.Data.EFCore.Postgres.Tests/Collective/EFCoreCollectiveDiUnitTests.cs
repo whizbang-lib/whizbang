@@ -109,6 +109,29 @@ public class EFCoreCollectiveDiUnitTests {
     await Assert.That(withoutDatabase.BuildServiceProvider().GetService<IFanOutLateApplyRewinds>()).IsNull();
   }
 
+  /// <summary>
+  /// #2651: the rewinds are given the host's fan-outs, so a fan-out received out of its producer's order is compared with
+  /// the applied fan-outs of every type its perspective fans out, as a replay folds them.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
+  [Test]
+  public async Task AddCollectiveEventsEFCore_GivesTheRewindsTheHostsFanOutsAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton(new Whizbang.Data.Postgres.PostgresArchiveConnection(
+      static _ => throw new InvalidOperationException("the registration opens no connection"), Schema: null));
+    services.AddSingleton<IPerspectiveFanOutRegistry>(new FanOuts([Perspectives.FanOutReplayOrderFanOut.Renamed]));
+    services.AddCollectiveEventsEFCore<Ctx>();
+
+    var rewinds = (Whizbang.Data.Postgres.Collective.PostgresFanOutLateApplyRewinds)services.BuildServiceProvider()
+      .GetRequiredService<IFanOutLateApplyRewinds>();
+
+    await Assert.That(rewinds.FanOuts).IsEquivalentTo([Perspectives.FanOutReplayOrderFanOut.Renamed]);
+  }
+
+  private sealed class FanOuts(IReadOnlyList<PerspectiveFanOutEntry> entries) : IPerspectiveFanOutRegistry {
+    public IReadOnlyList<PerspectiveFanOutEntry> Entries => entries;
+  }
+
   [Test]
   public async Task AddCollectiveEventsEFCore_NullEntries_ThrowsAsync() {
 #pragma warning disable CS0618 // the hand-passed overload is obsolete; its guard still holds

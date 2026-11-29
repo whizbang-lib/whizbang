@@ -114,6 +114,8 @@ public partial class FanOutReplayIntegrationTests : EFCoreTestBase {
       because: "the rename was committed before the order took the customer, so live it reached no row of it");
   }
 
+  /// <summary>Locks the decided fan-out choice (commit order, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-commit-order</docs>
   [Test]
   public async Task Rebuild_AnOrderMovedToAnotherCustomer_FoldsEachCustomersRenamesOnlyWhileTheOrderIsTheirs_AsLiveAsync() {
     await using var sp = _buildServices();
@@ -148,8 +150,11 @@ public partial class FanOutReplayIntegrationTests : EFCoreTestBase {
     await Assert.That(await _rowsAsync(sp, [o1, o2, o3])).IsEquivalentTo(live);
   }
 
-  // The decision (#2275): received events follow the order a replay gives their own stream (ReplayEventOrder). A rename
-  // received after a later one of the same producer is stored behind it, and folds in the producer's order.
+  /// <summary>
+  /// The decision (#2275): received events follow the order a replay gives their own stream (ReplayEventOrder). A rename
+  /// received after a later one of the same producer is stored behind it, and folds in the producer's order.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
   [Test]
   public async Task Rebuild_ARenameReceivedOutOfItsProducersOrder_FoldsInTheProducersOrderAsync() {
     await using var sp = _buildServices();
