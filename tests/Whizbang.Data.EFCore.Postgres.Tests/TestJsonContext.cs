@@ -49,6 +49,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [JsonSerializable(typeof(float[]))]
 [JsonSerializable(typeof(FullLinqSupportTests.OrderItem))]
 [JsonSerializable(typeof(Collective.CollectiveDispatcherEFCoreIntegrationTests.CellsModel))]
+// The shared vector fixtures' read models (#2629), mapped by hand rather than generated.
+[JsonSerializable(typeof(Perspectives.SharedVectorDocument))]
+[JsonSerializable(typeof(Perspectives.InlineVectorDocument))]
+[JsonSerializable(typeof(Perspectives.UnsharedVectorDocument))]
 public partial class TestJsonContext : JsonSerializerContext {
   /// <summary>
   /// Module initializer that registers TestJsonContext with the global registry.

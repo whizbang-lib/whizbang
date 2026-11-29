@@ -71,6 +71,26 @@ public class PerspectiveRegistryPayloadTests {
   }
 
   [Test]
+  public async Task Columns_ASharedVectorField_DescribesItsReferenceColumn_AndAnUnsharedOneDoesNotAsync() {
+    var shared = new PhysicalFieldInfo("Embedding", "embedding", "float[]", IsIndexed: true, IsUnique: false, MaxLength: null,
+      IsVector: true, VectorDimensions: 3, VectorDistanceMetric: null, VectorIndexType: GeneratorVectorIndexType.HNSW,
+      VectorIndexLists: null, IsSharedVector: true);
+    var inline = shared with { IsSharedVector = false };
+
+    var sharedColumns = PerspectiveRegistryPayload.Columns(new("M", "wh_per_m", "P", [shared], false, false), _ => "vector(3)");
+    var inlineColumns = PerspectiveRegistryPayload.Columns(new("M", "wh_per_m", "P", [inline], false, false), _ => "vector(3)");
+    var sharedIndexes = PerspectiveRegistryPayload.Indexes(new("M", "wh_per_m", "P", [shared], false, false));
+
+    await Assert.That(sharedColumns.SingleOrDefault(c => c.Name == "embedding_hash")?.Type).IsEqualTo("bytea")
+      .Because("#2631: the registry tells a field that is shared from one that was, which is what turns sharing off");
+    await Assert.That(inlineColumns.Any(c => c.Name == "embedding_hash")).IsFalse()
+      .Because("an unopted field keeps today's schema and its hash");
+    await Assert.That(sharedIndexes.Any(i => i.Name == "idx_m_embedding_vec")).IsFalse()
+      .Because("a shared field's vector index is on its vector table, not on the perspective table");
+    await Assert.That(sharedIndexes.SingleOrDefault(i => i.Name == "idx_m_embedding_hash")?.Type).IsEqualTo("btree");
+  }
+
+  [Test]
   public async Task Indexes_IndexedScalarField_IsABtreeAsync() {
     var field = new PhysicalFieldInfo("Price", "price", "decimal", IsIndexed: true, IsUnique: false, MaxLength: null,
       IsVector: false, VectorDimensions: null, VectorDistanceMetric: null, VectorIndexType: null, VectorIndexLists: null);

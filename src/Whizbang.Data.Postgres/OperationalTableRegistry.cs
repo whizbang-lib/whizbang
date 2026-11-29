@@ -189,6 +189,7 @@ public static class OperationalTableRegistry {
     _state("wh_service_config", "one row"),
     _state("wh_service_instances", "live instances"),
     _state("wh_settings", "configuration: settings"),
+    _state("wh_shared_vector_fields", "configuration: one row per [VectorField(Shared = true)] field and its stored-form state; a field turned off loses its row once its objects are dropped (#2629, #2631)"),
     _rolling("wh_signal_cursors", OperationalCategory.Deliveries,
       "a cursor whose instance is no longer registered, unmoved for the Deliveries retention, is removed (#2360); a live pod's never is",
       sweptHere: true),

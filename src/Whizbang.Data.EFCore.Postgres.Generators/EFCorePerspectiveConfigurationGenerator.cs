@@ -592,7 +592,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         VectorDimensions: dimensions,
         VectorDistanceMetric: distanceMetric,
         VectorIndexType: indexType,
-        VectorIndexLists: indexLists
+        VectorIndexLists: indexLists,
+        IsSharedVector: VectorFieldDiscovery.IsShared(attribute)
     );
   }
 
@@ -683,7 +684,28 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       }
       sb.AppendLine();
 
+      if (field.IsSharedVector) {
+        // A shared vector (#2629): the row holds its reference, written as a null beside the vector so every writer
+        // names both columns; the trigger moves the vector into the vector table and writes the hash.
+        sb.AppendLine($"      entity.Property<byte[]?>(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
+        sb.AppendLine($"        .HasColumnName(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
+        sb.AppendLine("        .HasColumnType(\"bytea\");");
+        // The vector table, which a search over the settled field is driven by: its vector index is the declared one.
+        sb.AppendLine($"      global::Whizbang.Data.EFCore.Postgres.SharedVectorModel.Map(modelBuilder, \"{SharedVectorSql.VectorTable(tableName, field.ColumnName)}\", {field.VectorDimensions.GetValueOrDefault()});");
+        sb.AppendLine();
+        continue;
+      }
+
       _appendPhysicalFieldIndexes(sb, field, tableName);
+    }
+
+    if (physicalFields.Any(f => f.IsSharedVector)) {
+      // The row is mapped to its read view, which reads each shared vector where it is and writes through to the table
+      // (EF Core 10 cannot read a JSON complex property of a row mapped to a table and a view at once). The table is
+      // recorded for the framework's own SQL, which addresses the table itself.
+      sb.AppendLine($"      entity.ToTable(\"{SharedVectorSql.View(tableName)}\");");
+      sb.AppendLine($"      entity.HasAnnotation(\"{SharedVectorSql.TABLE_ANNOTATION}\", \"{tableName}\");");
+      sb.AppendLine();
     }
 
     return sb.ToString();

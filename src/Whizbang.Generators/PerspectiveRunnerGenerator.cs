@@ -776,7 +776,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     }
 
     var columns = string.Join(", ", fields.Select(f =>
-        $"new global::Whizbang.Core.Perspectives.SplitPhysicalColumn(\"{f.ColumnName}\", {_csharpBool(f.IsVectorField)})"));
+        $"new global::Whizbang.Core.Perspectives.SplitPhysicalColumn(\"{f.ColumnName}\", {_csharpBool(f.IsVectorField)}){(f.IsSharedVector ? " { IsSharedVector = true }" : "")}"));
     var reads = fields.Select(f => (f.PropertyName, Read: _splitColumnRead(f))).ToArray();
     string hydrate;
     if (perspective.IsModelRecord) {
@@ -879,6 +879,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         .Append(modelTypeName).Append("), \"").Append(field.PropertyName).Append("\", \"").Append(field.ColumnName)
         .Append("\", global::Whizbang.Core.Perspectives.FieldStorageMode.").Append(mode)
         .Append(", isVector: ").Append(_csharpBool(field.IsVectorField));
+
       // An enumeration's column holds its underlying number unless the author declared the column's type.
       if (field.EnumScalarType is { } scalar && string.IsNullOrWhiteSpace(field.ColumnType)) {
         sb.Append(", scalarType: typeof(global::").Append(scalar).Append(')');
@@ -887,6 +888,10 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         sb.Append(", columnType: \"").Append(field.ColumnType!.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append('"');
       }
       sb.Append(");");
+      if (field.IsSharedVector) {
+        sb.Append("\n    global::Whizbang.Core.Perspectives.PerspectivePhysicalFieldRegistry.MarkSharedVector(typeof(")
+          .Append(modelTypeName).Append("), \"").Append(field.PropertyName).Append("\");");
+      }
     }
     sb.Append("\n  }");
     return sb.ToString();
@@ -906,7 +911,13 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     for (int i = 0; i < perspective.PhysicalFields!.Length; i++) {
       var field = perspective.PhysicalFields[i];
       var comma = i < perspective.PhysicalFields.Length - 1 ? "," : "";
-      if (field.IsVectorField) {
+      if (field.IsSharedVector) {
+        // A shared vector's reference is written as a null beside it (#2629), so every writer names both columns: the
+        // trigger moves the vector into its vector table and writes the hash, and an upsert that meets its row copies
+        // the hash its insert computed from EXCLUDED.
+        sb.AppendLine($"    {{ \"{field.ColumnName}\", model.{field.PropertyName} != null ? new Pgvector.Vector(model.{field.PropertyName}) : null }},");
+        sb.AppendLine($"    {{ \"{SharedVectorSql.HashColumn(field.ColumnName)}\", null }}{comma}");
+      } else if (field.IsVectorField) {
         sb.AppendLine($"    {{ \"{field.ColumnName}\", model.{field.PropertyName} != null ? new Pgvector.Vector(model.{field.PropertyName}) : null }}{comma}");
       } else {
         sb.AppendLine($"    {{ \"{field.ColumnName}\", model.{field.PropertyName} }}{comma}");
@@ -1472,7 +1483,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
           TypeName: TypeNameUtilities.FullyQualifiedWithNullability(property.Type),
           // Not assignable on an instance that exists: an init setter, or no setter at all. Either way the field is
           // set only through a copy, and a get-only one that stores a value makes the class uncopyable (WHIZ808).
-          IsInitOnly: property.SetMethod is not { IsInitOnly: false }
+          IsInitOnly: property.SetMethod is not { IsInitOnly: false },
+          IsSharedVector: isVectorField && VectorFieldDiscovery.IsShared(attribute)
       );
     }
 

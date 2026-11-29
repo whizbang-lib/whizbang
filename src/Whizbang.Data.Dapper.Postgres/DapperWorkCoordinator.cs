@@ -1120,15 +1120,17 @@ public partial class DapperWorkCoordinator(
     ArgumentNullException.ThrowIfNull(request);
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
     // #2323: the metadata with this build's stored form level, which the trim gate counts.
-    var metadataJson = request.MetadataJson();
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2631: with the largest shared vector field state number this instance read here, which the drop gate counts.
+    var store = Whizbang.Core.Perspectives.SharedVectorFields.Store(__scope.Connection.Database, _schema);
+    var metadataJson = request.MetadataJson(Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence(store));
     // record_heartbeat returns BOOLEAN (migration 106): false means this instance_id has been
     // tombstoned in wh_instance_evictions and the caller must stop heartbeating.
     // Migration 147: phase, version and the writer's stale threshold ride along; nulls keep the
     // SQL defaults.
-    return await connection.ExecuteScalarAsync<bool>(
+    var alive = await connection.ExecuteScalarAsync<bool>(
       $"SELECT {prefix}record_heartbeat(@InstanceId, @ServiceName, @HostName, @ProcessId, @Metadata::jsonb, @LifecyclePhase, @LibraryVersion, @StaleThresholdSeconds, @ConnectionMode, @ApplicationVersion)",
       new {
         request.InstanceId,
@@ -1145,6 +1147,12 @@ public partial class DapperWorkCoordinator(
         request.ApplicationVersion
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
+    // #2631: what this instance reads of the shared vector fields' states, which the next beat reports.
+    await using (var states = connection.CreateCommand()) {
+      states.CommandTimeout = CoordinatorCommandTimeout.SECONDS;
+      await Whizbang.Data.Postgres.SharedVectorFieldStates.RefreshAsync(states, prefix, store, _logger, cancellationToken).ConfigureAwait(false);
+    }
+    return alive;
   }
 
   /// <inheritdoc />

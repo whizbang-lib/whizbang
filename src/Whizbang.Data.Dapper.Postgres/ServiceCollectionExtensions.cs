@@ -611,6 +611,10 @@ public static class ServiceCollectionExtensions {
     // body while an operator's unpack request is open.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StoredVectorConversionStep>(
       StoredVectorConversionStep.FromServices));
+    // #2630, #2631: the shared vector fields' maintenance: conversions in either direction, the drop of a field turned off
+    // once every instance has seen it settle, and the reclaim of the vectors no row references any more.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SharedVectorMaintenanceStep>(
+      SharedVectorMaintenanceStep.FromServices));
     // #2625: before an instance becomes ready, it must still read every vector path its stored bodies hold packed.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
       StoredVectorReadersStartupStep.FromServices));

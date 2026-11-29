@@ -74,4 +74,25 @@ public sealed class VectorFieldAttribute(int dimensions) : Attribute {
   /// Optional custom column name. Defaults to snake_case of property name.
   /// </summary>
   public string? ColumnName { get; init; }
+
+  /// <summary>
+  /// Store each exact vector once (#2629). Off by default: a field without it keeps its vector in the row.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// When set, the read model's rows hold a reference (the SHA-256 of the vector's binary32 bits) and the vector lives
+  /// once in a vector table beside the perspective table, <c>&lt;table&gt;__&lt;column&gt;_vectors</c>. Rows with the same
+  /// vector share one copy, so a read model whose rows repeat vectors stores a fraction of today's vector bytes. The
+  /// key is the exact bits, never the text the vector was computed from: the same text can have more than one vector.
+  /// </para>
+  /// <para>
+  /// The cost is a join: a read of the vector, a hydration and a vector search read it through the table's read view,
+  /// and a declared vector index (<c>[Indexed]</c>) is built on the vector table. Vectors no row references any more
+  /// are reclaimed by a maintenance sweep. Turning it on or off for a field that already has rows converts them.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/VectorFieldAttributeTests.cs:Shared_IsOffUnlessDeclaredAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/SharedVectorFieldGenerationTests.cs:Dapper_AFieldWithoutShared_GeneratesExactlyTodaysSchemaAsync</tests>
+  public bool Shared { get; init; }
 }

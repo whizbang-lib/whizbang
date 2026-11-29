@@ -278,6 +278,11 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
         var columnSql = _columnValueSql(a, physical, idx, columnComparison, assignedColumns, parameters);
         assignedColumns[physical.ColumnName] = columnSql;
         columns.Add((physical.ColumnName, columnSql));
+        if (physical.IsSharedVector) {
+          // A shared vector's reference is set to null beside it (#2629): the trigger writes the new vector's hash, and a
+          // null vector leaves the reference cleared.
+          columns.Add((physical.ColumnName + "_hash", "NULL"));
+        }
       }
     }
     var setList = CollectivePhysicalColumns.RenderSetList(documentWrites > 0 ? setExpr.ToString() : null, columns);

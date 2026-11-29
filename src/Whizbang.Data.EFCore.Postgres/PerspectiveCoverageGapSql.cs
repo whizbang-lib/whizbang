@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Core.Perspectives;
+
 namespace Whizbang.Data.EFCore.Postgres;
 
 /// <summary>
@@ -9,6 +11,8 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// </summary>
 /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FanOutRoutingSqlTests.cs:AddingAFanOut_ToADeployedService_ReportsNoCoverageGap_ForHistoryStoredBeforeItAsync</tests>
+/// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-rebuild-on-add</docs>
 internal static class PerspectiveCoverageGapSql {
   /// <summary>
   /// The query text for one schema. It takes <c>@p_settle</c> (an interval) and <c>@p_max</c> (the report cap)
@@ -26,6 +30,13 @@ internal static class PerspectiveCoverageGapSql {
   /// <c>idx_event_store_stream</c> (a recursive step finds the next stream id above the last one), each stream's
   /// rows are read once and grouped by type before they meet the perspective associations, and the walk stops as soon as the cap is reached. A grouped join
   /// of the whole store followed by a limit reads and groups every event before it can return the first gap.
+  /// </para>
+  /// <para>
+  /// The collective sink (<see cref="CollectiveRouting.SINK_PERSPECTIVE_NAME"/>) is left out. A fan-out routes its event
+  /// type to the sink through a <c>perspective</c> association, and the history a service stored before it added the
+  /// fan-out was never routed there; reported as gaps, it would ask on every audit for a rebuild of the sink, which has no
+  /// runner and no rows of its own. Adding a fan-out rebuilds nothing (#2623): a rebuild or rewind of the targeted
+  /// perspective folds that history.
   /// </para>
   /// </remarks>
   /// <param name="schema">The schema-qualified prefix the coordinator resolved for its tables.</param>
@@ -61,7 +72,10 @@ internal static class PerspectiveCoverageGapSql {
         ) held
         JOIN {schema}.wh_message_associations ma
           ON ma.normalized_message_type = held.event_type AND ma.association_type = 'perspective'
-        WHERE NOT EXISTS (
+        -- the collective sink is no perspective: a fan-out routes its type to it, and history stored before the fan-out
+        -- was added was never routed there, which is no gap (#2623)
+        WHERE ma.target_name <> '{CollectiveRouting.SINK_PERSPECTIVE_NAME}'
+          AND NOT EXISTS (
           SELECT 1 FROM {schema}.wh_perspective_cursors c
           WHERE c.stream_id = w.stream_id AND c.perspective_name = ma.target_name)
         GROUP BY ma.target_name

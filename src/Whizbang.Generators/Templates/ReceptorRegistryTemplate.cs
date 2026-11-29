@@ -130,8 +130,10 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
 
   /// <summary>
   /// True when a runtime-registered receptor consumes the given CLR type name (the storage form
-  /// TypeNameFormatter.Format writes, or a bare FullName). The receive/inbox discard gates
-  /// consult this so runtime-registered control-plane receptors count as consumers.
+  /// TypeNameFormatter.Format writes, or the bare CLR form TypeNameFormatter.FormatClrTypeName writes).
+  /// The receive/inbox discard gates consult this so runtime-registered control-plane receptors count
+  /// as consumers. Names come from the shared helpers only (#2652): this file is compiled into consumer
+  /// projects, which may build with the framework's banned-API list.
   /// </summary>
   public bool HasRuntimeConsumerFor(string clrTypeName) {
     if (string.IsNullOrEmpty(clrTypeName) || _runtimeRegistrations.IsEmpty) {
@@ -144,9 +146,9 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
     foreach (var key in _runtimeRegistrations.Keys) {
       var messageType = key.MessageType;
       var storageForm = global::Whizbang.Core.TypeNameFormatter.Format(messageType);
-      if (storageForm == clrTypeName
-          || storageForm == normalized
-          || messageType.FullName == clrTypeName) {
+      if (string.Equals(storageForm, clrTypeName, global::System.StringComparison.Ordinal)
+          || string.Equals(storageForm, normalized, global::System.StringComparison.Ordinal)
+          || string.Equals(global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(messageType), clrTypeName, global::System.StringComparison.Ordinal)) {
         return true;
       }
     }
@@ -162,18 +164,7 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
 
     var info = new global::Whizbang.Core.Messaging.ReceptorInfo(
       MessageType: typeof(TMessage),
-      // Build a stable, unique ID for the runtime receptor:
-      //  - FullName (namespace + class) instead of just Name so two receptor types that
-      //    happen to share a class name in different namespaces don't share an ID.
-      //  - Suffix the lifecycle stage so the ReceptorInvoker's double-fire guardrail (which
-      //    dedups by (envelope, ReceptorId), per-receptor not per-stage) doesn't collide
-      //    when the SAME receptor instance is registered at multiple stages — common in
-      //    integration tests that register one wait helper at each of Pre/Post Inbox.
-      //    Without the stage suffix all four registrations share one ID, so once
-      //    PreInboxDetached fires the dedup store rejects the same receptor at PostInbox.
-      // Compile-time receptors keep their attribute-derived ID — they have a [FireAt] stage
-      // baked in so the collision can't happen.
-      ReceptorId: "runtime_" + (receptor.GetType().FullName ?? receptor.GetType().Name) + "_" + stage,
+      ReceptorId: _runtimeReceptorId(receptor, stage),
       InvokeAsync: async (sp, msg, envelope, callerInfo, ct) => {
         // IAcceptsLifecycleContext via compile-time pattern match (not reflection)
         if (receptor is global::Whizbang.Core.Messaging.IAcceptsLifecycleContext contextAware) {
@@ -206,18 +197,7 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
 
     var info = new global::Whizbang.Core.Messaging.ReceptorInfo(
       MessageType: typeof(TMessage),
-      // Build a stable, unique ID for the runtime receptor:
-      //  - FullName (namespace + class) instead of just Name so two receptor types that
-      //    happen to share a class name in different namespaces don't share an ID.
-      //  - Suffix the lifecycle stage so the ReceptorInvoker's double-fire guardrail (which
-      //    dedups by (envelope, ReceptorId), per-receptor not per-stage) doesn't collide
-      //    when the SAME receptor instance is registered at multiple stages — common in
-      //    integration tests that register one wait helper at each of Pre/Post Inbox.
-      //    Without the stage suffix all four registrations share one ID, so once
-      //    PreInboxDetached fires the dedup store rejects the same receptor at PostInbox.
-      // Compile-time receptors keep their attribute-derived ID — they have a [FireAt] stage
-      // baked in so the collision can't happen.
-      ReceptorId: "runtime_" + (receptor.GetType().FullName ?? receptor.GetType().Name) + "_" + stage,
+      ReceptorId: _runtimeReceptorId(receptor, stage),
       InvokeAsync: async (sp, msg, envelope, callerInfo, ct) => {
         if (receptor is global::Whizbang.Core.Messaging.IAcceptsLifecycleContext contextAware) {
           var ctxAccessor = sp.GetService<global::Whizbang.Core.Messaging.ILifecycleContextAccessor>();
@@ -253,27 +233,30 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
     if (_runtimeRegistrations.IsEmpty || string.IsNullOrEmpty(messageType)) {
       return false;
     }
-    var normalized = _normalizeRuntimeTypeName(messageType);
+    // Compared exactly as the compile-time consumer query compares (#2652): both sides through its
+    // one normalizer, so a runtime registration answers for the same names a compiled consumer does.
+    var normalized = global::Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.NormalizeTypeName(messageType);
     foreach (var key in _runtimeRegistrations.Keys) {
-      var typeFullName = key.MessageType.FullName;
-      if (typeFullName is null) {
-        continue;
-      }
-      if (string.Equals(_normalizeRuntimeTypeName(typeFullName), normalized, global::System.StringComparison.Ordinal)) {
+      var registered = global::Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.NormalizeTypeName(
+        global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(key.MessageType));
+      if (string.Equals(registered, normalized, global::System.StringComparison.Ordinal)) {
         return true;
       }
     }
     return false;
   }
 
-  private static string _normalizeRuntimeTypeName(string typeName) {
-    // Strip assembly qualifier (everything after first ", ")
-    var commaIdx = typeName.IndexOf(", ", global::System.StringComparison.Ordinal);
-    var nameOnly = commaIdx >= 0 ? typeName.Substring(0, commaIdx) : typeName;
-    // CLR nested-type separator (+) → C# display format (.) so envelope strings (which use
-    // ".") match Type.FullName (which uses "+" for nested types).
-    return nameOnly.Contains('+') ? nameOnly.Replace('+', '.') : nameOnly;
-  }
+  // A stable, unique id for a runtime receptor:
+  //  - the receptor's CLR name (namespace + nested chain) rather than its simple name, so two receptor
+  //    types that share a class name in different namespaces do not share an id;
+  //  - the lifecycle stage as a suffix, so the ReceptorInvoker's double-fire guard (which dedups by
+  //    (envelope, ReceptorId), per receptor rather than per stage) does not collide when the SAME receptor
+  //    instance is registered at several stages, as integration tests do with one wait helper at each of
+  //    Pre/Post Inbox. Without the suffix, once PreInboxDetached fires the guard rejects it at PostInbox.
+  // Compile-time receptors keep their attribute-derived id: their [FireAt] stage is baked in.
+  // A receptor instance's runtime type is always constructed, so it always has a CLR name.
+  private static string _runtimeReceptorId(object receptor, LifecycleStage stage) =>
+    "runtime_" + global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(receptor.GetType()) + "_" + stage;
 
   private void _addRuntime(Type messageType, LifecycleStage stage, object receptor, global::Whizbang.Core.Messaging.ReceptorInfo info) {
     var key = (messageType, stage);

@@ -13,6 +13,7 @@ using Whizbang.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Perspectives.Sync;
 using Whizbang.Core.Priority;
 using Whizbang.Core.Security;
@@ -379,7 +380,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var functionName = BuildSchemaQualifiedName(schema, "record_heartbeat");
 
     // #2323: the metadata with this build's stored form level, which the trim gate counts.
-    var metadataJson = request.MetadataJson();
+    var heartbeatConnection = (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection();
+    var store = SharedVectorFields.Store(heartbeatConnection.Database, schema);
+    var metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store));
 
     // record_heartbeat returns BOOLEAN (migration 106): false means this instance_id has been
     // tombstoned in wh_instance_evictions and the caller must stop heartbeating. ExecuteSqlRawAsync
@@ -387,7 +390,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // scalar has to be read directly — the same pattern already used for other scalar-returning
     // functions on this coordinator (see NotifyScheduledRetryDueAsync).
     await using var scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
-        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+        heartbeatConnection, cancellationToken);
     var conn = scope.Connection;
     await using var cmd = conn.CreateCoordinatorCommand();
 #pragma warning disable S2077
@@ -412,6 +415,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter("applicationVersion", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)request.ApplicationVersion ?? DBNull.Value });
 
     var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    // #2631: what this instance reads of the shared vector fields' states, which the next beat reports.
+    await Whizbang.Data.Postgres.SharedVectorFieldStates.RefreshAsync(cmd, PgIdentifier.QualifyPrefix(schema), store, _logger, cancellationToken)
+      .ConfigureAwait(false);
     return ScalarResult.IsTrue(result);
   }
 

@@ -45,7 +45,7 @@ public static class DeclaredKeyShapes {
     // Every perspective row has a table, and at least its scope column.
     return [.. model.GetEntityTypes()
       .Where(e => _isPerspectiveRow(e.ClrType))
-      .Select(e => new DeclaredKeyTable(e.GetTableName()!, _columnsOf(e, documentOptions)))
+      .Select(e => new DeclaredKeyTable(PerspectiveRowTables.TableOf(e)!, _columnsOf(e, documentOptions)))
       .Where(t => t.Columns.Count > 0)
       .OrderBy(t => t.Table, StringComparer.Ordinal)];
   }

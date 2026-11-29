@@ -1,6 +1,6 @@
 # Vector storage savings, lossless (#2333)
 
-Status: in progress. V1 (#2624) merged. V2 (#2625, migration 720) and V3 (#2626, migration 721) merged (#2641). V4
+Status: in progress. V6 to V8 (#2629, #2630, #2631, migrations 770 to 772) implemented on feat/2629-shared-vectors (2026-11-28). V1 (#2624) merged. V2 (#2625, migration 720) and V3 (#2626, migration 721) merged (#2641). V4
 (#2627, migration 750) and V5 (#2628) implemented on feat/2627-pack-vectors (2026-11-28). Direction and decisions by the owner on 2026-11-21, 2026-11-25 and 2026-11-27.
 
 V2/V3 as built, where they differ from the design below: the switch is the journal row itself
@@ -11,6 +11,71 @@ application rolled back on the same library is not stood down; the paths are wri
 maintenance step before it asks the gate; exports read through the SQL `wh_event_body_wire_form` (redelivery
 selection and trace store), found by a machine-derived inventory test. Owner decision 2026-11-27: `List<float>` and
 `ReadOnlyMemory<float>` are vectors only when marked `[VectorField]`.
+V6 (#2629) as built (feat/2629-shared-vectors, 2026-11-28), where it differs from the design below: the sharing is done by
+the database, not by each writer. Migration 770's `wh_share_vector_field`, called once per shared field by both drivers'
+generated schema, creates the vector table, the `<column>_hash` reference with its foreign key (NOT VALID: added empty),
+a BEFORE INSERT OR UPDATE trigger that moves any vector a write puts in the row's column into the vector table (insert
+ON CONFLICT DO NOTHING, else FOR KEY SHARE, retried if the sweep deleted it in between) and writes the hash, and a read
+view `<table>__read` that joins it back. The row keeps its `<column>` (always empty once written), so every writer keeps
+writing the column it always wrote and cannot bypass sharing; the runner's physical values carry `<column>_hash` as a null
+beside the vector, so an upsert's conflict path copies the hash its insert trigger computed from EXCLUDED. EF Core maps the
+row to the table for writes and to the view for reads (`ToTable` + `ToView`), so the search extensions, the hydrators and
+lens queries are unchanged; the Dapper store and the EF store's raw redirected read select the vector by its reference.
+The hash is computed in SQL only (`sha256` of `vector_send` without its 4-byte header), pinned to SHA-256 of the
+big-endian binary32 bits by a test; no C# hash exists, because nothing in C# needs it. The table swapper gives a
+rebuild's shadow the foreign keys and the trigger (`wh_attach_shared_vectors`) and redefines the view after the swap.
+A collective that sets a shared vector is supported rather than refused: it writes the reference as a null beside the
+vector, as every writer does. EF Core 10 cannot materialize a row whose `ComplexProperty().ToJson()` columns are mapped to
+both a table and a view (`ToView`, `ToSqlQuery` and `SplitToView` all fail, KeyNotFound on `DefaultTable`), so a row with
+a shared field is mapped to its read view as its table (`ToTable("<table>__read")`) and the real table is recorded as the
+`Whizbang:PerspectiveTable` annotation, read by `PerspectiveRowTables.TableOf` at every framework site that addresses the
+table (a test fails on any other `GetTableName()` call). The view reads the vector with a scalar subquery
+(`COALESCE(t.c, (SELECT ...))`), one FROM item, so it is automatically updatable for a delete, an `INSTEAD OF` trigger
+forwards inserts and updates to the table, and it reads either place at all times (which the conversions rely on).
+Search (decided 2026-11-28, coordinator): an `OrderBy*Distance` over a settled shared field is driven by the vector
+table (`SharedVectorSearch`): the vectors joined to their rows by the reference, ordered by the vector's distance, the
+query's filters applied in the join, so the declared HNSW or IVFFlat index orders the candidates and the plan stops at the
+limit. The statement is tagged and `SharedVectorCommandInterceptor` puts a `DO` block before it that widens the scan for
+the batch's implicit transaction: `hnsw.iterative_scan = strict_order` and `ivfflat.iterative_scan = relaxed_order` on
+pgvector 0.8 and later (the test container runs 0.8.1), `hnsw.ef_search = 1000` and `ivfflat.probes = 64` on an earlier
+one (the docs claim 0.7). EF Core translates neither the conversion that types the projected join as ordered nor a ThenBy
+after a projection, so `SharedVectorOrderingRewriter` moves a ThenBy under the projection and drops the conversion. The
+framework chooses the path from the field's state (`SharedVectorFields`, read at start and after every heartbeat): a field
+converting in is ranked from either place through the view. Only rows that hold a vector are ranked, as an inline vector
+index ranks them.
+
+Measured again (2026-11-28, `SharedVectorPlanScenarioTests`, local PostgreSQL 17, pgvector 0.8.1, 20,000 rows of 768
+dimensions from 2,000 distinct vectors): size 94.2 MB inline against 20.7 MB shared. Top-10 cosine with an HNSW index:
+0.88 ms inline; shared 84 ms through the view before, 2.9 ms driven by the vector table now (index scan on the vector
+table, then the reference index). Exact top-10: 97 ms inline, 81 ms shared. By-id read: 0.030 ms inline, 0.038 ms through
+the view, 0.014 ms as the stores read it. Load: the earlier "33x slower" compared a shared field whose vector table had
+its HNSW index with an inline table that had none. Like for like: no vector index, 0.40 s inline against 0.26 s shared;
+index present, 12.9 s inline against 5.9 s shared, because only the 2,000 distinct vectors enter the index. Trigger
+profile (same data, no index, psql): inline 140 ms; hash only 111 ms; hash and insert 150 ms; insert first then lock 255
+ms (before); lock first then insert 205 ms (now: most writes repeat a stored vector and cost one key probe). A
+statement-level path with transition tables was not taken: only a row trigger can rewrite the row before it is stored,
+and an after-statement pass would write every row twice. Hashing within a statement is not cached: it costs about a
+fifth of the trigger (hash only against inline) and a per-statement cache would need state the trigger does not have.
+
+V7 (#2630) as built: migration 771's `wh_reclaim_shared_vectors(table, column, batch)` walks the vector table in key
+order from a cursor in `wh_shared_vector_fields.reclaim_after`; candidates are every key of the window with no reference
+in any foreign key on the vector table (the live table's and a kept previous table's), locked `FOR UPDATE SKIP LOCKED`
+and re-checked in a statement of their own before the delete. The `shared-vectors` maintenance step (both drivers) runs it.
+
+V8 (#2631) as built: migration 772. Turning on: `wh_share_vector_field` over a table with inline vectors records the field
+`converting_in` and journals `<table>.<column>:shared-vectors`; the maintenance step moves the rows (`UPDATE ... SET c = c`,
+which the trigger shares) in id order from `convert_after`. Turning off (reworked 2026-11-28, coordinator: a start must never wait on it): the
+perspective registry lists a shared field's reference column, so a field whose table the registry describes without it
+is turned `converting_out` (`wh_unshare_undeclared_vector_fields`) by the registry convergence both drivers run at start,
+which moves no row. The trigger stays and keeps a write's vector inline; the maintenance step writes each referenced
+vector back in batches; the build that turned the field off reads the table through the view (the EF Core command
+interceptor rewrites a query's FROM to it, and the stores' own reads select the vector from either place), chosen from the
+state it read. A field whose rows all hold their vector again is `converted_out`; `wh_drop_settled_shared_vector_fields`
+drops its view, reference column and vector table only once every live instance's heartbeat reports a state number at or
+past it (`shared_vector_fields_observed`; an instance that declares the field shared never reports past it). Every shared
+vector journal row records the versions that started it (`wh_record_shared_vector_conversions`), so the rollback gate
+stands an older build down across it.
+
 Release: 1.0 (Release 1.0 Planning board). Part of the storage program ([storage-reclamation.md](storage-reclamation.md));
 related to #2438 (shared event bodies stored once by content hash). Tracking: #2333 (question, accepted); each slice
 below is drafted to be filed as its own issue.

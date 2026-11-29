@@ -15,6 +15,7 @@ public static class WhizbangDbContextOptionsBuilderExtensions {
   // to avoid creating new EF Core internal service providers (ManyServiceProvidersCreatedWarning)
   private static readonly PhysicalFieldQueryInterceptor _queryInterceptor = new();
   private static readonly PhysicalFieldMaterializationInterceptor _materializationInterceptor = new();
+  private static readonly SharedVectorCommandInterceptor _sharedVectorInterceptor = new();
   /// <summary>
   /// Enables Whizbang physical field query translation.
   /// When enabled, queries using r.Data.PropertyName will automatically use
@@ -51,6 +52,9 @@ public static class WhizbangDbContextOptionsBuilderExtensions {
     // Add the query interceptor that transforms r.Data.PropertyName to EF.Property()
     // and the materialization interceptor that hydrates physical field values into Data after query
     optionsBuilder.AddInterceptors(_queryInterceptor, _materializationInterceptor);
+    // #2629, #2631: a table read through its view while a turned-off field converts, and a shared vector search's
+    // index scan widened for its statement.
+    optionsBuilder.AddInterceptors(_sharedVectorInterceptor);
 
     // The containment rewrite rides the query interceptor above, so its correction belongs on the
     // same switch: a context that does not compile filters into containment tests has nothing to

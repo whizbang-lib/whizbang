@@ -61,6 +61,8 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
     await Assert.That(scope.TenantId).IsEqualTo(FAN_OUT_TENANT);
   }
 
+  /// <summary>Locks the decided fan-out choice (tenant, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-tenant</docs>
   [Test]
   [Timeout(30000)]
   public async Task FanOut_AnEventWithNoTenant_TargetsNothing_AndItsRowIsCompletedAsync(CancellationToken cancellationToken) {
@@ -240,8 +242,11 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
     await Assert.That(logger.Entries.Count(e => e.EventId == SINK_EVENTS_NOT_APPLIED_HERE_EVENT_ID)).IsEqualTo(1);
   }
 
-  // #2622: after each fan-out it applies, the sink asks every fan-out of the event's type to rewind the rows it reached
-  // late, with the event's stream and tenant; a fan-out of another type is not asked.
+  /// <summary>
+  /// #2622: after each fan-out it applies, the sink asks every fan-out of the event's type to rewind the rows it reached
+  /// late, with the event's stream and tenant; a fan-out of another type is not asked.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-late-rewinds</docs>
   [Test]
   [Timeout(30000)]
   public async Task CollectiveSink_AFanOutItApplies_AsksEachFanOutOfItsTypeToRewindTheRowsItReachedLateAsync(CancellationToken cancellationToken) {
@@ -298,8 +303,11 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
     await Assert.That(rewinds.Calls).IsEmpty().Because("a collective's own rows are found by its scope, not by a fan-out key");
   }
 
-  // #2637: a sync wait on a perspective a foreign event fans out to completes once the sink's apply commits, for each
-  // perspective that fans the event out, and for no other.
+  /// <summary>
+  /// #2637: a sync wait on a perspective a foreign event fans out to completes once the sink's apply commits, for each
+  /// perspective that fans the event out, and for no other.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-sync-at-apply</docs>
   [Test]
   [Timeout(30000)]
   public async Task CollectiveSink_AFanOutItApplies_AnswersASyncWaitOnEachPerspectiveTheEventFansOutToAsync(CancellationToken cancellationToken) {

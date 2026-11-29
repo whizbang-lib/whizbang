@@ -128,8 +128,8 @@ public class FanOutReplayApplierTests {
       new StreamsEventStore(streams ?? []), new NoQuery(), executors ?? [],
       new CollectiveReplayApplier.ReplaySources(ArchivedStreams: null, reach, fanOuts) { Missed = missed });
 
-  private static MessageEnvelope<IEvent> _event(IEvent payload, long? commitSequence, string? tenant = TENANT) => new() {
-    MessageId = MessageId.From(Guid.CreateVersion7()),
+  private static MessageEnvelope<IEvent> _event(IEvent payload, long? commitSequence, string? tenant = TENANT, Guid? id = null) => new() {
+    MessageId = MessageId.From(id ?? Guid.CreateVersion7()),
     Payload = payload,
     DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
     Hops = tenant is null ? [] : [new MessageHop {
@@ -279,7 +279,35 @@ public class FanOutReplayApplierTests {
       .Throws<ArgumentNullException>();
   }
 
-  // The decision (#2275): a received stream's events follow ReplayEventOrder, the producer's order.
+  /// <summary>
+  /// The decision (#2275): a replay merges a row's own events and the foreign events that target it by commit order, the
+  /// order live applied them in, never by event id. An id records when its producer minted it, not when this store
+  /// committed it, so here every id sorts against its commit: merged by id, the last rename would fold first.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-commit-order</docs>
+  [Test]
+  public async Task InterleaveFanOutsAsync_MergesByCommitOrder_NeverByEventIdAsync() {
+    var customer = Guid.CreateVersion7();
+    // Minted in this order, committed in the opposite one around the order's own event.
+    var renamedLast = _event(new Renamed("last"), 40, id: _mintedAt(1));
+    var shipped = _event(new Ignored(), 30, id: _mintedAt(2));
+    var renamedFirst = _event(new Renamed("first"), 20, id: _mintedAt(3));
+    var applier = _applier([_byCustomer], new() { [customer] = [renamedFirst, renamedLast] });
+
+    var merged = await applier.InterleaveFanOutsAsync(
+      typeof(Order), [shipped], customer, new CollectiveReplayStart(TENANT, Guid.CreateVersion7(), 10), CancellationToken.None);
+
+    await Assert.That(merged.Select(e => e.MessageId.Value))
+      .IsEquivalentTo([renamedFirst.MessageId.Value, shipped.MessageId.Value, renamedLast.MessageId.Value], CollectionOrdering.Matching)
+      .Because("each rename goes where it was committed: one before the order's event, one after it, whatever their ids");
+  }
+
+  private static Guid _mintedAt(int second) => Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddSeconds(second));
+
+  /// <summary>
+  /// The decision (#2275): a received stream's events follow ReplayEventOrder, the producer's order.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
   [Test]
   public async Task InterleaveFanOutsAsync_PutsAReceivedStreamsFanOutsInItsProducersOrderAsync() {
     var (customer, producer) = (Guid.CreateVersion7(), Guid.CreateVersion7());
@@ -349,6 +377,8 @@ public class FanOutReplayApplierTests {
 
   // ===== the in-memory apply =====
 
+  /// <summary>Locks the decided fan-out choice (commit order, #2275): it fails if the choice flips.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-commit-order</docs>
   [Test]
   public async Task ApplyInMemory_FoldsAFanOut_OnlyWhileTheRowsKeyHoldsItsStream_ThroughEachFanOutOfItsTypeAsync() {
     var (customer, other) = (Guid.CreateVersion7(), Guid.CreateVersion7());

@@ -61,13 +61,14 @@ Describe 'Each test suite runs one leg per target framework (#2427)' {
     }
   }
 
-  # sample-test-frameworks reads the samples' props, so it holds only while no sample test project names its own.
-  It 'leaves every sample test project''s frameworks to samples/ECommerce/Directory.Build.props' {
+  # sample-test-frameworks reads samples/ECommerce/Directory.Build.props, so it holds only while no sample test project
+  # names frameworks of its own. A sample outside ECommerce (CustomerFanOut) inherits the repository's frameworks, and
+  # the next test checks that each leg is given the frameworks of the projects it selects.
+  It 'leaves every sample test project''s frameworks to the props it inherits' {
     $samples = @(Get-ChildItem -LiteralPath (Join-Path $Root 'samples') -Recurse -Filter '*.csproj' |
         Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match '<WhizbangTestType>' })
     $samples.Count | Should -BeGreaterThan 0
     foreach ($project in $samples) {
-      $project.FullName | Should -BeLike "*$([IO.Path]::DirectorySeparatorChar)ECommerce$([IO.Path]::DirectorySeparatorChar)*"
       Get-Content -LiteralPath $project.FullName -Raw | Should -Not -Match '<TargetFrameworks?>' -Because "$($project.Name) must target the samples' frameworks"
     }
   }

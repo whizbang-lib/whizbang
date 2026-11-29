@@ -148,13 +148,19 @@ public static partial class PerspectiveRegistryCurrency {
   }
 
   /// <summary>The check, then the reconcile under the lock when the registry differs, on an open connection.</summary>
+  /// <remarks>
+  /// Once the registry describes this build, the shared vector fields' states are read (#2631,
+  /// <see cref="SharedVectorFieldStates.StartAsync"/>): a field this build no longer declares shared is turned off, which
+  /// only records it, and this build reads its table through the view until the maintenance step has moved every row.
+  /// </remarks>
   private static async Task<PerspectiveRegistryConvergence> _convergeOpenAsync(
       NpgsqlConnection connection, string schema, IReadOnlyList<PerspectiveRegistryPayload> payloads,
-      int commandTimeoutSeconds, IServiceProvider? services, ILogger log, CancellationToken cancellationToken) =>
-    await _reconcileIfStaleAsync(connection, schema, payloads, commandTimeoutSeconds, services, log, cancellationToken)
-      .ConfigureAwait(false)
-      ? PerspectiveRegistryConvergence.Reconciled
-      : PerspectiveRegistryConvergence.Current;
+      int commandTimeoutSeconds, IServiceProvider? services, ILogger log, CancellationToken cancellationToken) {
+    var reconciled = await _reconcileIfStaleAsync(connection, schema, payloads, commandTimeoutSeconds, services, log, cancellationToken)
+      .ConfigureAwait(false);
+    await SharedVectorFieldStates.StartAsync(connection, schema, payloads, commandTimeoutSeconds, log, cancellationToken).ConfigureAwait(false);
+    return reconciled ? PerspectiveRegistryConvergence.Reconciled : PerspectiveRegistryConvergence.Current;
+  }
 
   private static async Task<bool> _reconcileIfStaleAsync(
       NpgsqlConnection connection, string schema, IReadOnlyList<PerspectiveRegistryPayload> payloads,

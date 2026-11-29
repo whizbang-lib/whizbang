@@ -45,9 +45,9 @@ public class PhysicalFieldQueryInterceptor : IQueryExpressionInterceptor {
   public Expression QueryCompilationStarting(Expression queryExpression, QueryExpressionEventData eventData) {
     ArgumentNullException.ThrowIfNull(eventData);
 
-    // First, move filters written against the projected model (after Select(r => r.Data)) onto the row,
+    // First, a shared vector search in the form EF Core translates (#2629). Then move filters written against the projected model (after Select(r => r.Data)) onto the row,
     // where every pass below can see them, and add the primary key beside a filter on the stream id.
-    var rewritten = _streamIds.Visit(queryExpression);
+    var rewritten = _streamIds.Visit(SharedVectorOrderingRewriter.Rewrite(queryExpression));
 
     // Then turn Contains on a Search field into the folded search its index is built over, while the
     // property is still a plain member access that says which model and field it is.

@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -40,7 +42,92 @@ public partial class FanOutReplayIntegrationTests {
     await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd");
   }
 
-  // The runner folded OrderMoved, committed after the rename, before the sink applied the rename: the update lands last.
+  /// <summary>
+  /// #2651: the producer renamed to Acme 1 and then to Acme 2, and this service received Acme 2 first. The sink applies
+  /// each as it is stored, so Acme 1 lands last; it precedes Acme 2 in the producer's order, so the order is rewound from
+  /// its last own event before Acme 2, and the rewound row is the rebuild's: Acme 2.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
+  [Test]
+  public async Task Live_ARenameReceivedOutOfItsProducersOrder_RewindsTheOrder_AsReplayAsync() {
+    await using var sp = _buildServices();
+    var (customer, order, producer) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var placed = await _ownAsync(sp, order, _placed(order, customer, "Acme"));
+    await _receivedRenameAsync(sp, customer, "Acme 2", producer, originSequence: 2);
+    await _receivedRenameAsync(sp, customer, "Acme 1", producer, originSequence: 1);
+
+    await Assert.That((await _rowsAsync(sp, [order]))[order].Name).IsEqualTo("Acme 1")
+      .Because("the control: the sink applied the producer's earlier rename last");
+    await Assert.That(await _rewindTriggerAsync(order)).IsEqualTo(placed)
+      .Because("the order is flagged to rewind from its last own event before the rename it had already taken");
+
+    await _rewindAsync(sp, order, placed);
+
+    var live = await _rowsAsync(sp, [order]);
+    await Assert.That(live[order].Name).IsEqualTo("Acme 2");
+    await _rebuildAsync(sp, [order]);
+    await Assert.That(await _rowsAsync(sp, [order])).IsEquivalentTo(live).Because("the rewound row is its rebuild");
+  }
+
+  /// <summary>#2651, the control: renames received in their producer's order apply in it, and nothing is rewound.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
+  [Test]
+  public async Task Live_RenamesReceivedInTheirProducersOrder_RewindNothing_AsReplayAsync() {
+    await using var sp = _buildServices();
+    var (customer, order, producer) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    await _ownAsync(sp, order, _placed(order, customer, "Acme"));
+    await _receivedRenameAsync(sp, customer, "Acme 1", producer, originSequence: 1);
+    await _receivedRenameAsync(sp, customer, "Acme 2", producer, originSequence: 2);
+
+    await Assert.That(await _rewindTriggerAsync(order)).IsNull().Because("in-order delivery rewinds nothing");
+    await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme 2");
+  }
+
+  /// <summary>
+  /// #2651, with an own event between the two: the order folds OrderShipped after the sink applied Acme 2 and before Acme 1
+  /// arrives. Acme 1 lands last, and the order is rewound from its last own event before Acme 2, so the replay folds the
+  /// shipment and both renames where a rebuild does.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-received-order</docs>
+  [Test]
+  public async Task Live_AnOwnEventFoldedBetweenTwoRenamesReceivedOutOfOrder_RewindsTheOrder_AsReplayAsync() {
+    await using var sp = _buildServices();
+    var (customer, order, producer) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var placed = await _ownAsync(sp, order, _placed(order, customer, "Acme"));
+    await _receivedRenameAsync(sp, customer, "Acme 2", producer, originSequence: 2);
+    await _ownAsync(sp, order, new FanOutReplayOrderShipped { OrderId = order, Status = "Shipped" });
+    await _receivedRenameAsync(sp, customer, "Acme 1", producer, originSequence: 1);
+
+    await Assert.That(await _rewindTriggerAsync(order)).IsEqualTo(placed);
+    await _rewindAsync(sp, order, placed);
+
+    var live = await _rowsAsync(sp, [order]);
+    await Assert.That((live[order].Name, live[order].Status)).IsEqualTo(("Acme 2", "Shipped"));
+    await _rebuildAsync(sp, [order]);
+    await Assert.That(await _rowsAsync(sp, [order])).IsEquivalentTo(live).Because("the rewound row is its rebuild");
+  }
+
+  // A rename received from the producer at its position there, committed here and then applied by the sink.
+  private async Task _receivedRenameAsync(ServiceProvider sp, Guid customer, string name, Guid producer, long originSequence) {
+    var rename = new FanOutReplayCustomerRenamed { CustomerId = customer, Name = name };
+    var id = await _appendAsync(sp, customer, rename);
+    await _executeAsync(
+      $"UPDATE wh_event_store SET origin_service_id = '{producer}', origin_commit_sequence = {originSequence} WHERE event_id = '{id}'");
+    await _sinkAppliesAsync(sp, customer, rename, id);
+  }
+
+  private async Task<Guid?> _rewindTriggerAsync(Guid order) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand(
+      $"SELECT rewind_trigger_event_id FROM wh_perspective_cursors WHERE stream_id = '{order}' AND (status & 32) <> 0", conn);
+    return await cmd.ExecuteScalarAsync() as Guid?;
+  }
+
+  /// <summary>
+  /// The runner folded OrderMoved, committed after the rename, before the sink applied the rename: the update lands last.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-late-rewinds</docs>
   [Test]
   public async Task Live_TheSinkAppliesAnOlderRenameAfterTheOrdersNewerEvent_RewindsTheOrder_AsReplayAsync() {
     await using var sp = _buildServices();
@@ -88,9 +175,12 @@ public partial class FanOutReplayIntegrationTests {
     await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd");
   }
 
-  // The race the sink's update and a runner's write can run (#2622): the runner reads the customer's stream, finds no
-  // rename, and before it writes the order the sink commits a rename whose update finds no row with the customer yet.
-  // Produced by holding the runner at its read of the customer's stream while the sink commits, then letting it write.
+  /// <summary>
+  /// The race the sink's update and a runner's write can run (#2622): the runner reads the customer's stream, finds no
+  /// rename, and before it writes the order the sink commits a rename whose update finds no row with the customer yet.
+  /// Produced by holding the runner at its read of the customer's stream while the sink commits, then letting it write.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-lookup-not-lock</docs>
   [Test]
   public async Task Live_TheSinkCommitsARenameBetweenTheOrdersReadAndItsWrite_TheOrderIsRewound_AsReplayAsync() {
     await using var sp = _buildServices();
@@ -111,7 +201,10 @@ public partial class FanOutReplayIntegrationTests {
     await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd");
   }
 
-  // No miss, no write: a live batch whose row holds every applied fan-out of its key flags nothing.
+  /// <summary>
+  /// No miss, no write: a live batch whose row holds every applied fan-out of its key flags nothing.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-lookup-not-lock</docs>
   [Test]
   public async Task Live_ABatchThatMissedNoFanOut_FlagsNoRewindAsync() {
     await using var sp = _buildServices();

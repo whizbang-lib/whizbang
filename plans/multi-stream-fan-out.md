@@ -1,7 +1,7 @@
 # Multi-stream fan-out: one foreign event, many rows (#2275)
 
 Status: F1 to F3 merged (PR #2641); F4 (#2621), F5 (#2622) and the sync-wait follow-up (#2637) built on
-feat/2621-fanout-replay (2026-11-28); F6 not started. Design decided by the owner on 2026-11-25. Release: 1.0 (Release 1.0 Planning board). Tracking: #2275
+feat/2621-fanout-replay (2026-11-28); F6 built on feat/2623-fanout-locks (2026-11-28). Design decided by the owner on 2026-11-25. Release: 1.0 (Release 1.0 Planning board). Tracking: #2275
 (question, accepted); each slice below is its own issue.
 
 ## Decision
@@ -226,6 +226,19 @@ below is produced by holding a worker at a named point, never by a delay.
 - **RED first.** The lock tests above, each written to fail against a deliberately wrong variant.
 - **Docs.** A design-choices entry per decision, each linking its test and the decision comment (the rule that every
   design choice has a docs page with the reason and a test, linked both ways).
+- **As built (2026-11-28).** `samples/CustomerFanOut` (a library and a unit test project in the unit suite) folds the
+  issue's example through the public API. Every decided choice has its own anchor under "Fan-out design choices" on
+  `fundamentals/perspectives/multi-stream`, with its reason and its lock tests, each linked back; each lock was proven
+  by a compiling mutant of the code it guards, which it killed. Writing the "adding a fan-out rebuilds nothing" lock
+  found that it did not hold: the stream-integrity coverage audit read the fan-out's `perspective` association to
+  `__collective__` and reported the history stored before the release as a sink gap on every stream holding the type,
+  asking every audit for a rebuild of the sink. The audit now leaves the sink out (no migration). Locking the received-event
+  order found that received fan-outs stored out of their producer's order applied live in store order, so the live row
+  could differ from its rebuild (#2651, decided the same shape as #2622): migration 790 extends
+  `wh_rewind_fan_out_rows_applied_late` so the sink, after it applies a received fan-out that precedes in its producer's
+  order an applied fan-out of the perspective's types on the key stream, rewinds the rows it reaches from their last own
+  event before it. Sink path only; in-order delivery reads one key stream (0.04 ms, 13 buffers warm on a million events)
+  and writes nothing.
 
 ## Rolling deploy
 

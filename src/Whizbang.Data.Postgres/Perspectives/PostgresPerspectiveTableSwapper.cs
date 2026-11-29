@@ -101,6 +101,10 @@ public sealed class PostgresPerspectiveTableSwapper(
         await _executeAsync(conn, tx, alter, cancellationToken).ConfigureAwait(false);
       }
     }
+    // LIKE copies neither foreign keys nor triggers. A shared vector field's (#2629) are given to the shadow, so the
+    // replay shares its vectors as the live table does and every reference it writes is checked.
+    await _executeAsync(conn, tx, $"SELECT {PgIdentifier.Qualify(schema, "wh_attach_shared_vectors")}(@live, @shadow)",
+      cancellationToken, ("live", liveTable), (nameof(shadow), shadow)).ConfigureAwait(false);
     await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
     return shadow;
   }
@@ -164,6 +168,10 @@ public sealed class PostgresPerspectiveTableSwapper(
     await _copyOwnerAndGrantsAsync(conn, tx, swap, cancellationToken).ConfigureAwait(false);
     var (liveIndexes, renames) = await _indexesAsync(conn, tx, swap, cancellationToken).ConfigureAwait(false);
 
+    // A shared vector field's read view (#2629) reads the live table, so it goes before the table is dropped or renamed
+    // and is defined again over the table swapped in.
+    await _executeAsync(conn, tx, $"SELECT {PgIdentifier.Qualify(schema, "wh_drop_shared_vector_view")}(@live)",
+      cancellationToken, ("live", swap.LiveTable)).ConfigureAwait(false);
     string? previous = null;
     if (swap.KeepPrevious) {
       previous = PreviousName(swap.LiveTable);
@@ -181,6 +189,8 @@ public sealed class PostgresPerspectiveTableSwapper(
       await _executeAsync(conn, tx, $"ALTER INDEX {_table(shadow)} RENAME TO {PgIdentifier.Quote(live)}", cancellationToken).ConfigureAwait(false);
     }
     await _executeAsync(conn, tx, $"ALTER TABLE {_table(swap.ShadowTable)} RENAME TO {PgIdentifier.Quote(swap.LiveTable)}", cancellationToken).ConfigureAwait(false);
+    await _executeAsync(conn, tx, $"SELECT {PgIdentifier.Qualify(schema, "wh_define_shared_vector_view")}(@live)",
+      cancellationToken, ("live", swap.LiveTable)).ConfigureAwait(false);
 
     await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
 
