@@ -92,6 +92,22 @@ public class RowAddedReceptor : IReceptor<RowAdded> {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task Analyzer_OnAReceptorOfEveryEvent_ReportsNothingAsync() {
+    // A receptor of IEvent itself receives events, which a perspective applies, so waiting for one is meaningful
+    const string source = PRELUDE + """
+[AwaitPerspectiveSync(typeof(RowsPerspective))]
+public class EveryEventReceptor : IReceptor<IEvent> {
+  public ValueTask HandleAsync(IEvent message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+}
+""";
+
+    var diagnostics = await AnalyzerTestHelper.GetDiagnosticsAsync<PerspectiveSyncOnCommandReceptorAnalyzer>(source);
+
+    await Assert.That(diagnostics.Where(d => d.Id == "WHIZ903")).IsEmpty();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task Analyzer_OnASyncCommandReceptor_ReportsWHIZ903Async() {
     const string source = PRELUDE + """
 [AwaitPerspectiveSync(typeof(RowsPerspective))]
