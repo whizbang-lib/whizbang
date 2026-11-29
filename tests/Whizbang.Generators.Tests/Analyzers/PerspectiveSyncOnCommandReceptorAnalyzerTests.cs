@@ -11,8 +11,8 @@ using Whizbang.Generators.Analyzers;
 namespace Whizbang.Generators.Tests.Analyzers;
 
 /// <summary>
-/// WHIZ903 (#2640): [AwaitPerspectiveSync] on a receptor of a command. The dispatcher waits for a perspective only before
-/// an event's receptors, so on a command it never waits; the stream model is the read that sees the stream's latest events.
+/// WHIZ903 (#2640): [AwaitPerspectiveSync] on a receptor of a command. A local send never waits before it and the inbox
+/// holds it until the perspective catches up; the stream model reads the stream's latest events without waiting.
 /// </summary>
 /// <docs>operations/diagnostics/whiz903</docs>
 [Category("Analyzers")]

@@ -12,6 +12,9 @@ using Whizbang.Core.Perspectives.Sync;
 
 namespace ECommerce.InventoryWorker.Receptors;
 
+// WHIZ903 (#2640): this receptor should read IStreamModel instead of waiting for the perspective; the migration is a
+// separate change.
+#pragma warning disable WHIZ903
 /// <summary>
 /// Handles RestockInventoryCommand and publishes InventoryRestockedEvent.
 /// Uses [AwaitPerspectiveSync] to ensure the product exists in the perspective
@@ -59,3 +62,4 @@ public class RestockInventoryReceptor(
     return inventoryRestocked;
   }
 }
+#pragma warning restore WHIZ903

@@ -205,5 +205,5 @@ WHIZ833 | active | Whizbang.Data.EFCore.Postgres.Generators | Stored-form migrat
 WHIZ900 | active | Whizbang.Generators | Perspective Sync in Inline Receptor
 WHIZ901 | active | Whizbang.Generators | No stream model exists for this model
 WHIZ902 | active | Whizbang.Generators | Receptor reads its own stream through a lens
-WHIZ903 | active | Whizbang.Generators | [AwaitPerspectiveSync] on a command receptor never waits
+WHIZ903 | active | Whizbang.Generators | [AwaitPerspectiveSync] on a command receptor
 WSAGA004 | legacy | Whizbang.Sagas.Generators | [Saga] type must be partial

@@ -10,9 +10,10 @@ using Whizbang.Generators.Shared.Utilities;
 namespace Whizbang.Generators.Analyzers;
 
 /// <summary>
-/// Reports WHIZ903 (#2640) for <c>[AwaitPerspectiveSync]</c> on a receptor of a command. The dispatcher waits for a
-/// perspective only before an event's receptors, and no perspective applies a command, so the attribute never waits there.
-/// The diagnostic names the read that does what the attribute was meant to: the stream model of the perspective's model.
+/// Reports WHIZ903 (#2640) for <c>[AwaitPerspectiveSync]</c> on a receptor of a command. No perspective applies a command:
+/// the dispatcher's local path never waits before its receptor, and the inbox path holds it until the perspective catches
+/// up. The diagnostic names the read that does what the attribute was meant to without waiting: the stream model of the
+/// perspective's model.
 /// </summary>
 /// <docs>operations/diagnostics/whiz903</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveSyncOnCommandReceptorAnalyzerTests.cs</tests>

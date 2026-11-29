@@ -1199,19 +1199,20 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
-  /// WHIZ903: Warning: <c>[AwaitPerspectiveSync]</c> on a receptor of a command. The wait runs only before an event's
-  /// receptors, so on a command it never waits.
+  /// WHIZ903: Warning: <c>[AwaitPerspectiveSync]</c> on a receptor of a command. A local send never waits before a
+  /// command's receptor, and the inbox holds the command until the perspective catches up; the stream model reads the
+  /// stream's latest events without waiting either way.
   /// </summary>
   /// <docs>operations/diagnostics/whiz903</docs>
   /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveSyncOnCommandReceptorAnalyzerTests.cs</tests>
   public static readonly DiagnosticDescriptor PerspectiveSyncOnCommandReceptor = new(
       id: "WHIZ903",
-      title: "[AwaitPerspectiveSync] on a command receptor never waits",
-      messageFormat: "Receptor '{0}' handles the command '{1}', so [AwaitPerspectiveSync] never waits before it. Inject {2} and call GetAsync to read the stream's model as of every committed event.",
+      title: "[AwaitPerspectiveSync] on a command receptor",
+      messageFormat: "Receptor '{0}' handles the command '{1}': [AwaitPerspectiveSync] does not wait before it on a local send, and on the inbox it holds the command until the perspective catches up. Inject {2} and call GetAsync to read the stream's model as of every committed event without waiting.",
       category: "Whizbang.ReceptorSafety",
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
-      description: "A command has no perspective that applies it, so there is nothing to wait for before its receptor runs. A command receptor that must see its stream's earlier events reads IStreamModel, which folds them onto the stored row without waiting."
+      description: "A command has no perspective that applies it. The dispatcher's local path never waits before a command's receptor, so a local sender gets no wait at all, and the inbox path waits for the stream's tracked events, which ties the command's latency to the perspective's backlog and holds the stream while it waits. A command receptor that must see its stream's earlier events reads IStreamModel, which folds them onto the stored row without waiting."
   );
 
   /// <summary>

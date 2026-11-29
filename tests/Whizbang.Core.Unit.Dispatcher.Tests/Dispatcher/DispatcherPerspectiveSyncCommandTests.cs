@@ -8,6 +8,10 @@ using TUnit.Core;
 using Whizbang.Core.Perspectives.Sync;
 using Whizbang.Core.Unit.Dispatcher.Tests.Generated;
 
+// WHIZ903 reports [AwaitPerspectiveSync] on a command receptor (#2640). These tests put it there on purpose: they lock
+// that the dispatcher's local path does not wait before a command's receptor, which is what the diagnostic warns of.
+#pragma warning disable WHIZ903
+
 namespace Whizbang.Core.Tests.Dispatcher;
 
 /// <summary>
