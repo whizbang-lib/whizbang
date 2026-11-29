@@ -79,6 +79,15 @@ public sealed partial class IntegrityLedgerRecheckWorker(
   }
 
   /// <summary>
+  /// One re-check pass now, at the worker's clock: for an operator's manual pass and for tests that drive the re-check
+  /// between other steps, as <see cref="RepairDrainWorker.DrainOnceAsync"/> is for the drain.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>A task that completes when the pass has sent its asks.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckOnce_RunsOneTickAtTheWorkersClockAsync</tests>
+  public Task RecheckOnceAsync(CancellationToken cancellationToken) => RecheckTickAsync(_time.GetUtcNow(), cancellationToken);
+
+  /// <summary>
   /// One re-check tick: claims the stalest ledger rows and asks their owners to answer them again. Internal for
   /// deterministic tests; the loop above supplies the clock.
   /// </summary>

@@ -61,6 +61,19 @@ public class LedgerRecheckWorkerTests {
       .IsFalse().Because("a re-check is a compare, never a repair request");
   }
 
+  [Test]
+  public async Task RecheckOnce_RunsOneTickAtTheWorkersClockAsync() {
+    var origin = TrackedGuid.New().Value;
+    var clock = new FakeTimeProvider(_fixedNow.AddDays(3));
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin, clock: clock);
+    coordinator.Stale.Add(new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, 100, 500));
+
+    await worker.RecheckOnceAsync(CancellationToken.None);
+
+    await Assert.That(transport.Published.Count).IsEqualTo(1).Because("one pass claims and asks, with no wait");
+    await Assert.That(coordinator.Claims.Single().Now).IsEqualTo(_fixedNow.AddDays(3)).Because("the pass runs at the worker's clock");
+  }
+
   /// <summary>#2262: a re-check's answer passes the generation guard too, so its ask names the recorded generation.</summary>
   [Test]
   public async Task RecheckTick_NamesTheRecordedOriginGeneration_ReadOncePerOriginAsync() {
