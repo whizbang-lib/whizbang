@@ -155,6 +155,17 @@ public class SharedVectorFieldGenerationTests {
 
   [Test]
   [RequiresAssemblyFiles()]
+  public async Task EFCore_AFieldDeclaredSharedFalse_IsNotSharedAsync() {
+    var result = GeneratorTestHelper.RunGenerator<EFCorePerspectiveConfigurationGenerator>(_model("[VectorField(1536, Shared = false)]"));
+
+    var configuration = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangModelBuilderExtensions.g.cs");
+
+    await Assert.That(configuration).DoesNotContain("__read").Because("only Shared = true shares the field");
+    await Assert.That(configuration).Contains("entity.Property<");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
   public async Task EFCore_AFieldWithoutShared_MapsNoViewAsync() {
     var result = GeneratorTestHelper.RunGenerator<EFCorePerspectiveConfigurationGenerator>(_model("[VectorField(1536)]"));
 

@@ -31,7 +31,7 @@ public class SharedVectorColumnsTests {
   }
 
   [Test]
-  [NotInParallel(SharedVectorStates.KEY)]
+  [NotInParallel(SharedVectorStates.KEY)]   // the shared vector field states are process-wide
   public async Task AFrameworkRead_SelectsAVectorFromEitherPlace_WhileItIsSharedOrConvertingOut_AndTheColumnOtherwiseAsync() {
     var store = Whizbang.Core.Perspectives.SharedVectorFields.Store("db", "app");
     Whizbang.Core.Perspectives.SharedVectorFields.Replace(store, [

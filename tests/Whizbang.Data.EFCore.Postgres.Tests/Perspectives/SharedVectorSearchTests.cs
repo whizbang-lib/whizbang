@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/QueryTranslation/SharedVectorCommandInterceptor.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
-[NotInParallel(SharedVectorStates.KEY)]
+[NotInParallel(SharedVectorStates.KEY)]   // the shared vector field states are process-wide
 public class SharedVectorSearchTests : EFCoreTestBase {
   private const string VECTORS = SharedVectorDbContext.SHARED_TABLE + "__embedding_vectors";
   private const string RARE = "rare";
@@ -109,9 +109,9 @@ public class SharedVectorSearchTests : EFCoreTestBase {
 
     await using var context = _context();
     var shared = await _ids(_rows(context).Where(r => r.Scope.TenantId == RARE).WithinCosineDistance(m => m.Embedding, search, 0.05)
-      .OrderByCosineDistance(m => m.Embedding, search).ThenBy(r => r.Id).Take(25));
+      .OrderByCosineDistance(m => m.Embedding, search).ThenByDescending(r => r.Version).ThenBy(r => r.Id).Take(25));
     var inline = await _ids(_inline(context).Where(r => r.Scope.TenantId == RARE).WithinCosineDistance(m => m.Embedding, search, 0.05)
-      .OrderByCosineDistance(m => m.Embedding, search).ThenBy(r => r.Id).Take(25));
+      .OrderByCosineDistance(m => m.Embedding, search).ThenByDescending(r => r.Version).ThenBy(r => r.Id).Take(25));
 
     await Assert.That(shared).IsEquivalentTo(inline, TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(shared.Count).IsGreaterThan(0);

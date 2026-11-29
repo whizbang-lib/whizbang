@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Performance;
 /// </remarks>
 /// <docs>fundamentals/lenses/vector-search#shared-vector-fields</docs>
 [Category("Benchmark")]
-[NotInParallel]
+[NotInParallel]   // times loads and plans, which other tests' load would skew
 [Category("Performance")]
 public class SharedVectorPlanScenarioTests : EFCoreTestBase {
   private const int ROWS = 20_000;

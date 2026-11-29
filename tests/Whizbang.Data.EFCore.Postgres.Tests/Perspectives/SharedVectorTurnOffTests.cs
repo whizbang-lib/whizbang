@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/QueryTranslation/SharedVectorCommandInterceptor.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
-[NotInParallel(SharedVectorStates.KEY)]
+[NotInParallel(SharedVectorStates.KEY)]   // the shared vector field states are process-wide
 public class SharedVectorTurnOffTests : EFCoreTestBase {
   private const string TABLE = SharedVectorDbContext.SHARED_TABLE;
   private const string VIEW = TABLE + "__read";
