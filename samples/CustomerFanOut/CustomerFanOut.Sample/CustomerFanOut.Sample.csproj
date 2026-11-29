@@ -5,11 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>CustomerFanOut.Sample</RootNamespace>
-    <!-- The receptor registry the generator emits into a perspective's assembly renders type keys with Type.FullName,
-         which the repository's BannedSymbols.txt bans for its own hand-written code (#698); the ban is the repository's
-         policy, not a consumer's, and an .editorconfig section does not reach generated files. This sample's own code
-         uses no reflection. Remove once the generated registry renders its keys with TypeNameFormatter. -->
-    <NoWarn>$(NoWarn);RS0030</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
