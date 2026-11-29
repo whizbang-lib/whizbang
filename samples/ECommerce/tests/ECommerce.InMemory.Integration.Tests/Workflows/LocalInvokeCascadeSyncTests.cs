@@ -14,13 +14,16 @@ using Whizbang.Core.ValueObjects;
 namespace ECommerce.InMemory.Integration.Tests.Workflows;
 
 /// <summary>
+/// <para>
 /// Integration tests verifying the full cascade pipeline:
 /// LocalInvokeAsync → receptor returns event → cascade → outbox → event store →
 /// perspective events → PerspectiveWorker processes → WaitForStreamAsync completes.
-///
+/// </para>
+/// <para>
 /// These tests reproduce a consumer application's orchestrator pattern where LocalInvokeAsync
 /// is used to invoke a command, the receptor returns a cascaded event, and then
 /// WaitForStreamAsync is called to wait for the perspective to process that event.
+/// </para>
 /// </summary>
 [NotInParallel("InMemory")]
 [Timeout(60_000)]

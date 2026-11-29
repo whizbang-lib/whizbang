@@ -132,7 +132,7 @@ public class RestockInventoryReceptorTests {
       QuantityToAdd = 5
     };
 
-    var cts = new CancellationTokenSource();
+    using var cts = new CancellationTokenSource();
 
     // Act
     var result = await receptor.HandleAsync(command, cts.Token);

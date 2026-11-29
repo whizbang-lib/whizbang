@@ -38,7 +38,10 @@ public class StreamModelReadExceptionTests {
   }
 
   [Test]
-  public async Task ReadConstructor_WithNoModelType_ThrowsAsync() {
-    await Assert.That(() => new StreamModelReadException(null!, Guid.Empty, null, "reason")).Throws<ArgumentNullException>();
+  public async Task ReadConstructor_WithNoModelType_ThrowsNamingTheParameterAsync() {
+    var thrown = Assert.Throws<ArgumentNullException>(() => _ = new StreamModelReadException(null!, Guid.Empty, null, "reason"));
+
+    await Assert.That(thrown.ParamName).IsEqualTo("modelType")
+      .Because("the constructor refuses a missing model type itself, before the message names it");
   }
 }
