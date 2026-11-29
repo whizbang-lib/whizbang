@@ -115,6 +115,11 @@ public static class PerspectiveRegistryPayload {
           field.IsVector,
           field.VectorDimensions
       ));
+      if (field.IsSharedVector) {
+        // A shared vector's reference (#2629): the registry is how a later build tells a field that is shared from
+        // one that was, which is what starts converting it back (#2631).
+        schemaColumns.Add(new ColumnSchema(Models.SharedVectorSql.HashColumn(field.ColumnName), "bytea", true, false, false, null));
+      }
     }
 
     return schemaColumns;
@@ -152,6 +157,13 @@ public static class PerspectiveRegistryPayload {
   private static IEnumerable<IndexSchema> _fieldIndexes(PhysicalFieldInfo field, string shortName) {
     if (field.IsContainmentIndexed) {
       yield return new(PostgresIdentifiers.WithinLimit($"idx_{shortName}_{field.ColumnName}_gin"), [field.ColumnName], "gin", false);
+    }
+
+    if (field.IsSharedVector) {
+      // The rows hold the reference, which is indexed; a declared vector index is on the vector table (#2629).
+      yield return new(PostgresIdentifiers.WithinLimit($"idx_{shortName}_{field.ColumnName}_hash"),
+        [Models.SharedVectorSql.HashColumn(field.ColumnName)], "btree", false);
+      yield break;
     }
 
     if (!field.IsIndexed || (field.IsVector && field.VectorDimensions is > 2000)) {

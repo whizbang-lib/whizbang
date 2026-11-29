@@ -71,9 +71,15 @@ internal static class PerspectiveRowVersionSql {
     return target == table ? null : PgIdentifier.QualifyPrefix(schema) + PgIdentifier.Quote(target);
   }
 
+  /// <summary>The live table <typeparamref name="TModel"/>'s rows are mapped to, schema-qualified and quoted.</summary>
+  internal static string MappedTable<TModel>(DbContext context) where TModel : class {
+    var (schema, table) = _mapped<TModel>(context);
+    return PgIdentifier.QualifyPrefix(schema) + PgIdentifier.Quote(table);
+  }
+
   private static (string? Schema, string Table) _mapped<TModel>(DbContext context) where TModel : class {
     var entityType = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>));
-    if (entityType?.GetTableName() is not { } table) {
+    if (entityType is null || PerspectiveRowTables.TableOf(entityType) is not { } table) {
       throw new InvalidOperationException(
         $"PerspectiveRow<{TypeNameFormatter.ForLog(typeof(TModel))}> is not mapped to a table in {TypeNameFormatter.ForLog(context.GetType())}, so its row version cannot be read.");
     }

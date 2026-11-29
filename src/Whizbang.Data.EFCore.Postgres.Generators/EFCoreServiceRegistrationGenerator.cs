@@ -1208,7 +1208,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         VectorIndexType: indexType,
         VectorIndexLists: indexLists,
         IsInitOnly: property.SetMethod?.IsInitOnly == true,
-        IsReadOnly: property.SetMethod is null
+        IsReadOnly: property.SetMethod is null,
+        IsSharedVector: VectorFieldDiscovery.IsShared(attribute)
     );
   }
 
@@ -3132,7 +3133,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         var field = perspective.PhysicalFields[i];
         var columnType = _getPostgresColumnType(field);
         var isLast = i == perspective.PhysicalFields.Length - 1;
-        sb.AppendLine($"  {field.ColumnName} {columnType}{(isLast ? "" : ",")}");
+        sb.AppendLine($"  {field.ColumnName} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
       }
     }
     sb.AppendLine(");");
@@ -3380,6 +3381,11 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     foreach (var field in perspective.PhysicalFields) {
       _appendContainmentIndex(sb, field, shortName, perspective.TableName, quotedSchema);
 
+      if (field.IsSharedVector) {
+        _appendSharedVectorWiring(sb, field, shortName, perspective.TableName, quotedSchema);
+        continue;
+      }
+
       if (!field.IsIndexed) {
         continue;
       }
@@ -3394,6 +3400,28 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         sb.AppendLine();
       }
     }
+  }
+
+  /// <summary>
+  /// The reference column a shared vector field (#2629) declares beside its column in <c>CREATE TABLE</c>, or nothing.
+  /// </summary>
+  private static string _sharedVectorReference(PhysicalFieldInfo field) =>
+    field.IsSharedVector ? $",\n  {SharedVectorSql.HashColumn(field.ColumnName)} BYTEA" : "";
+
+  /// <summary>
+  /// Wires a shared vector field (#2629), after its table exists: the vector table with its declared index (within
+  /// the dimension limit every pgvector version indexes, as an unshared field's), the foreign key, the trigger and the
+  /// read view, then the index on the reference column.
+  /// </summary>
+  private static void _appendSharedVectorWiring(
+      StringBuilder sb, PhysicalFieldInfo field, string shortName, string tableName, string quotedSchema) {
+    var indexable = field.VectorDimensions is <= 2000 ? field : field with { IsIndexed = false };
+    sb.AppendLine(SharedVectorSql.Wire(
+      quotedSchema + ".", tableName, indexable, _indexName($"idx_{shortName}_{field.ColumnName}_vec")));
+    sb.AppendLine(PerspectiveIndexSql.Ensure(
+      SharedVectorSql.HashIndex(_indexName($"idx_{shortName}_{field.ColumnName}_hash"), $"{quotedSchema}.{tableName}", field.ColumnName),
+      quotedSchema));
+    sb.AppendLine();
   }
 
   /// <summary>
@@ -3654,7 +3682,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         var field = perspective.PhysicalFields[j];
         var columnType = _getPostgresColumnType(field);
         var isLast = j == perspective.PhysicalFields.Length - 1;
-        perspSql.AppendLine($"  {field.ColumnName} {columnType}{(isLast ? "" : ",")}");
+        perspSql.AppendLine($"  {field.ColumnName} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
       }
     }
     perspSql.AppendLine(");");
@@ -4012,7 +4040,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     foreach (var field in perspective.PhysicalFields) {
       _appendContainmentIndex(perspSql, field, shortName, perspective.TableName, quotedSchema);
 
-      if (field.IsIndexed) {
+      if (field.IsSharedVector) {
+        _appendSharedVectorWiring(perspSql, field, shortName, perspective.TableName, quotedSchema);
+      } else if (field.IsIndexed) {
         if (field.IsVector && field.VectorDimensions.HasValue && field.VectorDimensions.Value <= 2000) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
             $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.TableName} USING ivfflat ({field.ColumnName} vector_cosine_ops);",

@@ -26,6 +26,8 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="Npgsql" />
+    <!-- A [VectorField] model needs the pgvector package in a Dapper application too (WHIZ070); the shared vector tests (#2629). -->
+    <PackageReference Include="Pgvector.EntityFrameworkCore" />
     <PackageReference Include="SSH.NET" />
     <PackageReference Include="Testcontainers.PostgreSql" />
   </ItemGroup>

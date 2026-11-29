@@ -447,7 +447,8 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
         VectorDimensions: dimensions,
         VectorDistanceMetric: distanceMetric,
         VectorIndexType: indexType,
-        VectorIndexLists: indexLists
+        VectorIndexLists: indexLists,
+        IsSharedVector: VectorFieldDiscovery.IsShared(attribute)
     );
   }
 
@@ -719,6 +720,14 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     if (demote is not null) {
       perspectiveSqlBuilder.AppendLine(demote);
     }
+
+    // Each shared vector field is wired last (#2629), once every column of the table exists: the read view lists them.
+    foreach (var field in perspective.PhysicalFields.Where(f => f.IsSharedVector)) {
+      perspectiveSqlBuilder.AppendLine(SharedVectorSql.Wire(
+        "", perspective.TableName, field, $"ix_{perspective.TableName}_{field.ColumnName}_vec"));
+      perspectiveSqlBuilder.AppendLine(SharedVectorSql.HashIndex(
+        $"ix_{perspective.TableName}_{field.ColumnName}_hash", perspective.TableName, field.ColumnName));
+    }
   }
 
   /// <summary>
@@ -760,6 +769,11 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       sb.Append(field.ColumnName);
       sb.Append(' ');
       sb.Append(sqlType);
+      if (field.IsSharedVector) {
+        // A shared vector's reference (#2629), declared with the table so the initializer's column comparison sees
+        // the table it creates; the foreign key and the trigger are wired after the table exists.
+        sb.Append(",\n  ").Append(SharedVectorSql.HashColumn(field.ColumnName)).Append(" BYTEA");
+      }
 
       if (i < physicalFields.Length - 1) {
         sb.Append(',');
@@ -883,7 +897,8 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
   private static string _generatePhysicalIndexesSql(string tableName, EquatableArray<PhysicalFieldInfo> physicalFields) {
     var sb = new StringBuilder();
 
-    foreach (var field in physicalFields) {
+    // The rows of a shared field hold no vector: its declared index is built on the vector table (#2629).
+    foreach (var field in physicalFields.Where(static f => !f.IsSharedVector)) {
       if (field.IsContainmentIndexed) {
         sb.AppendLine(PhysicalColumnSql.ContainmentIndex($"ix_{tableName}_{field.ColumnName}_gin", tableName, field.ColumnName));
       }

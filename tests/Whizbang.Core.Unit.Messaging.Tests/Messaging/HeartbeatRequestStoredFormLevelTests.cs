@@ -12,7 +12,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <summary>
 /// #2323: every heartbeat says which stored forms its instance reads (<c>stored_form_level</c> in the registry row's
 /// metadata), so the trim gate opens only once every live instance reads trimmed rows. The drivers write
-/// <see cref="HeartbeatRequest.MetadataJson"/>, so no caller can leave the marker out.
+/// <see cref="HeartbeatRequest.MetadataJson(long)"/>, so no caller can leave the marker out.
 /// </summary>
 /// <docs>data/event-store#trim-gate</docs>
 /// <docs>data/event-store#packing-gate</docs>
@@ -26,7 +26,8 @@ public class HeartbeatRequestStoredFormLevelTests {
     using var json = JsonDocument.Parse(request.MetadataJson());
 
     await Assert.That(json.RootElement.EnumerateObject().Select(p => p.Name))
-      .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY]);
+      .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
+        HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -41,7 +42,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(3).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(4).Because("each marker is written once");
   }
 
   [Test]
