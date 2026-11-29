@@ -1351,6 +1351,61 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
+  public async Task ManifestReceptor_ABulkBackfillThatCannotBeAddressed_SpendsNoAttemptAsync() {
+    // #2658: a grant whose send was then skipped spent an attempt and recorded no wait and no window, which left the type
+    // lane where nothing asked again. The ask is granted only once it can leave.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeResult = new WindowedDigestResult { Digests = [], ComputedThrough = 5000 },
+    };
+    var ledger = new RecordingIntegrityRepairLedger();
+    var sp = _provider(coordinator, new CaptureTransport(),
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
+      tracker: new IntegrityGapTracker(), ledger: ledger);
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 2500)], ManifestLevel.Types) with {
+      SinceSequence = 0,
+      ComputedThrough = 5000,
+      ChunkCount = 1,
+    });
+
+    await Assert.That(ledger.Grants).IsEmpty()
+      .Because("no checkpoint taught the origin's request topic, so no ask could leave and none may be counted");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ABulkBackfillWhoseSendFails_IsAlreadyRecordedAwaitingItsAnswer_OverItsWindowAsync() {
+    // #2658: recorded before it is sent, as the drain records (#2223), so a send that fails leaves the window on the
+    // type lane and the drain asks again over it once the wait lapses.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeResult = new WindowedDigestResult { Digests = [], ComputedThrough = 5000 },
+    };
+    var transport = new CaptureTransport { Fail = new InvalidOperationException("broker refused the send") };
+    var tracker = new IntegrityGapTracker();
+    var ledger = new RecordingIntegrityRepairLedger();
+    var sp = _provider(coordinator, transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
+      tracker: tracker, ledger: ledger);
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+      await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 2500)], ManifestLevel.Types) with {
+        SinceSequence = 100,
+        ComputedThrough = 5000,
+        ChunkCount = 1,
+      }));
+
+    await Assert.That(failure!.Message).IsEqualTo("broker refused the send").Because("precondition: the send itself failed");
+    var mark = ledger.PendingMarks.Single();
+    await Assert.That(mark.Keys.Single().StreamId).IsEqualTo(Guid.Empty);
+    await Assert.That(mark.WindowFrom).IsEqualTo(100L).Because("the type lane keeps the window its ask was for");
+    await Assert.That(mark.WindowUntil).IsEqualTo(5000L);
+  }
+
+  [Test]
   public async Task ManifestReceptor_ABulkBackfillTheLedgerRefuses_MarksNothingPendingAsync() {
     var refusing = new RecordingIntegrityRepairLedger { RefuseRepairs = true };
     var coordinator = new AuditCoordinator {
@@ -2941,12 +2996,12 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the repair cannot be addressed without a requester identity — sending nowhere would look identical to a healthy audit");
   }
 
-  // A GRANTED bulk backfill whose origin has not yet taught its request address must be withheld
-  // at the send, after the ledger has already recorded the attempt. Distinct from the drill-down
-  // withhold beside it: that one is a stream-page ask, this one is the whole window's redelivery,
-  // and only this path can put a range-bounded RequestRedeliveryCommand on the wire.
+  // A bulk backfill whose origin has not yet taught its request address must be withheld, and
+  // (#2658) before the ledger is asked for an attempt. Distinct from the drill-down withhold beside
+  // it: that one is a stream-page ask, this one is the whole window's redelivery, and only this
+  // path can put a range-bounded RequestRedeliveryCommand on the wire.
   [Test]
-  public async Task ManifestReceptor_GrantedBulkBackfill_WithNoOriginRequestAddress_WithholdsTheSendAsync() {
+  public async Task ManifestReceptor_BulkBackfill_WithNoOriginRequestAddress_WithholdsTheAskAsync() {
     var coordinator = new AuditCoordinator {
       WindowedTypeResult = new WindowedDigestResult {
         Digests = [_typeDigest("Contracts.TypeX", 99, 98, 100)],   // local holds 100 of 5000
@@ -2985,8 +3040,7 @@ public partial class IntegrityManifestReceptorTests {
         e.Message.Contains("Repair request to 'origin-svc' withheld (Contracts.TypeX, 0 stream(s))",
           StringComparison.Ordinal)))
       .IsTrue()
-      .Because("the ledger has already burned an attempt on this bucket, so a silent withhold "
-             + "would leave the deficit un-backfilled and the spent attempt unexplained");
+      .Because("a silent withhold would leave the deficit un-backfilled with nothing to say why");
   }
 
   // The stream-scoped repair has no infrastructure check before it is called — its own guard is
@@ -3161,6 +3215,23 @@ public partial class IntegrityManifestReceptorTests {
   private sealed class AuditCoordinator : IWorkCoordinator {
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
     public Guid OriginId { get; } = TrackedGuid.New().Value;
+
+    /// <summary>#2657: the (requester, event) pairs this store holds as received from that requester.</summary>
+    public Dictionary<(Guid Requester, Guid EventId), bool> HeldAsReceived { get; } = [];
+    public List<(Guid Requester, int Count)> HeldLookups { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<Guid> Ids)> ProvenRestores { get; } = [];
+
+    public Task<IReadOnlyList<Guid>> IntegrityHeldAsReceivedFromAsync(
+        Guid requesterServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      HeldLookups.Add((requesterServiceId, eventIds.Count));
+      return Task.FromResult<IReadOnlyList<Guid>>([.. eventIds.Where(e => HeldAsReceived.ContainsKey((requesterServiceId, e)))]);
+    }
+
+    public Task<int> IntegrityRestoreProvenWrittenHereAsync(
+        Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      ProvenRestores.Add((originServiceId, eventIds));
+      return Task.FromResult(eventIds.Count);
+    }
     public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, long From, long Until)> StampedWindows { get; } = [];
 
     public Task IntegrityStampRepairWindowsAsync(
@@ -3408,10 +3479,15 @@ public partial class IntegrityManifestReceptorTests {
 
   private sealed class CaptureTransport : ITransport {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
+    /// <summary>#2658: when set, every publish throws it, as a broker that refuses the send would.</summary>
+    public Exception? Fail { get; set; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
+      if (Fail is { } failure) {
+        return Task.FromException(failure);
+      }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
       }

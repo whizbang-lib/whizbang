@@ -404,6 +404,35 @@ public class IntegrityCheckpointReceptorTests {
   }
 
   [Test]
+  public async Task AConfirmedGapWithoutTheOriginsAddress_SpendsNoAttemptAsync() {
+    // #2658: a grant whose send was then skipped spent an attempt on an ask that never left.
+    var fx = _fixture(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped });
+    fx.Coordinator.Counts = _ => [];
+
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 10, to: 20, count: 4));
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 20, to: 20, count: 0, emptyBuckets: true));
+
+    await Assert.That(fx.Recorder.Grants).IsEmpty().Because("the ask is granted only once it can leave");
+  }
+
+  [Test]
+  public async Task AConfirmedGapWhoseSendFails_IsAlreadyRecordedAwaitingItsAnswer_OverItsWindowAsync() {
+    // #2658: recorded before it is sent, so a failed send leaves the type lane its window and a wait that lapses.
+    var fx = _fixture(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped });
+    fx.Coordinator.Counts = _ => [];
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 10, to: 20, count: 4, requestTopic: "origin.requests"));
+    fx.Transport.Fail = new InvalidOperationException("broker refused the send");
+
+    var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+      await fx.Receptor.HandleAsync(_checkpoint(fx, from: 20, to: 20, count: 0, emptyBuckets: true, requestTopic: "origin.requests")));
+
+    await Assert.That(failure!.Message).IsEqualTo("broker refused the send").Because("precondition: the send itself failed");
+    var mark = fx.Recorder.PendingMarks.Single();
+    await Assert.That(mark.WindowFrom).IsEqualTo(11L);
+    await Assert.That(mark.WindowUntil).IsEqualTo(21L);
+  }
+
+  [Test]
   public async Task AGapThatHealsAfterARepair_ForgetsItsTypeLaneLedgerEntryAsync() {
     // #2034: the checkpoint path's ledger row was never healed, so a later gap of the same type inherited its spent
     // attempts and backoff.
@@ -557,8 +586,9 @@ public class IntegrityCheckpointReceptorTests {
     var fx = _fixture(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = true }, metrics: metrics);
     fx.Coordinator.Counts = _ => [new CheckpointBucket { TenantScope = "tenant-a", EventType = _verifiedType, Count = 1 }];
 
-    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 0, to: 5, count: 3));   // deficit → pending
-    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 5, to: 5, count: 0, emptyBuckets: true));   // confirms
+    // #2658: the origin's request address rides its checkpoints; a repair that could not leave is not counted.
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 0, to: 5, count: 3, requestTopic: "origin.requests"));   // deficit → pending
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 5, to: 5, count: 0, emptyBuckets: true, requestTopic: "origin.requests"));   // confirms
     listener.RecordObservableInstruments();   // passive counters (#711) report at collection
 
     await Assert.That(measurements.GetValueOrDefault("whizbang.stream_integrity.checkpoints_received")).IsEqualTo(2L);
@@ -697,10 +727,15 @@ public class IntegrityCheckpointReceptorTests {
 
   private sealed class CaptureTransport : ITransport {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
+    /// <summary>#2658: when set, every publish throws it, as a broker that refuses the send would.</summary>
+    public Exception? Fail { get; set; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
+      if (Fail is { } failure) {
+        return Task.FromException(failure);
+      }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
       }

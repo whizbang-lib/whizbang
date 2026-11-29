@@ -38,7 +38,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#events-written-here-returned</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class WrittenHereOriginRestorationSqlTests : EFCoreTestBase {
+public partial class WrittenHereOriginRestorationSqlTests : EFCoreTestBase {
   // This service is "orders"; the reaction's type is in the domain another service ("billing-ünïcode") owns.
   private const string REACTION_TYPE = "MyApp.Billing.InvoiceSucceeded, MyApp";
   private const string TENANT = "tenant-a";

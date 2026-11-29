@@ -921,6 +921,34 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegritySurplusCandidatesAsync_WithoutProviderSupport_NamesNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var key = new IntegrityRepairLedger.DivergenceKey(Guid.Empty, null, "Contracts.A", Guid.Empty);
+
+    var candidates = await coordinator.IntegritySurplusCandidatesAsync(Guid.Empty, [key], 10);
+
+    await Assert.That(candidates).IsEmpty().Because("#2657: an engine without the ledger has no surplus to name");
+  }
+
+  [Test]
+  public async Task IntegrityHeldAsReceivedFromAsync_WithoutProviderSupport_NamesNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var held = await coordinator.IntegrityHeldAsReceivedFromAsync(Guid.Empty, [Guid.Empty]);
+
+    await Assert.That(held).IsEmpty().Because("#2657: an engine that cannot look up a received event proves nothing");
+  }
+
+  [Test]
+  public async Task IntegrityRestoreProvenWrittenHereAsync_WithoutProviderSupport_MovesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var moved = await coordinator.IntegrityRestoreProvenWrittenHereAsync(Guid.Empty, [Guid.Empty]);
+
+    await Assert.That(moved).IsEqualTo(0).Because("#2657: an engine without the restore moves nothing");
+  }
+
+  [Test]
   public async Task IntegrityWithdrawAnswerPendingAsync_WithoutProviderSupport_WithdrawsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
     var key = new IntegrityRepairLedger.DivergenceKey(Guid.Empty, null, "Contracts.A", Guid.Empty);

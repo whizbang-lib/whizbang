@@ -22,7 +22,9 @@ namespace Whizbang.Core.Workers;
 /// windows; this worker CLAIMS eligible rows (past backoff, under the attempt cap,
 /// least-recently-attempted first, only origins with a learned request topic) and sends one
 /// directed, range-bounded <see cref="RequestRedeliveryCommand"/> per (origin, tenant, type, window)
-/// group. Each group's buckets are recorded as awaiting their answer before the request is sent, so they are not claimed
+/// group. It also asks again for a whole-type ask a comparison made (the type lane: a bulk backfill or a checkpoint
+/// gap) whose answer never came or left the bucket short, as that ask was made: no stream list, state only, over the
+/// window its row records, or the whole history when it records none (#2658). Each group's buckets are recorded as awaiting their answer before the request is sent, so they are not claimed
 /// again while the answer is on its way (#2029) and an answer that outruns the send finds them waiting; a send that fails
 /// takes the record back and returns the claim's attempt (#2223). Inert without a drain-capable coordinator, a transport, or learned origins. Runs on the instance holding the
 /// maintainer duty, and only once the housekeeping idle gate admits integrity work (forced through after
@@ -33,6 +35,7 @@ namespace Whizbang.Core.Workers;
 /// <docs>proposals/paced-repair-drain</docs>
 /// <docs>resilience/stream-integrity#repair-waits-for-its-answer</docs>
 /// <docs>resilience/stream-integrity#outstanding-repair-answers-are-capped</docs>
+/// <docs>resilience/stream-integrity#an-unanswered-whole-type-ask-is-asked-again</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/RepairDrainWorkerTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RepairDrainRecordsBeforeSendingTests.cs</tests>
 public sealed partial class RepairDrainWorker(
@@ -190,8 +193,9 @@ public sealed partial class RepairDrainWorker(
     // comparison stamped together share their window, so this costs few extra requests.
     // #2103: rows that name their one missing event ask for those events, apart from rows that ask for their streams:
     // an id list narrows a request to its ids.
+    // #2658: a type lane (the empty stream) is the whole-type ask a comparison made and the drain asks again; it goes alone.
     foreach (var group in claimed.GroupBy(c => (c.OriginServiceId, c.TenantScope, c.EventType, c.WindowFrom, c.WindowUntil,
-                                                Named: c.MissingEventId is not null))) {
+                                                Named: c.MissingEventId is not null, TypeLane: c.StreamId == Guid.Empty))) {
       if (!byOrigin.TryGetValue(group.Key.OriginServiceId, out var origin)) {
         continue;   // learned set changed mid-pass; the attempt re-offers after backoff.
       }
@@ -210,11 +214,14 @@ public sealed partial class RepairDrainWorker(
         items.Find(i => i.TraceParent is not null).TraceParent);
       IntegrityTracing.SetCount(span, IntegrityTracing.ATTR_STREAMS, items.Count);
       var link = IntegrityTracing.LinkFrom(span, requestId);
+      var typeLane = group.Key.TypeLane;
       var command = new RequestRedeliveryCommand {
         TenantScope = string.IsNullOrEmpty(group.Key.TenantScope) ? null : group.Key.TenantScope,
         EventTypes = [group.Key.EventType],
-        StreamIds = items.ConvertAll(i => i.StreamId),
+        // #2658: a whole-type ask names no stream and re-ships the type state only, as the comparison's bulk ask did.
+        StreamIds = typeLane ? null : items.ConvertAll(i => i.StreamId),
         EventIds = group.Key.Named ? items.ConvertAll(i => i.MissingEventId!.Value) : null,
+        StateOnly = typeLane,
         RequesterService = requester,
         Topic = replyTopic,
         FromCommitSequence = fromSeq,
@@ -230,12 +237,15 @@ public sealed partial class RepairDrainWorker(
       // after, the late record put the wait back over that answer and the bucket counted against the cap until the
       // answer timeout.
       var keys = items.ConvertAll(i => new IntegrityRepairLedger.DivergenceKey(i.OriginServiceId, i.TenantScope, i.EventType, i.StreamId));
-      await coordinator.IntegrityMarkAnswerPendingAsync(group.Key.OriginServiceId, keys, null, null, now, answerTimeout, cancellationToken)
+      // #2658: a whole-type ask is recorded over the window it asks for, which the type lane keeps and which covers the
+      // per-stream rows of its type inside it; a whole-history one (no window) covers every row of the type.
+      await coordinator.IntegrityMarkAnswerPendingAsync(group.Key.OriginServiceId, keys,
+          typeLane ? group.Key.WindowFrom : null, typeLane ? group.Key.WindowUntil : null, now, answerTimeout, cancellationToken)
         .ConfigureAwait(false);
       try {
         await RedeliveryRequestDispatch.PublishAsync(
           transport, serializer, instanceProvider, command, origin.OriginServiceName,
-          IntegrityControlDestination.For(origin.RequestTopic!, items[0].StreamId, typeof(RequestRedeliveryCommand), _options),
+          IntegrityControlDestination.For(origin.RequestTopic!, typeLane ? requestId : items[0].StreamId, typeof(RequestRedeliveryCommand), _options),
           now, cancellationToken).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         throw;

@@ -88,6 +88,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   public TwoServiceStore Consumer { get; private set; } = null!;
   public Guid OriginId { get; private set; }
 
+  /// <summary>The consumer's own service id, which the origin's store records as the origin of what it received from it.</summary>
+  public Guid ConsumerId { get; private set; }
+
   /// <summary>Provisions the origin's store beside the consumer's and wires the real receptors between them.</summary>
   /// <param name="consumerConnectionString">The consumer's store: the test's own.</param>
   /// <param name="consumerOptions">Its context options.</param>
@@ -116,6 +119,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     (h._originDataSource, var originOptions) = EFCoreTestBase.CreateContextOptions(cs);
     h.Origin = new TwoServiceStore("origin", cs, originOptions);
     h.OriginId = await h._localServiceIdAsync(h.Origin);
+    h.ConsumerId = await h._localServiceIdAsync(h.Consumer);
 
     var both = new StreamIntegrityOptions {
       RepairMode = IntegrityRepairMode.AutoRepairCapped,
@@ -366,6 +370,37 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #2657: one tick of the consumer's idle ledger re-check, pumped until both sides are quiet. It runs at an instant far
+  /// past every report, so every ledger row is stale enough to be re-checked.
+  /// </summary>
+  public async Task RunConsumerRecheckAsync() {
+    var worker = new IntegrityLedgerRecheckWorker(
+      _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
+      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<IntegrityLedgerRecheckWorker>.Instance,
+      new FixedClock(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+    await worker.RecheckOnceAsync(CancellationToken.None);
+    await _pumpUntilQuietAsync();
+  }
+
+  /// <summary>
+  /// #2657: the origin holds one of its stored events as received from <paramref name="from"/>, not as its own: the
+  /// event's origin becomes that service and the stream's digest buckets are refolded by lane, so the origin's own lane
+  /// no longer counts it.
+  /// </summary>
+  public async Task RecordAsReceivedOnTheOriginAsync(Guid eventId, Guid from) {
+    await using var conn = await _openAsync(Origin);
+    await _executeAsync(conn, "UPDATE wh_event_store SET origin_service_id = @o, origin_commit_sequence = NULL WHERE event_id = @e",
+      ("o", from), ("e", eventId));
+    await _executeAsync(conn, """
+      DELETE FROM wh_stream_digests d USING wh_event_store e WHERE e.event_id = @e AND d.stream_id = e.stream_id;
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(s.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(s.scope ->> 't', '')), array_agg(s.event_type), array_agg(s.stream_id), array_agg(s.event_id), 'fold', NOW())
+      FROM wh_event_store s WHERE s.stream_id = (SELECT stream_id FROM wh_event_store WHERE event_id = @e);
+      """, ("e", eventId));
+  }
+
+  /// <summary>
   /// The origin's checkpoint reaches the consumer: its highest stamped position, as the checkpoint announces it, received
   /// at the consumer's clock (the harness clock when the consumer runs on none).
   /// </summary>
@@ -608,6 +643,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       cmd.Parameters.AddWithValue(name, value);
     }
     return Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+  }
+
+  /// <summary>A clock that always reads one instant.</summary>
+  private sealed class FixedClock(DateTimeOffset now) : TimeProvider {
+    public override DateTimeOffset GetUtcNow() => now;
   }
 
   /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives.</summary>

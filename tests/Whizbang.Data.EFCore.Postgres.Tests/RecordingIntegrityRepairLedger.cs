@@ -20,9 +20,17 @@ internal sealed class RecordingIntegrityRepairLedger : IIntegrityRepairLedger {
       long localHi, DateTimeOffset now, TimeSpan cooldown, CancellationToken cancellationToken = default) =>
     Inner.TryBeginReportAsync(key, originLo, originHi, localLo, localHi, now, cooldown, cancellationToken);
 
-  public ValueTask<bool> TryBeginRepairAsync(IntegrityRepairLedger.DivergenceKey key, DateTimeOffset now, TimeSpan baseBackoff,
-      int maxAttempts, CancellationToken cancellationToken = default) =>
-    RefuseRepairs ? ValueTask.FromResult(false) : Inner.TryBeginRepairAsync(key, now, baseBackoff, maxAttempts, cancellationToken);
+  /// <summary>#2658: every key a repair attempt was granted (and so spent) for.</summary>
+  public List<IntegrityRepairLedger.DivergenceKey> Grants { get; } = [];
+
+  public async ValueTask<bool> TryBeginRepairAsync(IntegrityRepairLedger.DivergenceKey key, DateTimeOffset now, TimeSpan baseBackoff,
+      int maxAttempts, CancellationToken cancellationToken = default) {
+    if (RefuseRepairs || !await Inner.TryBeginRepairAsync(key, now, baseBackoff, maxAttempts, cancellationToken)) {
+      return false;
+    }
+    Grants.Add(key);
+    return true;
+  }
 
   public ValueTask MarkHealedAsync(IntegrityRepairLedger.DivergenceKey key, CancellationToken cancellationToken = default) =>
     Inner.MarkHealedAsync(key, cancellationToken);

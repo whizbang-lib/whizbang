@@ -2722,6 +2722,59 @@ public interface IWorkCoordinator {
     Task.FromResult(0);
 
   /// <summary>
+  /// #2657: the events this store holds under <paramref name="originServiceId"/> in the given buckets whose repair-ledger
+  /// row against that origin is a surplus (this side counts more than the origin reported), at most
+  /// <paramref name="limit"/>: the events this service may have written itself that came back to it under that origin.
+  /// The idle re-check names them to the origin, which answers which of them it holds as received from this service.
+  /// Default: none.
+  /// </summary>
+  /// <param name="originServiceId">The origin the buckets are compared against.</param>
+  /// <param name="keys">The buckets (tenant, type and stream; the key's origin is ignored).</param>
+  /// <param name="limit">The most event ids to return.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The event ids, by id.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WrittenHereProofSqlTests.cs:SurplusCandidates_AreTheEventsUnderTheOrigin_InItsSurplusBucketsOnly_BoundedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegritySurplusCandidatesAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegritySurplusCandidatesAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #2657: which of <paramref name="eventIds"/> this store holds as received from <paramref name="requesterServiceId"/>
+  /// (stored with that service as their origin): the proof that service wrote them, which its own store may lack.
+  /// Default: none.
+  /// </summary>
+  /// <param name="requesterServiceId">The service that asked.</param>
+  /// <param name="eventIds">The events it asked about.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The event ids held so, by id.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WrittenHereProofSqlTests.cs:HeldAsReceivedFrom_NamesOnlyTheEventsReceivedFromTheAsker_AmongThoseItAskedAboutAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityHeldAsReceivedFromAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegrityHeldAsReceivedFromAsync(
+    Guid requesterServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #2657: returns to the local lane exactly the <paramref name="eventIds"/> still stored under
+  /// <paramref name="originServiceId"/>, the origin that answered it holds them as received from this service, with the
+  /// bookkeeping the written-here restoration uses (digests, sealed epochs, the held set, the repair ledger re-armed).
+  /// Nothing else moves. Default: nothing moves.
+  /// </summary>
+  /// <param name="originServiceId">The origin that named the events.</param>
+  /// <param name="eventIds">The events it named.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The events moved.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WrittenHereProofSqlTests.cs:RestoreProven_ReturnsTheNamedRows_WithTheirBookkeeping_AndNoOtherAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRestoreProvenWrittenHereAsync_WithoutProviderSupport_MovesNothingAsync</tests>
+  Task<int> IntegrityRestoreProvenWrittenHereAsync(
+    Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
   /// Counts the repair-ledger buckets whose answer is on its way at <paramref name="now"/> (a request left for them and
   /// neither its answer landed nor its timeout passed), reading no further than <paramref name="limit"/> (#2184). The
   /// paced repair drain stops claiming while the count is at <c>MaxOutstandingRepairAnswers</c>, because answers can land

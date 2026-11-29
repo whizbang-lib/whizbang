@@ -121,8 +121,8 @@ public class IntegrityCheckpointReceptorCoverageTests {
   /// (and never set <c>RepairTopic</c>) would either NullReferenceException deep inside envelope
   /// construction the moment a gap confirmed, or — worse — publish a redelivery request carrying no
   /// return address, which the origin could never route a reply to. Either way the confirmed-gap
-  /// report's <c>AutoRepairRequested</c> flag is decided BEFORE this guard runs, so a regression
-  /// here is invisible on the report itself — only the log line and the (absent) wire send show it.
+  /// report's <c>AutoRepairRequested</c> flag follows the guard (#2658: the repair is granted only once
+  /// it can leave), so the report, the log line and the (absent) wire send all show it.
   /// </summary>
   [Test]
   public async Task AutoRepairConfirmedGap_MissingOwnReplyTopic_SkipsSendWithoutThrowingAsync() {
@@ -169,10 +169,9 @@ public class IntegrityCheckpointReceptorCoverageTests {
                "topic, not the transport (which WAS registered) — so an operator can fix the right thing.");
 
     var report = (IntegrityGapDetected)dispatcher.Published.Single();
-    await Assert.That(report.AutoRepairRequested).IsTrue()
-      .Because("autoRepair is decided by the policy/ledger before the send is attempted; the " +
-               "report's flag reflects that decision, not whether anything actually reached the " +
-               "wire — exactly the operator trap this guard's log line exists to explain.");
+    await Assert.That(report.AutoRepairRequested).IsFalse()
+      .Because("#2658: a repair that cannot leave is never granted, so the report says no repair was " +
+               "requested and no attempt of the bucket's budget is spent on it.");
   }
 
   /// <summary>

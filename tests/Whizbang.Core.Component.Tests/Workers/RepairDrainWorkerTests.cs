@@ -404,6 +404,48 @@ public class RepairDrainWorkerTests {
   }
 
 
+  [Test]
+  public async Task DrainTick_AWholeTypeAskClaimedAgain_ReShipsItsTypeStateOnly_OverItsWindow_ApartFromItsStreamsAsync() {
+    // #2658: the drain asks again for a type lane (the empty stream) whose answer never came, as the comparison's bulk
+    // ask did: no stream list, state only, over the window the row records, which its record of the wait keeps.
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions {
+      RepairMode = IntegrityRepairMode.AutoRepairCapped,
+      RepairDrainRatePerSecond = 10,
+    }, origin, learnTopic: true);
+    var stream = TrackedGuid.New().Value;
+    coordinator.Eligible.AddRange([
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", Guid.Empty, 100, 500),
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", stream, 100, 500),
+      new IntegrityRepairDrainItem(origin, "tenant-b", "Contracts.TypeA", Guid.Empty, null, null),
+    ]);
+
+    await worker.DrainTickAsync(1.0, _fixedNow, CancellationToken.None);
+
+    var requests = transport.Published.ConvertAll(p => _deserializeRedelivery(p.Envelope));
+    await Assert.That(requests.Count).IsEqualTo(3).Because("a type lane is never grouped with the streams of its type");
+    var windowed = requests.Single(r => r.TenantScope == "tenant-a" && r.StreamIds is not { Count: > 0 });
+    await Assert.That(windowed.StateOnly).IsTrue().Because("a whole-type ask re-ships the type as the bulk backfill does");
+    await Assert.That(windowed.EventIds).IsNull();
+    await Assert.That(windowed.FromCommitSequence).IsEqualTo(99L).Because("bounded to the window its row records");
+    await Assert.That(windowed.ToCommitSequence).IsEqualTo(499L);
+    var perStream = requests.Single(r => r.StreamIds is { Count: > 0 });
+    await Assert.That(perStream.StreamIds).IsEquivalentTo([stream]);
+    await Assert.That(perStream.StateOnly).IsFalse();
+    var whole = requests.Single(r => r.TenantScope == "tenant-b");
+    await Assert.That(whole.StreamIds is not { Count: > 0 }).IsTrue();
+    await Assert.That(whole.StateOnly).IsTrue();
+    await Assert.That(whole.FromCommitSequence).IsNull().Because("a row with no recorded window asks over the whole history");
+    await Assert.That(whole.ToCommitSequence).IsNull();
+
+    var laneMark = coordinator.PendingMarks.Single(m => m.Keys[0].StreamId == Guid.Empty && m.Keys[0].TenantScope == "tenant-a");
+    await Assert.That(laneMark.WindowFrom).IsEqualTo(100L)
+      .Because("the wait is recorded over the window asked, so the type lane keeps it and covers its streams inside it");
+    await Assert.That(laneMark.WindowUntil).IsEqualTo(500L);
+    var streamMark = coordinator.PendingMarks.Single(m => m.Keys[0].StreamId == stream);
+    await Assert.That(streamMark.WindowFrom).IsNull().Because("a per-stream mark names its own buckets, as before");
+  }
+
   // ── ExecuteAsync: the paced loop itself ───────────────────────────────────
 
   private static (RepairDrainWorker Worker, DrainCoordinator Coordinator) _buildForLoop(
@@ -806,7 +848,7 @@ public class RepairDrainWorkerTests {
       return Task.FromResult<IReadOnlyList<IntegrityRepairDrainItem>>(take);
     }
 
-    public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, DateTimeOffset Now, TimeSpan Timeout)> PendingMarks { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, DateTimeOffset Now, TimeSpan Timeout, long? WindowFrom, long? WindowUntil)> PendingMarks { get; } = [];
 
     /// <summary>The buckets awaiting an answer, as the ledger would count them (#2184).</summary>
     public int AnswerPending { get; set; }
@@ -829,7 +871,7 @@ public class RepairDrainWorkerTests {
     public Task<int> IntegrityMarkAnswerPendingAsync(
         Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
         DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) {
-      PendingMarks.Add((originServiceId, keys, now, timeout));
+      PendingMarks.Add((originServiceId, keys, now, timeout, windowFrom, windowUntil));
       PendingKeys.AddRange(keys);
       return Task.FromResult(keys.Count);
     }
