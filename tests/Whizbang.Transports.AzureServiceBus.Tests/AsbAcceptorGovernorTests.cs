@@ -143,7 +143,7 @@ public class AsbAcceptorGovernorTests {
   }
 
   [Test]
-  public async Task Evaluate_QuietForAFullWindow_HalvesConcurrencyAsync() {
+  public async Task Evaluate_QuietForAFullWindow_StepsDownByAQuarterAsync() {
     var time = new FakeTimeProvider();
     var governor = _governor(time);
     _growToEight(governor, time);
@@ -154,8 +154,9 @@ public class AsbAcceptorGovernorTests {
     var decayed = governor.Evaluate();
 
     await Assert.That(decayed).IsTrue();
-    await Assert.That(governor.CurrentConcurrency).IsEqualTo(4)
-      .Because("a full quiet window means the extra acceptors are pure idle spend — halve back toward the floor");
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(6)
+      .Because("issue #2654: every shrink orphans receivers in the SDK until the processor closes, so the pool steps "
+        + "down by a quarter instead of halving; a burst that returns finds most of the pool still there");
   }
 
   [Test]
@@ -192,7 +193,8 @@ public class AsbAcceptorGovernorTests {
 
     await Assert.That(decayed).IsTrue()
       .Because("the quiet window already elapsed; the deferred decay applies at the first evaluation with no session held");
-    await Assert.That(governor.CurrentConcurrency).IsEqualTo(4);
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(6)
+      .Because("the deferred step is a quarter of the pool, not half (issue #2654)");
   }
 
   [Test]
