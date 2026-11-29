@@ -11,6 +11,13 @@
       ]
     },
     {
+      "pinnedId": "3f1c9a52-6b0e-4d7a-9e83-5a2d71c4b6e9",
+      "clrTypeName": "Whizbang.Core.CommandRefused",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "5b8636e8-5c28-4520-8013-bf1e95b7f783",
       "clrTypeName": "Whizbang.Core.Commands.System.CancelPerspectiveRebuildCommand",
       "kind": "command",
