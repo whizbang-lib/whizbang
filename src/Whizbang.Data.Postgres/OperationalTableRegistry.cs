@@ -189,6 +189,7 @@ public static class OperationalTableRegistry {
     _state("wh_service_config", "one row"),
     _state("wh_service_instances", "live instances"),
     _state("wh_settings", "configuration: settings"),
+    _state("wh_shared_vector_fields", "configuration: one row per [VectorField(Shared = true)] field and its stored-form state; a field turned off loses its row once its objects are dropped (#2629, #2631)"),
     _rolling("wh_signal_cursors", OperationalCategory.Deliveries,
       "a cursor whose instance is no longer registered, unmoved for the Deliveries retention, is removed (#2360); a live pod's never is",
       sweptHere: true),
@@ -223,7 +224,6 @@ public static class OperationalTableRegistry {
       "work in flight: each change is deleted by the fold that takes it in, and the maintenance fold runs whoever asks (#2351)"),
     _state("wh_unsequenced_digest_totals", "origins, tenants and types: one row each (#2351)"),
     _state("wh_vector_unpack_request", "configuration: an operator's unpack request before a downgrade, at most one row (#2627)"),
-    _state("wh_shared_vector_fields", "configuration: one row per [VectorField(Shared = true)] field and its stored-form state; a field turned off loses its row once its objects are dropped (#2629, #2631)"),
     _state("wh_written_here_restoration", "one cursor: the one-off return of events written here to the local lane (#2573)"),
   ];
 
