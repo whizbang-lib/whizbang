@@ -1160,6 +1160,60 @@ public static class DiagnosticDescriptors {
       description: "Calling WaitForStreamAsync, WaitAsync or WaitForAppliedAsync inside an Inline-stage receptor deadlocks the work coordinator. Use a Detached stage instead. IsCaughtUpAsync does not wait and is not reported."
   );
 
+  // ==========================================================================
+  // WHIZ901-903: Reading a stream's model as of its latest events (#2640)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ901: Warning: a request for <c>IStreamModel&lt;TModel&gt;</c> of a model that has no stream model, because it
+  /// is not the model of exactly one perspective keyed by a single stream. The generator registers none for it, so the
+  /// request fails when it is resolved.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz901</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamModelRequestAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor StreamModelUnavailable = new(
+      id: "WHIZ901",
+      title: "No stream model exists for this model",
+      messageFormat: "IStreamModel<{0}> is not registered: {1}. Read it through a lens instead, or give it a single-stream perspective of its own.",
+      category: "Whizbang.ReceptorSafety",
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A stream model folds one stream's events onto the row of the one perspective keyed by that stream. A global (multi-stream) perspective keys its rows by a partition, a model two perspectives maintain has two folds, and a model with no [StreamId] property has no runner, so none of them is registered.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ902: Warning: a receptor reads its own message's stream through a lens, which answers with the row as the
+  /// perspective last wrote it and can miss the stream's latest events.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz902</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/OwnStreamLensReadAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor OwnStreamLensRead = new(
+      id: "WHIZ902",
+      title: "Receptor reads its own stream through a lens",
+      messageFormat: "Receptor '{0}' reads the stream of {1} through a lens, which may not hold that stream's latest events yet. Inject IStreamModel<{2}> and call GetAsync to read the model as of every committed event.",
+      category: "Whizbang.ReceptorSafety",
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A perspective applies a stream's events after they are committed, so a lens read of the receptor's own stream can miss the events the stream's earlier messages appended. A command validated against that row can be refused although it is valid. IStreamModel folds the stream's committed and pending events onto the row instead."
+  );
+
+  /// <summary>
+  /// WHIZ903: Warning: <c>[AwaitPerspectiveSync]</c> on a receptor of a command. The wait runs only before an event's
+  /// receptors, so on a command it never waits.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz903</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveSyncOnCommandReceptorAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor PerspectiveSyncOnCommandReceptor = new(
+      id: "WHIZ903",
+      title: "[AwaitPerspectiveSync] on a command receptor never waits",
+      messageFormat: "Receptor '{0}' handles the command '{1}', so [AwaitPerspectiveSync] never waits before it. Inject {2} and call GetAsync to read the stream's model as of every committed event.",
+      category: "Whizbang.ReceptorSafety",
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A command has no perspective that applies it, so there is nothing to wait for before its receptor runs. A command receptor that must see its stream's earlier events reads IStreamModel, which folds them onto the stored row without waiting."
+  );
+
   /// <summary>
   /// WHIZ014: Warning — a discovered receptor takes a constructor parameter dependency injection is
   /// very unlikely to supply, so registering it risks an un-constructible descriptor.
