@@ -929,7 +929,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       CancellationToken cancellationToken) {
     // Await perspective sync if needed — returns SyncContext to set in THIS execution context
     // (AsyncLocal values set inside child async methods don't flow back to the parent).
-    var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, cancellationToken).ConfigureAwait(false);
+    var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, ctx.Message is IEvent, cancellationToken).ConfigureAwait(false);
     if (syncContext is not null) {
       SyncContextAccessor.CurrentContext = syncContext;
     }
@@ -1023,10 +1023,12 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// Returns the last SyncContext so the caller can set it on the ambient AsyncLocal
   /// (AsyncLocal values set inside child async methods don't flow back to the parent).
   /// </summary>
+  /// <param name="messageIsEvent">Whether the message is an event: only an event's own id is one a perspective applies.</param>
   private async ValueTask<SyncContext?> _awaitPerspectiveSyncAsync(
       ReceptorInfo receptor,
       Guid? extractedStreamId,
       ILifecycleContext? context,
+      bool messageIsEvent,
       CancellationToken cancellationToken) {
     if (_syncAwaiter is null || receptor.SyncAttributes is not { Count: > 0 }) {
       return null;
@@ -1038,7 +1040,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       SyncResult syncResult;
 
       if (extractedStreamId.HasValue) {
-        (syncResult, lastSyncContext) = await _awaitStreamSyncAsync(syncAttr, extractedStreamId.Value, timeout, context, cancellationToken).ConfigureAwait(false);
+        (syncResult, lastSyncContext) = await _awaitStreamSyncAsync(syncAttr, extractedStreamId.Value, timeout, messageIsEvent ? context : null, cancellationToken).ConfigureAwait(false);
       } else {
         // Fall back to scope-based sync when no stream ID extractor
         var syncOptions = syncAttr.EventTypes is { Count: > 0 }
@@ -1079,6 +1081,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // a command ID), not the ID of the tracked event. This would cause Priority 1 in
     // _resolveExpectedEventIds to return the wrong ID, bypassing the correct
     // stream-based lookup (Priority 2) and returning immediately without waiting.
+    // #2640: a command's own id is never awaited either (the caller passes no context for one): no perspective applies a
+    // command, so that wait could only time out. The stream's tracked events are waited for instead.
     var eventIdToAwait = eventTypes is { Length: > 0 } ? null : context?.EventId;
 
     var syncResult = await _syncAwaiter!.WaitForStreamAsync(

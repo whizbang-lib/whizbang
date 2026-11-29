@@ -469,7 +469,7 @@ internal static class DiagnosticDescriptors {
 | WHIZ600-605 | Repository-internal checks, never shipped: MSBuild test-project checks, test analyzers, repository analyzers |
 | WHIZ701-703 | EF Core generator notices |
 | WHIZ801-833 | Perspective storage: vector and physical fields, model shapes, identifier lengths, stored-form migrations |
-| WHIZ900 | Perspective sync in receptors |
+| WHIZ900-903 | Perspective sync in receptors, and reading a stream's model as of its latest events (#2640) |
 | WHIZS001-004 | Suppressions (`DiagnosticSuppressor`) of third-party unused-parameter rules on parameters the framework requires on convention-bound methods (#1378) |
 
 Take the next free number in your area's band from `diagnostic-ids.txt` at the repository root, which lists every
