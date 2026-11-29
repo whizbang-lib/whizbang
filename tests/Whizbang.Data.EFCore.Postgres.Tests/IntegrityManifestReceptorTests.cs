@@ -1351,6 +1351,61 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
+  public async Task ManifestReceptor_ABulkBackfillThatCannotBeAddressed_SpendsNoAttemptAsync() {
+    // #2658: a grant whose send was then skipped spent an attempt and recorded no wait and no window, which left the type
+    // lane where nothing asked again. The ask is granted only once it can leave.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeResult = new WindowedDigestResult { Digests = [], ComputedThrough = 5000 },
+    };
+    var ledger = new RecordingIntegrityRepairLedger();
+    var sp = _provider(coordinator, new CaptureTransport(),
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
+      tracker: new IntegrityGapTracker(), ledger: ledger);
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 2500)], ManifestLevel.Types) with {
+      SinceSequence = 0,
+      ComputedThrough = 5000,
+      ChunkCount = 1,
+    });
+
+    await Assert.That(ledger.Grants).IsEmpty()
+      .Because("no checkpoint taught the origin's request topic, so no ask could leave and none may be counted");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ABulkBackfillWhoseSendFails_IsAlreadyRecordedAwaitingItsAnswer_OverItsWindowAsync() {
+    // #2658: recorded before it is sent, as the drain records (#2223), so a send that fails leaves the window on the
+    // type lane and the drain asks again over it once the wait lapses.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeResult = new WindowedDigestResult { Digests = [], ComputedThrough = 5000 },
+    };
+    var transport = new CaptureTransport { Fail = new InvalidOperationException("broker refused the send") };
+    var tracker = new IntegrityGapTracker();
+    var ledger = new RecordingIntegrityRepairLedger();
+    var sp = _provider(coordinator, transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
+      tracker: tracker, ledger: ledger);
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+      await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 2500)], ManifestLevel.Types) with {
+        SinceSequence = 100,
+        ComputedThrough = 5000,
+        ChunkCount = 1,
+      }));
+
+    await Assert.That(failure!.Message).IsEqualTo("broker refused the send").Because("precondition: the send itself failed");
+    var mark = ledger.PendingMarks.Single();
+    await Assert.That(mark.Keys.Single().StreamId).IsEqualTo(Guid.Empty);
+    await Assert.That(mark.WindowFrom).IsEqualTo(100L).Because("the type lane keeps the window its ask was for");
+    await Assert.That(mark.WindowUntil).IsEqualTo(5000L);
+  }
+
+  [Test]
   public async Task ManifestReceptor_ABulkBackfillTheLedgerRefuses_MarksNothingPendingAsync() {
     var refusing = new RecordingIntegrityRepairLedger { RefuseRepairs = true };
     var coordinator = new AuditCoordinator {
@@ -3408,10 +3463,15 @@ public partial class IntegrityManifestReceptorTests {
 
   private sealed class CaptureTransport : ITransport {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
+    /// <summary>#2658: when set, every publish throws it, as a broker that refuses the send would.</summary>
+    public Exception? Fail { get; set; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
+      if (Fail is { } failure) {
+        return Task.FromException(failure);
+      }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
       }
