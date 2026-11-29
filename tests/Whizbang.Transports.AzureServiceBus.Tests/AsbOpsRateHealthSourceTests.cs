@@ -31,7 +31,8 @@ public class AsbOpsRateHealthSourceTests {
   private static (AzureServiceBusTransport Transport, RaisableServiceBusClient Client, FakeTimeProvider Time)
       _createTransport(AzureServiceBusOptions options) {
     var client = new RaisableServiceBusClient();
-    var time = new FakeTimeProvider();
+    // Timers never fire: every evaluation is a session event or a sweep the test makes.
+    var time = new SweepOnlyClock();
     var transport = new AzureServiceBusTransport(
       client, new JsonSerializerOptions(), options, new RecordingTransportLogger(), timeProvider: time);
     return (transport, client, time);
@@ -129,6 +130,7 @@ public class AsbOpsRateHealthSourceTests {
       AcceptorFloor = 4,
       MaxConcurrentSessions = 16,
       AcceptorEvaluationInterval = _window,
+      AcceptorShrinkHoldTime = _window,
       SessionIdleTimeout = TimeSpan.FromSeconds(1),
       OpsRateWarningThresholdPerSecond = 5,
     });
@@ -152,12 +154,14 @@ public class AsbOpsRateHealthSourceTests {
     await Assert.That(afterGrowth.State).IsEqualTo(ComponentState.Degraded)
       .Because("the grown 8-slot pool projects 8 idle ops/sec — the health surface must track the pool actually held");
 
-    // Decay: drain to 0 active, hold quiet for a window, one more event applies the step.
+    // Decay: drain to 0 active and hold quiet; each sweep steps the pool down a quarter (8 -> 6 -> 5).
     for (var i = 0; i < 5; i++) {
       await processor.RaiseSessionClosingAsync(_sessionEventArgs());
     }
-    time.Advance(_window);
-    await processor.RaiseSessionInitializingAsync(_sessionEventArgs());
+    for (var i = 0; i < 2; i++) {
+      time.Advance(_window);
+      await transport.EvaluateAcceptorGovernorsAsync();
+    }
 
     var afterDecay = await source.ReportAsync(CancellationToken.None);
     await Assert.That(afterDecay.State).IsEqualTo(ComponentState.Operational)

@@ -77,6 +77,7 @@ public static class WhizbangMeters {
     "Whizbang.Sagas",                    // Whizbang.Sagas — SagaMetrics
     "Whizbang.Postgres.Notifications",   // Whizbang.Data.Postgres — NotifyMetrics
     "Whizbang.Archive.AzureBlob",        // Whizbang.Data.Postgres: ArchiveSweepMetrics (name kept from its first package, #2503)
+    "Whizbang.Transports.AzureServiceBus", // Whizbang.Transports.AzureServiceBus: AsbAcceptorMetrics (#2654)
   ];
 
   /// <summary>

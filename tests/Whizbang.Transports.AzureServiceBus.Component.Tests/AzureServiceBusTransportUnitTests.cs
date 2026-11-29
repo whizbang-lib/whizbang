@@ -259,6 +259,22 @@ public class AzureServiceBusTransportUnitTests {
   }
 
   [Test]
+  public async Task AcceptorShrinkHoldTime_DefaultsToFiveMinutesAsync() {
+    var options = new AzureServiceBusOptions();
+
+    await Assert.That(options.AcceptorShrinkHoldTime).IsEqualTo(TimeSpan.FromMinutes(5))
+      .Because("a pool held through a short lull between bursts skips the shrink, and with it the receivers every shrink orphans (#2654)");
+  }
+
+  [Test]
+  public async Task AcceptorOrphanBudget_DefaultsToFiveHundredAsync() {
+    var options = new AzureServiceBusOptions();
+
+    await Assert.That(options.AcceptorOrphanBudget).IsEqualTo(500)
+      .Because("about 0.6 MB of orphaned receivers per processor bounds the leak while recycling only after several full descents (#2654)");
+  }
+
+  [Test]
   public async Task EnableOpsRateSelfCheck_DefaultsToTrueAsync() {
     // Arrange & Act
     var options = new AzureServiceBusOptions();

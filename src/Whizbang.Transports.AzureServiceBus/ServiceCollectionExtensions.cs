@@ -291,6 +291,9 @@ public static class ServiceCollectionExtensions {
     // The core's own default for the strategy is a null object; this displaces it while leaving a
     // strategy the host registered itself in place.
     services.TryAddWhizbangDefaults();
+    // The orphaned-receiver gauge and recycle counter every transport this registration builds reports to (#2654).
+    services.TryAddSingleton<Whizbang.Core.Observability.WhizbangMetrics>();
+    services.TryAddSingleton<AsbAcceptorMetrics>();
     services.TryAddSingletonOverNullDefault<IMessagePublishStrategy>(sp => {
       var transport = sp.GetRequiredService<ITransport>();
       var readinessCheck = sp.GetRequiredService<ITransportReadinessCheck>();
@@ -396,7 +399,8 @@ public static class ServiceCollectionExtensions {
       timeProvider: null,
       poisonDetector: poisonDetector,
       // #1996: the receptor interceptors gate a raw receptor as they gate every other receptor
-      receptorInterceptors: sp.GetService<Whizbang.Core.Security.ReceptorInterceptorPipeline>());
+      receptorInterceptors: sp.GetService<Whizbang.Core.Security.ReceptorInterceptorPipeline>(),
+      acceptorMetrics: sp.GetService<AsbAcceptorMetrics>());
   }
 
   /// <summary>

@@ -249,4 +249,92 @@ public class AsbAcceptorGovernorTests {
       .Throws<ArgumentOutOfRangeException>()
       .Because("a zero window would grow/decay on every evaluation — thrash, not adaptation");
   }
+
+  // ===== Shrink hold time, step pacing, growth-only evaluation (issue #2654) =====
+
+  private static readonly TimeSpan _hold = TimeSpan.FromMinutes(5);
+
+  [Test]
+  public async Task Evaluate_QuietShorterThanTheHoldTime_HoldsAsync() {
+    var time = new FakeTimeProvider();
+    var governor = new AsbAcceptorGovernor(4, 200, _window, _hold, time);
+    _growToEight(governor, time);
+    _closeSessions(governor, 4);
+    _ = governor.Evaluate(); // quiet stamped
+
+    time.Advance(_hold - TimeSpan.FromSeconds(1));
+    var early = governor.Evaluate();
+    time.Advance(TimeSpan.FromSeconds(1));
+    var atHold = governor.Evaluate();
+
+    await Assert.That(early).IsFalse()
+      .Because("a lull shorter than the hold time keeps the pool, so a returning burst orphans nothing");
+    await Assert.That(atHold).IsTrue();
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(6);
+  }
+
+  [Test]
+  public async Task Evaluate_AfterAStep_TheNextStepWaitsAWindowAndNotTheHoldTimeAsync() {
+    var time = new FakeTimeProvider();
+    var governor = new AsbAcceptorGovernor(4, 200, _window, _hold, time);
+    _growToEight(governor, time);
+    _closeSessions(governor, 4);
+    _ = governor.Evaluate();
+    time.Advance(_hold);
+    _ = governor.Evaluate(); // 8 -> 6
+
+    var immediately = governor.Evaluate();
+    time.Advance(_window);
+    var aWindowLater = governor.Evaluate();
+
+    await Assert.That(immediately).IsFalse()
+      .Because("one step per evaluation window: a burst of sweeps must not walk the pool straight to the floor");
+    await Assert.That(aWindowLater).IsTrue()
+      .Because("a pool that is still quiet keeps stepping down without waiting out the hold time again");
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(5);
+  }
+
+  [Test]
+  public async Task EvaluateGrowth_QuietHoldElapsed_NeverShrinksAsync() {
+    var time = new FakeTimeProvider();
+    var governor = new AsbAcceptorGovernor(4, 200, _window, _hold, time);
+    _growToEight(governor, time);
+    _closeSessions(governor, 4);
+    _ = governor.EvaluateGrowth(); // the quiet clock still runs on growth-only evaluations
+    time.Advance(_hold);
+
+    var fromEvent = governor.EvaluateGrowth();
+    var fromSweep = governor.Evaluate();
+
+    await Assert.That(fromEvent).IsFalse()
+      .Because("session events may grow the pool but never shrink it: each shrink orphans receivers in the SDK");
+    await Assert.That(fromSweep).IsTrue()
+      .Because("the quiet stamped by the growth-only evaluation counts toward the sweep's hold time");
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(6);
+  }
+
+  [Test]
+  public async Task EvaluateGrowth_PoolFull_GrowsAsync() {
+    var governor = _governor(new FakeTimeProvider());
+    _openSessions(governor, 4);
+
+    var grew = governor.EvaluateGrowth();
+
+    await Assert.That(grew).IsTrue();
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(8);
+  }
+
+  [Test]
+  public async Task Constructor_NegativeHoldTime_ShrinksOnTheFirstQuietSweepAsync() {
+    var time = new FakeTimeProvider();
+    var governor = new AsbAcceptorGovernor(4, 200, _window, TimeSpan.FromSeconds(-5), time);
+    _growToEight(governor, time);
+    _closeSessions(governor, 4);
+
+    var shrank = governor.Evaluate();
+
+    await Assert.That(shrank).IsTrue()
+      .Because("a negative hold time is treated as zero, not as a hold that has always elapsed in the past");
+    await Assert.That(governor.CurrentConcurrency).IsEqualTo(6);
+  }
 }
