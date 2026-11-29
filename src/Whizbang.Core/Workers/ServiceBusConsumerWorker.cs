@@ -332,9 +332,7 @@ public partial class ServiceBusConsumerWorker(
       }
 
       // 2. PreInbox lifecycle, process work, PostInbox lifecycle
-      await _invokePreInboxLifecycleAsync(myWork, receptorInvoker, ct);
-      await _processInboxWorkItemsAsync(myWork, strategy, ct);
-      await _invokePostInboxLifecycleAsync(myWork, receptorInvoker, scopedProvider, ct);
+      await RunInboxStagesAsync(myWork, receptorInvoker, strategy, scopedProvider, ct);
 
       // 3. Report completions/failures back to database (fire-and-forget)
       await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, ct);
@@ -512,10 +510,39 @@ public partial class ServiceBusConsumerWorker(
   }
 
   /// <summary>
+  /// Runs a message's inbox stages: PreInbox, the completions, then PostInbox. Every stage of one message is handed
+  /// the same typed envelope, so a receptor's refusal at PreInbox stops its PostInbox receptors (#2653), as on the
+  /// inbox dispatch path, and the payload is parsed once rather than once per stage.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#one-classifier</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerCommandRefusalTests.cs</tests>
+  internal async Task RunInboxStagesAsync(
+    List<InboxWork> myWork, IReceptorInvoker? receptorInvoker, IWorkCoordinatorStrategy strategy,
+    IServiceProvider scopedProvider, CancellationToken ct) {
+    var typedEnvelopes = new Dictionary<Guid, IMessageEnvelope>(myWork.Count);
+    await _invokePreInboxLifecycleAsync(myWork, receptorInvoker, typedEnvelopes, ct);
+    await _processInboxWorkItemsAsync(myWork, strategy, ct);
+    await _invokePostInboxLifecycleAsync(myWork, receptorInvoker, scopedProvider, typedEnvelopes, ct);
+  }
+
+  /// <summary>The typed envelope every stage of <paramref name="work"/> is handed, parsed on first use.</summary>
+  private IMessageEnvelope _typedEnvelopeFor(InboxWork work, Dictionary<Guid, IMessageEnvelope> typedEnvelopes) {
+    if (typedEnvelopes.TryGetValue(work.MessageId, out var typed)) {
+      return typed;
+    }
+    var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+    MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
+    typed = work.Envelope.ReconstructWithPayload(message);
+    typedEnvelopes[work.MessageId] = typed;
+    return typed;
+  }
+
+  /// <summary>
   /// Invokes PreInbox lifecycle stages (PreInboxDetached + PreInboxInline) for all work items.
   /// </summary>
   private async Task _invokePreInboxLifecycleAsync(
-    List<InboxWork> myWork, IReceptorInvoker? receptorInvoker, CancellationToken ct) {
+    List<InboxWork> myWork, IReceptorInvoker? receptorInvoker, Dictionary<Guid, IMessageEnvelope> typedEnvelopes,
+    CancellationToken ct) {
     if (receptorInvoker is null) {
       return;
     }
@@ -525,11 +552,8 @@ public partial class ServiceBusConsumerWorker(
       // payload type — the runtime registry keys by Type, not by string. Costs one extra
       // JSON parse on the cross-service no-handler path versus the pre-fix slice-4 gate,
       // but the alternative was the per-type runtime check missing because we had no
-      // Type to ask about. Loss is bounded: PostInbox below already deserializes
-      // unconditionally, so worst-case we go from 1 to 2 parses per message.
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
-      MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
-      var typedEnvelope = work.Envelope.ReconstructWithPayload(message);
+      // Type to ask about. PostInbox below reuses the same typed envelope, so each message is parsed once.
+      var typedEnvelope = _typedEnvelopeFor(work, typedEnvelopes);
 
       // Slice 4-symmetry gate: skip PreInbox firing when neither stage has receptors —
       // either compile-time (source-generated WhizbangReceptorRegistryQuery) OR
@@ -591,15 +615,14 @@ public partial class ServiceBusConsumerWorker(
   /// </summary>
   private async Task _invokePostInboxLifecycleAsync(
     List<InboxWork> myWork, IReceptorInvoker? receptorInvoker,
-    IServiceProvider scopedProvider, CancellationToken ct) {
+    IServiceProvider scopedProvider, Dictionary<Guid, IMessageEnvelope> typedEnvelopes, CancellationToken ct) {
     if (receptorInvoker is null) {
       return;
     }
 
     foreach (var work in myWork) {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
-      MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
-      var typedEnvelope = work.Envelope.ReconstructWithPayload(message);
+      var typedEnvelope = _typedEnvelopeFor(work, typedEnvelopes);
+      var message = typedEnvelope.Payload;
       var lifecycleContext = new LifecycleExecutionContext {
         CurrentStage = LifecycleStage.PostInboxDetached,
         EventId = null,
