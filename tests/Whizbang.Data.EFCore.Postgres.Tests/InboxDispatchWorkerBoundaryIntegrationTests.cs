@@ -242,7 +242,8 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
     // Even through that detached hop, the child must inherit co + ca + scope from the carried inbound hop —
     // proving the establish-side fix reaches receptors on the detached-Task.Run path too (not just inline).
     DetachedChildEmittingReceptor.Done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var (serviceProvider, jsonOptions) = await _createServicesAsync();
+    var childWritten = new OutboxWriteSignal(typeof(DetachedChildEvent));
+    var (serviceProvider, jsonOptions) = await _createServicesAsync(childWritten);
 
     var expectedCorrelation = CorrelationId.New();
     var streamId = (Guid)TrackedGuid.New();
@@ -309,8 +310,10 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
     try {
       await worker.StartAsync(cts.Token);
       await inbox.WriteAsync(work, cts.Token);
-      // The detached receptor fires fire-and-forget AFTER the commit — await its own completion signal.
+      // The detached receptor fires fire-and-forget AFTER the commit. Its writes are held until its body returns
+      // (#2653), so its own completion signal comes before the child is written: wait for the child's flush itself.
       await DetachedChildEmittingReceptor.Done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      await childWritten.Written.WaitAsync(TimeSpan.FromSeconds(30));
 
       await using var dbContext = CreateDbContext();
       var outboxMessages = await dbContext.Outbox.ToListAsync();
@@ -347,7 +350,8 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
     // hop, same as any event. Proves #6's produce-side is covered by the #1/#2/#7 carry — so a consumer's manual
     // lineage-scope attach for the collective event is no longer needed.
     CollectiveEmittingReceptor.Done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var (serviceProvider, jsonOptions) = await _createServicesAsync();
+    var collectiveWritten = new OutboxWriteSignal(typeof(BoundaryCollectiveChildEvent));
+    var (serviceProvider, jsonOptions) = await _createServicesAsync(collectiveWritten);
 
     var expectedCorrelation = CorrelationId.New();
     var streamId = (Guid)TrackedGuid.New();
@@ -415,6 +419,8 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
       await worker.StartAsync(cts.Token);
       await inbox.WriteAsync(work, cts.Token);
       await CollectiveEmittingReceptor.Done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      // The receptor's writes are held until its body returns (#2653): wait for the collective event's flush itself
+      await collectiveWritten.Written.WaitAsync(TimeSpan.FromSeconds(30));
 
       await using var dbContext = CreateDbContext();
       var outboxMessages = await dbContext.Outbox.ToListAsync();
@@ -443,7 +449,7 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
     }
   }
 
-  private async Task<(ServiceProvider Provider, JsonSerializerOptions JsonOptions)> _createServicesAsync() {
+  private async Task<(ServiceProvider Provider, JsonSerializerOptions JsonOptions)> _createServicesAsync(OutboxWriteSignal? outboxWrites = null) {
     await base.SetupAsync();
 
     var services = new ServiceCollection();
@@ -460,14 +466,16 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
       new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
         sp.GetRequiredService<WorkCoordinationDbContext>(), jsonOptions));
 
-    services.AddScoped<IWorkCoordinatorStrategy>(sp =>
-      new ScopedWorkCoordinatorStrategy(
+    services.AddScoped<IWorkCoordinatorStrategy>(sp => {
+      var strategy = new ScopedWorkCoordinatorStrategy(
         coordinator: sp.GetRequiredService<IWorkCoordinator>(),
         instanceProvider: sp.GetRequiredService<IServiceInstanceProvider>(),
         workChannelWriter: null,
         options: new WorkCoordinatorOptions { LeaseSeconds = 30, AbandonStaleInstanceThresholdSeconds = 300, PartitionCount = 4 },
         logger: sp.GetRequiredService<ILogger<ScopedWorkCoordinatorStrategy>>(),
-        inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()));
+        inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork());
+      return outboxWrites is null ? strategy : new OutboxWriteSignalingStrategy(strategy, outboxWrites);
+    });
 
     services.AddReceptors();
     services.AddWhizbangDispatcher();                  // IDispatcher, IReceptorInvoker
@@ -481,6 +489,67 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
   // ============================================================
   // Inbox channel/lease fakes — feed InboxWork + capture the commit signal (real PG for the outbox write).
   // ============================================================
+
+  /// <summary>Completes once a flush has written a message of the watched type to the outbox.</summary>
+  private sealed class OutboxWriteSignal(Type watched) {
+    private readonly TaskCompletionSource _written = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public string WatchedType { get; } = watched.AssemblyQualifiedName!;
+    public Task Written => _written.Task;
+    public void Signal() => _written.TrySetResult();
+  }
+
+  /// <summary>
+  /// The real scoped strategy, signaling once a flush that carried a message of the watched type returns: the exact
+  /// transition the detached-stage tests assert on, since a receptor's held writes are flushed after its body returns.
+  /// </summary>
+  private sealed class OutboxWriteSignalingStrategy(ScopedWorkCoordinatorStrategy inner, OutboxWriteSignal signal)
+    : IWorkCoordinatorStrategy, IAsyncDisposable {
+    private int _watchedQueued;
+
+    public void QueueOutboxMessage(OutboxMessage message) {
+      _note(message);
+      inner.QueueOutboxMessage(message);
+    }
+
+    public Task QueueOutboxMessageAsync(OutboxMessage message, CancellationToken cancellationToken = default) {
+      _note(message);
+      return ((IWorkCoordinatorStrategy)inner).QueueOutboxMessageAsync(message, cancellationToken);
+    }
+
+    public void QueueInboxMessage(InboxMessage message) => inner.QueueInboxMessage(message);
+    public void QueueOutboxCompletion(Guid messageId, MessageProcessingStatus completedStatus) => inner.QueueOutboxCompletion(messageId, completedStatus);
+    public void QueueInboxCompletion(Guid messageId, MessageProcessingStatus completedStatus) => inner.QueueInboxCompletion(messageId, completedStatus);
+    public void QueueOutboxFailure(Guid messageId, MessageProcessingStatus completedStatus, string errorMessage) =>
+      inner.QueueOutboxFailure(messageId, completedStatus, errorMessage);
+    public void QueueInboxFailure(Guid messageId, MessageProcessingStatus completedStatus, string errorMessage) =>
+      inner.QueueInboxFailure(messageId, completedStatus, errorMessage);
+
+    public async Task FlushAsync(WorkBatchOptions flags, CancellationToken ct = default) {
+      await inner.FlushAsync(flags, ct);
+      _signalIfWritten();
+    }
+
+    public async Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
+      var batch = await inner.FlushAndGetBatchAsync(flags, ct);
+      _signalIfWritten();
+      return batch;
+    }
+
+    public ValueTask DisposeAsync() => inner.DisposeAsync();
+
+    private void _note(OutboxMessage message) {
+      if (message.MessageType == signal.WatchedType) {
+        Interlocked.Exchange(ref _watchedQueued, 1);
+      }
+    }
+
+    private void _signalIfWritten() {
+      if (Interlocked.Exchange(ref _watchedQueued, 0) == 1) {
+        signal.Signal();
+      }
+    }
+  }
 
   private sealed class FakeInboxChannelWriter : IInboxChannelWriter {
     private readonly Channel<InboxWork> _channel = Channel.CreateUnbounded<InboxWork>();
