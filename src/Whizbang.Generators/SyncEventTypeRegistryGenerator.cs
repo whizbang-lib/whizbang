@@ -35,6 +35,8 @@ public class SyncEventTypeRegistryGenerator : IIncrementalGenerator {
   private const string AWAIT_SYNC_ATTRIBUTE = "Whizbang.Core.Perspectives.Sync.AwaitPerspectiveSyncAttribute";
   private const string REGION_NAMESPACE = "NAMESPACE";
   private const string DEFAULT_NAMESPACE = "Whizbang.Core";
+  private const string PERSPECTIVE_BASE_PREFIX = "Whizbang.Core.Perspectives.IPerspectiveBase<TModel, TEvent";
+  private const string GLOBAL_PERSPECTIVE_PREFIX = "Whizbang.Core.Perspectives.IGlobalPerspectiveFor<TModel, TPartitionKey, TEvent";
 
   /// <summary>
   /// Syntax predicate: admits a class declaration with at least one attribute.
@@ -107,17 +109,37 @@ public class SyncEventTypeRegistryGenerator : IIncrementalGenerator {
     var perspectiveType = TypeNameUtilities.BuildClrTypeName(perspectiveTypeSymbol);
 
     var eventTypesArg = attribute.NamedArguments.FirstOrDefault(na => na.Key == "EventTypes");
-    if (eventTypesArg.Value.Kind != TypedConstantKind.Array || eventTypesArg.Value.IsNull) {
-      return;
-    }
+    var listed = eventTypesArg.Value.Kind == TypedConstantKind.Array && !eventTypesArg.Value.IsNull
+      ? eventTypesArg.Value.Values
+      : [];
 
-    foreach (var typeConstant in eventTypesArg.Value.Values) {
-      if (typeConstant.Value is INamedTypeSymbol eventTypeSymbol) {
-        var eventType = TypeNameUtilities.FullyQualified(eventTypeSymbol);
-        mappings.Add(new SyncTypeMapping(eventType, perspectiveType));
-      }
+    // #2640: no event types listed means the events the perspective applies. Registering none left nothing tracked, so
+    // the wait found no pending event and returned at once, having waited for nothing.
+    var eventTypes = listed.IsEmpty
+      ? _appliedEventTypes(perspectiveTypeSymbol)
+      : listed.Select(static c => c.Value).OfType<INamedTypeSymbol>();
+    foreach (var eventTypeSymbol in eventTypes) {
+      mappings.Add(new SyncTypeMapping(TypeNameUtilities.FullyQualified(eventTypeSymbol), perspectiveType));
     }
   }
+
+  /// <summary>
+  /// The event types <paramref name="perspective"/> applies through its perspective interfaces, the single-stream ones
+  /// (IPerspectiveBase, events after the model) and the global ones (IGlobalPerspectiveFor, events after the model and
+  /// the partition key); none for a type that is no perspective.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/SyncEventTypeRegistryGeneratorTests.cs:Generator_NoEventTypesListed_RegistersTheEventsThePerspectiveAppliesAsync</tests>
+  private static IEnumerable<INamedTypeSymbol> _appliedEventTypes(INamedTypeSymbol perspective) =>
+    perspective.AllInterfaces
+      .SelectMany(static i => {
+        var definition = TypeNameUtilities.Display(i.OriginalDefinition);
+        if (definition.StartsWith(PERSPECTIVE_BASE_PREFIX, StringComparison.Ordinal)) {
+          return i.TypeArguments.Skip(1);
+        }
+        return definition.StartsWith(GLOBAL_PERSPECTIVE_PREFIX, StringComparison.Ordinal) ? i.TypeArguments.Skip(2) : [];
+      })
+      .OfType<INamedTypeSymbol>()
+      .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 
   /// <summary>
   /// Generates the SyncEventTypeRegistry auto-registration code.

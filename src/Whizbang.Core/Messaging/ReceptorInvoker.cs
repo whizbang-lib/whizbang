@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -53,6 +54,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private readonly IReceptorRegistry _registry;
   private readonly IServiceProvider _scopedProvider;
   private readonly IEventCascader? _eventCascader;
+  private IWorkCoordinatorStrategy? _outboxStrategyInstance;
+  private bool _outboxStrategyResolved;
   private readonly IPerspectiveSyncAwaiter? _syncAwaiter;
   private readonly HashSet<string> _ownedDomains;
   private readonly string? _serviceName;
@@ -250,7 +253,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     ArgumentNullException.ThrowIfNull(envelope);
 
     // Extract payload from envelope, unwrapping Routed<T> wrappers
-    var message = _extractMessage(envelope);
+    var message = _messageToHandle(envelope);
     if (message is null) {
       return;
     }
@@ -360,19 +363,49 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       CancellationToken cancellationToken) {
     var allSucceeded = true;
     foreach (var receptor in receptors) {
-      if (failures is null) {
-        await _invokeReceptorAsync(receptor, invocationCtx, cancellationToken).ConfigureAwait(false);
-        continue;
-      }
       try {
         await _invokeReceptorAsync(receptor, invocationCtx, cancellationToken).ConfigureAwait(false);
-      } catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+      } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
+        // #2653: a refusal is the message's outcome, not a failure. It ends here on every dispatch path that runs
+        // receptors through this invoker, so no worker fails, retries or dead-letters a refused message.
+        await _endRefusalAsync(receptor, invocationCtx, refused, cancellationToken).ConfigureAwait(false);
+        return false;
+      } catch (Exception ex) when (failures is not null && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)) {
         // #2310: this receptor's failure is its own; the message's other receptors still run.
         allSucceeded = false;
         failures.OnReceptorFailed(invocationCtx.Envelope, invocationCtx.Stage, receptor.ReceptorId, ex);
       }
     }
     return allSucceeded;
+  }
+
+  /// <summary>
+  /// Ends a receptor's refusal of the message it was handling (#2653): no later receptor or stage handles the message,
+  /// and the refusal event (the app's own, or the framework's <see cref="CommandRefused"/>) is sent the way a returned
+  /// event is, with the receptor's default routing and the message as its source. What the receptor queued before
+  /// refusing was already dropped with its body's held writes.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
+  private async ValueTask _endRefusalAsync(
+      ReceptorInfo receptor, ReceptorInvocationContext ctx, CommandRefusedException refused, CancellationToken cancellationToken) {
+    CommandRefusal.MarkRefused(ctx.Envelope, refused);
+    _ensureLogger();
+    if (_logger is not null) {
+      ReceptorInvokerLog.ReceptorRefused(_logger, receptor.ReceptorId, ctx.Stage, ctx.Envelope.MessageId.Value, refused.Code, refused.Reason);
+    }
+    if (_eventCascader is null) {
+      return;
+    }
+    var refusal = CommandRefusal.EventFor(refused, ctx.Message, ctx.Envelope);
+    if (CommandRefusal.Capture is not { } capture) {
+      await _eventCascader.CascadeFromResultAsync(refusal, sourceEnvelope: ctx.Envelope, receptorDefault: receptor.DefaultRouting, cancellationToken).ConfigureAwait(false);
+      return;
+    }
+    // A dispatch step commits the refusal with its own completion (the inbox's PreInbox stage)
+    using var collecting = DispatchOutboxCollector.BeginCollecting();
+    await _eventCascader.CascadeFromResultAsync(refusal, sourceEnvelope: ctx.Envelope, receptorDefault: receptor.DefaultRouting, cancellationToken).ConfigureAwait(false);
+    capture.AddRange(collecting.Collector.Collected);
   }
 
   /// <summary>
@@ -576,6 +609,13 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// Extracts the payload from an envelope, unwrapping Routed&lt;T&gt; wrappers.
   /// Returns null if the message should be skipped (RoutedNone or null value).
   /// </summary>
+  /// <summary>
+  /// The message a stage handles: the envelope's payload, or null when there is none or a receptor refused the message
+  /// at an earlier stage (#2653), so no later stage handles a refused message.
+  /// </summary>
+  private static object? _messageToHandle(IMessageEnvelope envelope) =>
+    CommandRefusal.IsRefused(envelope) ? null : _extractMessage(envelope);
+
   private static object? _extractMessage(IMessageEnvelope envelope) {
     var message = envelope.Payload;
 
@@ -929,7 +969,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       CancellationToken cancellationToken) {
     // Await perspective sync if needed — returns SyncContext to set in THIS execution context
     // (AsyncLocal values set inside child async methods don't flow back to the parent).
-    var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, cancellationToken).ConfigureAwait(false);
+    var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, ctx.Message is IEvent, cancellationToken).ConfigureAwait(false);
     if (syncContext is not null) {
       SyncContextAccessor.CurrentContext = syncContext;
     }
@@ -942,7 +982,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // it creates derives from the handling, its service and its receptor (#2604)
     object? result;
     using (ReceptorHandling.Enter(ctx.Envelope, _serviceName, receptor.ReceptorId)) {
-      result = await receptor.InvokeAsync(_scopedProvider, ctx.Message, ctx.Envelope, ctx.CallerInfo, cancellationToken).ConfigureAwait(false);
+      result = await _invokeHoldingWritesAsync(receptor, ctx, cancellationToken).ConfigureAwait(false);
     }
 
     receptorActivity?.SetStatus(ActivityStatusCode.Ok);
@@ -966,6 +1006,34 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       };
       await _dedupStore.RecordInvocationAsync(ctx.Envelope, record, cancellationToken).ConfigureAwait(false);
     }
+  }
+
+  /// <summary>
+  /// Runs the receptor's body with the outbox writes it makes held back until it returns (#2653), so a refusal can drop
+  /// them: on success, and on any failure that is not a refusal, they go where the dispatcher would have put them (the
+  /// unit of work an outer step opened, or the outbox strategy, queued and flushed); on a refusal they are dropped.
+  /// With no outbox to write to, nothing is held, so the dispatcher still sees a host without an outbox.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
+  private async ValueTask<object?> _invokeHoldingWritesAsync(
+      ReceptorInfo receptor, ReceptorInvocationContext ctx, CancellationToken cancellationToken) {
+    if (DispatchOutboxCollector.Current is null && _outboxStrategy() is null) {
+      return await receptor.InvokeAsync(_scopedProvider, ctx.Message, ctx.Envelope, ctx.CallerInfo, cancellationToken).ConfigureAwait(false);
+    }
+    return await CommandRefusal.HoldingWritesAsync(
+      (Invoker: this, Receptor: receptor, Ctx: ctx, Token: cancellationToken),
+      static s => s.Receptor.InvokeAsync(s.Invoker._scopedProvider, s.Ctx.Message, s.Ctx.Envelope, s.Ctx.CallerInfo, s.Token),
+      static (s, held) => CommandRefusal.QueueAndFlushAsync(s.Invoker._outboxStrategy()!, held, s.Token)).ConfigureAwait(false);
+  }
+
+  /// <summary>The outbox strategy of this invoker's scope, resolved once; null in a host without an outbox.</summary>
+  private IWorkCoordinatorStrategy? _outboxStrategy() {
+    if (!_outboxStrategyResolved) {
+      _outboxStrategyInstance = _scopedProvider.GetService<IWorkCoordinatorStrategy>();
+      _outboxStrategyResolved = true;
+    }
+    return _outboxStrategyInstance;
   }
 
   /// <summary>Sets the ambient lifecycle context so runtime-registered receptors
@@ -1023,10 +1091,12 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// Returns the last SyncContext so the caller can set it on the ambient AsyncLocal
   /// (AsyncLocal values set inside child async methods don't flow back to the parent).
   /// </summary>
+  /// <param name="messageIsEvent">Whether the message is an event: only an event's own id is one a perspective applies.</param>
   private async ValueTask<SyncContext?> _awaitPerspectiveSyncAsync(
       ReceptorInfo receptor,
       Guid? extractedStreamId,
       ILifecycleContext? context,
+      bool messageIsEvent,
       CancellationToken cancellationToken) {
     if (_syncAwaiter is null || receptor.SyncAttributes is not { Count: > 0 }) {
       return null;
@@ -1038,7 +1108,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       SyncResult syncResult;
 
       if (extractedStreamId.HasValue) {
-        (syncResult, lastSyncContext) = await _awaitStreamSyncAsync(syncAttr, extractedStreamId.Value, timeout, context, cancellationToken).ConfigureAwait(false);
+        (syncResult, lastSyncContext) = await _awaitStreamSyncAsync(syncAttr, extractedStreamId.Value, timeout, messageIsEvent ? context : null, cancellationToken).ConfigureAwait(false);
       } else {
         // Fall back to scope-based sync when no stream ID extractor
         var syncOptions = syncAttr.EventTypes is { Count: > 0 }
@@ -1079,6 +1149,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // a command ID), not the ID of the tracked event. This would cause Priority 1 in
     // _resolveExpectedEventIds to return the wrong ID, bypassing the correct
     // stream-based lookup (Priority 2) and returning immediately without waiting.
+    // #2640: a command's own id is never awaited either (the caller passes no context for one): no perspective applies a
+    // command, so that wait could only time out. The stream's tracked events are waited for instead.
     var eventIdToAwait = eventTypes is { Length: > 0 } ? null : context?.EventId;
 
     var syncResult = await _syncAwaiter!.WaitForStreamAsync(
@@ -1293,6 +1365,12 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       Level = LogLevel.Debug,
       Message = "[ReceptorInvoker] {Stage} for {MessageType} ({MessageId}) ran without a security context: a stage of a dispatch handled in this process")]
     public static partial void LocalStageRanWithoutContext(ILogger logger, LifecycleStage stage, string messageType, Guid messageId);
+
+    [LoggerMessage(
+      EventId = 21,
+      Level = LogLevel.Information,
+      Message = "[ReceptorInvoker] Receptor {ReceptorId} refused message {MessageId} at {Stage} ({Code}): {Reason}. It completes without a retry and the refusal is sent")]
+    public static partial void ReceptorRefused(ILogger logger, string receptorId, LifecycleStage stage, Guid messageId, string code, string reason);
   }
 }
 

@@ -14,13 +14,16 @@ using Whizbang.Core.ValueObjects;
 namespace ECommerce.InMemory.Integration.Tests.Workflows;
 
 /// <summary>
+/// <para>
 /// Integration tests verifying the full cascade pipeline:
 /// LocalInvokeAsync → receptor returns event → cascade → outbox → event store →
 /// perspective events → PerspectiveWorker processes → WaitForStreamAsync completes.
-///
+/// </para>
+/// <para>
 /// These tests reproduce a consumer application's orchestrator pattern where LocalInvokeAsync
 /// is used to invoke a command, the receptor returns a cascaded event, and then
 /// WaitForStreamAsync is called to wait for the perspective to process that event.
+/// </para>
 /// </summary>
 [NotInParallel("InMemory")]
 [Timeout(60_000)]
@@ -33,13 +36,18 @@ public class LocalInvokeCascadeSyncTests {
   [RequiresUnreferencedCode("Test code")]
   [RequiresDynamicCode("Test code")]
   public async Task SetupAsync() {
+    // The tracked mapping these tests exercise. It came from [AwaitPerspectiveSync] on the restock command's receptor,
+    // which now reads its stream through IStreamModel instead (#2640); the attribute is for event receptors, so the
+    // tests register the mapping the generator would emit for one.
+    SyncEventTypeRegistrations.Register(
+      typeof(ProductCreatedEvent), TypeNameFormatter.GetPerspectiveName(typeof(InventoryLevelsPerspective)));
     _fixture = await SharedInMemoryFixtureSource.GetFixtureAsync();
     await _fixture.CleanupDatabaseAsync();
   }
 
   /// <summary>
   /// Tests the cascade pipeline using a perspective registered in SyncEventTypeRegistrations.
-  /// InventoryLevelsPerspective is registered via [AwaitPerspectiveSync] attribute.
+  /// InventoryLevelsPerspective is registered for ProductCreatedEvent in setup.
   /// This exercises the full pipeline: cascade → tracker → perspective worker → signal.
   /// </summary>
   [Test]
@@ -56,14 +64,14 @@ public class LocalInvokeCascadeSyncTests {
 
     // Step 1: LocalInvokeAsync — receptor returns ProductCreatedEvent which is auto-cascaded
     // The cascade path calls _generateEventIdAndTrack which tracks in SyncEventTracker
-    // for InventoryLevelsPerspective (registered via [AwaitPerspectiveSync])
+    // for InventoryLevelsPerspective (registered in setup)
     var createdEvent = await fixture.Dispatcher.LocalInvokeAsync<ProductCreatedEvent>(command);
 
     await Assert.That(createdEvent).IsNotNull()
       .Because("Receptor should return ProductCreatedEvent");
 
     // Step 2: WaitForStreamAsync — wait for InventoryLevelsPerspective to process the event
-    // This is the perspective registered in SyncEventTypeRegistrations via [AwaitPerspectiveSync]
+    // This is the perspective registered in SyncEventTypeRegistrations in setup
     using var scope = fixture.CreateInventoryScope();
     var syncAwaiter = scope.ServiceProvider.GetRequiredService<IPerspectiveSyncAwaiter>();
 

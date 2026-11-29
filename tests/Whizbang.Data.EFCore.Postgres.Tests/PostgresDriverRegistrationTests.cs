@@ -138,8 +138,11 @@ public class PostgresDriverRegistrationTests {
       // the *consumer's* generated perspective runners. Those need the consumer's own event
       // store and the rest of its graph; requiring them here would make a driver test depend on
       // whatever the test assembly happens to declare. Only the driver's own registrations are
-      // this test's subject.
-      if (descriptor.ServiceType.Assembly == typeof(PostgresDriverRegistrationTests).Assembly) {
+      // this test's subject. A closed generic over a consumer type (the stream model of a consumer's perspective, #2640)
+      // is the consumer's registration too, though its definition lives in Whizbang.Core.
+      var consumer = typeof(PostgresDriverRegistrationTests).Assembly;
+      if (descriptor.ServiceType.Assembly == consumer
+          || descriptor.ServiceType.GenericTypeArguments.Any(argument => argument.Assembly == consumer)) {
         continue;
       }
 

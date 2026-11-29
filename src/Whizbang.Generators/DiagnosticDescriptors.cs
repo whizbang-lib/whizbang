@@ -23,6 +23,9 @@ public static class DiagnosticDescriptors {
 
   private const string CATEGORY = "Whizbang.SourceGeneration";
 
+  /// <summary>The category of the diagnostics about what a receptor does in its own body.</summary>
+  private const string RECEPTOR_SAFETY_CATEGORY = "Whizbang.ReceptorSafety";
+
   /// <summary>
   /// WHIZ001: Info - Receptor discovered during source generation.
   /// </summary>
@@ -1154,10 +1157,65 @@ public static class DiagnosticDescriptors {
       id: "WHIZ900",
       title: "Perspective Sync in Inline Receptor",
       messageFormat: "Receptor '{0}' calls {1} but fires at Inline stage '{2}'. This will deadlock. Use [FireAt(LifecycleStage.{3})] or event enrichment.",
-      category: "Whizbang.ReceptorSafety",
+      category: RECEPTOR_SAFETY_CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "Calling WaitForStreamAsync, WaitAsync or WaitForAppliedAsync inside an Inline-stage receptor deadlocks the work coordinator. Use a Detached stage instead. IsCaughtUpAsync does not wait and is not reported."
+  );
+
+  // ==========================================================================
+  // WHIZ901-903: Reading a stream's model as of its latest events (#2640)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ901: Warning: a request for <c>IStreamModel&lt;TModel&gt;</c> of a model that has no stream model, because it
+  /// is not the model of exactly one perspective keyed by a single stream. The generator registers none for it, so the
+  /// request fails when it is resolved.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz901</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamModelRequestAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor StreamModelUnavailable = new(
+      id: "WHIZ901",
+      title: "No stream model exists for this model",
+      messageFormat: "IStreamModel<{0}> is not registered: {1}. Read it through a lens instead, or give it a single-stream perspective of its own.",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A stream model folds one stream's events onto the row of the one perspective keyed by that stream. A global (multi-stream) perspective keys its rows by a partition, a model two perspectives maintain has two folds, and a model with no [StreamId] property has no runner, so none of them is registered.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ902: Warning: a receptor reads its own message's stream through a lens, which answers with the row as the
+  /// perspective last wrote it and can miss the stream's latest events.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz902</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/OwnStreamLensReadAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor OwnStreamLensRead = new(
+      id: "WHIZ902",
+      title: "Receptor reads its own stream through a lens",
+      messageFormat: "Receptor '{0}' reads the stream of {1} through a lens, which may not hold that stream's latest events yet. Inject IStreamModel<{2}> and call GetAsync to read the model as of every committed event.",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A perspective applies a stream's events after they are committed, so a lens read of the receptor's own stream can miss the events the stream's earlier messages appended. A command validated against that row can be refused although it is valid. IStreamModel folds the stream's committed and pending events onto the row instead."
+  );
+
+  /// <summary>
+  /// WHIZ903: Warning: <c>[AwaitPerspectiveSync]</c> on a receptor of a command. A local send never waits before a
+  /// command's receptor, and the inbox holds the command until the perspective catches up; the stream model reads the
+  /// stream's latest events without waiting either way.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz903</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveSyncOnCommandReceptorAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor PerspectiveSyncOnCommandReceptor = new(
+      id: "WHIZ903",
+      title: "[AwaitPerspectiveSync] on a command receptor",
+      messageFormat: "Receptor '{0}' handles the command '{1}': [AwaitPerspectiveSync] does not wait before it on a local send, and on the inbox it holds the command until the perspective catches up. Inject {2} and call GetAsync to read the stream's model as of every committed event without waiting.",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A command has no perspective that applies it. The dispatcher's local path never waits before a command's receptor, so a local sender gets no wait at all, and the inbox path waits for the stream's tracked events, which ties the command's latency to the perspective's backlog and holds the stream while it waits. A command receptor that must see its stream's earlier events reads IStreamModel, which folds them onto the stored row without waiting."
   );
 
   /// <summary>
@@ -1191,7 +1249,7 @@ public static class DiagnosticDescriptors {
       id: "WHIZ014",
       title: "Receptor May Not Be Constructible by Dependency Injection",
       messageFormat: "Receptor '{0}' takes constructor parameter '{1}' of type '{2}', which dependency injection is unlikely to supply. If it is constructed by hand, mark it [SuppressReceptorRegistration]; otherwise register that dependency. An un-constructible receptor aborts the ENTIRE service provider under container validation, not just itself.",
-      category: "Whizbang.ReceptorSafety",
+      category: RECEPTOR_SAFETY_CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
       description: "Receptor discovery registers every IReceptor implementation. A receptor whose constructor takes a delegate or a bare primitive is almost certainly built by its owner rather than resolved, and registering it leaves a descriptor the container cannot construct. Because container validation fails the whole provider on the first such descriptor, one of these takes down every service in the assembly. Mark it [SuppressReceptorRegistration] to declare manual construction, or register the missing dependency. This is a heuristic (a generator cannot know what an application registers), so it warns rather than errors."

@@ -267,11 +267,11 @@ public abstract partial class Dispatcher(
   private ReceptorInvoker<TResult>? _lookupReceptorInvoker<TResult>(object message, Type messageType) {
     var own = GetReceptorInvoker<TResult>(message, messageType);
     if (own is not null) {
-      return own;
+      return _holdingResult(own);
     }
     foreach (var lookup in _foreignLookups()) {
       if (lookup.LookupReceptorInvoker<TResult>(message, messageType) is { } foreign) {
-        return foreign;
+        return _holdingResult(foreign);
       }
     }
     return null;
@@ -284,11 +284,11 @@ public abstract partial class Dispatcher(
     }
     var own = GetVoidReceptorInvoker(message, messageType);
     if (own is not null) {
-      return own;
+      return _holdingVoid(own);
     }
     foreach (var lookup in _foreignLookups()) {
       if (lookup.LookupVoidReceptorInvoker(message, messageType) is { } foreign) {
-        return foreign;
+        return _holdingVoid(foreign);
       }
     }
     return null;
@@ -387,7 +387,7 @@ public abstract partial class Dispatcher(
     if (receptor is null) {
       return null;
     }
-    return async message => {
+    return _holdingAny(async message => {
       await using var scope = _scopeFactory.CreateAsyncScope();
       SecurityContextHelper.EstablishMessageContextForCascade(scope.ServiceProvider);
       var envelope = new MessageEnvelope<object> {
@@ -403,7 +403,7 @@ public abstract partial class Dispatcher(
       using (EnterLocalReceptorHandling(receptor.ReceptorId)) {
         return await receptor.InvokeAsync(scope.ServiceProvider, message, envelope, receptor.CallerInfo, CancellationToken.None).ConfigureAwait(false);
       }
-    };
+    });
   }
 
   /// <summary>
@@ -750,11 +750,11 @@ public abstract partial class Dispatcher(
   private Func<object, ValueTask<object?>>? _lookupReceptorInvokerAny(object message, Type messageType) {
     var own = GetReceptorInvokerAny(message, messageType);
     if (own is not null) {
-      return own;
+      return _holdingAny(own);
     }
     foreach (var lookup in _foreignLookups()) {
       if (lookup.LookupReceptorInvokerAny(message, messageType) is { } foreign) {
-        return foreign;
+        return _holdingAny(foreign);
       }
     }
     // A result-returning sync receptor, which the generated any-invoker leaves out: without it a void
@@ -1603,7 +1603,8 @@ public abstract partial class Dispatcher(
     // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
     SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, cancellationToken));
 
-    // Invoke using delegate - zero reflection, strongly typed
+    // Invoke using delegate - zero reflection, strongly typed. The invoker holds the handler's outbox writes, so a
+    // refusal drops them and reaches the caller as its exception (#2653).
     var result = await invoker(message);
 
     // Auto-cascade: Extract and publish any IEvent instances from result (tuples, arrays, etc.)
@@ -1611,6 +1612,19 @@ public abstract partial class Dispatcher(
     await ProcessTagsIfEnabledAsync(message, messageType, cancellationToken);
     await _invokeLocalRunPostLifecycleAsync(message, messageType, envelope, sourceEnvelope: null, storedId, cancellationToken);
     await _invokeImmediateDetachedReceptorsAsync(envelope, messageType);
+  }
+
+  /// <summary>Queues and flushes a local handler's held writes through a scope of their own, as an outbox write is.</summary>
+  private async ValueTask _releaseHeldWritesAsync(IReadOnlyList<OutboxMessage> held, CancellationToken cancellationToken) {
+    var scope = _scopeFactory.CreateAsyncScope();
+    try {
+      var strategy = scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>()
+        ?? throw new InvalidOperationException(
+          "IWorkCoordinatorStrategy is registered but resolved to nothing, so the outbox writes of a local handler cannot be queued.");
+      await CommandRefusal.QueueAndFlushAsync(strategy, held, cancellationToken).ConfigureAwait(false);
+    } finally {
+      await scope.DisposeAsync().ConfigureAwait(false);
+    }
   }
 
   /// <summary>
@@ -2332,7 +2346,7 @@ public abstract partial class Dispatcher(
     var hasSyncAttributes = _receptorRegistry is not null && _localReceptorsFor(messageType).Exists(r => r.SyncAttributes is { Count: > 0 });
 
     // Try async receptor first (async takes precedence); two or more local receptors all run (#1412)
-    var asyncInvoker = _runnerAsVoid(messageType) ?? GetVoidReceptorInvoker(actualMessage, messageType);
+    var asyncInvoker = _runnerAsVoid(messageType) ?? (GetVoidReceptorInvoker(actualMessage, messageType) is { } own ? _holdingVoid(own) : null);
     if (asyncInvoker != null) {
       return _localInvokeVoidWithTracingAsyncInternalAsync<TMessage>(message, actualMessage, messageType, context, asyncInvoker, new CallerLocation(callerMemberName, callerFilePath, callerLineNumber));
     }
@@ -6856,13 +6870,55 @@ public abstract partial class Dispatcher(
 
   private VoidReceptorInvoker? _runnerAsVoid(Type messageType) =>
     GetLocalReceptorRunner<object>(messageType, wantsAnswer: false) is { } runner
-      ? msg => new ValueTask(runner(msg, null, CancellationToken.None))
+      ? _holdingVoid(msg => new ValueTask(runner(msg, null, CancellationToken.None)))
       : null;
 
   private ReceptorInvoker<TResult>? _runnerAsResult<TResult>(Type messageType) =>
     GetLocalReceptorRunner<TResult>(messageType, wantsAnswer: true) is { } runner
-      ? async msg => (await runner(msg, null, CancellationToken.None).ConfigureAwait(false))!
+      ? _holdingResult<TResult>(async msg => (await runner(msg, null, CancellationToken.None).ConfigureAwait(false))!)
       : null;
+
+  // ============================================================
+  // Held writes (#2653): every async local invoker the dispatcher obtains passes through one of these, so its
+  // handler's outbox writes are held until it returns and a refusal drops them. A sync receptor's body has no
+  // awaitable dispatch to queue through, so the sync invokers are not wrapped.
+  // ============================================================
+
+  /// <summary>
+  /// <paramref name="inner"/> with its handler's outbox writes held until it returns (#2653): a refusal
+  /// (<see cref="CommandRefusedException"/>) drops them and reaches the caller; success or any other failure sends them
+  /// as before. A host without an outbox gets <paramref name="inner"/> itself, so its local invoke stays allocation-free.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#a-local-caller</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCommandRefusalTests.cs</tests>
+  private ReceptorInvoker<TResult> _holdingResult<TResult>(ReceptorInvoker<TResult> inner) =>
+    !_outboxRegistered
+      ? inner
+      : msg => CommandRefusal.HoldingWritesAsync(
+        (Dispatcher: this, Inner: inner, Message: msg),
+        static s => s.Inner(s.Message),
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None));
+
+  /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
+  private VoidReceptorInvoker _holdingVoid(VoidReceptorInvoker inner) =>
+    !_outboxRegistered
+      ? inner
+      : msg => new ValueTask(CommandRefusal.HoldingWritesAsync(
+        (Dispatcher: this, Inner: inner, Message: msg),
+        static async s => {
+          await s.Inner(s.Message).ConfigureAwait(false);
+          return true;
+        },
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None)).AsTask());
+
+  /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
+  private Func<object, ValueTask<object?>> _holdingAny(Func<object, ValueTask<object?>> inner) =>
+    !_outboxRegistered
+      ? inner
+      : msg => CommandRefusal.HoldingWritesAsync(
+        (Dispatcher: this, Inner: inner, Message: msg),
+        static s => s.Inner(s.Message),
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None));
 
   /// <summary>
   /// Implemented by generated code - returns a sync delegate for invoking a sync receptor.

@@ -34,7 +34,9 @@ public sealed class DispatchOutboxCollector {
 
   private readonly List<OutboxMessage> _collected = [];
 
-  private DispatchOutboxCollector() { }
+  private DispatchOutboxCollector(DispatchOutboxCollector? outer) {
+    Outer = outer;
+  }
 
   /// <summary>The collector active on the current async flow, or null when outbox writes go through normally.</summary>
   public static DispatchOutboxCollector? Current => _current.Value;
@@ -43,13 +45,22 @@ public sealed class DispatchOutboxCollector {
   public IReadOnlyList<OutboxMessage> Collected => _collected;
 
   /// <summary>
+  /// The collector that was active when this one opened, or null for the outermost: a nested step (a receptor that
+  /// invokes another locally) holds its writes in its own collector while the step around it still holds its own, and
+  /// both are the same open work. Whoever asks what the open work holds walks this chain, not just <see cref="Current"/>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/fold-on-read#pending-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/StreamModelTests.cs:GetAsync_InANestedUnitOfWork_PassesWhatEveryHoldingUnitHolds_OutermostFirstAsync</tests>
+  internal DispatchOutboxCollector? Outer { get; }
+
+  /// <summary>
   /// Opens a collector on the current async flow. Outbox writes are buffered until the returned scope is
   /// disposed, which restores the previous collector (supporting nesting). Read <see cref="Collected"/>
   /// before disposing.
   /// </summary>
   public static CollectingScope BeginCollecting() {
     var previous = _current.Value;
-    var collector = new DispatchOutboxCollector();
+    var collector = new DispatchOutboxCollector(previous);
     _current.Value = collector;
     return new CollectingScope(collector, previous);
   }
@@ -59,6 +70,21 @@ public sealed class DispatchOutboxCollector {
     ArgumentNullException.ThrowIfNull(message);
     _collected.Add(message);
   }
+
+  /// <summary>
+  /// Whether this collector holds the message <paramref name="messageId"/>. A held message is not written until the
+  /// step that opened the collector ends, so nothing inside that step can see it applied (#2653).
+  /// </summary>
+  /// <param name="messageId">The message id to look for.</param>
+  /// <returns><see langword="true"/> when it is held.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
+  internal bool HoldsMessage(Guid messageId) => _collected.Exists(m => m.MessageId == messageId);
+
+  /// <summary>Whether this collector holds a message on stream <paramref name="streamId"/> (#2653).</summary>
+  /// <param name="streamId">The stream id to look for.</param>
+  /// <returns><see langword="true"/> when a message on that stream is held.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
+  internal bool HoldsStream(Guid streamId) => _collected.Exists(m => m.StreamId is { } held && held == streamId);
 
   /// <summary>Disposable handle for an open collector. Disposing restores the previously-active collector.</summary>
   public readonly struct CollectingScope : IDisposable {

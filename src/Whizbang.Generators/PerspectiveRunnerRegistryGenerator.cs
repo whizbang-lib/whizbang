@@ -175,7 +175,8 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
         AllowsMixed: _allowsMixedEphemeralAndSourced(classSymbol),
         AllowsMixedStreams: MixedStreamOptIn.AllowsStreams(classSymbol),
         MixedStreamPairs: _mixedStreamPairs(singleStreamInterfaces, globalInterfaces),
-        UnconditionalPurges: _unconditionalPurges(classSymbol, singleStreamInterfaces, globalInterfaces)
+        UnconditionalPurges: _unconditionalPurges(classSymbol, singleStreamInterfaces, globalInterfaces),
+        IsSingleStream: globalInterfaces.Count == 0
     );
   }
 
@@ -488,6 +489,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
       source.AppendLine($"    services.AddScoped<{perspective.ClassName}>();");
       source.AppendLine($"    services.AddScoped<{perspective.RunnerName}>();");
     }
+    _appendStreamModelRegistrations(source, perspectives);
 
     source.AppendLine();
     source.AppendLine("    // TURNKEY: Register shutdown service BEFORE workers (LIFO: stops AFTER workers)");
@@ -511,6 +513,34 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     source.AppendLine("  }");
     source.AppendLine("}");
     source.AppendLine();
+  }
+
+  /// <summary>
+  /// The fold on read of each perspective keyed by a single stream (#2640): IStreamModel of its model, over its runner, so
+  /// a receptor injects it with nothing to wire. A model a global perspective maintains is keyed by its partition, not a
+  /// stream, and a model two perspectives maintain has two folds, neither of them the model's; neither gets one, and a
+  /// request for one is WHIZ901. TryAdd, because every perspective assembly a host loads generates this registration.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveStreamModelRegistrationTests.cs</tests>
+  private static void _appendStreamModelRegistrations(StringBuilder source, ImmutableArray<PerspectiveRegistryInfo> perspectives) {
+    var foldable = perspectives
+      .GroupBy(p => p.ModelType, StringComparer.Ordinal)
+      .Where(g => g.Count() == 1 && g.First().IsSingleStream)
+      .Select(g => g.First())
+      .OrderBy(p => p.SimpleName, StringComparer.Ordinal)
+      .ToList();
+    if (foldable.Count == 0) {
+      return;
+    }
+    source.AppendLine();
+    source.AppendLine("    // The fold on read of each perspective keyed by a single stream (#2640)");
+    foreach (var perspective in foldable) {
+      source.AppendLine(
+        "    global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions"
+        + $".TryAddScoped<global::Whizbang.Core.Perspectives.IStreamModel<{perspective.ModelType}>>(services, "
+        + $"sp => new global::Whizbang.Core.Perspectives.StreamModel<{perspective.ModelType}>("
+        + $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{perspective.RunnerName}>(sp), sp));");
+    }
   }
 
   /// <summary>
@@ -557,6 +587,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
 /// <param name="AllowsMixedStreams">Whether that attribute sets Streams = MixedStreams.Allow (#2255)</param>
 /// <param name="MixedStreamPairs">The generated MixedStreamPair constructions of the (ephemeral, Sourced) pairs it applies, or null (#2255)</param>
 /// <param name="UnconditionalPurges">Runtime-format event types whose Apply can only purge the row, or null (#2314)</param>
+/// <param name="IsSingleStream">Whether every interface the perspective implements keys its rows by one stream (#2640)</param>
 internal sealed record PerspectiveRegistryInfo(
     string ClassName,
     string SimpleName,
@@ -568,5 +599,6 @@ internal sealed record PerspectiveRegistryInfo(
     bool AllowsMixed = false,
     bool AllowsMixedStreams = false,
     EquatableArray<string>? MixedStreamPairs = null,
-    EquatableArray<string>? UnconditionalPurges = null
+    EquatableArray<string>? UnconditionalPurges = null,
+    bool IsSingleStream = true
 );

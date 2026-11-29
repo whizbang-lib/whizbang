@@ -410,6 +410,9 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
   /// <summary>False for a store that tracks no versions (every read Unchecked).</summary>
   public bool Versioned { get; set; } = true;
 
+  /// <summary>False for a store that keeps no metadata beside a row: its metadata read answers null.</summary>
+  public bool KeepsMetadata { get; set; } = true;
+
   /// <summary>Refuses every write quietly, as the ordering guard does.</summary>
   public bool RefuseWrites { get; set; }
 
@@ -443,6 +446,10 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
       scope);
 
   public void Touch(Guid id) => _rows[id] = _rows[id] with { Version = ++_nextVersion };
+  public void Remove(Guid id) => _rows.Remove(id);
+
+  /// <summary>Called before each read of a row's model, so a test can move the row between the reads of a fold.</summary>
+  public Action<Guid>? OnModelRead { get; set; }
   public bool Has(Guid id) => _rows.ContainsKey(id);
   public RbModel Row(Guid id) => _rows[id].Model;
   public PerspectiveMetadata MetadataOf(Guid id) => _rows[id].Metadata;
@@ -484,11 +491,12 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
 
   public Task<RbModel?> GetByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) {
     RowReads.Add(streamId);
+    OnModelRead?.Invoke(streamId);
     return Task.FromResult(_rows.TryGetValue(streamId, out var row) ? row.Model : null);
   }
 
   public Task<PerspectiveMetadata?> GetMetadataByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
-    Task.FromResult(_rows.TryGetValue(streamId, out var row) ? row.Metadata : null);
+    Task.FromResult(KeepsMetadata && _rows.TryGetValue(streamId, out var row) ? row.Metadata : null);
 
   public Task<bool> TryUpsertAsync(Guid streamId, RbModel model, PerspectiveScope scope, bool forceUpdateScope,
       PerspectiveMetadata metadata, PerspectiveRowVersion expectedVersion, CancellationToken cancellationToken = default) =>

@@ -162,6 +162,9 @@ public sealed partial class PerspectiveSyncAwaiter(
 
     var stopwatch = _clock.StartNew();
     var pendingEvents = _tracker.GetEmittedEvents(options.Filter);
+    foreach (var pendingEventId in pendingEvents.Select(pending => pending.EventId)) {
+      _throwIfAwaitingAHeldWrite($"event {pendingEventId}", pendingEventId, streamId: null);
+    }
 
     var perspectiveName = _getPerspectiveName(perspectiveType);
 
@@ -230,6 +233,7 @@ public sealed partial class PerspectiveSyncAwaiter(
       CancellationToken ct = default) {
     ArgumentNullException.ThrowIfNull(perspectiveType);
     _throwIfInsideInlineStage();
+    _throwIfAwaitingAHeldWrite($"stream {streamId}", eventIdToAwait, streamId);
     return _waitForStreamCoreAsync(perspectiveType, streamId, eventTypes, timeout, eventIdToAwait, ct);
   }
 
@@ -285,6 +289,7 @@ public sealed partial class PerspectiveSyncAwaiter(
       CancellationToken ct = default) {
     ArgumentNullException.ThrowIfNull(perspectiveType);
     _throwIfInsideInlineStage();
+    _throwIfAwaitingAHeldWrite($"event {eventId}", eventId, streamId: null);
     return _waitForAppliedAsync(
       new AppliedEventInquiry(_getPerspectiveName(perspectiveType), eventId), timeout, ct);
   }
@@ -299,6 +304,7 @@ public sealed partial class PerspectiveSyncAwaiter(
     ArgumentNullException.ThrowIfNull(perspectiveType);
     ArgumentOutOfRangeException.ThrowIfLessThan(streamPosition, 1);
     _throwIfInsideInlineStage();
+    _throwIfAwaitingAHeldWrite($"position {streamPosition} of stream {streamId}", eventId: null, streamId);
     return _waitForAppliedAsync(
       new AppliedEventInquiry(_getPerspectiveName(perspectiveType), null, streamId, streamPosition), timeout, ct);
   }
@@ -596,6 +602,26 @@ public sealed partial class PerspectiveSyncAwaiter(
     Message = "[SYNC_DEBUG] WaitForStreamAsync: No events tracked for stream={StreamId}. Returning NoPendingEvents."
   )]
   private static partial void LogSyncDebugNoEventsFound(ILogger logger, Guid streamId);
+
+  /// <summary>
+  /// Throws when the wait is for something the current step, or any step it runs inside, still holds (#2653): a
+  /// receptor's outbox writes are held until it returns, so a receptor that publishes and then waits in its own body (or
+  /// in a receptor it invokes locally) for what it published to be applied would wait out its whole timeout. It fails at
+  /// once instead, saying why.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
+  private static void _throwIfAwaitingAHeldWrite(string awaited, Guid? eventId, Guid? streamId) {
+    // A nested step's wait is for a write any step around it may hold, so the whole chain of holding collectors is asked
+    for (var held = DispatchOutboxCollector.Current; held is not null; held = held.Outer) {
+      if ((eventId is { } awaitedEvent && held.HoldsMessage(awaitedEvent)) || (streamId is { } awaitedStream && held.HoldsStream(awaitedStream))) {
+        throw new InvalidOperationException(
+          $"This receptor is waiting for {awaited} to be applied, but what it published is still held: a receptor's " +
+          "outbox writes are written only when it returns (so a refusal can drop them), and the wait could never finish. " +
+          "Wait after the receptor returns, in a later stage or in the caller, or use the state the receptor computed.");
+      }
+    }
+  }
 
   /// <summary>
   /// Throws if called from inside an Inline lifecycle stage.
