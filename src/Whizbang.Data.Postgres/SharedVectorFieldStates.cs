@@ -44,7 +44,8 @@ public static partial class SharedVectorFieldStates {
       SharedVectorFields.Declare(DeclaredShared(payloads));
       await using (var present = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection) { CommandTimeout = commandTimeoutSeconds }) {
         present.Parameters.AddWithValue(PgIdentifier.Qualify(schema, "wh_shared_vector_fields"));
-        if (!(bool)(await present.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!) {
+        var exists = (bool)(await present.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        if (!exists) {
           return;
         }
       }

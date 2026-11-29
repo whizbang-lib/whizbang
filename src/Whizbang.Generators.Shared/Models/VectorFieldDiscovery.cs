@@ -16,5 +16,5 @@ namespace Whizbang.Generators.Shared.Models;
 public static class VectorFieldDiscovery {
   /// <summary>Whether the attribute declares <c>Shared = true</c> (#2629); a field without it keeps its vector in the row.</summary>
   public static bool IsShared(AttributeData attribute) =>
-    attribute.NamedArguments.Any(a => a.Key == "Shared" && a.Value.Value is true);
+    attribute.NamedArguments.Any(a => a.Key == "Shared" && Equals(a.Value.Value, true));
 }
