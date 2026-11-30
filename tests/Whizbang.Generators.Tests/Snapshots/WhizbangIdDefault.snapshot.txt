@@ -65,6 +65,18 @@ public readonly partial struct ProductId : global::Whizbang.Core.IWhizbangId, IE
   /// <summary>Creates a new instance with sub-millisecond precision from the framework's UUIDv7 generator. Preserves tracking metadata.</summary>
   public static ProductId New() => new(TrackedGuid.New());
 
+  /// <summary>
+  /// Not available until ProductId is pinned: a derived id needs an input that survives a rename. Pin the type with
+  /// <c>[PinnedId("...")]</c> on its declaration, or <c>[WhizbangId(PinnedId = "...")]</c> where it is declared. A call
+  /// does not compile (WHIZ118).
+  /// </summary>
+  /// <param name="handling">The handling the id would be created in.</param>
+  /// <param name="purpose">What the id would be for.</param>
+  /// <returns>Never returns.</returns>
+  /// <exception cref="NotSupportedException">Always: ProductId has no pinned id.</exception>
+  public static ProductId DeriveFrom(global::Whizbang.Core.Messaging.Handling handling, string purpose) =>
+    throw global::Whizbang.Core.Messaging.StrongIdDerivation.NotPinned("ProductId");
+
   /// <summary>Determines whether two instances are equal.</summary>
   public bool Equals(ProductId other) => _tracked.Value.Equals(other._tracked.Value);
 

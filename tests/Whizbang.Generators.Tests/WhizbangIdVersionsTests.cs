@@ -93,7 +93,8 @@ public class WhizbangIdVersionsTests {
   /// <summary>
   /// The default rule generates, byte for byte, what the generator produced before <c>Versions</c> existed, apart from
   /// the grandfathered-values hook (#2517) and <c>IsAccepted</c>: <c>Snapshots/WhizbangIdDefault.snapshot.txt</c> is
-  /// develop's output for this source, captured before #2516, and the output with the hook's declaration, its helper,
+  /// develop's output for this source, captured before #2516 and refreshed for develop's <c>DeriveFrom</c> (#2604), and
+  /// the output with the hook's declaration, its helper,
   /// its two guard clauses and <c>IsAccepted</c> taken out is that snapshot. Anything else that changes the default
   /// output fails here.
   /// </summary>
