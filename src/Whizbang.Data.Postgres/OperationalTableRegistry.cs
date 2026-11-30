@@ -76,6 +76,7 @@ public static class OperationalTableRegistry {
     _rolling("wh_archive_restore_requests", OperationalCategory.Queues,
       "Restored requests are removed after the Queues retention; Pending, Restoring and Failed are work and back-pressure, and stay",
       sweptHere: true),
+    _state("wh_archived_event_positions", "archived events: one row per event archived to an object store, removed with its object's manifest row (#2701)"),
     _state("wh_bootstrap_closure", "configuration: the migration bootstrap marker"),
     _rolling("wh_collective_apply_progress", OperationalCategory.Deliveries, "own retention: collective_apply_progress_retention_days (7)"),
     _state("wh_collective_ordering_heads", "ordering keys in use; idle keys go after collective_ordering_head_retention_days"),
