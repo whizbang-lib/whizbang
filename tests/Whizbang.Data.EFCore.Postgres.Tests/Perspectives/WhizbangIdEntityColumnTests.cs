@@ -198,6 +198,39 @@ public class WhizbangIdEntityColumnTests {
       });
   }
 
+  /// <summary>A value object with a <c>Value</c> member that is not a strongly-typed id.</summary>
+  public sealed class Money {
+    public decimal Value { get; set; }
+    public string Currency { get; set; } = string.Empty;
+  }
+
+  public sealed class PricedItem {
+    public Guid Id { get; set; }
+    public Money Price { get; set; } = new();
+  }
+
+  public sealed class CostedItem {
+    public Guid Id { get; set; }
+    public Money Cost { get; set; } = new();
+  }
+
+  private sealed class PriceContext(DbContextOptions<PriceContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<PricedItem>(e => {
+        e.ToTable("items");
+        e.ComplexProperty(x => x.Price);
+      });
+  }
+
+  /// <summary><c>Price</c> renamed to <c>Cost</c>: Entity Framework scaffolds the columns' renames.</summary>
+  private sealed class CostContext(DbContextOptions<CostContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<CostedItem>(e => {
+        e.ToTable("items");
+        e.ComplexProperty(x => x.Cost);
+      });
+  }
+
   /// <summary>The model as an earlier release mapped it: each id a complex type, or a converter of the model's own.</summary>
   private sealed class EarlierContext(DbContextOptions<EarlierContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
@@ -289,6 +322,19 @@ public class WhizbangIdEntityColumnTests {
     current.GetService<IMigrationsModelDiffer>().GetDifferences(
       earlier.GetService<IDesignTimeModel>().Model.GetRelationalModel(),
       current.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+
+  /// <summary>
+  /// What <c>dotnet ef migrations add</c> scaffolds on <paramref name="current"/> from a compiled model snapshot: the
+  /// snapshot's model, processed as the scaffolder processes it (finalized and initialized at design time), diffed with
+  /// the current design-time model. A snapshot maps each complex type as a property bag named after its CLR type, so the
+  /// diff cannot read the id's CLR type off it.
+  /// </summary>
+  private static IReadOnlyList<MigrationOperation> _migrationsAddFromSnapshot(ModelSnapshot snapshot, DbContext current) {
+    var model = snapshot.Model is IMutableModel mutable ? mutable.FinalizeModel() : snapshot.Model;
+    var initialized = current.GetService<IModelRuntimeInitializer>().Initialize(model, designTime: true, validationLogger: null);
+    return current.GetService<IMigrationsModelDiffer>().GetDifferences(
+      initialized.GetRelationalModel(), current.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+  }
 
   [Test]
   public async Task AnIdOutsideADocument_IsAColumnNamedAfterItsProperty_OnEitherPathAsync() {
@@ -479,5 +525,82 @@ public class WhizbangIdEntityColumnTests {
     var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAdd(earlier, current));
 
     await Assert.That(refused.Message).Contains("Route_Ta_Value").And.Contains("Route_To").And.Contains("by hand");
+  }
+
+  /// <summary>
+  /// Round 9: only a strongly-typed id's earlier column is refused. Renaming a value object with a <c>Value</c> member,
+  /// such as <c>Money { Value, Currency }</c>, is Entity Framework's own rename of each of its columns.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task MigrationsAdd_RenamingAValueObjectWithAValueMember_IsARenameOfItsColumnsAsync(bool whizbang) {
+    await using var earlier = _context<PriceContext>(whizbang: false);
+    await using var current = _context<CostContext>(whizbang);
+
+    var operations = _migrationsAdd(earlier, current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order().ToList())
+      .IsEquivalentTo(["Price_Currency->Cost_Currency", "Price_Value->Cost_Value"]);
+  }
+
+  /// <summary>The same rename, diffed from a compiled model snapshot, as <c>dotnet ef migrations add</c> diffs it.</summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_RenamingAValueObjectWithAValueMember_IsARenameOfItsColumnsAsync() {
+    await using var current = _context<CostContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new PriceSnapshot(), current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order().ToList())
+      .IsEquivalentTo(["Price_Currency->Cost_Currency", "Price_Value->Cost_Value"]);
+  }
+
+  /// <summary>
+  /// <c>dotnet ef migrations add</c> diffs against the compiled snapshot, whose complex types are property bags: the
+  /// existing id's old column still goes to its own id's column, and the new id is added.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_ANewIdOfAnExistingIdsType_IsAdded_AndTheExistingIdKeepsItsColumnAsync() {
+    await using var current = _context<CurrentTaToContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new EarlierTaSnapshot(), current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").ToList())
+      .IsEquivalentTo(["Route_Ta_Value->Route_Ta"]);
+    await Assert.That(operations.OfType<AddColumnOperation>().Select(a => a.Name).ToList()).IsEquivalentTo(["Route_To"]);
+  }
+
+  /// <summary>From the snapshot too, an id's old column that would go to another id's column is refused.</summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_RefusesToMoveAnIdsValuesToAnotherIdAsync() {
+    await using var current = _context<CurrentToContext>(whizbang: true);
+
+    var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAddFromSnapshot(new EarlierTaSnapshot(), current));
+
+    await Assert.That(refused.Message).Contains("Route_Ta_Value").And.Contains("Route_To").And.Contains("by hand");
+  }
+
+  /// <summary>The snapshots name each type as Entity Framework names it in the live model they were written from.</summary>
+  [Test]
+  public async Task TheSnapshots_NameEachComplexType_AsTheLiveModelDoesAsync() {
+    await using var ta = _context<EarlierTaContext>(whizbang: false);
+    await using var price = _context<PriceContext>(whizbang: false);
+
+    static List<string> names(IModel model) {
+      var all = new List<string>();
+      void collect(ITypeBase type) {
+        foreach (var complex in type.GetComplexProperties()) {
+          all.Add(complex.ComplexType.Name);
+          collect(complex.ComplexType);
+        }
+      }
+      foreach (var entity in model.GetEntityTypes()) {
+        collect(entity);
+      }
+      return [.. all.Order(StringComparer.Ordinal)];
+    }
+
+    await Assert.That(names(new EarlierTaSnapshot().Model)).IsEquivalentTo(names(ta.GetService<IDesignTimeModel>().Model));
+    await Assert.That(names(new PriceSnapshot().Model)).IsEquivalentTo(names(price.GetService<IDesignTimeModel>().Model));
   }
 }
