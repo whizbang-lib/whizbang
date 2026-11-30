@@ -165,8 +165,8 @@ public class SealPinReportSqlTests : EFCoreTestBase {
   }
 
   private static List<string> _warnings(ListLogger logger, Guid origin) =>
-    logger.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains(origin.ToString(), StringComparison.Ordinal))
-      .Select(e => e.Message).ToList();
+    [.. logger.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains(origin.ToString(), StringComparison.Ordinal))
+      .Select(e => e.Message)];
 
   private PostgresArchiveConnection _connection() =>
     new(async ct => {
