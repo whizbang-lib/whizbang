@@ -27,9 +27,18 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
 
   /// <inheritdoc/>
   async Task<TModel?> IPerspectiveStreamFold<TModel>.FoldAsync(
-      Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, CancellationToken cancellationToken) {
+      Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, CancellationToken cancellationToken) =>
+    (await ((IPerspectiveStreamFold<TModel>)this).FoldAsync(streamId, pendingEvents, StreamFoldOptions.Unscoped, cancellationToken)
+      .ConfigureAwait(false)).Model;
+
+  /// <inheritdoc/>
+  async Task<StreamFold<TModel>> IPerspectiveStreamFold<TModel>.FoldAsync(
+      Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, StreamFoldOptions options, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(pendingEvents);
-    var (stored, position) = await _readRowForFoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+    ArgumentNullException.ThrowIfNull(options);
+    var (stored, position, rowScope) = await _readRowForFoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+    // #2674: the row keeps its stored scope whatever the fold reads, so a scoped read judges the row that exists.
+    var rowExists = stored is not null;
 
     // The row's own position anchors the read, never the cursor, which can lag the row write. A row that records no
     // position cannot say which events it holds, so the stream is folded from its start onto an empty model.
@@ -50,11 +59,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
       }
     }
 
-    var fold = new StreamFoldState(stored, _serviceProvider.GetRequiredService<TPerspective>(), streamId);
+    var fold = new StreamFoldState(stored, _serviceProvider.GetRequiredService<TPerspective>(), streamId, rowScope);
     var folded = new HashSet<Guid>();
     foreach (var envelope in StreamOrder.InStreamOrder(committed)) {
       folded.Add(envelope.MessageId.Value);
-      _foldOnRead(fold, envelope.MessageId.Value, envelope.Payload, envelope.IsFirstInLocalStream);
+      _foldOnRead(fold, envelope.MessageId.Value, envelope.Payload, envelope.IsFirstInLocalStream, envelope.GetCurrentScope()?.Scope);
     }
     // The unit of work's own events, after the committed ones, in the order it emitted them. The first of them is the
     // stream's first event only when nothing at all was read before it.
@@ -63,20 +72,38 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
       if (!folded.Add(pending.MessageId) || Array.IndexOf(_handledEventTypes, pending.Event.GetType()) < 0) {
         continue;
       }
-      _foldOnRead(fold, pending.MessageId, pending.Event, nothingBefore);
+      _foldOnRead(fold, pending.MessageId, pending.Event, nothingBefore, pending.Scope);
       nothingBefore = false;
     }
-    return fold.Exists ? fold.Model : null;
+    var model = fold.Exists ? fold.Model : null;
+    // #2674: a scoped read answers only a model whose row, as the perspective would write it after these events, the
+    // caller's scope passes; a lens read of another scope's row finds none, and so does this one.
+    if (model is not null && options.Scope is { } scope && !ScopeFilterMatcher.Matches(scope, _foldedScope(fold, rowExists))) {
+      model = null;
+    }
+    return new StreamFold<TModel>(model);
   }
 
-  /// <inheritdoc/>
-  Task<StreamFold<TModel>> IPerspectiveStreamFold<TModel>.FoldAsync(
-      Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, StreamFoldOptions options, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  /// <summary>
+  /// The scope the row has once the perspective applies the folded events, decided as the live apply decides it
+  /// (<see cref="_resolveScopeWrite"/>, <see cref="_heldRowOf"/>): an existing row keeps its stored scope unless the
+  /// model's [InheritScope] Always fields or a scope event change it, and a new row takes the scope of the events that
+  /// create it.
+  /// </summary>
+  private PerspectiveScope? _foldedScope(StreamFoldState fold, bool rowExists) {
+    var write = ScopeInheritance.Resolve(
+      fold.LastScope, fold.RowScope, rowExists, _traits.InheritScopeOnCreate, _traits.InheritScopeAlways, fold.ScopeEventScope);
+    return !rowExists || write.ForceUpdate ? write.Scope : fold.RowScope;
+  }
 
   /// <summary>The model a fold on read carries from event to event.</summary>
-  private sealed class StreamFoldState(TModel? stored, TPerspective perspective, Guid streamId) {
+  private sealed class StreamFoldState(TModel? stored, TPerspective perspective, Guid streamId, PerspectiveScope? rowScope) {
     public TModel? Model { get; set; } = stored;
+    public PerspectiveScope? RowScope { get; } = rowScope;
+    /// <summary>The scope of the latest folded event that carried one, as the live apply tracks it.</summary>
+    public PerspectiveScope? LastScope { get; set; }
+    /// <summary>The scope the latest folded scope event set, or null when none did.</summary>
+    public PerspectiveScope? ScopeEventScope { get; set; }
     public bool Exists { get; set; } = stored is not null;
     public bool Purged { get; set; }
     public TPerspective Perspective { get; } = perspective;
@@ -89,7 +116,16 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
   /// it, from an empty model. An Apply that throws is a transient read error, never a skipped event: the live apply skips
   /// it and moves on, but a read that skipped it would answer with a model the stream does not have.
   /// </summary>
-  private void _foldOnRead(StreamFoldState fold, Guid eventId, IEvent @event, bool isFirstEventInStream) {
+  private void _foldOnRead(StreamFoldState fold, Guid eventId, IEvent @event, bool isFirstEventInStream, PerspectiveScope? scope) {
+    // #2674: the scope the row would take, tracked as the live apply tracks it (_foldEvent, _applyScopeEvent).
+    if (scope is not null) {
+      fold.LastScope = scope;
+    }
+    if (@event is IScopeEvent scopeEvent) {
+      fold.ScopeEventScope = _traits.HasScopeInterface && fold.Perspective is IPerspectiveScopeFor<TModel> decides
+        ? decides.ApplyScope(fold.ScopeEventScope ?? fold.RowScope ?? new PerspectiveScope(), scopeEvent.Scope)
+        : scopeEvent.Scope;
+    }
     var current = fold.Model ?? CreateEmptyModel(fold.StreamId);
     TModel? applied;
     ModelAction action;
@@ -132,22 +168,24 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
   /// position first, then model, then position again: a writer that commits between the two reads moves the version, and
   /// the pair is read again, because a model newer than its position would fold the newer events a second time.
   /// </summary>
-  private async Task<(TModel? Model, PerspectiveMetadata? Position)> _readRowForFoldAsync(
+  private async Task<(TModel? Model, PerspectiveMetadata? Position, PerspectiveScope? Scope)> _readRowForFoldAsync(
       Guid streamId, CancellationToken cancellationToken) {
     for (var attempt = 1; attempt <= MAX_FOLD_READ_ATTEMPTS; attempt++) {
       var before = await _perspectiveStore.ReadForApplyAsync(streamId, cancellationToken).ConfigureAwait(false);
       if (before.Version.State == PerspectiveRowVersionState.Absent) {
-        return (null, null);
+        return (null, null, null);
       }
       var model = await _perspectiveStore.GetByStreamIdAsync(streamId, cancellationToken).ConfigureAwait(false);
       if (!before.Version.IsChecked) {
+        // A store that tracks no versions reads no scope with the row either (#2674): a scoped read cannot show the row
+        // is the caller's, so it answers none.
         return model is null
-          ? (null, null)
-          : (model, await _perspectiveStore.GetMetadataByStreamIdAsync(streamId, cancellationToken).ConfigureAwait(false));
+          ? (null, null, null)
+          : (model, await _perspectiveStore.GetMetadataByStreamIdAsync(streamId, cancellationToken).ConfigureAwait(false), null);
       }
       var afterRead = await _perspectiveStore.ReadForApplyAsync(streamId, cancellationToken).ConfigureAwait(false);
       if (afterRead.Version == before.Version) {
-        return (model, before.Metadata);
+        return (model, before.Metadata, before.Scope);
       }
     }
     throw new StreamModelReadException(

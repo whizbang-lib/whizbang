@@ -44,7 +44,8 @@ public class StreamModelRegistrationTests {
     await using var provider = services.BuildServiceProvider();
     await using var scope = provider.CreateAsyncScope();
 
-    var model = await scope.ServiceProvider.GetRequiredService<IStreamModel<RbModel>>().GetAsync(harness.StreamId);
+    // The registration is under test, not the caller's scope (#2674), so the read is across scopes.
+    var model = await scope.ServiceProvider.GetRequiredService<IStreamModel<RbModel>>().GetUnscopedAsync(harness.StreamId);
 
     await Assert.That(model!.Marks).IsEqualTo("ao");
     await Assert.That(harness.Rows.Writes).IsEqualTo(0);
