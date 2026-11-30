@@ -27,19 +27,34 @@ internal static class StrongIdDocumentTarget {
       context.Database.IsRelational() ? PostgresServerDatabase.KeyOf(context.Database.GetDbConnection()) : null, schema);
 
   /// <summary>
-  /// Targets every schema the context's next save writes into: the tables of each tracked entity added or modified. The
+  /// Targets every schema the context's next save writes into: the tables of each tracked entity it does not delete. The
   /// save writes a strongly-typed id as its UUID string only while every one of their gates is open, so one schema's form
   /// never reaches another's rows (#2518). Call <see cref="ResolveAsync"/> first, so the database is known by the name the
   /// server gives it.
   /// </summary>
+  /// <remarks>
+  /// The entries are read with automatic change detection off, so naming the schemas is not a second scan of every
+  /// tracked entity before the save's own. An entity changed since the last scan is then still <c>Unchanged</c>, which is
+  /// why every entry not being deleted counts, not only the added and modified ones: a schema of a row the save will not
+  /// write only keeps the form every release reads.
+  /// </remarks>
   /// <param name="context">The context about to save.</param>
   /// <returns>The scope; disposing it restores the target before.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/StrongIdTrackedSaveFormTests.cs:FlushAsync_ScansForChangesOnceAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/StrongIdTrackedSaveFormTests.cs:FlushAsync_ARowOfAHeldSchemaChangedButNotYetDetected_StillHoldsTheFormAsync</tests>
   internal static IDisposable OfTracked(DbContext context) {
-    var schemas = context.ChangeTracker.Entries()
-      .Where(entry => entry.State is EntityState.Added or EntityState.Modified)
-      .Select(entry => entry.Metadata.GetSchema())
-      .Distinct(StringComparer.Ordinal)
-      .ToList();
+    var tracker = context.ChangeTracker;
+    var detects = tracker.AutoDetectChangesEnabled;
+    tracker.AutoDetectChangesEnabled = false;
+    List<string?> schemas;
+    try {
+      schemas = [.. tracker.Entries()
+        .Where(entry => entry.State is not (EntityState.Deleted or EntityState.Detached))
+        .Select(entry => entry.Metadata.GetSchema())
+        .Distinct(StringComparer.Ordinal)];
+    } finally {
+      tracker.AutoDetectChangesEnabled = detects;
+    }
     return WhizbangIdDocumentForm.WritingTo(
       context.Database.IsRelational() ? PostgresServerDatabase.KeyOf(context.Database.GetDbConnection()) : null, schemas);
   }
