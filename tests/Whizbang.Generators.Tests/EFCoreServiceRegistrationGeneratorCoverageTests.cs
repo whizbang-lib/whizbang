@@ -793,7 +793,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     await Assert.That(schemaExtensions).IsNotNull();
 
     var sourceText = schemaExtensions!.SourceText.ToString();
-    await Assert.That(sourceText).Contains("ext_id TEXT")
+    await Assert.That(sourceText).Contains("\"\"ext_id\"\" TEXT")
       .Because("ColumnName = \"ext_id\" should override snake_case \"external_id\"");
     await Assert.That(sourceText).DoesNotContain("external_id")
       .Because("Default snake_case column name must not be emitted when ColumnName is set");
@@ -852,12 +852,12 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     await Assert.That(schemaExtensions).IsNotNull();
 
     var sourceText = schemaExtensions!.SourceText.ToString();
-    await Assert.That(sourceText).Contains("title_vec vector(768)")
+    await Assert.That(sourceText).Contains("\"\"title_vec\"\" vector(768)")
       .Because("ColumnName = \"title_vec\" should override snake_case and keep the dimensions");
     // Default config strips the "Model" suffix: SearchModel => wh_per_search
     await Assert.That(sourceText).Contains("idx_search_title_vec_vec")
       .Because("Indexed vector field should get a vector index over the custom column");
-    await Assert.That(sourceText).Contains("body_embedding vector(512)")
+    await Assert.That(sourceText).Contains("\"\"body_embedding\"\" vector(512)")
       .Because("Second vector field should use default snake_case column name");
     await Assert.That(sourceText).DoesNotContain("idx_search_body_embedding_vec")
       .Because(" must suppress the vector index");
@@ -976,13 +976,13 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     await Assert.That(schemaExtensions).IsNotNull();
 
     var sourceText = schemaExtensions!.SourceText.ToString();
-    await Assert.That(sourceText).Contains("payload BYTEA")
+    await Assert.That(sourceText).Contains("\"\"payload\"\" BYTEA")
       .Because("byte[] should map to BYTEA");
-    await Assert.That(sourceText).Contains("scores REAL[]")
+    await Assert.That(sourceText).Contains("\"\"scores\"\" REAL[]")
       .Because("float[] (non-vector) should map to REAL[]");
-    await Assert.That(sourceText).Contains("averages DOUBLE PRECISION[]")
+    await Assert.That(sourceText).Contains("\"\"averages\"\" DOUBLE PRECISION[]")
       .Because("double[] should map to DOUBLE PRECISION[]");
-    await Assert.That(sourceText).Contains("duration TEXT")
+    await Assert.That(sourceText).Contains("\"\"duration\"\" TEXT")
       .Because("Unmapped types (TimeSpan) should fall back to TEXT");
   }
 
@@ -1482,7 +1482,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     var ddl = schemaExtensions!.SourceText.ToString();
 
     // The closed model's physical field still becomes a column - proves the extraction ran at all
-    await Assert.That(ddl).Contains("ext_id TEXT")
+    await Assert.That(ddl).Contains("\"\"ext_id\"\" TEXT")
       .Because("the closed sibling's physical field must still reach the DDL");
 
     // The open perspective was discovered too, so its model went through the same extraction

@@ -97,6 +97,30 @@ public class DapperPerspectiveStorePhysicalFieldTests : PostgresTestBase {
     await Assert.That(row.Owner).IsEqualTo(owner);
   }
 
+  /// <summary>
+  /// Issue #2670: a promoted column named by a reserved word is written quoted, on insert and on update.
+  /// </summary>
+  [Test]
+  public async Task Upsert_AColumnNamedByAReservedWord_IsWrittenAsync() {
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
+      await conn.OpenAsync();
+      await using var cmd = new NpgsqlCommand($"ALTER TABLE {TABLE_NAME} ADD COLUMN \"order\" INTEGER", conn);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    var id = Guid.CreateVersion7();
+
+    await _store().UpsertWithPhysicalFieldsAsync(id, new PhysicalModel(),
+      new Dictionary<string, object?> { ["order"] = 3 }, new PerspectiveScope());
+    await _store().UpsertWithPhysicalFieldsAsync(id, new PhysicalModel(),
+      new Dictionary<string, object?> { ["order"] = 4 }, new PerspectiveScope(), forceUpdateScope: false);
+
+    await using var read = new NpgsqlConnection(ConnectionString);
+    await read.OpenAsync();
+    await using var select = new NpgsqlCommand($"SELECT \"order\" FROM {TABLE_NAME} WHERE id = @id", read);
+    select.Parameters.AddWithValue(nameof(id), id);
+    await Assert.That(await select.ExecuteScalarAsync()).IsEqualTo(4);
+  }
+
   [Test]
   public async Task Upsert_Update_RewritesThePhysicalColumnsAsync() {
     var id = Guid.CreateVersion7();

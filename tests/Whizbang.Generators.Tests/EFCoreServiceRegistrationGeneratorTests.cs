@@ -1273,9 +1273,9 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var sourceText = schemaExtensions!.SourceText.ToString();
 
     // Should include physical fields as columns in CREATE TABLE
-    await Assert.That(sourceText).Contains("activity_id UUID")
+    await Assert.That(sourceText).Contains("\"\"activity_id\"\" UUID")
       .Because("Physical field ActivityId should be in DDL as activity_id UUID column");
-    await Assert.That(sourceText).Contains("activity_tree_id TEXT")
+    await Assert.That(sourceText).Contains("\"\"activity_tree_id\"\" TEXT")
       .Because("Physical field ActivityTreeId should be in DDL as activity_tree_id TEXT column");
 
     // Should include indexes for physical fields marked with Indexed = true
@@ -1357,21 +1357,21 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var sourceText = schemaExtensions!.SourceText.ToString();
 
     // Each keyword alias type must map to its correct PostgreSQL type, NOT fall through to TEXT
-    await Assert.That(sourceText).Contains("count INTEGER")
+    await Assert.That(sourceText).Contains("\"\"count\"\" INTEGER")
       .Because("int should map to INTEGER, not TEXT");
-    await Assert.That(sourceText).Contains("big_count BIGINT")
+    await Assert.That(sourceText).Contains("\"\"big_count\"\" BIGINT")
       .Because("long should map to BIGINT, not TEXT");
-    await Assert.That(sourceText).Contains("small_count SMALLINT")
+    await Assert.That(sourceText).Contains("\"\"small_count\"\" SMALLINT")
       .Because("short should map to SMALLINT, not TEXT");
-    await Assert.That(sourceText).Contains("is_active BOOLEAN")
+    await Assert.That(sourceText).Contains("\"\"is_active\"\" BOOLEAN")
       .Because("bool should map to BOOLEAN, not TEXT");
-    await Assert.That(sourceText).Contains("label TEXT")
+    await Assert.That(sourceText).Contains("\"\"label\"\" TEXT")
       .Because("string should map to TEXT");
-    await Assert.That(sourceText).Contains("price NUMERIC")
+    await Assert.That(sourceText).Contains("\"\"price\"\" NUMERIC")
       .Because("decimal should map to NUMERIC, not TEXT");
-    await Assert.That(sourceText).Contains("score DOUBLE PRECISION")
+    await Assert.That(sourceText).Contains("\"\"score\"\" DOUBLE PRECISION")
       .Because("double should map to DOUBLE PRECISION, not TEXT");
-    await Assert.That(sourceText).Contains("rating REAL")
+    await Assert.That(sourceText).Contains("\"\"rating\"\" REAL")
       .Because("float should map to REAL, not TEXT");
   }
 
@@ -1435,15 +1435,15 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    await Assert.That(sourceText).Contains("correlation_id UUID")
+    await Assert.That(sourceText).Contains("\"\"correlation_id\"\" UUID")
       .Because("Guid should map to UUID");
     await Assert.That(sourceText).Contains("created_at TIMESTAMPTZ")
       .Because("DateTime should map to TIMESTAMPTZ");
     await Assert.That(sourceText).Contains("updated_at TIMESTAMPTZ")
       .Because("DateTimeOffset should map to TIMESTAMPTZ");
-    await Assert.That(sourceText).Contains("birth_date DATE")
+    await Assert.That(sourceText).Contains("\"\"birth_date\"\" DATE")
       .Because("DateOnly should map to DATE");
-    await Assert.That(sourceText).Contains("start_time TIME")
+    await Assert.That(sourceText).Contains("\"\"start_time\"\" TIME")
       .Because("TimeOnly should map to TIME");
   }
 
@@ -1504,13 +1504,13 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    await Assert.That(sourceText).Contains("correlation_id UUID")
+    await Assert.That(sourceText).Contains("\"\"correlation_id\"\" UUID")
       .Because("global::System.Guid should map to UUID");
     await Assert.That(sourceText).Contains("created_at TIMESTAMPTZ")
       .Because("global::System.DateTime should map to TIMESTAMPTZ");
-    await Assert.That(sourceText).Contains("is_active BOOLEAN")
+    await Assert.That(sourceText).Contains("\"\"is_active\"\" BOOLEAN")
       .Because("global::System.Boolean should map to BOOLEAN");
-    await Assert.That(sourceText).Contains("count INTEGER")
+    await Assert.That(sourceText).Contains("\"\"count\"\" INTEGER")
       .Because("global::System.Int32 should map to INTEGER");
   }
 
@@ -1574,13 +1574,13 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    await Assert.That(sourceText).Contains("count INTEGER")
+    await Assert.That(sourceText).Contains("\"\"count\"\" INTEGER")
       .Because("int? should map to INTEGER after stripping nullable suffix");
-    await Assert.That(sourceText).Contains("is_active BOOLEAN")
+    await Assert.That(sourceText).Contains("\"\"is_active\"\" BOOLEAN")
       .Because("bool? should map to BOOLEAN after stripping nullable suffix");
-    await Assert.That(sourceText).Contains("big_count BIGINT")
+    await Assert.That(sourceText).Contains("\"\"big_count\"\" BIGINT")
       .Because("long? should map to BIGINT after stripping nullable suffix");
-    await Assert.That(sourceText).Contains("price NUMERIC")
+    await Assert.That(sourceText).Contains("\"\"price\"\" NUMERIC")
       .Because("decimal? should map to NUMERIC after stripping nullable suffix");
     await Assert.That(sourceText).Contains("created_at TIMESTAMPTZ")
       .Because("DateTime? should map to TIMESTAMPTZ after stripping nullable suffix");
@@ -1883,14 +1883,14 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     // Named down to the column, because the framework's own migration tracking carries a
     // content_hash VARCHAR(64) and a looser assertion matches that instead of the column under test.
-    await Assert.That(sourceText).Contains("label TEXT", StringComparison.Ordinal)
+    await Assert.That(sourceText).Contains("\"\"label\"\" TEXT", StringComparison.Ordinal)
       .Because("the column keeps the type the length does not change; in PostgreSQL a limited type "
              + "is a constraint and nothing else.");
-    await Assert.That(sourceText).DoesNotContain("label VARCHAR", StringComparison.OrdinalIgnoreCase)
+    await Assert.That(sourceText).DoesNotContain("\"\"label\"\" VARCHAR", StringComparison.OrdinalIgnoreCase)
       .Because("emitting the limited type would constrain a new database while an established one "
              + "stayed unconstrained, since the table is only ever created or added to.");
 
-    await Assert.That(sourceText).Contains("CHECK (length(label) <= 64) NOT VALID", StringComparison.Ordinal)
+    await Assert.That(sourceText).Contains("CHECK (length(\"\"label\"\") <= 64) NOT VALID", StringComparison.Ordinal)
       .Because("the declared length is enforced from now on, on tables that already exist as well "
              + "as new ones, without scanning what is already there.");
     await Assert.That(sourceText).Contains("FROM pg_constraint WHERE conname = 'ck_wh_per_lineage_label_len'", StringComparison.Ordinal)
@@ -2032,7 +2032,7 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var sourceText = schemaExtensions!.SourceText.ToString();
 
     // The promoted property by its column, the document one by its extraction, in declared order.
-    await Assert.That(sourceText).Contains("(tenant_id, (data ->> 'EntityType'))", StringComparison.Ordinal)
+    await Assert.That(sourceText).Contains("(\"\"tenant_id\"\", (data ->> 'EntityType'))", StringComparison.Ordinal)
       .Because("a composite mixes a column and an extraction, and keeps the declared order, since "
              + "the order is what decides which filters the index can answer.");
 

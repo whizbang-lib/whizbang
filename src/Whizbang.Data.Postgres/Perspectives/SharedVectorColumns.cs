@@ -50,8 +50,9 @@ public static class SharedVectorColumns {
     var dot = liveTable.LastIndexOf('.');
     var prefix = liveTable[..(dot + 1)];
     var bare = _unquote(liveTable[(dot + 1)..]);
-    return $"COALESCE({column}, (SELECT wb_v.vector FROM {prefix}{VectorTable(bare, column)} wb_v "
-      + $"WHERE wb_v.vector_hash = {column}_hash))::real[]";
+    // The columns quoted, so one named by a reserved word reads (#2670); the vector table's name carries a prefix.
+    return $"COALESCE({PgIdentifier.QuoteFolded(column)}, (SELECT wb_v.vector FROM {prefix}{VectorTable(bare, column)} wb_v "
+      + $"WHERE wb_v.vector_hash = {PgIdentifier.QuoteFolded(column + "_hash")}))::real[]";
   }
 
   /// <summary>
@@ -71,7 +72,7 @@ public static class SharedVectorColumns {
     var table = _unquote(liveTable[(dot + 1)..]);
     var bothPlaces = column.IsSharedVector || Whizbang.Core.Perspectives.SharedVectorFields.IsConvertingOut(
       Whizbang.Core.Perspectives.SharedVectorFields.Store(database, schema), table, column.Name);
-    return bothPlaces ? Select(column.Name, liveTable) : column.Name + "::real[]";
+    return bothPlaces ? Select(column.Name, liveTable) : PgIdentifier.QuoteFolded(column.Name) + "::real[]";
   }
 
   private static string _unquote(string identifier) =>

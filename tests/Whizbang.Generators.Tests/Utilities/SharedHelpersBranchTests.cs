@@ -126,8 +126,8 @@ public class SharedHelpersBranchTests {
     var qualified = JsonIndexSql.ColumnSearchStatement("status", "app.wh_per_order", "order");
     var bare = JsonIndexSql.ColumnSearchStatement("status", "wh_per_order", "order");
 
-    await Assert.That(qualified).Contains("app.wh_fold(status)");
-    await Assert.That(bare).Contains("(wh_fold(status)");
+    await Assert.That(qualified).Contains("app.wh_fold(\"status\")");
+    await Assert.That(bare).Contains("(wh_fold(\"status\")");
   }
 
   /// <summary>Without a rewrite for plain statements, each is appended as written.</summary>

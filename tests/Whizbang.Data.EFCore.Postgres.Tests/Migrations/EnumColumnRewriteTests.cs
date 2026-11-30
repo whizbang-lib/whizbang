@@ -201,6 +201,24 @@ public class EnumColumnRewriteTests {
     await Assert.That(() => EnumColumnRewriteSql.BuildFlags("public", "t", "c", "E", "INTEGER", [("A", "1; drop")])).Throws<ArgumentException>();
   }
 
+  /// <summary>
+  /// Issue #2670: a promoted enumeration whose column name is a reserved word is converted like any other.
+  /// </summary>
+  [Test]
+  public async Task AColumnNamedByAReservedWord_IsConvertedAsync() {
+    await _executeAsync("""
+      CREATE TABLE wh_per_keyword (id int PRIMARY KEY, "order" text);
+      INSERT INTO wh_per_keyword VALUES (1, 'Open'), (2, 'Closed'), (3, NULL);
+      """);
+
+    await CanonicalTemporalRewritePhase.ApplyAsync(() => new NpgsqlConnection(_connectionString), LOCK_ID,
+      [("enum-column:wh_per_keyword.order", EnumColumnRewriteSql.Build("public", "wh_per_keyword", "order", "Stage", "INTEGER", _stage))],
+      TIMEOUT_SECONDS, logger: null);
+
+    await Assert.That(await _scalarAsync("SELECT string_agg(coalesce(\"order\"::text, 'null'), ',' ORDER BY id) FROM wh_per_keyword"))
+      .IsEqualTo("1,2,null");
+  }
+
   [Test]
   public async Task BlockedException_StandardConstructors_CarryTheirMessageAsync() {
     var cause = new InvalidOperationException("cause");

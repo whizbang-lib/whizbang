@@ -522,22 +522,18 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Quotes a PostgreSQL identifier to handle reserved keywords (e.g., "user", "table", "select").
-  /// Always quotes to ensure safety regardless of the identifier value.
-  /// Example: "user" → "\"user\"", "bff" → "\"bff\""
-  /// </summary>
-  /// <summary>
   /// The namespace the generated helpers live in: the consumer's namespace plus <c>.Generated</c>,
   /// or just <c>Generated</c> when the consumer's type sits in the global namespace (issue #707).
   /// </summary>
   private static string _generatedNamespace(string consumerNamespace) =>
     string.IsNullOrEmpty(consumerNamespace) ? "Generated" : $"{consumerNamespace}.Generated";
 
-  private static string _quotePostgresIdentifier(string identifier) {
-    // Double quotes are the PostgreSQL standard for quoting identifiers
-    // This handles reserved keywords like "user", "table", "select", etc.
-    return $"\"{identifier}\"";
-  }
+  /// <summary>
+  /// Quotes a PostgreSQL identifier to handle reserved keywords (e.g., "user", "table", "select").
+  /// Always quotes to ensure safety regardless of the identifier value, verbatim (a schema keeps its case);
+  /// a promoted column is quoted folded instead (<see cref="PostgresIdentifiers.QuoteFolded"/>, #2670).
+  /// </summary>
+  private static string _quotePostgresIdentifier(string identifier) => PostgresIdentifiers.Quote(identifier);
 
   /// <summary>
   /// Extracts perspective candidate information from a class implementing IPerspectiveFor.
@@ -561,7 +557,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
 
     // Perspective discovered - extract TModel from first type argument
     var modelType = perspectiveForInterface.TypeArguments[0];
-    var dbSetPropertyName = TypeNameUtilities.GetDbSetPropertyName(modelType);
+    var dbSetPropertyNames = TypeNameUtilities.GetDbSetPropertyNameCandidates(modelType);
 
     // Extract physical fields from model type
     var physicalFields = _extractPhysicalFields(modelType as INamedTypeSymbol);
@@ -585,7 +581,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         PerspectiveClassName: TypeNameUtilities.FullyQualified(symbol),
         ModelTypeName: TypeNameUtilities.FullyQualified(modelType),
         ModelClrTypeName: TypeNameUtilities.BuildClrTypeName(modelType),
-        DbSetPropertyName: dbSetPropertyName,
+        DbSetPropertyNames: dbSetPropertyNames,
         // The rule both drivers share (#1719): the model's [PerspectiveTable] name, or its generated base name.
         TableSource: PerspectiveTableNaming.From(modelType),
         Keys: keys,
@@ -722,7 +718,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         PerspectiveClassName: candidate.PerspectiveClassName,
         ModelTypeName: candidate.ModelTypeName,
         ModelClrTypeName: candidate.ModelClrTypeName,
-        DbSetPropertyName: candidate.DbSetPropertyName,
+        DbSetPropertyNames: candidate.DbSetPropertyNames,
         TableName: tableName,
         Keys: candidate.Keys,
         PhysicalFields: candidate.PhysicalFields,
@@ -1653,8 +1649,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine(XML_DOC_SUMMARY_CLOSE);
       sb.AppendLine($"public partial class {dbContext.ClassName} {{");
 
+      // One name per model that no other model of this context has (#2671).
+      var dbSetNames = DbSetNaming.Assign([.. uniqueModels.Select(m => (m.ModelTypeName, (IReadOnlyList<string>)m.DbSetPropertyNames))]);
       foreach (var model in uniqueModels) {
-        var propertyName = model.DbSetPropertyName;
+        var propertyName = dbSetNames[model.ModelTypeName];
 
         sb.AppendLine(XML_DOC_SUMMARY_OPEN_INDENTED);
         sb.AppendLine($"  /// DbSet for {propertyName} perspective (table: {model.TableName})");
@@ -3135,7 +3133,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         var field = perspective.PhysicalFields[i];
         var columnType = _getPostgresColumnType(field);
         var isLast = i == perspective.PhysicalFields.Length - 1;
-        sb.AppendLine($"  {field.ColumnName} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
+        sb.AppendLine($"  {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
       }
     }
     sb.AppendLine(");");
@@ -3190,7 +3188,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine($"  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}'");
       sb.AppendLine($"    AND conrelid = '{table}'::regclass) THEN");
       sb.AppendLine($"    ALTER TABLE {table} ADD CONSTRAINT {name}");
-      sb.AppendLine($"      CHECK (length({field.ColumnName}) <= {maxLength}) NOT VALID;");
+      sb.AppendLine($"      CHECK (length({PostgresIdentifiers.QuoteFolded(field.ColumnName)}) <= {maxLength}) NOT VALID;");
       sb.AppendLine("  END IF;");
       sb.AppendLine("END $$;");
     }
@@ -3397,7 +3395,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       } else {
         // Regular B-tree index
         sb.AppendLine(PerspectiveIndexSql.Ensure(
-          $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({field.ColumnName});",
+          $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
           quotedSchema));
         sb.AppendLine();
       }
@@ -3408,7 +3406,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// The reference column a shared vector field (#2629) declares beside its column in <c>CREATE TABLE</c>, or nothing.
   /// </summary>
   private static string _sharedVectorReference(PhysicalFieldInfo field) =>
-    field.IsSharedVector ? $",\n  {SharedVectorSql.HashColumn(field.ColumnName)} BYTEA" : "";
+    field.IsSharedVector ? $",\n  {PostgresIdentifiers.QuoteFolded(SharedVectorSql.HashColumn(field.ColumnName))} BYTEA" : "";
 
   /// <summary>
   /// Wires a shared vector field (#2629), after its table exists: the vector table with its declared index (within
@@ -3544,7 +3542,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     var dimensions = field.VectorDimensions!.Value;
     if (dimensions <= 2000) {
       sb.AppendLine(PerspectiveIndexSql.Ensure(
-        $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{tableName} USING ivfflat ({field.ColumnName} vector_cosine_ops);",
+        $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{tableName} USING ivfflat ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} vector_cosine_ops);",
         quotedSchema));
       sb.AppendLine();
     } else {
@@ -3684,7 +3682,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         var field = perspective.PhysicalFields[j];
         var columnType = _getPostgresColumnType(field);
         var isLast = j == perspective.PhysicalFields.Length - 1;
-        perspSql.AppendLine($"  {field.ColumnName} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
+        perspSql.AppendLine($"  {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
       }
     }
     perspSql.AppendLine(");");
@@ -4047,11 +4045,11 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       } else if (field.IsIndexed) {
         if (field.IsVector && field.VectorDimensions.HasValue && field.VectorDimensions.Value <= 2000) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
-            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.TableName} USING ivfflat ({field.ColumnName} vector_cosine_ops);",
+            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.TableName} USING ivfflat ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} vector_cosine_ops);",
             quotedSchema));
         } else if (!field.IsVector) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
-            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({field.ColumnName});",
+            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
             quotedSchema));
         }
       }
@@ -4111,7 +4109,7 @@ internal sealed record DbContextInfo(
 /// <param name="ModelClrTypeName">The model's CLR type name (<c>Outer+Model</c> for nested types) from
 /// <c>TypeNameUtilities.BuildClrTypeName</c>: the registry key, mirrored at runtime by
 /// <c>TypeNameFormatter.FormatClrTypeName</c></param>
-/// <param name="DbSetPropertyName">Property name for DbSet (e.g., "ActiveJobTemplateModels" for nested Model classes)</param>
+/// <param name="DbSetPropertyNames">The DbSet property names the model can take, most preferred first (e.g., "ActiveJobTemplateModels" for a nested Model class); the context's partial picks one per model with <c>DbSetNaming.Assign</c> (#2671)</param>
 /// <param name="TableName">Snake_case table name</param>
 /// <param name="Keys">Array of keys that identify which DbContexts should include this perspective. Empty = default context only</param>
 /// <param name="PhysicalFields">Array of physical fields discovered on the model (for DDL generation)</param>
@@ -4132,7 +4130,7 @@ internal sealed record PerspectiveModelInfo(
     string PerspectiveClassName,
     string ModelTypeName,
     string ModelClrTypeName,
-    string DbSetPropertyName,
+    string[] DbSetPropertyNames,
     string TableName,
     string[] Keys,
     ImmutableArray<PhysicalFieldInfo> PhysicalFields,
@@ -4160,7 +4158,7 @@ internal sealed record PerspectiveModelInfo(
 /// <param name="PerspectiveClassName">Fully qualified perspective class name</param>
 /// <param name="ModelTypeName">Fully qualified model type name (TModel)</param>
 /// <param name="ModelClrTypeName">The model's CLR type name (<c>Outer+Model</c> for nested types), the registry key</param>
-/// <param name="DbSetPropertyName">Property name for DbSet</param>
+/// <param name="DbSetPropertyNames">The DbSet property names the model can take, most preferred first</param>
 /// <param name="TableSource">Where the model's table name comes from: its base name, or its <c>[PerspectiveTable]</c> name (#1719)</param>
 /// <param name="Keys">Array of keys that identify which DbContexts should include this perspective</param>
 /// <param name="PhysicalFields">Array of physical fields discovered on the model</param>
@@ -4182,7 +4180,7 @@ internal sealed record PerspectiveModelCandidate(
     string PerspectiveClassName,
     string ModelTypeName,
     string ModelClrTypeName,
-    string DbSetPropertyName,
+    string[] DbSetPropertyNames,
     PerspectiveTableSource TableSource,
     string[] Keys,
     ImmutableArray<PhysicalFieldInfo> PhysicalFields,

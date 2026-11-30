@@ -57,7 +57,7 @@ public class SharedVectorFieldGenerationTests {
 
     await Assert.That(sql).IsNotNull();
     await Assert.That(sql).Contains($"wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 1536, '{VIEW}', NULL, NULL)");
-    await Assert.That(sql).Contains($"CREATE INDEX IF NOT EXISTS ix_{TABLE}_embedding_hash ON {TABLE} (embedding_hash);");
+    await Assert.That(sql).Contains($"CREATE INDEX IF NOT EXISTS ix_{TABLE}_embedding_hash ON {TABLE} (\"\"embedding_hash\"\");");
   }
 
   [Test]
@@ -108,7 +108,7 @@ public class SharedVectorFieldGenerationTests {
 
     await Assert.That(schema).Contains($"SELECT \"\"perspectives\"\".wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 1536, '{VIEW}', "
       + "'idx_document_embedding_vec', 'USING ivfflat (vector vector_cosine_ops)');");
-    await Assert.That(schema).Contains($"CREATE INDEX IF NOT EXISTS idx_document_embedding_hash ON \"\"perspectives\"\".{TABLE} (embedding_hash)");
+    await Assert.That(schema).Contains($"CREATE INDEX IF NOT EXISTS idx_document_embedding_hash ON \"\"perspectives\"\".{TABLE} (\"\"embedding_hash\"\")");
     await Assert.That(schema).DoesNotContain($"{TABLE} USING ivfflat").Because("the rows hold no vector to index");
   }
 

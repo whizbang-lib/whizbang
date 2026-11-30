@@ -95,10 +95,10 @@ public class PhysicalPromotionIndexGenerationTests {
   public async Task APromotedField_GetsAColumnIndexOfEachKindItDeclaresAsync() {
     var schema = await _schemaAsync();
 
-    await Assert.That(schema).Contains("idx_item_name ON \"\"testapp\"\".wh_per_item (name)");
-    await Assert.That(schema).Contains("idx_item_name_fold_trgm ON \"\"testapp\"\".wh_per_item USING gin (\"\"testapp\"\".wh_fold(name) gin_trgm_ops)");
-    await Assert.That(schema).Contains("idx_item_code_ci_trgm ON \"\"testapp\"\".wh_per_item USING gin ((lower(code)) gin_trgm_ops)");
-    await Assert.That(schema).Contains("idx_item_code_ci ON \"\"testapp\"\".wh_per_item ((lower(code)))");
+    await Assert.That(schema).Contains("idx_item_name ON \"\"testapp\"\".wh_per_item (\"\"name\"\")");
+    await Assert.That(schema).Contains("idx_item_name_fold_trgm ON \"\"testapp\"\".wh_per_item USING gin (\"\"testapp\"\".wh_fold(\"\"name\"\") gin_trgm_ops)");
+    await Assert.That(schema).Contains("idx_item_code_ci_trgm ON \"\"testapp\"\".wh_per_item USING gin ((lower(\"\"code\"\")) gin_trgm_ops)");
+    await Assert.That(schema).Contains("idx_item_code_ci ON \"\"testapp\"\".wh_per_item ((lower(\"\"code\"\")))");
   }
 
   [Test]
@@ -127,7 +127,7 @@ public class PhysicalPromotionIndexGenerationTests {
     var schema = await _schemaAsync();
 
     var arm = schema.IndexOf("SELECT \"\"testapp\"\".wh_arm_physical_column('\"\"testapp\"\".wh_per_item', 'rank', 'Rank', $wbfill$(data ->> 'Rank')::integer$wbfill$, false);", StringComparison.Ordinal);
-    var add = schema.IndexOf("ADD COLUMN IF NOT EXISTS rank INTEGER", StringComparison.Ordinal);
+    var add = schema.IndexOf("ADD COLUMN IF NOT EXISTS \"\"rank\"\" INTEGER", StringComparison.Ordinal);
     await Assert.That(arm).IsGreaterThan(-1);
     await Assert.That(add).IsGreaterThan(arm)
       .Because("only the pass that adds the column arms it, which it can tell only before adding it");

@@ -246,4 +246,38 @@ public class PerspectiveTableNamingDiagnosticsTests {
 
     await Assert.That(result.Diagnostics.Count(d => d.Id == "WHIZ825")).IsEqualTo(1);
   }
+
+  /// <summary>
+  /// Issue #2671: the classes of model that collide on a DbSet name are checked against the table name too. Two
+  /// models nested in one type have two tables; two models of one name in two namespaces, and a nested model named
+  /// like a top-level one, resolve to one table and are refused with WHIZ825 rather than sharing it.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public static class Split { public record First(Guid Id); public record Second(Guid Id); }", "Split.First", "Split.Second", 0)]
+  [Arguments("public static class Order { public record Model(Guid Id); } public record OrderModel(Guid Id);", "Order.Model", "OrderModel", 1)]
+  [Arguments("namespace A { public record Order(System.Guid Id); } namespace B { public record Order(System.Guid Id); }", "A.Order", "B.Order", 1)]
+  public async Task EFCoreGenerator_TheDbSetCollisionClasses_AreCheckedForTableCollisionsAsync(
+      string models, string first, string second, int expected) {
+    var source = $$"""
+      using System;
+      using Whizbang.Core;
+      using Whizbang.Core.Perspectives;
+
+      namespace Shop {
+        public record Noted : IEvent;
+        {{models}}
+        public class FirstPerspective : IPerspectiveFor<{{first}}, Noted> {
+          public {{first}} Apply({{first}} currentData, Noted @event) => currentData;
+        }
+        public class SecondPerspective : IPerspectiveFor<{{second}}, Noted> {
+          public {{second}} Apply({{second}} currentData, Noted @event) => currentData;
+        }
+      }
+      """;
+
+    var result = _efCore(source);
+
+    await Assert.That(result.Diagnostics.Count(d => d.Id == "WHIZ825")).IsEqualTo(expected);
+  }
 }

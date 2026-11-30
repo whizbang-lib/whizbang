@@ -469,7 +469,7 @@ public static class JsonIndexDiscovery {
       var declared = promoted.NamedArguments
           .FirstOrDefault(a => a.Key == "ColumnName").Value.Value as string;
 
-      return declared ?? NamingConventionUtilities.ToSnakeCase(property.Name);
+      return PostgresIdentifiers.QuoteFolded(declared ?? NamingConventionUtilities.ToSnakeCase(property.Name));
     }
 
     // In the document, so the element is the extraction a query produces, cast the same way a

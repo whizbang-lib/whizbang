@@ -478,7 +478,7 @@ public class JsonIndexGenerationTests {
 
     var output = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
 
-    await Assert.That(output).Contains("(tenant_id)", StringComparison.Ordinal)
+    await Assert.That(output).Contains("(\"\"tenant_id\"\")", StringComparison.Ordinal)
       .Because("the field was promoted to a column and asked to be indexed, so the index belongs on "
         + "the column rather than over an extraction from a document it is no longer in");
     // Only index statements: the schema also backfills a newly added column from the document, which
@@ -523,7 +523,7 @@ public class JsonIndexGenerationTests {
 
     var output = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
 
-    await Assert.That(output).DoesNotContain("(not_filtered)", StringComparison.Ordinal)
+    await Assert.That(output).DoesNotContain("(\"\"not_filtered\"\")", StringComparison.Ordinal)
       .Because("every index is write amplification, so a promoted column nobody filters pays for "
         + "nothing");
   }

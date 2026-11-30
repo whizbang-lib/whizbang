@@ -67,8 +67,8 @@ public class PhysicalColumnSqlTests {
   public async Task ExistingTable_GetsTheColumn_ThenTheBackfill_ThenTheIndexAsync() {
     var sql = await _schemaAsync("");
 
-    var add = sql.IndexOf("ADD COLUMN IF NOT EXISTS placed_at TIMESTAMPTZ;", StringComparison.Ordinal);
-    var backfill = sql.IndexOf("SET placed_at = (TIMESTAMPTZ 'epoch'", StringComparison.Ordinal);
+    var add = sql.IndexOf("ADD COLUMN IF NOT EXISTS \"\"placed_at\"\" TIMESTAMPTZ;", StringComparison.Ordinal);
+    var backfill = sql.IndexOf("SET \"\"placed_at\"\" = (TIMESTAMPTZ 'epoch'", StringComparison.Ordinal);
     var index = sql.IndexOf("_placed_at ON ", StringComparison.Ordinal);
 
     await Assert.That(add).IsGreaterThan(-1).Because("a table that predates the field needs the column added");
@@ -80,8 +80,8 @@ public class PhysicalColumnSqlTests {
   public async Task AColumnTypeTheAuthorChose_ForAString_IsBackfilledThroughACastAsync() {
     var sql = await _schemaAsync("");
 
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS code citext;");
-    await Assert.That(sql).Contains("SET code = ((data ->> 'Code'))::citext WHERE code IS NULL")
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"code\"\" citext;");
+    await Assert.That(sql).Contains("SET \"\"code\"\" = ((data ->> 'Code'))::citext WHERE \"\"code\"\" IS NULL")
       .Because("the server parses the writer's string into the author's type, and the cast does the same (#1021)");
   }
 
@@ -89,8 +89,8 @@ public class PhysicalColumnSqlTests {
   public async Task SplitStorage_FillsTheColumnFromTheDocumentThePreviousReleaseWroteAsync() {
     var sql = await _schemaAsync("[PerspectiveStorage(FieldStorageMode.Split)]");
 
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS placed_at TIMESTAMPTZ;");
-    await Assert.That(sql).Contains("SET placed_at = (TIMESTAMPTZ 'epoch'")
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"placed_at\"\" TIMESTAMPTZ;");
+    await Assert.That(sql).Contains("SET \"\"placed_at\"\" = (TIMESTAMPTZ 'epoch'")
       .Because("a field promoted on a Split model still has its value in the documents the previous release wrote (#1021)");
   }
 
@@ -128,7 +128,7 @@ public class PhysicalColumnSqlTests {
     var jsonb = _field("global::System.Collections.Generic.List<string>") with { ColumnType = "jsonb" };
 
     await Assert.That(PhysicalColumnSql.RetireTextColumn("t", _field("string"))).IsNull();
-    await Assert.That(PhysicalColumnSql.RetireTextColumn("t", jsonb)).Contains("RENAME COLUMN p TO p_text_legacy;");
+    await Assert.That(PhysicalColumnSql.RetireTextColumn("t", jsonb)).Contains("RENAME COLUMN \"p\" TO \"p_text_legacy\";");
     await Assert.That(PhysicalColumnSql.RetireTextColumn("t", jsonb)).Contains("atttypid = 'text'::regtype");
     await Assert.That(PhysicalColumnSql.RetireTextColumn("t", jsonb)).Contains("filled from the copy in the document");
     await Assert.That(PhysicalColumnSql.RetireTextColumn("t", jsonb with { IsSplit = true })).Contains("until the perspective is rebuilt");
@@ -140,9 +140,9 @@ public class PhysicalColumnSqlTests {
       "[PhysicalField(ColumnType = \"citext\")]", "[PhysicalField]\n      public System.Collections.Generic.List<string> Tags { get; init; } = [];\n\n      [PhysicalField(ColumnType = \"citext\")]", StringComparison.Ordinal));
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    var retire = sql.IndexOf("RENAME COLUMN tags TO tags_text_legacy", StringComparison.Ordinal);
-    var add = sql.IndexOf("ADD COLUMN IF NOT EXISTS tags jsonb;", StringComparison.Ordinal);
-    var backfill = sql.IndexOf("SET tags = NULLIF(data -> 'Tags', 'null'::jsonb)", StringComparison.Ordinal);
+    var retire = sql.IndexOf("RENAME COLUMN \"\"tags\"\" TO \"\"tags_text_legacy\"\"", StringComparison.Ordinal);
+    var add = sql.IndexOf("ADD COLUMN IF NOT EXISTS \"\"tags\"\" jsonb;", StringComparison.Ordinal);
+    var backfill = sql.IndexOf("SET \"\"tags\"\" = NULLIF(data -> 'Tags', 'null'::jsonb)", StringComparison.Ordinal);
 
     await Assert.That(retire).IsGreaterThan(-1);
     await Assert.That(add).IsGreaterThan(retire);
