@@ -214,6 +214,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
         services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.ManifestAnswersUnchanged.Add(1,
           new KeyValuePair<string, object?>("level", message.Level.ToString()));
         if (message.Level != ManifestLevel.Types || message.Recheck) {
+          // #2665: silent, but for the proof a re-check asked for, which travels alone.
+          await _publishProofAloneAsync(services, coordinator, transport, serializer, options, message, rules, receivedFromRequester,
+            cancellationToken).ConfigureAwait(false);
           return;
         }
         nothingSettledAbove = true;
@@ -252,7 +255,11 @@ public sealed partial class IntegrityManifestRequestReceptor(
       // #2008: only owned types are this origin's emissions; the rest of the local lane was received from its authors.
       digests = _ownedOnly(services, digests);
       if (digests.Count == 0) {
-        return;   // nothing this origin emitted for those types — silence, not an empty manifest.
+        // Nothing this origin emitted for those types: silence, not an empty manifest. #2665: but for the proof a re-check
+        // asked for, which travels alone.
+        await _publishProofAloneAsync(services, coordinator, transport, serializer, options, message, rules, receivedFromRequester,
+          cancellationToken).ConfigureAwait(false);
+        return;
       }
     } else {
       // A windowed answer still publishes when the filter leaves nothing: only an answer carries the watermark.
@@ -336,6 +343,54 @@ public sealed partial class IntegrityManifestRequestReceptor(
       new KeyValuePair<string, object?>("windowed", answeredWindowed),
       new KeyValuePair<string, object?>("recompute", recomputed));
     LogManifestSent(logger, digests.Count, chunks, message.RequesterService);
+  }
+
+  /// <summary>
+  /// #2665: an origin with no digest to answer still sends the proof the request asked for: one answer with no digests,
+  /// no watermark and no walk cursor, only the events it holds as received from the requester. The requester returns
+  /// them to its own lane and, with nothing to compare, compares nothing. Sends nothing when there is no proof to carry.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WrittenHere.cs:RequestReceptor_WithNoDigestsToAnswer_StillSendsTheProof_AloneAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WrittenHere.cs:RequestReceptor_WithNoDigestsToAnswer_AndNothingProven_StaysSilentAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceWrittenHereProofTests.cs:Recheck_TheOriginHasNoDigestsToAnswer_StillReturnsTheNamedEventsAsync</tests>
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One directed answer: the scope's services and the three collaborators the caller already resolved, the options, the request, the rules, the proof and cancellation.")]
+  private static async Task _publishProofAloneAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, ITransport transport, IEnvelopeSerializer serializer,
+      StreamIntegrityOptions options, RequestIntegrityManifest message, RuleFingerprint rules, IReadOnlyList<Guid>? proof,
+      CancellationToken cancellationToken) {
+    if (proof is null) {
+      return;
+    }
+    var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
+    var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    var envelope = new MessageEnvelope<IntegrityManifest> {
+      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
+      MessageId = new MessageId(TrackedGuid.New()),
+      Payload = new IntegrityManifest {
+        ManifestStreamId = originServiceId,
+        OriginServiceId = originServiceId,
+        OriginServiceName = instanceProvider?.ServiceName ?? string.Empty,
+        Level = message.Level,
+        ChunkCount = 1,
+        WindowNumber = message.WindowNumber,
+        Recheck = message.Recheck,
+        ReceivedFromRequester = proof,
+        RuleFingerprint = rules,
+        RequestId = message.RequestId,
+        TraceParent = IntegrityTracing.CurrentTraceParent,
+      },
+      Hops = [
+        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(IntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      Target = message.RequesterService,
+    };
+    var serialized = serializer.SerializeEnvelope(envelope);
+    await transport.PublishAsync(serialized.JsonEnvelope,
+      Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options),
+      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
