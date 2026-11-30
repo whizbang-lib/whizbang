@@ -47,6 +47,42 @@ public class CutsAwaitingSealSqlTests : EFCoreTestBase {
     await Assert.That(after.Tasks.ContainsKey("archive")).IsFalse();
   }
 
+  /// <summary>
+  /// #2667: the same reading counts, per origin, the streams that origin's seal holds (the origin the record named), each
+  /// count stopping at the cap. A stream held only by a lane's open epoch or a consumer's seal names no origin.
+  /// </summary>
+  [Test]
+  public async Task TheReading_CountsTheStreamsEachOriginsSealHolds_UpToTheCap_AndAStreamNoOriginHoldsUnderNoneAsync() {
+    var coordinator = _coordinator();
+    var (pinned, other, quiet) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    await using var conn = new Npgsql.NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    foreach (var origin in new[] { pinned, other, quiet }) {
+      await using var seal = conn.CreateCommand();
+      seal.CommandText = "INSERT INTO wh_integrity_seals (origin_service_id, sealed_through, updated_at) VALUES (@o, 0, NOW())";
+      seal.Parameters.AddWithValue("o", origin);
+      _ = await seal.ExecuteNonQueryAsync();
+    }
+    foreach (var origin in new Guid?[] { pinned, pinned, pinned, other, null }) {
+      await using var held = conn.CreateCommand();
+      held.CommandText = """
+        INSERT INTO wh_integrity_cuts_awaiting_seal (stream_id, task, since, refusals, origin_service_id, held_through)
+        VALUES (@s, 'archive', NOW(), 1, @o, 5)
+        """;
+      held.Parameters.AddWithValue("s", TrackedGuid.New().Value);
+      held.Parameters.Add(new Npgsql.NpgsqlParameter("o", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)origin ?? DBNull.Value });
+      _ = await held.ExecuteNonQueryAsync();
+    }
+
+    var reading = await coordinator.GetCutsAwaitingSealAsync(cap: 2);
+
+    await Assert.That(reading.Tasks["archive"]).IsEqualTo(new Whizbang.Core.Observability.PendingRows(2, true));
+    await Assert.That(reading.Origins[pinned]).IsEqualTo(new Whizbang.Core.Observability.PendingRows(2, true));
+    await Assert.That(reading.Origins[other]).IsEqualTo(new Whizbang.Core.Observability.PendingRows(1, false));
+    await Assert.That(reading.Origins.ContainsKey(quiet)).IsFalse().Because("an origin that holds nothing reports no series");
+    await Assert.That(reading.Origins.Count).IsEqualTo(2);
+  }
+
   [Test]
   public async Task TheCount_StopsAtItsCap_AndSaysSoAsync() {
     var coordinator = _coordinator();
