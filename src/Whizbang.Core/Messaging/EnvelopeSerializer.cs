@@ -86,6 +86,9 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       SourceCommitSequence = envelope.SourceCommitSequence,
       CausedByServiceId = envelope.CausedByServiceId,
       CausedByCommitSequence = envelope.CausedByCommitSequence,
+      // #1627: an order-critical event's predecessor survives the conversion, or the receiver never waits for it.
+      PredecessorCommitSequence = envelope.PredecessorCommitSequence,
+      PredecessorType = envelope.PredecessorType,
     };
 
     return new SerializedEnvelope(

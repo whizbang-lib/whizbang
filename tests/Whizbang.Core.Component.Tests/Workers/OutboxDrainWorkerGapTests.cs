@@ -333,7 +333,8 @@ public class OutboxDrainWorkerGapTests {
   private static OutboxBatchRow _row(
       Guid messageId, Guid streamId, int attempts = 0,
       Guid? originServiceId = null, long? originCommitSequence = null, long? commitSequence = null,
-      int priority = 0, int storedEnvelopePriority = 0, string? target = null, bool stateOnly = false) {
+      int priority = 0, int storedEnvelopePriority = 0, string? target = null, bool stateOnly = false,
+      long? predecessorCommitSequence = null, string? predecessorEventType = null) {
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(messageId),
       Payload = JsonElement.Parse("{}"),
@@ -363,6 +364,8 @@ public class OutboxDrainWorkerGapTests {
       OriginServiceId = originServiceId,
       OriginCommitSequence = originCommitSequence,
       Priority = priority,
+      PredecessorCommitSequence = predecessorCommitSequence,
+      PredecessorEventType = predecessorEventType,
     };
   }
 
@@ -613,6 +616,24 @@ public class OutboxDrainWorkerGapTests {
     await Assert.That(concrete!.SourceServiceId).IsEqualTo(localServiceId)
       .Because("locally-originated rows must COALESCE SourceServiceId to the local wh_service_config identity");
     await Assert.That(concrete.SourceCommitSequence).IsEqualTo(42L);
+  }
+
+  /// <summary>
+  /// #1627: an order-critical row carries its stream's previous published event, which the drain puts on the wire
+  /// beside the event's own position; a row of the normal flow carries none, and the envelope then carries none.
+  /// </summary>
+  [Test]
+  public async Task OutboxDrainWorker_ARowWithAPredecessor_PutsItOnTheWire_AndARowWithoutPutsNothingAsync() {
+    var streamId = (Guid)TrackedGuid.New();
+    var ordered = await _publishOneAsync(_row((Guid)TrackedGuid.New(), streamId, commitSequence: 42L,
+      predecessorCommitSequence: 41L, predecessorEventType: "Orders.OrderCreated, Orders"));
+    var normal = await _publishOneAsync(_row((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), commitSequence: 43L));
+
+    await Assert.That(ordered.PredecessorCommitSequence).IsEqualTo(41L)
+      .Because("the receiver waits for the predecessor by the position it went out with");
+    await Assert.That(ordered.PredecessorType).IsEqualTo("Orders.OrderCreated, Orders");
+    await Assert.That(normal.PredecessorCommitSequence).IsNull();
+    await Assert.That(normal.PredecessorType).IsNull();
   }
 
   /// <summary>

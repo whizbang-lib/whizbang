@@ -5168,6 +5168,24 @@ public record InboxMessage : Whizbang.Core.Priority.IPrioritized {
   public long SourceCommitSequence { get; init; }
 
   /// <summary>
+  /// #1627: for a received order-critical event whose producer named its stream's previous published event, of a type
+  /// this service consumes, that event's commit sequence at <see cref="SourceServiceId"/>; null otherwise. The copy into
+  /// the event store holds the row until an event of that origin at that position is stored, or
+  /// <see cref="PredecessorWaitMilliseconds"/> passes. Persisted into <c>wh_inbox.source_predecessor_sequence</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderGapWaitTests.cs</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>
+  /// #1627: the longest the event waits for <see cref="PredecessorCommitSequence"/>, in milliseconds from its arrival;
+  /// null when it waits for nothing. Persisted into <c>wh_inbox.predecessor_wait_ms</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderGapWaitTests.cs</tests>
+  public int? PredecessorWaitMilliseconds { get; init; }
+
+  /// <summary>
   /// The dead letter this message re-enters the inbox from, set only by dead-letter recovery. A message that
   /// names its dead letter claims it as it is stored, is stored even though its id was already seen (the
   /// observation is still counted), and settles the dead letter when it completes: Recovered once processed, held
@@ -5978,6 +5996,19 @@ public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   public long? OriginCommitSequence { get; init; }
+
+  /// <summary>
+  /// #1627: for an order-critical event (held until stamped) written here, the commit sequence of its stream's previous
+  /// published event, as the stamper recorded it; null for every other row. The drain puts it on the envelope.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>#1627: the type of the event <see cref="PredecessorCommitSequence"/> names; null when it names none.</summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public string? PredecessorEventType { get; init; }
 
   /// <summary>
   /// Slice 1 of release/v0.648.0-alpha.1 — the row's existing <c>wh_outbox.error</c>

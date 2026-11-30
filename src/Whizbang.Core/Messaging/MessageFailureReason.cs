@@ -298,6 +298,21 @@ public enum MessageFailureReason {
   EventBodyMissing = 31,
 
   /// <summary>
+  /// Not a failure: a state an inbox row shows while it waits. The row is a received order-critical event
+  /// (<see cref="SequenceIntegrity.UntilStamped"/>) whose producer named the event of its stream that went out before it,
+  /// of a type this service consumes, and that event is not stored here yet: the transport delivered the two out of order
+  /// (#1627). The step that copies events into the event store holds the row back, unstored and undispatched, until the
+  /// predecessor is stored or the event's gap wait runs out, whichever comes first; the rows of its stream behind it wait
+  /// with it, showing <see cref="AwaitingStreamHead"/>. The error names the predecessor's position and when the wait ends;
+  /// the wait is charged no attempt, and both clear when the row is stored. A row that shows it for its whole gap wait
+  /// points at a predecessor that was lost, filtered or is failing at the producer; the event then proceeds and the
+  /// rewind corrects the read model when the predecessor arrives.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxGapWaitSqlTests.cs:Reordered_TheEventWaits_UntilItsPredecessorArrives_ThenBothAreStoredInTheOriginsOrderAsync</tests>
+  AwaitingPredecessor = 32,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>

@@ -826,6 +826,9 @@ public static class WorkerPipelineExtensions {
         }
       });
     });
+    // #1627: the scheduled received-stream re-sequence's options, bound from Whizbang:ReceivedStreamResequence and
+    // validated at host start. The step itself is registered by the drivers that provide the re-sequence.
+    Whizbang.Core.Messaging.ReceivedStreamResequenceOptions.AddTo(services);
     // #1029: the receive path warns when integrity is on but received events carry no origin.
     services.TryAddSingleton(sp => new ReceivedOriginStampMonitor(
         sp.GetRequiredService<IOptions<StreamIntegrityOptions>>(),

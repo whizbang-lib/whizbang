@@ -134,6 +134,15 @@ public sealed record MessageTypeCatalogEntry(
   public int SequenceHoldMilliseconds { get; init; }
 
   /// <summary>
+  /// The gap wait <c>[SequenceIntegrity(GapWaitMilliseconds = ...)]</c> names, in milliseconds: the longest a receiver
+  /// holds an event of this type for its missing predecessor (#1627). Zero when it names none and the configured gap
+  /// wait applies.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/MessageTypeCatalogGeneratorTests.cs:Generator_StampsTheGapWaitOnEntriesAsync</tests>
+  public int SequenceGapWaitMilliseconds { get; init; }
+
+  /// <summary>
   /// The type's <see cref="Dispatch.DefaultRoutingAttribute"/> mode (declared on it or a base type), or
   /// null when it has none. Read at compile time, so the cascade needs no reflection.
   /// </summary>

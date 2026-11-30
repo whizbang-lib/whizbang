@@ -779,6 +779,14 @@ public partial class DapperWorkCoordinator(
     Attempts = r.attempts,
     PartitionNumber = r.partition_number,
     IsEvent = r.is_event,
+    // #1627: the event-store columns the drain stamps the envelope's origin position from, and an order-critical
+    // event's published predecessor (851). The first three were never mapped, so every event this driver drained went
+    // out with no origin position.
+    CommitSequence = r.commit_sequence,
+    OriginServiceId = r.origin_service_id,
+    OriginCommitSequence = r.origin_commit_sequence,
+    PredecessorCommitSequence = r.predecessor_commit_sequence,
+    PredecessorEventType = r.predecessor_event_type,
     Error = r.error,
     Priority = r.priority,
     StreamPosition = r.stream_position,
@@ -803,6 +811,12 @@ public partial class DapperWorkCoordinator(
     public int priority { get; set; }
     // 579 (#2551): the row's emission position, its place in its stream.
     public long stream_position { get; set; }
+    public long? commit_sequence { get; set; }
+    public Guid? origin_service_id { get; set; }
+    public long? origin_commit_sequence { get; set; }
+    // 851 (#1627): an order-critical event's published predecessor.
+    public long? predecessor_commit_sequence { get; set; }
+    public string? predecessor_event_type { get; set; }
   }
 
   private sealed class InboxBatchRowDto {

@@ -861,7 +861,8 @@ public partial class ServiceBusConsumerWorker(
       ReceivedInboxMessageBuilder.Classify(scopeServiceProvider, envelope, messageTypeName),
       "ServiceBusConsumer.Inbox", _eventMarkerResolver, _ephemeralModeResolver,
       scopeServiceProvider.GetService<ReceivedOriginStampMonitor>(),
-      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>());
+      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>(),
+      scopeServiceProvider.GetService<SequenceGapWaitPolicy>());
 
     LogCreatedInboxMessage(_logger, inboxMessage.MessageId, inboxMessage.IsEvent, inboxMessage.StreamId,
       inboxMessage.MessageType, inboxMessage.EnvelopeType, jsonEnvelope.Payload.ValueKind);

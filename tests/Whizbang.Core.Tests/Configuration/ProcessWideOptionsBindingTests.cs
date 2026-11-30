@@ -485,6 +485,7 @@ public sealed class ProcessWideOptionsBindingTests {
     ["Whizbang:Core:SequenceHoldTime"] = "00:00:02.500",
     ["Whizbang:Core:SequenceHoldWarningAge"] = "00:05:00",
     ["Whizbang:Core:SequenceHoldSampleInterval"] = "00:00:30",
+    ["Whizbang:Core:SequenceGapWait"] = "00:00:12",
     ["Whizbang:ShowBanner"] = "false",
   };
 
@@ -500,6 +501,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.SequenceHoldTime).IsEqualTo(TimeSpan.FromMilliseconds(2500));
     await Assert.That(options.SequenceHoldWarningAge).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(options.SequenceHoldSampleInterval).IsEqualTo(TimeSpan.FromSeconds(30));
+    await Assert.That(options.SequenceGapWait).IsEqualTo(TimeSpan.FromSeconds(12));
     await Assert.That(options.ShowBanner).IsFalse();
   }
 

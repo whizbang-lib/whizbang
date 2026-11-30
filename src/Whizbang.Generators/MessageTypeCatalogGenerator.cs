@@ -146,6 +146,7 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         MaxPayloadBytes: _maxPayloadBytes(typeSymbol),
         SequenceIntegrity: sequenceIntegrity?.Mode,
         SequenceHoldMilliseconds: sequenceIntegrity?.HoldMilliseconds ?? 0,
+        SequenceGapWaitMilliseconds: sequenceIntegrity?.GapWaitMilliseconds ?? 0,
         DefaultRouting: _defaultRouting(typeSymbol),
         // WS-3 S4: a terminal event ends its stream. Only an event is stored on a stream, so only an event can be one.
         IsTerminal: kind == EVENT_KIND && _isTerminal(typeSymbol),
@@ -218,8 +219,9 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
   private const string SEQUENCE_INTEGRITY = "global::Whizbang.Core.Messaging.SequenceIntegrity";
 
   // The type's [SequenceIntegrity] (on it or the nearest base type that declares one; the attribute is inherited),
-  // rendered as the enum member and the hold time it names, or null when none does and the configured default applies.
-  private static (string Mode, int HoldMilliseconds)? _sequenceIntegrity(INamedTypeSymbol typeSymbol) {
+  // rendered as the enum member, the hold time and the gap wait (#1627) it names, or null when none does and the configured
+  // default applies.
+  private static (string Mode, int HoldMilliseconds, int GapWaitMilliseconds)? _sequenceIntegrity(INamedTypeSymbol typeSymbol) {
     for (var type = typeSymbol; type is not null; type = type.BaseType) {
       var attribute = type.GetAttributes().FirstOrDefault(a =>
         TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, SEQUENCE_INTEGRITY_ATTRIBUTE));
@@ -235,7 +237,12 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         var hold = attribute.ConstructorArguments.Skip(1)
           .Select(a => System.Convert.ToInt32(a.Value, System.Globalization.CultureInfo.InvariantCulture))
           .FirstOrDefault();
-        return (literal, hold);
+        // #1627: the gap wait is a named argument; absent, the receiver takes the configured one.
+        var gapWait = attribute.NamedArguments
+          .Where(a => a.Key == "GapWaitMilliseconds")
+          .Select(a => System.Convert.ToInt32(a.Value.Value, System.Globalization.CultureInfo.InvariantCulture))
+          .FirstOrDefault();
+        return (literal, hold, gapWait);
       }
     }
     return null;
@@ -508,8 +515,21 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     return formerByPinnedId;
   }
 
+  private const string SNIPPETS_FILE = "MessageTypeCatalogSnippets.cs";
+
+  // The snippets file, read once: every entry of every catalog takes several snippets from it.
+  private static readonly System.Lazy<string> _snippets = new(() => TemplateUtilities.GetEmbeddedTemplate(
+    typeof(MessageTypeCatalogGenerator).Assembly, SNIPPETS_FILE, "Whizbang.Generators.Templates.Snippets"));
+
+  /// <summary>A snippet of <see cref="SNIPPETS_FILE"/>, its placeholder (<c>__VALUE__</c> unless named) replaced.</summary>
+  private static string _snippet(string region, string value, string placeholder = "__VALUE__") =>
+    TemplateUtilities.ExtractSnippetFrom(_snippets.Value, region, SNIPPETS_FILE).Trim().Replace(placeholder, value);
+
+  private static string _number(long value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
   /// <summary>
-  /// One <c>new(typeof(...), ...) { ... }</c> element of the generated catalog array, without the line break.
+  /// One <c>new(typeof(...), ...) { ... }</c> element of the generated catalog array, without the line break, from the
+  /// <c>CATALOG_ENTRY</c> snippet and the <c>INIT_*</c> snippets of the parts the type declares.
   /// </summary>
   private static string _buildCatalogEntryLine(
       MessageTypeCatalogEntryInfo info,
@@ -519,50 +539,47 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     if (info.PinnedId is not null &&
         formerByPinnedId.TryGetValue(info.PinnedId, out var formers) &&
         formers.Count > 0) {
-      var arr = string.Join(", ", formers.Select(f => $"\"{f}\""));
-      initParts.Add($"FormerNames = new string[] {{ {arr} }}");
+      initParts.Add(_snippet("INIT_FORMER_NAMES", string.Join(", ", formers.Select(f => $"\"{f}\""))));
     }
     if (info.EphemeralDestruction is not null) {
-      initParts.Add(
-        "Ephemeral = new global::Whizbang.Core.Attributes.EphemeralInfo(" +
-        $"global::Whizbang.Core.Attributes.Destruction.{info.EphemeralDestruction}, " +
-        $"global::Whizbang.Core.Attributes.TransientStorage.{info.EphemeralStorage}, " +
-        $"{info.EphemeralRewindGraceSeconds}, " +
-        $"{info.EphemeralTtlSeconds})");
+      initParts.Add(_snippet("INIT_EPHEMERAL", info.EphemeralDestruction, "__DESTRUCTION__")
+        .Replace("__STORAGE__", info.EphemeralStorage)
+        .Replace("__REWIND_GRACE_SECONDS__", _number(info.EphemeralRewindGraceSeconds))
+        .Replace("__TTL_SECONDS__", _number(info.EphemeralTtlSeconds)));
     }
-    if (info.IsCollective) {
-      initParts.Add("IsCollective = true");
-    }
-    if (info.IsComposite) {
-      initParts.Add("IsComposite = true");
-    }
-    if (info.IsCompacted) {
-      initParts.Add("IsCompacted = true");
-    }
-    if (info.IsTerminal) {
-      initParts.Add("IsTerminal = true");
-    }
-    if (info.IsSuperseding) {
-      initParts.Add("IsSuperseding = true");
+    foreach (var (flag, set) in new[] {
+      ("IsCollective", info.IsCollective), ("IsComposite", info.IsComposite), ("IsCompacted", info.IsCompacted),
+      ("IsTerminal", info.IsTerminal), ("IsSuperseding", info.IsSuperseding),
+    }) {
+      if (set) {
+        initParts.Add(_snippet("INIT_FLAG", flag, "__NAME__"));
+      }
     }
     if (info.MaxPayloadBytes is { } maxPayloadBytes) {
-      initParts.Add($"MaxPayloadBytes = {maxPayloadBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
+      initParts.Add(_snippet("INIT_MAX_PAYLOAD_BYTES", _number(maxPayloadBytes)));
     }
     if (info.SequenceIntegrity is { } sequenceIntegrity) {
-      initParts.Add($"SequenceIntegrity = {sequenceIntegrity}");
+      initParts.Add(_snippet("INIT_SEQUENCE_INTEGRITY", sequenceIntegrity));
     }
     if (info.SequenceHoldMilliseconds > 0) {
-      initParts.Add($"SequenceHoldMilliseconds = {info.SequenceHoldMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+      initParts.Add(_snippet("INIT_SEQUENCE_HOLD_MILLISECONDS", _number(info.SequenceHoldMilliseconds)));
+    }
+    // #1627: the receiver's gap wait for the type's missing predecessor.
+    if (info.SequenceGapWaitMilliseconds > 0) {
+      initParts.Add(_snippet("INIT_SEQUENCE_GAP_WAIT_MILLISECONDS", _number(info.SequenceGapWaitMilliseconds)));
     }
     if (info.DefaultRouting is { } defaultRouting) {
-      initParts.Add($"DefaultRouting = {defaultRouting}");
+      initParts.Add(_snippet("INIT_DEFAULT_ROUTING", defaultRouting));
     }
     // Type-definition fingerprint (F-3): every entry carries its deterministic settings + schema hashes.
     // These two are always added, so initParts is never empty — the initializer is unconditional.
-    initParts.Add($"SettingsHash = \"{info.SettingsHash}\"");
-    initParts.Add($"SchemaHash = \"{info.SchemaHash}\"");
-    var initializer = $" {{ {string.Join(", ", initParts)} }}";
-    return $"    new(typeof({info.TypeName}), \"{info.ClrTypeName}\", \"{info.Kind}\", {pinnedIdLiteral}){initializer},";
+    initParts.Add(_snippet("INIT_SETTINGS_HASH", info.SettingsHash));
+    initParts.Add(_snippet("INIT_SCHEMA_HASH", info.SchemaHash));
+    return "    " + _snippet("CATALOG_ENTRY", info.TypeName, "__TYPE__")
+      .Replace("__CLR_TYPE_NAME__", info.ClrTypeName)
+      .Replace("__KIND__", info.Kind)
+      .Replace("__PINNED_ID__", pinnedIdLiteral)
+      .Replace("__INITIALIZER__", string.Join(", ", initParts));
   }
 }
 
@@ -587,6 +604,7 @@ internal sealed record MessageTypeCatalogEntryInfo(
     long? MaxPayloadBytes = null,
     string? SequenceIntegrity = null,
     int SequenceHoldMilliseconds = 0,
+    int SequenceGapWaitMilliseconds = 0,
     string? DefaultRouting = null,
     bool IsTerminal = false,
     string? StreamEndOfLife = null,
