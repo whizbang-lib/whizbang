@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore.Migrations.Internal;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update.Internal;
+using Whizbang.Core;
 
 namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -19,22 +20,26 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// <para>
 /// Entity Framework pairs a dropped column with an added one by column name, then by property name, then by shape alone.
 /// The old column belongs to a property named <c>Value</c> and the new one to a property named after the id, so every id
-/// column falls through to the shape match, and two ids of one shape are paired in name order: a table with
-/// <c>Route_From_Value</c> and <c>Route_FromHub_Value</c> scaffolded <c>Route_From_Value -&gt; Route_FromHub</c> and
-/// <c>Route_FromHub_Value -&gt; Route_From</c>, which swaps the two ids' values with no error.
+/// column falls through to the shape match, which pairs columns of one shape in name order: <c>Route_From_Value</c> and
+/// <c>Route_FromHub_Value</c> went to <c>Route_FromHub</c> and <c>Route_From</c>, and with a new id <c>To</c> beside an
+/// existing <c>Ta</c>, <c>Route_Ta_Value</c> went to <c>Route_To</c> while <c>Route_Ta</c> was added empty. Either way
+/// one id took another's values with no error.
 /// </para>
 /// <para>
-/// After Entity Framework's diff, each table's renames from <c>&lt;column&gt;_Value</c> are paired by name instead: when
-/// every one of them has a new column of its own name among those renames, each goes to that column. A pair is moved only
-/// between columns of one store type and nullability, so no alteration Entity Framework planned for the pairing it chose
-/// is left behind; otherwise <c>migrations add</c> fails, naming the columns, rather than scaffold a rename that could
-/// move a value to another id.
+/// So each table's columns are paired by name first: every <c>&lt;column&gt;_Value</c> column of a complex type's
+/// <c>Value</c> goes to the strongly-typed id column <c>&lt;column&gt;</c> when the earlier model has no column of that
+/// name. Entity Framework diffs each such pair as it diffs any other, so a change of store type or nullability is an
+/// alteration after the rename, and pairs the rest as before. A <c>&lt;column&gt;_Value</c> column with no column of its
+/// own name to go to, which the rest would rename to another column, fails <c>migrations add</c>, naming both, rather
+/// than move one id's values to another.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/identity/whizbang-ids#strong-id-columns</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_PairsEachValueColumnWithItsOwnId_NeverSwappingTwoOfOneShapeAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_ANewIdOfAnExistingIdsType_IsAdded_AndTheExistingIdKeepsItsValuesAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_RefusesToMoveAnIdsValuesToAnotherIdAsync</tests>
 [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-  Justification = "The model differ has no public base; the pairing it chose is corrected after its own diff, which is kept whole.")]
+  Justification = "The model differ has no public base; only the column pairing is changed, and each pair is diffed by Entity Framework.")]
 internal sealed class WhizbangIdMigrationsModelDiffer(
     IRelationalTypeMappingSource typeMappingSource,
     IMigrationsAnnotationProvider migrationsAnnotationProvider,
@@ -48,40 +53,59 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   private const string VALUE_SUFFIX = "_Value";
 
   /// <inheritdoc/>
-  public override IReadOnlyList<MigrationOperation> GetDifferences(IRelationalModel? source, IRelationalModel? target) {
-    var operations = base.GetDifferences(source, target);
-    if (source is null || target is null) {
-      return operations;
+  protected override IEnumerable<MigrationOperation> Diff(
+      IEnumerable<IColumn> source, IEnumerable<IColumn> target, DiffContext diffContext) {
+    var sources = source.ToList();
+    var targets = target.ToList();
+    var pairs = _pairsByName(sources, targets);
+    foreach (var (was, becomes) in pairs) {
+      sources.Remove(was);
+      targets.Remove(becomes);
+      diffContext.AddMapping(was, becomes);
     }
-    foreach (var table in operations.OfType<RenameColumnOperation>().GroupBy(r => (r.Schema, r.Table))) {
-      _pairByName([.. table], source, target);
-    }
-    return operations;
+    var rest = base.Diff(sources, targets, diffContext).ToList();
+    _refuseAMoveToAnotherColumn(rest, sources);
+    return [.. pairs.SelectMany(pair => base.Diff(pair.Was, pair.Becomes, diffContext)), .. rest];
   }
 
-  private static void _pairByName(List<RenameColumnOperation> renames, IRelationalModel source, IRelationalModel target) {
-    var fromValue = renames.Where(r => r.Name.EndsWith(VALUE_SUFFIX, StringComparison.Ordinal)).ToList();
-    var newNames = fromValue.Select(r => r.NewName).ToHashSet(StringComparer.Ordinal);
-    if (fromValue.Count == 0
-        || !fromValue.All(r => newNames.Contains(r.Name[..^VALUE_SUFFIX.Length]))
-        || fromValue.All(r => r.NewName == r.Name[..^VALUE_SUFFIX.Length])) {
-      return;
-    }
-    var (schema, table) = (fromValue[0].Schema, fromValue[0].Table);
-    foreach (var rename in fromValue) {
-      var ownName = rename.Name[..^VALUE_SUFFIX.Length];
-      var was = _column(source, schema, table, rename.Name);
-      var becomes = _column(target, schema, table, ownName);
-      if (was is null || becomes is null || was.StoreType != becomes.StoreType || was.IsNullable != becomes.IsNullable) {
-        throw new InvalidOperationException(
-          $"Entity Framework paired {table}.{rename.Name} with {rename.NewName}, not with {ownName}, and the two cannot be "
-          + "paired by name because their store types or nullability differ. Write this migration's renames by hand, "
-          + $"each '<column>{VALUE_SUFFIX}' to '<column>', so no strongly-typed id takes another's values (#2518).");
+  /// <summary>
+  /// Each complex id's <c>&lt;column&gt;_Value</c> with the strongly-typed id column <c>&lt;column&gt;</c>, where the
+  /// current model has no <c>&lt;column&gt;_Value</c> and the earlier one no <c>&lt;column&gt;</c>.
+  /// </summary>
+  private static List<(IColumn Was, IColumn Becomes)> _pairsByName(List<IColumn> sources, List<IColumn> targets) {
+    var sourceNames = sources.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var targetsByName = targets.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+    var pairs = new List<(IColumn, IColumn)>();
+    foreach (var was in sources.Where(c => _isComplexValue(c) && !targetsByName.ContainsKey(c.Name))) {
+      var ownName = was.Name[..^VALUE_SUFFIX.Length];
+      if (!sourceNames.Contains(ownName) && targetsByName.TryGetValue(ownName, out var becomes) && _isStrongId(becomes)) {
+        pairs.Add((was, becomes));
       }
-      rename.NewName = ownName;
+    }
+    return pairs;
+  }
+
+  /// <summary>Refuses a rename, left to Entity Framework's pairing, of a complex id's <c>Value</c> column.</summary>
+  private static void _refuseAMoveToAnotherColumn(List<MigrationOperation> rest, List<IColumn> unpaired) {
+    var valueColumns = unpaired.Where(_isComplexValue).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var move = rest.OfType<RenameColumnOperation>().FirstOrDefault(r => valueColumns.Contains(r.Name));
+    if (move is not null) {
+      throw new InvalidOperationException(
+        $"Entity Framework paired {move.Table}.{move.Name} with {move.NewName}, but {move.Name} is a strongly-typed id's "
+        + $"earlier column and its own column, {move.Name[..^VALUE_SUFFIX.Length]}, is not in the current model, so the "
+        + "rename would move one id's values to another. Write this migration's renames by hand, each "
+        + $"'<column>{VALUE_SUFFIX}' to '<column>', so no strongly-typed id takes another's values (#2518).");
     }
   }
 
-  private static IColumn? _column(IRelationalModel model, string? schema, string table, string column) =>
-    model.FindTable(table, schema)?.FindColumn(column);
+  /// <summary>A column named <c>&lt;column&gt;_Value</c> that holds a complex type's <c>Value</c>.</summary>
+  private static bool _isComplexValue(IColumn column) =>
+    column.Name.Length > VALUE_SUFFIX.Length
+    && column.Name.EndsWith(VALUE_SUFFIX, StringComparison.OrdinalIgnoreCase)
+    && column.PropertyMappings.Any(m => m.Property.Name == "Value" && m.Property.DeclaringType is IComplexType);
+
+  /// <summary>A column that holds a strongly-typed id.</summary>
+  private static bool _isStrongId(IColumn column) =>
+    column.PropertyMappings.Any(m =>
+      typeof(IWhizbangId).IsAssignableFrom(Nullable.GetUnderlyingType(m.Property.ClrType) ?? m.Property.ClrType));
 }

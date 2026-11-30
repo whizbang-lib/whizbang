@@ -130,6 +130,74 @@ public class WhizbangIdEntityColumnTests {
       });
   }
 
+  public sealed class TaRoute {
+    public TestOrderId Ta { get; set; }
+  }
+
+  public sealed class TaToRoute {
+    public TestOrderId Ta { get; set; }
+    public TestOrderId To { get; set; }
+  }
+
+  public sealed class ToRoute {
+    public TestOrderId To { get; set; }
+  }
+
+  public sealed class TaLeg {
+    public Guid Id { get; set; }
+    public TaRoute Route { get; set; } = new();
+  }
+
+  public sealed class TaToLeg {
+    public Guid Id { get; set; }
+    public TaToRoute Route { get; set; } = new();
+  }
+
+  public sealed class ToLeg {
+    public Guid Id { get; set; }
+    public ToRoute Route { get; set; } = new();
+  }
+
+  /// <summary>An earlier model with one id, <c>Ta</c>, as a complex type.</summary>
+  private sealed class EarlierTaContext(DbContextOptions<EarlierTaContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<TaLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route, r => r.ComplexProperty(x => x.Ta));
+      });
+  }
+
+  /// <summary>The current model: <c>Ta</c> as before, and a new id of the same type, <c>To</c>.</summary>
+  private sealed class CurrentTaToContext(DbContextOptions<CurrentTaToContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<TaToLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route);
+      });
+  }
+
+  private sealed class ConventionTaToContext(DbContextOptions<ConventionTaToContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<TaToLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route);
+      });
+      WhizbangIdConvention.Apply(modelBuilder, this);
+    }
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+      WhizbangIdConvention.Configure(optionsBuilder);
+  }
+
+  /// <summary>The current model with <c>Ta</c> gone and <c>To</c> in its place: <c>Route_Ta_Value</c> has no <c>Route_Ta</c>.</summary>
+  private sealed class CurrentToContext(DbContextOptions<CurrentToContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<ToLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route);
+      });
+  }
+
   /// <summary>The model as an earlier release mapped it: each id a complex type, or a converter of the model's own.</summary>
   private sealed class EarlierContext(DbContextOptions<EarlierContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
@@ -345,16 +413,71 @@ public class WhizbangIdEntityColumnTests {
   }
 
   /// <summary>
-  /// Where Entity Framework's shape match paired two ids' columns that cannot be paired by name, because each id's own
-  /// pair differs in nullability, <c>migrations add</c> fails naming the columns rather than scaffold a swap.
+  /// A new id of the same type as an existing one: Entity Framework's shape match pairs the existing id's old column,
+  /// <c>Route_Ta_Value</c>, with the new id's, <c>Route_To</c>, and adds <c>Route_Ta</c> empty, which moves <c>Ta</c>'s
+  /// values to <c>To</c> with no error. Whizbang pairs <c>Route_Ta_Value</c> with <c>Route_Ta</c> before anything else, so
+  /// <c>Ta</c> keeps its values and <c>To</c> is added.
   /// </summary>
   [Test]
-  public async Task MigrationsAdd_RefusesAPairingItCannotMakeByName_RatherThanSwapAsync() {
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task MigrationsAdd_ANewIdOfAnExistingIdsType_IsAdded_AndTheExistingIdKeepsItsValuesAsync(bool whizbang) {
+    var (ta, id) = (TestOrderId.New(), Guid.CreateVersion7());
+    await using (var earlier = _context<EarlierTaContext>(whizbang: false)) {
+      await earlier.Database.EnsureCreatedAsync();
+      earlier.Add(new TaLeg { Id = id, Route = new TaRoute { Ta = ta } });
+      await earlier.SaveChangesAsync();
+    }
+
+    IReadOnlyList<MigrationOperation> operations;
+    TaToLeg read;
+    await using (var earlier = _context<EarlierTaContext>(whizbang: false)) {
+      if (whizbang) {
+        await using var current = _context<CurrentTaToContext>(whizbang: true);
+        operations = await _applyAsync(earlier, current);
+        read = await current.Set<TaToLeg>().AsNoTracking().SingleAsync(l => l.Id == id);
+      } else {
+        await using var convention = _context<ConventionTaToContext>(whizbang: false);
+        operations = await _applyAsync(earlier, convention);
+        read = await convention.Set<TaToLeg>().AsNoTracking().SingleAsync(l => l.Id == id);
+      }
+    }
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").ToList())
+      .IsEquivalentTo(["Route_Ta_Value->Route_Ta"]);
+    await Assert.That(operations.OfType<AddColumnOperation>().Select(a => a.Name).ToList()).IsEquivalentTo(["Route_To"]);
+    await Assert.That(read.Route.Ta).IsEqualTo(ta).Because("the existing id keeps its own values");
+    await Assert.That(read.Route.To).IsNotEqualTo(ta).Because("the new id does not take another id's values");
+  }
+
+  /// <summary>
+  /// A pair whose store type or nullability changed is still paired by name: the rename is followed by the alteration
+  /// of the column it goes to, so each id keeps its own values whatever Entity Framework's shape match would pair.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_PairsByNameAcrossANullabilityChange_AndAltersEachColumnAsync() {
     await using var earlier = _context<EarlierRequiredFromContext>(whizbang: false);
     await using var current = _context<CurrentOptionalFromContext>(whizbang: true);
 
+    var operations = _migrationsAdd(earlier, current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order().ToList())
+      .IsEquivalentTo(["Route_FromHub_Value->Route_FromHub", "Route_From_Value->Route_From"]);
+    await Assert.That(operations.OfType<AlterColumnOperation>().Select(a => $"{a.Name}:{a.IsNullable}").Order().ToList())
+      .IsEquivalentTo(["Route_FromHub:False", "Route_From:True"]);
+  }
+
+  /// <summary>
+  /// An id's old column with no column of its own name to go to, which Entity Framework's shape match would rename to
+  /// another id's column, fails <c>migrations add</c>, naming the column, rather than move one id's values to another.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_RefusesToMoveAnIdsValuesToAnotherIdAsync() {
+    await using var earlier = _context<EarlierTaContext>(whizbang: false);
+    await using var current = _context<CurrentToContext>(whizbang: true);
+
     var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAdd(earlier, current));
 
-    await Assert.That(refused.Message).Contains("Route_From_Value").And.Contains("by hand");
+    await Assert.That(refused.Message).Contains("Route_Ta_Value").And.Contains("Route_To").And.Contains("by hand");
   }
 }
