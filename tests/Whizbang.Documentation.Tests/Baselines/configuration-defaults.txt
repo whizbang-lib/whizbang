@@ -109,6 +109,7 @@ Whizbang:DeadLetterRecovery:WaitForIdle=true
 Whizbang:DebuggerAwareClock:FrozenThreshold=10
 Whizbang:DebuggerAwareClock:Mode=Auto
 Whizbang:DebuggerAwareClock:SamplingInterval=00:00:00.1000000
+Whizbang:DetachedStages:ShutdownGracePeriod=00:00:10
 Whizbang:DisableGuidTracking=false
 Whizbang:Ephemeral:BlockerReport:Enabled=true
 Whizbang:Ephemeral:ReconcileHistoricalOnStartup=false
