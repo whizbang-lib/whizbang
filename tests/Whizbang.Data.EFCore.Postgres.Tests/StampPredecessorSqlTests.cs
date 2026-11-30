@@ -41,7 +41,7 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
     var third = await _recordedAsync(conn, closed);
     await Assert.That(first.PredecessorSequence).IsNull().Because("the stream's first event follows nothing");
     await Assert.That(first.PredecessorType).IsNull();
-    await Assert.That(first.Published).IsEqualTo(true);
+    await Assert.That(first.Published).IsTrue();
     await Assert.That(second.PredecessorSequence).IsEqualTo(first.Sequence);
     await Assert.That(second.PredecessorType).IsEqualTo("OrderCreated");
     await Assert.That(third.PredecessorSequence).IsEqualTo(second.Sequence);
@@ -83,8 +83,8 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
     await _stampAsync(conn);
 
     var first = await _recordedAsync(conn, created);
-    await Assert.That((await _recordedAsync(conn, storedOnly)).Published).IsEqualTo(false);
-    await Assert.That((await _recordedAsync(conn, noDestination)).Published).IsEqualTo(false);
+    await Assert.That((await _recordedAsync(conn, storedOnly)).Published).IsFalse();
+    await Assert.That((await _recordedAsync(conn, noDestination)).Published).IsFalse();
     await Assert.That((await _recordedAsync(conn, noDestination)).PredecessorSequence).IsEqualTo(first.Sequence)
       .Because("an event that never reaches a receiver is passed over: a receiver would wait for it in vain");
     var after = await _recordedAsync(conn, shipped);
@@ -104,8 +104,8 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
 
     await _stampAsync(conn);
 
-    await Assert.That((await _recordedAsync(conn, raced)).Published).IsEqualTo(false);
-    await Assert.That((await _recordedAsync(conn, completed)).Published).IsEqualTo(false);
+    await Assert.That((await _recordedAsync(conn, raced)).Published).IsFalse();
+    await Assert.That((await _recordedAsync(conn, completed)).Published).IsFalse();
     await Assert.That((await _recordedAsync(conn, shipped)).PredecessorSequence).IsNull()
       .Because("an event that raced its stamp went out with no position, so no receiver could ever match it");
   }
@@ -120,7 +120,7 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
 
     await _stampAsync(conn);
 
-    await Assert.That((await _recordedAsync(conn, forwarded)).Published).IsEqualTo(false)
+    await Assert.That((await _recordedAsync(conn, forwarded)).Published).IsFalse()
       .Because("a received event goes out with its origin's position, never this service's");
     await Assert.That((await _recordedAsync(conn, shipped)).PredecessorSequence).IsNull();
   }
@@ -139,7 +139,7 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
 
     await Assert.That((await _recordedAsync(conn, shipped)).PredecessorSequence).IsNull()
       .Because("a row stamped before the record existed says nothing, and a missing predecessor is the normal flow");
-    await Assert.That((await _recordedAsync(conn, shipped)).Published).IsEqualTo(true);
+    await Assert.That((await _recordedAsync(conn, shipped)).Published).IsTrue();
   }
 
   // ============================================================================
