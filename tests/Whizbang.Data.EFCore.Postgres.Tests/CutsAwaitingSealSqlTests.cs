@@ -48,6 +48,24 @@ public class CutsAwaitingSealSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2666: the record call the driver published before refusals were counted still binds on the concrete coordinator,
+  /// and records a whole-stream cut the reading counts.
+  /// </summary>
+  [Test]
+  public async Task ThePublishedFourValueRecordOnTheDriver_StillRecordsAHeldWholeStreamCutAsync() {
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(new WorkCoordinationDbContext(DbContextOptions),
+      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+    var stream = TrackedGuid.New().Value;
+
+    Task published = coordinator.RecordCutAwaitingSealAsync(stream, "archive", _now, CancellationToken.None);
+    await published;
+    var held = await ((IWorkCoordinator)coordinator).GetCutsAwaitingSealAsync(cap: 100);
+
+    await Assert.That(held.Tasks["archive"].Rows).IsEqualTo(1L)
+      .Because("the published call records the held cut through the counting one");
+  }
+
+  /// <summary>
   /// #2667: the same reading counts, per origin, the streams that origin's seal holds (the origin the record named), each
   /// count stopping at the cap. A stream held only by a lane's open epoch or a consumer's seal names no origin.
   /// </summary>
