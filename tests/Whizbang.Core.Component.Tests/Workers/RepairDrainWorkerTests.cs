@@ -457,10 +457,10 @@ public class RepairDrainWorkerTests {
       RepairDrainRatePerSecond = 10,
     }, origin, learnTopic: true);
     coordinator.Eligible.AddRange([
-      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", Guid.Empty, null, null, WalkAfter: 4_000),
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", Guid.Empty, null, null) { WalkAfter = 4_000 },
       new IntegrityRepairDrainItem(origin, "tenant-b", "Contracts.TypeA", Guid.Empty, null, null),
-      new IntegrityRepairDrainItem(origin, "tenant-c", "Contracts.TypeA", Guid.Empty, 100, 500, WalkAfter: 9),
-      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, null, null, WalkAfter: 9),
+      new IntegrityRepairDrainItem(origin, "tenant-c", "Contracts.TypeA", Guid.Empty, 100, 500) { WalkAfter = 9 },
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, null, null) { WalkAfter = 9 },
     ]);
 
     await worker.DrainTickAsync(1.0, _fixedNow, CancellationToken.None);
