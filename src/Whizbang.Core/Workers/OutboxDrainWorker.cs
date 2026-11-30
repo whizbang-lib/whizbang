@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
@@ -1300,18 +1301,22 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       };
 
       if (hasDetached) {
+        // The stage outlives this pass, so it never runs on the pass's token; only the host stopping ends it, and the
+        // task is started without a token so a stage the stop ends is still logged (#2661)
         DetachedWork.Track(Task.Run(async () => {
+          var detachedCt = CancellationToken.None;
           try {
             await using var detachedScope = _scopeFactory.CreateAsyncScope();
-            await SecurityContextHelper.EstablishFullContextAsync(typedEnvelope, detachedScope.ServiceProvider, ct);
+            detachedCt = DetachedStageCancellation.HostStopping(detachedScope.ServiceProvider);
+            await SecurityContextHelper.EstablishFullContextAsync(typedEnvelope, detachedScope.ServiceProvider, detachedCt);
             var detachedInvoker = detachedScope.ServiceProvider.GetService<IReceptorInvoker>();
             if (detachedInvoker is null) {
               return;
             }
             var ctx = lifecycleContext with { CurrentStage = detachedStage };
-            await detachedInvoker.InvokeAsync(typedEnvelope, detachedStage, ctx, ct);
-          } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-            // graceful shutdown
+            await detachedInvoker.InvokeAsync(typedEnvelope, detachedStage, ctx, detachedCt);
+          } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
+            LogDetachedStageStopped(_logger, stageName + "Detached", work.MessageId);
           } catch (Exception ex) {
             LogLifecycleStageError(_logger, work.MessageId, stageName + "Detached", ex);
             // Slice 1 of release/v0.645.0-alpha.1 (outbox-DLQ + dual-hash analysis):
@@ -1324,9 +1329,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
               CompletedStatus = work.Status,
               Error = $"Lifecycle stage {stageName}Detached failed: {ex}",
               Reason = MessageFailureReason.Unknown,
-            }, ct);
+            }, detachedCt);
           }
-        }, ct));
+        }, CancellationToken.None));
       }
 
       if (hasInline) {
@@ -1558,6 +1563,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
     Message = "OutboxDrainWorker: lifecycle stage {Stage} failed for {MessageId}; publish path continues")]
   static partial void LogLifecycleStageError(ILogger logger, Guid messageId, string stage, Exception ex);
+
+  [LoggerMessage(EventId = 61, Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  static partial void LogDetachedStageStopped(ILogger logger, string stage, Guid messageId);
 
   // EventId 10 (a dead letter, at Warning) is retired: every dead letter is the DeadLetterLog record (#1901).
 

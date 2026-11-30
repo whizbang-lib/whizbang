@@ -1321,9 +1321,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     // and outlive the dispatch. They MUST NOT use the lease token — when the lease disposes
     // on dispatch completion, the still-running detached tasks would throw a first-chance OCE
     // each (production observed thousands of OCEs/sec on a consumer's service). Callers pass the worker's
-    // stoppingToken (or CancellationToken.None) here so detached stages run until shutdown.
-    // If left default, falls back to <paramref name="cancellationToken"/> for backward-compat.
-    var detachedCt = detachedCancellationToken == default ? cancellationToken : detachedCancellationToken;
+    // stoppingToken here so detached stages run until shutdown. A default token means the stage never stops: it
+    // once fell back to the lease, which dropped every detached stage that went on after the dispatch returned (#2661).
+    var detachedCt = detachedCancellationToken;
     if (typedEnvelope is null || receptorInvoker is null) {
       return null;
     }
@@ -1409,7 +1409,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
               await _invokeImmediateDetachedAsync(detachedInvoker, typedEnvelope, ctx, work.MessageId, detachedCt);
             }
           } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
-            // graceful shutdown
+            LogDetachedStageStopped(_logger, stageName + "Detached", work.MessageId);
           } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
             // #2653: a refusal is the message's outcome. Its completion is already queued (PostInbox) or about to be
             // (PreInbox); routing it to the failure channel would race that completion and retry a refused command.
@@ -1428,7 +1428,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
               Reason = ClassifyHandlerFailure(ex),
             }, detachedCt);
           }
-        }, detachedCt));
+          // Started without a token: a stage the stop ends still runs its body, which logs that it did not finish
+        }, CancellationToken.None));
       }
 
       // Inline: blocks until complete
@@ -1510,7 +1511,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await invoker.InvokeAsync(envelope, LifecycleStage.ImmediateDetached,
         context with { CurrentStage = LifecycleStage.ImmediateDetached }, detachedCt);
     } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
-      // graceful shutdown
+      LogDetachedStageStopped(_logger, nameof(LifecycleStage.ImmediateDetached), messageId);
     } catch (Exception ex) {
       _logLifecycleError(messageId, nameof(LifecycleStage.ImmediateDetached), ex);
     }
@@ -1670,6 +1671,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LogLifecycleError(_logger, messageId, stage, ex);
     }
   }
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, string stage, Guid messageId);
 
   [LoggerMessage(EventId = 26, Level = LogLevel.Warning, Message = "InboxDispatchWorker composite fan-out failed for message {MessageId}: {Reason} — {Detail}; dead-lettering composite row")]
   static partial void LogCompositeFanoutFailed(ILogger logger, Guid messageId, string reason, string? detail);

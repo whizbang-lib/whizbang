@@ -166,26 +166,30 @@ internal sealed partial class LifecycleTrackingState(
     if (stage.IsDetached()) {
       // Detached stages: fire-and-forget with own DI scope.
       // The receptor runs independently — if it calls WaitForStreamAsync, it blocks its own task, not the pipeline.
+      // The stage outlives the caller, so it never runs on the caller's token: a lease canceled when the dispatch
+      // returns, or a request that ended, dropped it without a trace (#2661). Only the host stopping ends it, and the
+      // task is started without a token so a stage the stop ends is still logged.
       _recordStage(stage, stageStopwatch, startedAt);
       var scopeFactory = scopedProvider.GetRequiredService<IServiceScopeFactory>();
+      var detachedCt = DetachedStageCancellation.HostStopping(scopedProvider);
       var detachedTask = Task.Run(async () => {
         try {
           await using var detachedScope = scopeFactory.CreateAsyncScope();
-          await SecurityContextHelper.EstablishFullContextAsync(_envelope, detachedScope.ServiceProvider, ct);
+          await SecurityContextHelper.EstablishFullContextAsync(_envelope, detachedScope.ServiceProvider, detachedCt);
           var detachedInvoker = detachedScope.ServiceProvider.GetService<IReceptorInvoker>();
           if (detachedInvoker is null) {
             return;
           }
-          await detachedInvoker.InvokeAsync(_envelope, stage, context, ct).ConfigureAwait(false);
-        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-          // Graceful shutdown
+          await detachedInvoker.InvokeAsync(_envelope, stage, context, detachedCt).ConfigureAwait(false);
+        } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
+          LogDetachedStageStopped(_logger, stage, _envelope.MessageId.Value);
         } catch (Exception ex) {
           // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
           // security-context failure) would fail the detached stage invisibly — always log it via the
           // injected logger (NullLogger no-ops only for manual construction / a log-free host).
           LogDetachedStageError(_logger, ex, stage, _envelope.MessageId.Value);
         }
-      }, ct);
+      }, CancellationToken.None);
       lock (_lock) {
         _detachedTasks.Add(detachedTask);
       }
@@ -217,4 +221,10 @@ internal sealed partial class LifecycleTrackingState(
     Message = "Detached lifecycle stage {Stage} failed for message {MessageId}"
   )]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
+
+  [LoggerMessage(
+    Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping"
+  )]
+  private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);
 }
