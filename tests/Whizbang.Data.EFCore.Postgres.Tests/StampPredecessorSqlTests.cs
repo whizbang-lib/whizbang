@@ -142,14 +142,39 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
     await Assert.That((await _recordedAsync(conn, shipped)).Published).IsTrue();
   }
 
+  [Test]
+  public async Task Stamp_APublishedEventOfTheNormalFlow_RecordsNoPredecessor_ButStillCarriesTheChainAsync() {
+    await using var dbContext = CreateDbContext();
+    var conn = await _openAsync(dbContext);
+    var stream = (Guid)TrackedGuid.New();
+    var created = await _eventAsync(conn, stream, "OrderCreated");
+    var priced = await _eventAsync(conn, stream, "OrderPriced", untilStamped: false);
+    await _stampAsync(conn);
+    var shipped = await _eventAsync(conn, stream, "OrderShipped");
+
+    await _stampAsync(conn);
+
+    var normal = await _recordedAsync(conn, priced);
+    await Assert.That(normal.PredecessorSequence).IsNull()
+      .Because("only an order-critical event's predecessor goes on the wire, so a published event of the normal flow stores none");
+    await Assert.That(normal.PredecessorType).IsNull();
+    await Assert.That(normal.Published).IsTrue();
+    await Assert.That((await _recordedAsync(conn, shipped)).PredecessorSequence).IsEqualTo(normal.Sequence)
+      .Because("the next stamp continues from the row's own position, which its published flag says went out");
+    await Assert.That((await _recordedAsync(conn, created)).Published).IsTrue();
+  }
+
   // ============================================================================
   // helpers
   // ============================================================================
 
   private enum Outbox { Pending, None, NoDestination, AlreadyPublished, AlreadyProcessed }
 
+  /// <summary>An event and, unless <paramref name="outbox"/> says otherwise, its outbox row; held until stamped (an
+  /// order-critical event, whose predecessor is recorded) unless <paramref name="untilStamped"/> is false.</summary>
   private static async Task<Guid> _eventAsync(
-      NpgsqlConnection conn, Guid stream, string type, Outbox outbox = Outbox.Pending, Guid? origin = null) {
+      NpgsqlConnection conn, Guid stream, string type, Outbox outbox = Outbox.Pending, Guid? origin = null,
+      bool untilStamped = true) {
     var id = (Guid)TrackedGuid.New();
     await using (var es = conn.CreateCommand()) {
       es.CommandText = """
@@ -173,13 +198,15 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
     ob.CommandText = """
       INSERT INTO wh_outbox
         (message_id, destination, message_type, envelope_type, event_data, metadata, status, attempts,
-         created_at, stream_id, partition_number, is_event, published_at, processed_at)
+         created_at, stream_id, partition_number, is_event, published_at, processed_at, sequence_hold_until)
       VALUES (@id, @destination, @type, 'TestEnvelope', '{"payload":1}', '{"hop":1}', 1, 0,
-              NOW(), @stream, 0, true, @published, @processed)
+              NOW(), @stream, 0, true, @published, @processed,
+              CASE WHEN @until_stamped THEN 'infinity'::timestamptz END)
       """;
     ob.Parameters.AddWithValue(nameof(id), id);
     ob.Parameters.AddWithValue(nameof(stream), stream);
     ob.Parameters.AddWithValue(nameof(type), type);
+    ob.Parameters.AddWithValue("until_stamped", untilStamped);
     ob.Parameters.Add(new NpgsqlParameter("destination", NpgsqlTypes.NpgsqlDbType.Text) {
       Value = outbox == Outbox.NoDestination ? DBNull.Value : TOPIC
     });
