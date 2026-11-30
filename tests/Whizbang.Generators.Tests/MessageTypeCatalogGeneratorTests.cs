@@ -375,6 +375,39 @@ public class MessageTypeCatalogGeneratorTests {
   }
 
   [Test]
+  public async Task Generator_StampsTheGapWaitOnEntriesAsync() {
+    // #1627: a receiver holds an order-critical event for its missing predecessor at most for the type's own gap wait,
+    // so [SequenceIntegrity(GapWaitMilliseconds = ...)] must reach the catalog at compile time, through a base type too.
+    const string source = """
+
+      using Whizbang.Core;
+      using Whizbang.Core.Attributes;
+      using Whizbang.Core.Messaging;
+
+      namespace MyApp;
+
+      [SequenceIntegrity(SequenceIntegrity.UntilStamped, GapWaitMilliseconds = 4000)]
+      public record PatientLedgerEvent : IEvent;
+
+      public record DerivedPatientLedgerEvent : PatientLedgerEvent;
+
+      [SequenceIntegrity(SequenceIntegrity.UntilStamped)]
+      public record LedgerEvent : IEvent;
+
+""";
+
+    var result = GeneratorTestHelper.RunGenerator<MessageTypeCatalogGenerator>(source);
+    var lines = GeneratorTestHelper.GetGeneratedSource(result, "MessageTypeCatalog.g.cs")!.Split('\n');
+    string line(string type) => lines.Single(l => l.Contains($"typeof(global::MyApp.{type})"));
+
+    await Assert.That(line("PatientLedgerEvent")).Contains("SequenceGapWaitMilliseconds = 4000");
+    await Assert.That(line("DerivedPatientLedgerEvent")).Contains("SequenceGapWaitMilliseconds = 4000")
+      .Because("the attribute is inherited, so a derived event keeps its base type's gap wait");
+    await Assert.That(line("LedgerEvent").Contains("SequenceGapWaitMilliseconds")).IsFalse()
+      .Because("a type that names no gap wait takes the configured default");
+  }
+
+  [Test]
   public async Task Generator_StampsMaxPayloadSizeOnEntriesAsync() {
     // The payload limit reads a type's own limit from the catalog, so a type's [MaxPayloadSize]
     // must reach it at compile time, including through a base type and on commands.
