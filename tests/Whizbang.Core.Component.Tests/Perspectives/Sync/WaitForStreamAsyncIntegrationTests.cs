@@ -46,18 +46,17 @@ public class WaitForStreamAsyncIntegrationTests {
     // Simulate dispatcher cascade tracking the event
     tracker.TrackEvent(typeof(StartedEvent), eventId, streamId, perspectiveName);
 
-    // Simulate perspective worker processing after a delay
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      tracker.MarkProcessedByPerspective([eventId], perspectiveName);
-    });
-
     // Act
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestProjection),
-        streamId,
-        eventTypes: [typeof(StartedEvent)],
-        timeout: TimeSpan.FromMilliseconds(500));
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        tracker,
+        eventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestProjection),
+            streamId,
+            eventTypes: [typeof(StartedEvent)],
+            timeout: TimeSpan.FromMilliseconds(500)),
+        () => tracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
     // Assert
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced)
@@ -154,18 +153,17 @@ public class WaitForStreamAsyncIntegrationTests {
     tracker.TrackEvent(typeof(CompletedEvent), completedEventId, streamId, perspectiveName);
     tracker.TrackEvent(typeof(StartedEvent), startedEventId, streamId, perspectiveName);
 
-    // Only mark StartedEvent as processed (simulates perspective worker processing it)
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      tracker.MarkProcessedByPerspective([startedEventId], perspectiveName);
-    });
-
     // Act — filter only for StartedEvent and QuestionAnsweredEvent
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestProjection),
-        streamId,
-        eventTypes: [typeof(StartedEvent), typeof(QuestionAnsweredEvent)],
-        timeout: TimeSpan.FromMilliseconds(500));
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        tracker,
+        startedEventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestProjection),
+            streamId,
+            eventTypes: [typeof(StartedEvent), typeof(QuestionAnsweredEvent)],
+            timeout: TimeSpan.FromMilliseconds(500)),
+        () => tracker.MarkProcessedByPerspective([startedEventId], perspectiveName));
 
     // Assert — should complete because StartedEvent was processed (CompletedEvent doesn't matter)
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced)
@@ -198,20 +196,20 @@ public class WaitForStreamAsyncIntegrationTests {
     tracker.TrackEvent(typeof(StartedEvent), startedEventId, streamId, perspectiveName);
     tracker.TrackEvent(typeof(QuestionAnsweredEvent), questionEventId, streamId, perspectiveName);
 
-    // Mark StartedEvent first, then QuestionAnsweredEvent after delay
-    _ = Task.Run(async () => {
-      await Task.Delay(30);
-      tracker.MarkProcessedByPerspective([startedEventId], perspectiveName);
-      await Task.Delay(30);
-      tracker.MarkProcessedByPerspective([questionEventId], perspectiveName);
-    });
-
-    // Act
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestProjection),
-        streamId,
-        eventTypes: [typeof(StartedEvent), typeof(QuestionAnsweredEvent)],
-        timeout: TimeSpan.FromMilliseconds(500));
+    // Act - once the wait has found both pending, mark StartedEvent first, then QuestionAnsweredEvent
+    // (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        tracker,
+        startedEventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestProjection),
+            streamId,
+            eventTypes: [typeof(StartedEvent), typeof(QuestionAnsweredEvent)],
+            timeout: TimeSpan.FromMilliseconds(500)),
+        () => {
+          tracker.MarkProcessedByPerspective([startedEventId], perspectiveName);
+          tracker.MarkProcessedByPerspective([questionEventId], perspectiveName);
+        });
 
     // Assert
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced)
@@ -241,19 +239,18 @@ public class WaitForStreamAsyncIntegrationTests {
     // Track the event (would normally be done by SyncTrackingEventStoreDecorator)
     tracker.TrackEvent(typeof(StartedEvent), eventId, streamId, perspectiveName);
 
-    // Simulate perspective worker
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      tracker.MarkProcessedByPerspective([eventId], perspectiveName);
-    });
-
     // Act — pass explicit eventIdToAwait (cross-scope pattern)
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestProjection),
-        streamId,
-        eventTypes: null,
-        timeout: TimeSpan.FromMilliseconds(500),
-        eventIdToAwait: eventId);
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        tracker,
+        eventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestProjection),
+            streamId,
+            eventTypes: null,
+            timeout: TimeSpan.FromMilliseconds(500),
+            eventIdToAwait: eventId),
+        () => tracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
     // Assert
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);

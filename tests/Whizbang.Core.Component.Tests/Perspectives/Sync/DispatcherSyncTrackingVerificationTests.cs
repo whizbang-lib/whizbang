@@ -279,18 +279,18 @@ public class DispatcherSyncTrackingVerificationTests {
     await Assert.That(awaiter).IsNotNull()
       .Because("PerspectiveSyncAwaiter should be resolvable from DI");
 
-    // Simulate MarkProcessedByPerspective after delay (perspective processes event)
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      singletonTracker.MarkProcessedByPerspective([eventId], typeof(VerificationTestPerspectiveC).FullName!);
-    });
-
-    // Act - awaiter should find the tracked event via singleton tracker
-    var result = await awaiter!.WaitForStreamAsync(
-      typeof(VerificationTestPerspectiveC),
-      streamId,
-      eventTypes: [typeof(VerificationTestEventB)],
-      timeout: TimeSpan.FromSeconds(5)
+    // Act - awaiter should find the tracked event via singleton tracker; the perspective processes
+    // it once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+      singletonTracker,
+      eventId,
+      () => awaiter!.WaitForStreamAsync(
+        typeof(VerificationTestPerspectiveC),
+        streamId,
+        eventTypes: [typeof(VerificationTestEventB)],
+        timeout: TimeSpan.FromSeconds(5)
+      ),
+      () => singletonTracker.MarkProcessedByPerspective([eventId], typeof(VerificationTestPerspectiveC).FullName!)
     );
 
     // Assert - sync should succeed (event was in singleton tracker)
