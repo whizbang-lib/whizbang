@@ -57,6 +57,29 @@ public sealed class OutboxPublishWorkerTrackingEndsTests {
       .Because("each item's pre-outbox stages began an entry, so a failed batch ends every one of them");
   }
 
+  /// <summary>
+  /// #2661: the publish runs under a lease whose token is canceled when the publish returns, and the post-outbox
+  /// detached stage the tracking starts outlives it. It ran on the lease's token, so a stage that went on after the
+  /// publish returned was ended as if the host were stopping. It now runs on past the lease.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task SingularPublish_ADetachedStageThatGoesOnAfterThePublishReturned_RunsUncanceledAsync(CancellationToken cancellationToken) {
+    var probe = new Whizbang.Core.Tests.Lifecycle.DetachedStageTokenProbe(LifecycleStage.PostOutboxDetached);
+    using var harness = new Harness(new SucceedingStrategy(), bulk: false, probe);
+    var work = _work();
+
+    await harness.RunUntilIdleAsync(work, async () => {
+      // The worker went idle after the row, so the publish is over and its lease disposed
+      await probe.Started.Task.WaitAsync(cancellationToken);
+      probe.Release.SetResult();
+    });
+    var handed = await probe.Finished.Task.WaitAsync(cancellationToken);
+
+    await Assert.That(handed.IsCancellationRequested).IsFalse()
+      .Because("the lease ends with the publish; a detached stage it started runs until the host stops");
+  }
+
   private static OutboxWork _work() {
     Guid msgId = TrackedGuid.New();
     return new OutboxWork {
@@ -84,12 +107,16 @@ public sealed class OutboxPublishWorkerTrackingEndsTests {
     private readonly FailureChannel _failure;
     private readonly OutboxPublishWorker _worker;
 
-    public Harness(IMessagePublishStrategy strategy, bool bulk) {
+    public Harness(IMessagePublishStrategy strategy, bool bulk, IReceptorInvoker? invoker = null) {
       _failure = new FailureChannel(_coordinator);
       var services = new ServiceCollection();
       services.TryAddWhizbangDefaults();
       services.AddSingleton<ILifecycleCoordinator>(_coordinator);
-      services.AddScoped<IReceptorInvoker, CompletingInvoker>();
+      if (invoker is null) {
+        services.AddScoped<IReceptorInvoker, CompletingInvoker>();
+      } else {
+        services.AddScoped(_ => invoker);
+      }
       var provider = services.BuildServiceProvider();
       _worker = new OutboxPublishWorker(
         scopeFactory: provider.GetRequiredService<IServiceScopeFactory>(),
@@ -113,6 +140,21 @@ public sealed class OutboxPublishWorkerTrackingEndsTests {
     public int TrackedCountAtFailure => _failure.TrackedCountAtFirstFailure;
 
     public void Dispose() => _worker.Dispose();
+
+    public async Task RunUntilIdleAsync(OutboxWork work, Func<Task> afterIdle) {
+      using var timeout = new CancellationTokenSource(_testTimeout);
+      var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      _worker.OnWorkProcessingIdle += () => idle.TrySetResult();
+      await _worker.StartAsync(CancellationToken.None);
+      try {
+        await _channel.WriteAsync(work, timeout.Token);
+        await idle.Task.WaitAsync(timeout.Token);
+        await afterIdle();
+        await _coordinator.DrainAllDetachedAsync();
+      } finally {
+        await _worker.StopAsync(CancellationToken.None);
+      }
+    }
 
     public async Task<MessageFailure> RunUntilFailureAsync(OutboxWork work) {
       using var timeout = new CancellationTokenSource(_testTimeout);
@@ -150,6 +192,15 @@ public sealed class OutboxPublishWorkerTrackingEndsTests {
 
   private sealed class CompletionChannel : IOutboxCompletionChannel {
     public ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+  }
+
+  private sealed class SucceedingStrategy : IMessagePublishStrategy {
+    public bool SupportsBulkPublish => false;
+    public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+    public Task<MessagePublishResult> PublishAsync(OutboxWork work, CancellationToken cancellationToken) =>
+      Task.FromResult(new MessagePublishResult { MessageId = work.MessageId, Success = true, CompletedStatus = work.Status });
+    public Task<IReadOnlyList<MessagePublishResult>> PublishBatchAsync(IReadOnlyList<OutboxWork> workItems, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
   }
 
   private sealed class CompletingInvoker : IReceptorInvoker {
