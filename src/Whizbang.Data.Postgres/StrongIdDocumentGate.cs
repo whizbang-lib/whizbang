@@ -54,14 +54,14 @@ public sealed record StrongIdDocumentGateAnswer(
   }
 }
 
-/// <summary>A live instance below stored form level 3, which cannot read a strongly-typed id stored as its UUID string.</summary>
+/// <summary>A live instance below strong-id document level 1, which cannot read a strongly-typed id stored as its UUID string.</summary>
 /// <param name="InstanceId">The instance.</param>
 /// <param name="ServiceName">Its service.</param>
 /// <param name="HostName">Its host.</param>
-/// <param name="StoredFormLevel">The level its heartbeat announces, or null when it announces none.</param>
+/// <param name="StrongIdDocumentLevel">The strong-id document level its heartbeat announces, or null when it announces none.</param>
 /// <docs>fundamentals/identity/whizbang-ids#stored-form-switch</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/StrongIdDocumentGateTests.cs</tests>
-public sealed record StrongIdUnreadableInstance(Guid InstanceId, string ServiceName, string HostName, string? StoredFormLevel);
+public sealed record StrongIdUnreadableInstance(Guid InstanceId, string ServiceName, string HostName, string? StrongIdDocumentLevel);
 
 /// <summary>
 /// Asks a schema's strong-id document gate (<c>wh_strong_id_document_gate</c>, migration 562) whether every live instance
@@ -174,7 +174,7 @@ public static class StrongIdDocumentGate {
     if (unreadable.Count > 0 && !before.SequenceEqual(unreadable)) {
       StrongIdDocumentGateLog.Unreadable(
         logger, schema, unreadable.Count,
-        string.Join(", ", unreadable.Select(i => $"{i.InstanceId} ({i.ServiceName} on {i.HostName}, level {i.StoredFormLevel ?? "none"})")));
+        string.Join(", ", unreadable.Select(i => $"{i.InstanceId} ({i.ServiceName} on {i.HostName}, strong-id document level {i.StrongIdDocumentLevel ?? "none"})")));
     }
   }
 
@@ -219,10 +219,10 @@ public static class StrongIdDocumentGate {
       return new StrongIdDocumentGateAnswer(state, status);
     }
 
-    // Open: an instance below level 3 now is one of an earlier release that joined after the switch.
+    // Open: an instance below strong-id document level 1 now is one of an earlier release that joined after the switch.
     var unreadable = new List<StrongIdUnreadableInstance>();
     await using (var command = new NpgsqlCommand(
-        $"SELECT instance_id, service_name, host_name, stored_form_level FROM {quoted}.wh_strong_id_document_unreadable_instances()",
+        $"SELECT instance_id, service_name, host_name, strong_id_document_level FROM {quoted}.wh_strong_id_document_unreadable_instances()",
         connection))
     await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

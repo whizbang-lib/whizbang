@@ -59,17 +59,35 @@ public sealed record HeartbeatRequest(
   /// The stored form level this build reads. Each level reads everything the levels below it read:
   /// <list type="bullet">
   ///   <item>1 reads stored metadata that leaves out the message id and hop scope its row holds (#2323);</item>
-  ///   <item>2 reads event bodies whose vectors are stored packed binary32 (#2625);</item>
-  ///   <item>3 reads a strongly-typed id inside a perspective document stored as its UUID string (#2518).</item>
+  ///   <item>2 reads event bodies whose vectors are stored packed binary32 (#2625).</item>
   /// </list>
-  /// Monotonic: a later stored form raises it, never lowers it. Each gate asks for the level its form needs, so a gate
-  /// for level 1 opens for an instance at level 3.
+  /// Frozen at 2: one number shared by unrelated features couples them, so two features that each raised it would collide
+  /// silently in a merge and a release could not say it carries one but not the other. A later feature that waits for the
+  /// whole fleet announces itself under a marker of its own, as <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> and
+  /// <see cref="STRONG_ID_DOCUMENT_LEVEL_KEY"/> do.
   /// </summary>
   /// <docs>data/event-store#trim-gate</docs>
   /// <docs>data/event-store#packing-gate</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StoredFormLevel_IsTwo_AndFrozen_AtTheLevelThatReadsPackedVectorsAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/HeartbeatMarkerGateGuardTests.cs:NoTwoFeatures_GateOnTheSameMarkerAsync</tests>
+  public const int STORED_FORM_LEVEL = 2;
+
+  /// <summary>
+  /// The key in the registry row's metadata that says which strong-id document forms this instance reads (#2518). A
+  /// release before it writes none, which the strong-id gate reads as "cannot read a strongly-typed id stored as its UUID
+  /// string". Strong ids gate on this marker alone, not on <see cref="STORED_FORM_LEVEL_KEY"/>.
+  /// </summary>
   /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StoredFormLevel_IsThree_TheLevelThatReadsStrongIdsAsUuidStringsAsync</tests>
-  public const int STORED_FORM_LEVEL = 3;
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StrongIdDocumentLevel_IsOne_TheLevelThatReadsStrongIdsAsUuidStringsAsync</tests>
+  public const string STRONG_ID_DOCUMENT_LEVEL_KEY = "strong_id_document_level";
+
+  /// <summary>
+  /// The strong-id document level this build reads: 1 reads a strongly-typed id inside a perspective document stored as
+  /// its UUID string (#2518). Monotonic: a later strong-id document form raises it, never this one.
+  /// </summary>
+  /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StrongIdDocumentLevel_IsOne_TheLevelThatReadsStrongIdsAsUuidStringsAsync</tests>
+  public const int STRONG_ID_DOCUMENT_LEVEL = 1;
 
   /// <summary>
   /// The key in the registry row's metadata that says this instance writes a strongly-typed id inside a perspective
@@ -134,6 +152,7 @@ public sealed record HeartbeatRequest(
   /// The metadata the heartbeat records for this instance: <see cref="Metadata"/>'s keys, with
   /// <see cref="STORED_FORM_LEVEL_KEY"/> set to <see cref="STORED_FORM_LEVEL"/> (#2323),
   /// <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> set to <see cref="PARTITION_OWNERSHIP_LEVEL"/> (#2555),
+  /// <see cref="STRONG_ID_DOCUMENT_LEVEL_KEY"/> set to <see cref="STRONG_ID_DOCUMENT_LEVEL"/> (#2518),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
   /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518): a driver whose store
   /// writes a strongly-typed id as its UUID string whatever the gate says (the Dapper driver) passes true. Every driver writes
@@ -154,12 +173,13 @@ public sealed record HeartbeatRequest(
       if (Metadata is { ValueKind: JsonValueKind.Object } given) {
         foreach (var property in given.EnumerateObject()
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
-                     or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY))) {
+                     or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY))) {
           property.WriteTo(writer);
         }
       }
       writer.WriteNumber(STORED_FORM_LEVEL_KEY, STORED_FORM_LEVEL);
       writer.WriteNumber(PARTITION_OWNERSHIP_LEVEL_KEY, PARTITION_OWNERSHIP_LEVEL);
+      writer.WriteNumber(STRONG_ID_DOCUMENT_LEVEL_KEY, STRONG_ID_DOCUMENT_LEVEL);
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       if (writesUuidStrings) {
         writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);

@@ -27,7 +27,7 @@ public class HeartbeatRequestStoredFormLevelTests {
 
     await Assert.That(json.RootElement.EnumerateObject().Select(p => p.Name))
       .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
-        HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY]);
+        HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -42,7 +42,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(4).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(5).Because("each marker is written once");
   }
 
   [Test]
@@ -57,13 +57,27 @@ public class HeartbeatRequestStoredFormLevelTests {
   }
 
   [Test]
-  public async Task StoredFormLevel_IsThree_TheLevelThatReadsStrongIdsAsUuidStringsAsync() {
+  public async Task StoredFormLevel_IsTwo_AndFrozen_AtTheLevelThatReadsPackedVectorsAsync() {
     using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1).MetadataJson());
 
-    await Assert.That(json.RootElement.GetProperty("stored_form_level").GetInt32()).IsEqualTo(3)
-      .Because("migration 537's trim gate opens for level 1 or higher, migration 720's packing gate for level 2 or higher "
-        + "(#2625) and migration 562's strong-id gate for level 3 or higher (#2518), under this key; a later stored form "
-        + "raises it, never lowers it");
+    await Assert.That(json.RootElement.GetProperty("stored_form_level").GetInt32()).IsEqualTo(2)
+      .Because("migration 537's trim gate opens for level 1 or higher (#2323) and migrations 720 and 750 for level 2 or "
+        + "higher (#2625), under this key; it is frozen there, and a later stored form announces itself under a marker of its own");
+  }
+
+  /// <summary>
+  /// #2518: strong ids gate on their own marker, not on <c>stored_form_level</c>, so the strong-id switch neither waits for
+  /// nor opens with an unrelated feature's stored form.
+  /// </summary>
+  [Test]
+  public async Task StrongIdDocumentLevel_IsOne_TheLevelThatReadsStrongIdsAsUuidStringsAsync() {
+    using var given = JsonDocument.Parse("""{"strong_id_document_level":0}""");
+    using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement).MetadataJson());
+
+    await Assert.That(json.RootElement.GetProperty("strong_id_document_level").GetInt32()).IsEqualTo(1)
+      .Because("migration 562's strong-id gate opens only once every live instance says level 1 or higher under this key; "
+        + "a caller cannot lower it");
+    await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY)).IsEqualTo(1);
   }
 
   /// <summary>
@@ -85,7 +99,8 @@ public class HeartbeatRequestStoredFormLevelTests {
       .Because("migration 562's rewrite readiness reads this key and value");
     await Assert.That(after.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList()).IsEquivalentTo([
       HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
-      HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, "zone"])
+      HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY,
+      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, "zone"])
       .Because("each marker is written once, beside the caller's keys");
   }
 

@@ -39,7 +39,7 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
     var aliased = _aliasedConnectionString(pooler, "orders_alias");
     await using (var direct = new NpgsqlConnection(ConnectionString)) {
       await direct.OpenAsync();
-      await _beatAsync(direct, """{"stored_form_level":3}""");
+      await _beatAsync(direct, """{"stored_form_level":2,"strong_id_document_level":1}""");
       await Assert.That((await StrongIdDocumentGate.CheckAsync(direct, "public")).State)
         .IsEqualTo(StrongIdDocumentGateState.Open);
     }
