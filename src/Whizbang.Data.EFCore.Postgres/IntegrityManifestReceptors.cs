@@ -1405,6 +1405,8 @@ public sealed partial class IntegrityManifestReceptor(
       // #2349: a window that disagrees is under repair; forgetting the last match makes the next audit ask again.
       await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: false, cancellationToken)
         .ConfigureAwait(false);
+      // #2668: the history below the first gap repair gave up on can still be sealed.
+      await _askBelowTheFirstGapAsync(services, coordinator, options, message, cancellationToken).ConfigureAwait(false);
     }
 
     var transport = services.GetService<ITransport>();
@@ -1606,6 +1608,50 @@ public sealed partial class IntegrityManifestReceptor(
   private async Task _continueAfterCappedWindowAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, long through, int window,
       CancellationToken cancellationToken) {
+    if (!await _askTypeWindowAsync(services, options, message, through, until: null, window, cancellationToken).ConfigureAwait(false)) {
+      LogCappedWindowNotContinued(logger, message.OriginServiceName, through);
+      return;
+    }
+    LogCappedWindowContinued(logger, message.OriginServiceName, through, window);
+  }
+
+  /// <summary>
+  /// #2668: the seal advances up to, never past, the lowest discrepancy repair gave up on. A window that starts at the
+  /// seal and holds such a gap does not match, so it never sealed any of itself. When the gap's floor lies above the seal
+  /// and inside the window, this asks the origin for the window from the seal to the floor; that answer is compared like
+  /// any other window, and a match advances the seal to the floor (<see cref="_compareTypeLevelAsync"/>). Nothing is
+  /// sealed that a compare did not prove. Only a single-chunk answer asks, so a window is not narrowed once per chunk; a
+  /// gap at the seal, a gap at or past the window's end, and a window starting above the seal ask nothing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-below-a-gap</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.SealBelowGap.cs</tests>
+  private async Task _askBelowTheFirstGapAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      CancellationToken cancellationToken) {
+    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    if (message.ChunkCount != 1 || (message.SinceSequence ?? 0) > seal) {
+      return;
+    }
+    var floor = await coordinator.IntegrityLowestUnresolvedDiscrepancyAsync(
+      message.OriginServiceId, options.MaxRepairAttemptsPerBucket, cancellationToken).ConfigureAwait(false);
+    if (floor is not long gap || gap <= seal || gap >= message.ComputedThrough.GetValueOrDefault()) {
+      return;
+    }
+    // The answer must not walk on: the window that did not match already continues the walk from where it stopped.
+    if (await _askTypeWindowAsync(services, options, message, seal, gap, options.MaxAuditWindowsPerAudit, cancellationToken)
+          .ConfigureAwait(false)) {
+      LogAskedBelowGap(logger, message.OriginServiceName, seal, gap);
+    }
+  }
+
+  /// <summary>
+  /// The type-level ask the scheduled audit makes, over the whole consumed surface, from <paramref name="since"/> (to
+  /// <paramref name="until"/> when bounded), numbered <paramref name="window"/>. Directed or not at all: false, and
+  /// nothing sent, without the origin's request address or this service's own transport, serializer, identity or topic.
+  /// </summary>
+  private static async Task<bool> _askTypeWindowAsync(
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, long since, long? until,
+      int window, CancellationToken cancellationToken) {
     var transport = services.GetService<ITransport>();
     var serializer = services.GetService<IEnvelopeSerializer>();
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
@@ -1614,8 +1660,7 @@ public sealed partial class IntegrityManifestReceptor(
     var originRequestTopic = services.GetService<IntegrityGapTracker>()?.GetRequestTopic(message.OriginServiceId);
     if (transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)
         || string.IsNullOrEmpty(originRequestTopic)) {
-      LogCappedWindowNotContinued(logger, message.OriginServiceName, through);
-      return;
+      return false;
     }
     var absorbed = ConsumedMessageTypes.AbsorbedNamespaces(services);
     var consumed = ConsumedMessageTypes.EventTypeNames(services);
@@ -1628,12 +1673,13 @@ public sealed partial class IntegrityManifestReceptor(
         TraceParent = IntegrityTracing.CurrentTraceParent,
         RequesterService = requester,
         Topic = topic,
-        // The same ask the scheduled audit makes, from the new seal: the whole consumed surface, type level.
+        // The same ask the scheduled audit makes: the whole consumed surface, type level.
         EventTypes = consumed,
         EventNamespaces = absorbed.Count > 0 ? absorbed : null,
         Level = ManifestLevel.Types,
         Windowed = true,
-        SinceSequence = through,
+        SinceSequence = since,
+        UntilSequence = until,
         WindowNumber = window,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
@@ -1649,7 +1695,7 @@ public sealed partial class IntegrityManifestReceptor(
     await transport.PublishAsync(serialized.JsonEnvelope,
       Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
       cancellationToken: cancellationToken).ConfigureAwait(false);
-    LogCappedWindowContinued(logger, message.OriginServiceName, through, window);
+    return true;
   }
 
   /// <summary>Type-level table reads, falling back to the recompute when the table has no rows: either
@@ -1850,6 +1896,11 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}; " +
               "asked for window {Window} of this audit from there")]
   static partial void LogCappedWindowContinued(ILogger logger, string originServiceName, long through, int window);
+
+  [LoggerMessage(EventId = 84, Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}': a discrepancy repair gave up on begins after sequence {Floor}; " +
+              "asked for the window from the seal at {Seal} to it, so the history below it can be sealed")]
+  static partial void LogAskedBelowGap(ILogger logger, string originServiceName, long seal, long floor);
 
   [LoggerMessage(EventId = 82, Level = LogLevel.Debug,
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}, " +

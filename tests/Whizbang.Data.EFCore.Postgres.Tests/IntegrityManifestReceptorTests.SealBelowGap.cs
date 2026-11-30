@@ -36,7 +36,7 @@ public partial class IntegrityManifestReceptorTests {
       .Because("a row at the default repair budget of 8 attempts counts as given up on");
     var below = _askBelowGap(transport);
     await Assert.That(below).IsNotNull().Because("the history below the gap is asked for on its own, so it can be sealed");
-    await Assert.That((below!.SinceSequence, below.UntilSequence)).IsEqualTo(((long?)0L, (long?)300L))
+    await Assert.That((below!.SinceSequence, below.UntilSequence)).IsEqualTo((0L, (long?)300L))
       .Because("the window starts at the seal and ends at the gap's floor, never past it");
     await Assert.That(below.Windowed).IsTrue();
     await Assert.That(below.EventTypes).Contains("Contracts.TypeX").Because("the whole consumed surface, as the audit asks");

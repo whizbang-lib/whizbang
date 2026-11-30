@@ -3598,6 +3598,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  public Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
+      Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_lowest_unresolved_floor")}(@p_origin, @p_max_attempts)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_attempts", maxRepairAttempts));
+      var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+      return result is long floor ? floor : (long?)null;
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task<IntegrityAskDecision> IntegrityDecideOriginAskAsync(
       Guid originServiceId, DateTimeOffset now, TimeSpan maxSkip, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
