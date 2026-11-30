@@ -30,15 +30,15 @@ namespace Whizbang.Core.Workers;
 /// </remarks>
 /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs</tests>
-/// <param name="logger">Logs each run; none logs nothing.</param>
-public sealed partial class ReceivedStreamResequenceStep(ILogger? logger = null) : IMaintenanceStep {
+/// <param name="logger">Logs each run.</param>
+public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMaintenanceStep {
   /// <summary>Who the scheduled run is recorded as having been requested by.</summary>
   public const string REQUESTED_BY = "maintenance";
 
   private const string REASON =
     "Scheduled re-sequence of received streams stored out of their origins' order (#1627)";
 
-  private readonly ILogger _logger = logger ?? NullLogger.Instance;
+  private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private Guid? _resumeAfter;
   private DateTimeOffset? _nextLapAt;
 
@@ -47,7 +47,7 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger? logger = null)
   /// <returns>The step.</returns>
   public static ReceivedStreamResequenceStep FromServices(IServiceProvider services) {
     ArgumentNullException.ThrowIfNull(services);
-    return new ReceivedStreamResequenceStep(services.GetService<ILogger<ReceivedStreamResequenceStep>>());
+    return new ReceivedStreamResequenceStep(services.GetService<ILogger<ReceivedStreamResequenceStep>>() ?? (ILogger)NullLogger.Instance);
   }
 
   /// <inheritdoc />

@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
@@ -92,7 +93,7 @@ public class ReceivedStreamResequenceStepTests {
     var resequencer = new RecordingResequencer();
     var clock = new FakeTimeProvider(_t0);
     await using var services = _services(resequencer, clock, new ReceivedStreamResequenceOptions { BatchSize = 25, MaxStreamsPerCycle = 300 });
-    var step = new ReceivedStreamResequenceStep();
+    var step = new ReceivedStreamResequenceStep(NullLogger.Instance);
 
     var report = await step.ResequenceAsync(services, CancellationToken.None);
 
@@ -113,7 +114,7 @@ public class ReceivedStreamResequenceStepTests {
     var resequencer = new RecordingResequencer(resume, null);
     var clock = new FakeTimeProvider(_t0);
     await using var services = _services(resequencer, clock, new ReceivedStreamResequenceOptions { Interval = TimeSpan.FromMinutes(30) });
-    var step = new ReceivedStreamResequenceStep();
+    var step = new ReceivedStreamResequenceStep(NullLogger.Instance);
 
     _ = await step.ResequenceAsync(services, CancellationToken.None);
     _ = await step.ResequenceAsync(services, CancellationToken.None);
@@ -167,7 +168,7 @@ public class ReceivedStreamResequenceStepTests {
     var resequencer = new EmptyResequencer();
     var services = new ServiceCollection().AddSingleton<IReceivedStreamResequencer>(resequencer).BuildServiceProvider();
     await using (services) {
-      await new ReceivedStreamResequenceStep().RunAsync(services, CancellationToken.None);
+      await new ReceivedStreamResequenceStep(NullLogger.Instance).RunAsync(services, CancellationToken.None);
     }
 
     await Assert.That(resequencer.Calls).IsEqualTo(1);
@@ -176,7 +177,8 @@ public class ReceivedStreamResequenceStepTests {
   [Test]
   public async Task TheArguments_AreCheckedAsync() {
     await Assert.That(() => ReceivedStreamResequenceStep.FromServices(null!)).Throws<ArgumentNullException>();
-    await Assert.That(async () => await new ReceivedStreamResequenceStep().ResequenceAsync(null!, CancellationToken.None))
+    await Assert.That(() => new ReceivedStreamResequenceStep(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await new ReceivedStreamResequenceStep(NullLogger.Instance).ResequenceAsync(null!, CancellationToken.None))
       .Throws<ArgumentNullException>();
   }
 
