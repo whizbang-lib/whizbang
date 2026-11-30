@@ -30,6 +30,15 @@ public class SharedVectorColumnsTests {
       .Because("a bare table names its vector table bare, resolved where the table is");
   }
 
+  /// <summary>Issue #2670: a vector column named by a reserved word is quoted, as is its reference column.</summary>
+  [Test]
+  public async Task TheSelect_QuotesAColumnNamedByAReservedWordAsync() {
+    await Assert.That(SharedVectorColumns.Select("table", "wh_per_docs")).IsEqualTo(
+      "COALESCE(\"table\", (SELECT wb_v.vector FROM wh_per_docs__table_vectors wb_v WHERE wb_v.vector_hash = \"table_hash\"))::real[]");
+    await Assert.That(SharedVectorColumns.SelectVector(new Whizbang.Core.Perspectives.SplitPhysicalColumn("table", true), "db", "wh_per_docs"))
+      .IsEqualTo("\"table\"::real[]");
+  }
+
   [Test]
   [NotInParallel(SharedVectorStates.KEY)]   // the shared vector field states are process-wide
   public async Task AFrameworkRead_SelectsAVectorFromEitherPlace_WhileItIsSharedOrConvertingOut_AndTheColumnOtherwiseAsync() {
