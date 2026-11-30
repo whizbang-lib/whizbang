@@ -7,6 +7,8 @@
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_ledger_origin_types');
 
 -- The distinct (origin, type) pairs the ledger holds, each with its origin's last report, for the audit to judge once.
+-- <docs>resilience/stream-integrity#a-type-no-service-owns</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerUnownedAgeOutSqlTests.cs:Read_ReportsEachPairsOriginLastReport_TheLaterOfItsCheckpointAndItsRowsAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_ledger_origin_types()
 RETURNS TABLE (origin_service_id UUID, event_type TEXT, origin_last_reported_at TIMESTAMPTZ)
 LANGUAGE sql

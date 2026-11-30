@@ -85,6 +85,54 @@ public class IntegrityLedgerUnownedAgeOutSqlTests : EFCoreTestBase {
       .Because("the pair's latest report on any of its rows is the latest evidence the origin answered for it");
   }
 
+  /// <summary>
+  /// 372's rule, which 799's reverse restores: the pair's clock is the later of its origin's last checkpoint and its own
+  /// last report. Proven on the definition the reverse installs, so a reversal that restored anything else fails here.
+  /// </summary>
+  [Test]
+  public async Task Read_ReportsEachPairsOriginLastReport_TheLaterOfItsCheckpointAndItsRowsAsync() {
+    await _applyReverseOf799Async();
+    var checkpointed = TrackedGuid.New().Value;   // last checkpoint 10 days ago, rows last reported 20 days ago
+    var neverKept = TrackedGuid.New().Value;      // no checkpoint on record, rows never reported since first seen 30 days ago
+    var reportedLater = TrackedGuid.New().Value;  // last checkpoint 40 days ago, one row reported 5 days ago
+    await _coordinator().IntegrityRecordOriginCheckpointAsync(checkpointed, "checkpointed-svc", null, _now.AddDays(-10));
+    await _coordinator().IntegrityRecordOriginCheckpointAsync(reportedLater, "later-svc", null, _now.AddDays(-40));
+    await _trackAsync(checkpointed, SAGA, _now.AddDays(-20), _now.AddDays(-25));
+    await _trackAsync(neverKept, SAGA, null, _now.AddDays(-30));
+    await _trackAsync(reportedLater, LOOSE, _now.AddDays(-50), _now.AddDays(-60));
+    await _trackAsync(reportedLater, LOOSE, _now.AddDays(-5), _now.AddDays(-60));
+    var seen = new Dictionary<(Guid, string), DateTimeOffset>();
+
+    var forgotten = await _coordinator().IntegrityForgetNonOwnerLedgerRowsAsync((origin, type, lastReported) => {
+      seen[(origin, type)] = lastReported;
+      return false;
+    });
+
+    await Assert.That(forgotten).IsEqualTo(0);
+    await Assert.That(seen.Count).IsEqualTo(3).Because("each distinct (origin, type) pair is judged once");
+    await Assert.That(seen[(checkpointed, SAGA)]).IsEqualTo(_now.AddDays(-10))
+      .Because("under 372 the origin's last checkpoint is the clock when it is the later");
+    await Assert.That(seen[(neverKept, SAGA)]).IsEqualTo(_now.AddDays(-30))
+      .Because("with no checkpoint on record, the pair's last report on the ledger (its first sighting) is the latest known");
+    await Assert.That(seen[(reportedLater, LOOSE)]).IsEqualTo(_now.AddDays(-5))
+      .Because("a report on the ledger after the last kept checkpoint is the later evidence");
+  }
+
+  /// <summary>Installs the definition 799's reverse restores (372's), as the migration runner would on a rollback.</summary>
+  private async Task _applyReverseOf799Async() {
+    var down = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly.GetManifestResourceStream(
+      "Whizbang.Data.Postgres.MigrationReversals.799_AnUnownedTypeIsSilentByItsOwnReports.down.sql")
+      ?? throw new InvalidOperationException("799 ships its reverse");
+    using var reader = new StreamReader(down);
+    var sql = Whizbang.Data.Postgres.MigrationConstants.Apply(
+      (await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal));
+    await using var ctx = CreateDbContext();
+    await ctx.Database.OpenConnectionAsync();
+    await using var cmd = ctx.Database.GetDbConnection().CreateCommand();
+    cmd.CommandText = sql;
+    _ = await cmd.ExecuteNonQueryAsync();
+  }
+
   [Test]
   public async Task Forget_ARowOfAnUnownedTypeReportedTenDaysAgo_GoesThoughItsOriginCheckpointsOtherTypesTodayAsync() {
     // #2703: the shape measured on a deployed environment. The origin checkpoints its own types every cycle and never
