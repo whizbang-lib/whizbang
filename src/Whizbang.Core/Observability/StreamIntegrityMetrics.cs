@@ -828,10 +828,10 @@ public sealed class StreamIntegrityMetrics {
     CheckDriftFound.Touch(CHECK_TAG, _checks);
     EpochsRechecked.Touch(CHECK_TAG, [CHECK_SEAL_RECHECK]);
     RepairTrafficDiscarded.Touch("role", _discardRoles);
-    RepairsDeferred.Touch("reason", _deferralReasons);
+    RepairsDeferred.Touch(REASON_TAG, _deferralReasons);
     BackfillsEnded.Touch("outcome", _backfillOutcomes);
     RedeliveryAnswersCapped.Touch("kind", _cappedKinds);
-    RedeliveryEventsRefused.Touch("reason", _refusalReasons);
+    RedeliveryEventsRefused.Touch(REASON_TAG, _refusalReasons);
     foreach (var reason in Enum.GetValues<Whizbang.Core.Messaging.RepairReceptorReason>()) {
       RepairedEvents.Touch(_repairedTags(reason));
     }
@@ -890,7 +890,7 @@ public sealed class StreamIntegrityMetrics {
   // One delivery per reason: only a child the ledger proves never handled runs receptors.
   private static TagList _repairedTags(Whizbang.Core.Messaging.RepairReceptorReason reason) => new() {
     { "delivery", reason == Whizbang.Core.Messaging.RepairReceptorReason.NeverHandled ? "receptors" : "state_only" },
-    { "reason", _repairReasonNames[(int)reason] },
+    { REASON_TAG, _repairReasonNames[(int)reason] },
   };
 
   private static readonly string[] _repairReasonNames = [
