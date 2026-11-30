@@ -6816,6 +6816,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Error = await _stringOrNullAsync(reader, 15, cancellationToken),
         Priority = reader.GetInt32(16),
         StreamPosition = reader.GetInt64(17),
+        // 851 (#1627): an order-critical event's published predecessor, appended after the position.
+        PredecessorCommitSequence = await _valueOrNullAsync(reader, 18, reader.GetInt64, cancellationToken),
+        PredecessorEventType = await _stringOrNullAsync(reader, 19, cancellationToken),
       };
 
   private static async Task<string?> _stringOrNullAsync(

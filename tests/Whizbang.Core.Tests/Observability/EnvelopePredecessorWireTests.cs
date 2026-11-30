@@ -42,7 +42,7 @@ public class EnvelopePredecessorWireTests {
   /// <summary>The wire as the drain writes it: the storage form, serialized through the attribute-honoring shape.</summary>
   private static (string Json, string EnvelopeType) _wire(JsonSerializerOptions options, long? predecessor, string? predecessorType) {
     var serialized = new EnvelopeSerializer(options).SerializeEnvelope(_typed(predecessor, predecessorType));
-    var json = JsonSerializer.Serialize((MessageEnvelope<JsonElement>)serialized.JsonEnvelope,
+    var json = JsonSerializer.Serialize(serialized.JsonEnvelope,
       options.GetTypeInfo(typeof(MessageEnvelope<JsonElement>)));
     return (json, serialized.EnvelopeType);
   }

@@ -1435,6 +1435,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         SourceCommitSequence = effectiveCommitSeq,
         CausedByServiceId = concrete.CausedByServiceId,
         CausedByCommitSequence = concrete.CausedByCommitSequence,
+        // #1627: an order-critical event's published predecessor, as the stamper recorded it; the fetch returns it only
+        // for an event held until stamped, so the normal flow puts nothing new on the wire.
+        PredecessorCommitSequence = row.PredecessorCommitSequence,
+        PredecessorType = row.PredecessorEventType,
         Priority = priority,
         // A directed or state-only envelope stays so through the publish rebuild; dropping Target here
         // would broadcast a point-to-point message, and dropping StateOnly would re-fire triggers.

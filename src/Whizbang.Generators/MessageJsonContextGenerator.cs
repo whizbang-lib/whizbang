@@ -2290,13 +2290,17 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// a typed receive that does not name <c>sid</c>/<c>sseq</c> stores every received event as locally
   /// originated, and stream integrity can no longer attribute it (#1029).
   /// </summary>
-  private static readonly (string PropertyName, string ParameterName, string WireName, string Type)[] _initOnlyEnvelopeFields = [
-    ("Version", "version", "v", "int"),
-    ("DispatchContext", "dispatchContext", "dc", MESSAGE_DISPATCH_CONTEXT_TYPE),
-    ("SourceServiceId", "SourceServiceId", "sid", "global::System.Guid"),
-    ("SourceCommitSequence", "SourceCommitSequence", "sseq", "long"),
-    ("CausedByServiceId", "CausedByServiceId", "cbid", "global::System.Guid?"),
-    ("CausedByCommitSequence", "CausedByCommitSequence", "cbseq", "long?"),
+  private static readonly (string PropertyName, string ParameterName, string WireName, string Type, bool OmitWhenNull)[] _initOnlyEnvelopeFields = [
+    ("Version", "version", "v", "int", false),
+    ("DispatchContext", "dispatchContext", "dc", MESSAGE_DISPATCH_CONTEXT_TYPE, false),
+    ("SourceServiceId", "SourceServiceId", "sid", "global::System.Guid", false),
+    ("SourceCommitSequence", "SourceCommitSequence", "sseq", "long", false),
+    ("CausedByServiceId", "CausedByServiceId", "cbid", "global::System.Guid?", false),
+    ("CausedByCommitSequence", "CausedByCommitSequence", "cbseq", "long?", false),
+    // #1627: an order-critical event's published predecessor. Omitted when null, as the attribute-honoring shape omits
+    // it, so the normal flow puts nothing new on the wire.
+    ("PredecessorCommitSequence", "PredecessorCommitSequence", "pseq", "long?", true),
+    ("PredecessorType", "PredecessorType", "ptyp", "string?", true),
   ];
 
   /// <summary>Appends the init-only envelope fields as read-only properties (indices 6 onward).</summary>
@@ -2310,6 +2314,9 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
           .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, field.WireName)
           .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{messageType}>")
           .Replace(PLACEHOLDER_SETTER, "null,  // init-only: bound through the constructor call"));
+      if (field.OmitWhenNull) {
+        sb.AppendLine($"  properties[{(6 + i).ToString(CultureInfo.InvariantCulture)}].ShouldSerialize = static (_, value) => value is not null;");
+      }
       sb.AppendLine();
     }
   }
@@ -2327,7 +2334,9 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       var isVersion = field.WireName == "v";
       sb.AppendLine($"  ctorParams[{position}] = new JsonParameterInfoValues {{");
       sb.AppendLine($"    Name = \"{field.ParameterName}\",");
-      sb.AppendLine($"    ParameterType = typeof({field.Type}),");
+      // typeof() takes no nullable reference annotation: string? is typeof(string).
+      var parameterType = field.Type == "string?" ? "string" : field.Type;
+      sb.AppendLine($"    ParameterType = typeof({parameterType}),");
       sb.AppendLine($"    Position = {position},");
       sb.AppendLine($"    HasDefaultValue = {(isVersion ? "true" : "false")},");
       sb.AppendLine($"    DefaultValue = {(isVersion ? "1" : "null")}");

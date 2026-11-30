@@ -5980,6 +5980,19 @@ public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   public long? OriginCommitSequence { get; init; }
 
   /// <summary>
+  /// #1627: for an order-critical event (held until stamped) written here, the commit sequence of its stream's previous
+  /// published event, as the stamper recorded it; null for every other row. The drain puts it on the envelope.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>#1627: the type of the event <see cref="PredecessorCommitSequence"/> names; null when it names none.</summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public string? PredecessorEventType { get; init; }
+
+  /// <summary>
   /// Slice 1 of release/v0.648.0-alpha.1 — the row's existing <c>wh_outbox.error</c>
   /// column value from the last <c>process_outbox_failures</c> cycle. Used by the
   /// pre-publish DLQ gate so the DLQ row's <c>error_text</c> + fingerprint reflect
