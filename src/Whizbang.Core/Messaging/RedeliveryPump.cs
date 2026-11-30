@@ -63,6 +63,9 @@ public sealed class RedeliveryPumpOptions {
   /// 2000 ms (the common broker throttle guidance is "wait a couple of seconds and try again").
   /// </summary>
   public int PublishRetryBaseDelayMs { get; set; } = 2000;
+
+  /// <summary>#2704 stub.</summary>
+  public int TransportHeadroomBytes { get; set; }
 }
 
 /// <summary>
@@ -159,6 +162,20 @@ public sealed class RedeliveryPump(
   /// <docs>resilience/stream-integrity#repair-answers-bundle-across-streams</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs</tests>
   public bool BundleAcrossStreams { get; init; }
+
+  /// <summary>#2704 stub.</summary>
+  public System.Text.Json.JsonSerializerOptions? JsonOptions { get; init; }
+
+  /// <summary>#2704 stub.</summary>
+  public Whizbang.Core.Offloads.PostSerializeHookChain? PostSerializeHooks { get; init; }
+
+  /// <summary>#2704 stub.</summary>
+  public bool OffloadsOversizedBodies { get; init; }
+
+  /// <summary>#2704 stub.</summary>
+  public IReadOnlyList<Guid> RefusedEventIds => _refusedStub;
+
+  private readonly List<Guid> _refusedStub = [];
 
   /// <summary>Namespace of <see cref="AnswerSessionFor"/>'s name-based ids.</summary>
   private static readonly Guid _answerSessionNamespace = NameBasedGuid.V5(Guid.Empty, "whizbang.redelivery-answer-session.v1");
