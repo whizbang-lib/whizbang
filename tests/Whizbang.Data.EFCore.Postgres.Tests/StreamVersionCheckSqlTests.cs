@@ -166,6 +166,66 @@ public class StreamVersionCheckSqlTests : EFCoreTestBase {
     await Assert.That(await _versionsAsync(stream)).IsEquivalentTo([1L, 2L]);
   }
 
+  // ===== A stream whose hot events are gone while its ledger row records a version (#2659) =====
+
+  [Test]
+  public async Task Store_AStreamOnlyItsLedgerRowRecords_ReadThroughTheEventStore_ThenAppended_IsStoredAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await _ledgerOnlyAsync(stream, lastVersion: 5, state: "Active");
+    var head = await _headAsync(stream);
+    var checkedEvent = _event(stream) with { RaiseOnMixedStream = true, ExpectedStreamVersion = head };
+
+    await _storeAsync([checkedEvent]);
+
+    await Assert.That(head).IsEqualTo(0L)
+      .Because("the append numbers an open stream with no hot events from 0, and the read reads the head the check reads");
+    await Assert.That(await _versionOfAsync(checkedEvent.MessageId)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task Store_AStreamOnlyItsLedgerRowRecords_AStaleReadOfIt_StillConflictsAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await _ledgerOnlyAsync(stream, lastVersion: 5, state: "Active");
+    var head = await _headAsync(stream);
+    await _storeAsync([_event(stream)]);
+    var stale = _event(stream) with { RaiseOnMixedStream = true, ExpectedStreamVersion = head };
+
+    var thrown = await Assert.That(async () => await _storeAsync([stale])).Throws<StreamVersionConflictException>();
+
+    await Assert.That(thrown!.ExpectedVersion).IsEqualTo(0L);
+    await Assert.That(thrown.ActualVersion).IsEqualTo(1L);
+    await Assert.That(await _versionsAsync(stream)).IsEquivalentTo([1L]);
+  }
+
+  [Test]
+  public async Task GetStreamHead_OfAStreamArchivedWhole_IsTheVersionItsLedgerRowRecordsAsync() {
+    // An archived stream's next generation continues from its ledger row's last version, and its head says so.
+    var stream = (Guid)TrackedGuid.New();
+    await _ledgerOnlyAsync(stream, lastVersion: 5, state: "Archived");
+
+    await Assert.That(await _headAsync(stream)).IsEqualTo(5L);
+  }
+
+  private async Task<long> _headAsync(Guid stream) {
+    await using var dbContext = CreateDbContext();
+    IEventStore store = new EFCoreEventStore<WorkCoordinationDbContext>(dbContext);
+    return await store.GetStreamHeadAsync(stream);
+  }
+
+  private async Task _ledgerOnlyAsync(Guid stream, long lastVersion, string state) {
+    await using var dbContext = CreateDbContext();
+    var conn = (NpgsqlConnection)dbContext.Database.GetDbConnection();
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand("""
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version, state)
+      VALUES (@stream, 'Probe.Contracts.Account', NOW(), date_trunc('hour', NOW()), @last, @state)
+      """, conn);
+    cmd.Parameters.AddWithValue(nameof(stream), stream);
+    cmd.Parameters.AddWithValue("last", lastVersion);
+    cmd.Parameters.AddWithValue(nameof(state), state);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
   private static OutboxMessage _event(Guid stream) =>
     CreateTestOutboxMessage((Guid)TrackedGuid.New(), "version-topic", stream, isEvent: true) with { MessageType = EVENT_TYPE };
 

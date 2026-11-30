@@ -69,6 +69,10 @@ public abstract class ForwardingEventStoreDecorator(IEventStore inner) : IEventS
     Inner.GetLastSequenceAsync(streamId, cancellationToken);
 
   /// <inheritdoc />
+  public virtual Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Inner.GetStreamHeadAsync(streamId, cancellationToken);
+
+  /// <inheritdoc />
   public virtual IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicThroughArchiveAsync(
       Guid streamId, Guid? fromEventId, long afterVersion, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) =>
     Inner.ReadPolymorphicThroughArchiveAsync(streamId, fromEventId, afterVersion, eventTypes, cancellationToken);

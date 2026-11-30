@@ -42,7 +42,7 @@ public class RunnerBaseStreamFoldVersionTests {
     var fold = await _fold(harness).FoldAsync(harness.StreamId, [], _readsVersion);
 
     await Assert.That(fold.StreamVersion).IsEqualTo(0L)
-      .Because("the store numbers a new stream's first event 1, so the version before it is 0, never the -1 the read answers");
+      .Because("the store numbers a new stream's first event 1, so the version before it is 0");
     await Assert.That(fold.Model).IsNull();
   }
 
@@ -56,6 +56,18 @@ public class RunnerBaseStreamFoldVersionTests {
     _ = await _fold(harness).FoldAsync(harness.StreamId, [], _readsVersion);
 
     await Assert.That(rowReadsBefore).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task FoldAsync_AskedForTheVersion_ReadsTheHeadTheAppendIsCheckedAgainst_NotTheLastSequenceAsync() {
+    // A stream whose hot events are gone while its ledger row records a version: the history read answers that version,
+    // the append's check numbers from the head. The fold records the head, so the append is not refused forever.
+    var harness = new RbHarness();
+    harness.Events.LastSequence = 5;
+
+    var fold = await _fold(harness).FoldAsync(harness.StreamId, [], _readsVersion);
+
+    await Assert.That(fold.StreamVersion).IsEqualTo(0L);
   }
 
   [Test]

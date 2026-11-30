@@ -8,10 +8,15 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Data;
 using Whizbang.Core.Generated;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Policies;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Dapper.Custom;
+using Whizbang.Data.Dapper.Postgres.Tests.Generated;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -61,6 +66,57 @@ public class DapperStreamVersionCheckTests : PostgresTestBase {
     await Assert.That(outcomes.Count(o => o is null)).IsEqualTo(1);
     await Assert.That(outcomes.Count(o => o is StreamVersionConflictException)).IsEqualTo(1);
     await Assert.That(await _versionsAsync(stream)).IsEquivalentTo([1L, 2L]);
+  }
+
+  [Test]
+  public async Task StoreOutboxMessagesAsync_AStreamOnlyItsLedgerRowRecords_ReadThenAppended_IsStoredAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await _ledgerOnlyAsync(stream, lastVersion: 5);
+    IEventStore events = _eventStore();
+    var head = await events.GetStreamHeadAsync(stream);
+    var checkedEvent = _event(stream) with { RaiseOnMixedStream = true, ExpectedStreamVersion = head };
+
+    await _build().StoreOutboxMessagesAsync([checkedEvent], partitionCount: 10000);
+
+    await Assert.That(head).IsEqualTo(0L);
+    await Assert.That(await _versionsAsync(stream)).IsEquivalentTo([1L]);
+  }
+
+  [Test]
+  public async Task StoreOutboxMessagesAsync_AStreamOnlyItsLedgerRowRecords_AStaleReadOfIt_StillConflictsAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await _ledgerOnlyAsync(stream, lastVersion: 5);
+    IEventStore events = _eventStore();
+    var head = await events.GetStreamHeadAsync(stream);
+    await _build().StoreOutboxMessagesAsync([_event(stream)], partitionCount: 10000);
+    var stale = _event(stream) with { RaiseOnMixedStream = true, ExpectedStreamVersion = head };
+
+    var thrown = await Assert.That(async () => await _build().StoreOutboxMessagesAsync([stale], partitionCount: 10000))
+      .Throws<StreamVersionConflictException>();
+
+    await Assert.That(thrown!.ExpectedVersion).IsEqualTo(0L);
+    await Assert.That(await _versionsAsync(stream)).IsEquivalentTo([1L]);
+  }
+
+  private DapperPostgresEventStore _eventStore() {
+    var jsonOptions = JsonOptionsHelper.CreateOptions();
+    return new DapperPostgresEventStore(
+      ConnectionFactory,
+      Executor,
+      jsonOptions,
+      new EventEnvelopeJsonbAdapter(jsonOptions),
+      new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),
+      new PolicyEngine(),
+      null,
+      NullLogger<DapperPostgresEventStore>.Instance);
+  }
+
+  private async Task _ledgerOnlyAsync(Guid stream, long lastVersion) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version, state)
+      VALUES (@stream, 'Test.Account', NOW(), date_trunc('hour', NOW()), @lastVersion, 'Active')
+      """, new { stream, lastVersion });
   }
 
   private DapperWorkCoordinator _build() =>

@@ -288,13 +288,22 @@ internal sealed class RbEvents() : ForwardingEventStoreDecorator(new InMemoryEve
   /// <summary>Each read of a stream's last version, by stream.</summary>
   public List<Guid> HeadReads { get; } = [];
 
-  /// <summary>The stream's highest version, or -1 when it has none, as the stores answer it.</summary>
-  public override Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default) {
+  /// <summary>
+  /// The last sequence a history read answers, which is not the head an append is checked against (#2659); a fold that
+  /// took it would record a version the check never compares with.
+  /// </summary>
+  public long LastSequence { get; set; } = 999;
+
+  public override Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(LastSequence);
+
+  /// <summary>The stream's highest version, or 0 when it has none: the head an append's check reads.</summary>
+  public override Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) {
     HeadReads.Add(streamId);
     OnHeadRead?.Invoke(streamId);
     return Task.FromResult(_streams.TryGetValue(streamId, out var stream) && stream.Count > 0
       ? stream.Max(e => e.LocalStreamVersion ?? 0)
-      : -1L);
+      : 0L);
   }
 
   /// <summary>Whether the store reads many streams with one read; false answers a batched read with null.</summary>
