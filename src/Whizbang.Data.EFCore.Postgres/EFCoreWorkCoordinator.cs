@@ -1560,9 +1560,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
       // #2103: each claimed row's recorded missing event rides along, read by primary key from the row the claim stamped;
       // #2365: and the trace of the comparison that recorded it.
+      // #2664: and where a whole-history type lane's walk continues, which the claim does not write.
       cmd.CommandText = $"""
         SELECT c.origin_service_id, c.tenant_scope, c.event_type, c.stream_id, c.window_from, c.window_until, l.missing_event_id,
-               l.trace_parent, l.trace_request_id
+               l.trace_parent, l.trace_request_id, l.walk_after
         FROM {qualified}(@p_origin_ids,@p_now,@p_base_backoff_secs,@p_max_attempts,@p_limit) c
         LEFT JOIN {schema}.wh_integrity_ledger l
           ON l.origin_service_id = c.origin_service_id AND l.tenant_scope = c.tenant_scope
@@ -1585,8 +1586,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
   }
 
-  // One claimed repair-drain row: the key, the window, the recorded missing event and (#2365) the trace of the
-  // comparison that recorded it.
+  // One claimed repair-drain row: the key, the window, the recorded missing event, (#2365) the trace of the comparison
+  // that recorded it and (#2664) where its whole-history walk continues.
   private static async Task<IntegrityRepairDrainItem> _readRepairDrainItemAsync(
       System.Data.Common.DbDataReader reader, CancellationToken cancellationToken) =>
     new(
@@ -1598,7 +1599,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
       await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
       await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(6),
       await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(7),
-      await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(8));
+      await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(8)) {
+      WalkAfter = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(9),
+    };
 
   /// <inheritdoc />
   /// <remarks>The claim (<c>wh_integrity_claim_ledger_recheck</c>, migration 375) returns a row with a stamped window
@@ -1901,9 +1904,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   /// <remarks>Best-effort: a mark that cannot reach the ledger is logged and answers 0, and the requested buckets wait
   /// out their backoff only, as before.</remarks>
+  public Task<int> IntegrityMarkAnswerPendingAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
+      DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) =>
+    IntegrityMarkAnswerPendingAsync(originServiceId, keys, windowFrom, windowUntil, null, now, timeout, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_mark_answer_pending</c> (migration 793). Best-effort, as the overload without the
+  /// walk step.</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The interface member's shape: one record of a request that left.")]
   public async Task<int> IntegrityMarkAnswerPendingAsync(
       Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
-      DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) {
+      Guid? walkRequestId, DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(keys);
     if (keys.Count == 0) {
       return 0;
@@ -1919,8 +1931,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowUntil ?? DBNull.Value });
       cmd.Parameters.AddWithValue(P_NOW, now);
       cmd.Parameters.AddWithValue("p_timeout_secs", _wholeSeconds(timeout));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_walk_request_id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)walkRequestId ?? DBNull.Value });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
-      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_now,@p_timeout_secs)";
+      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_now,@p_timeout_secs,@p_walk_request_id)";
 #pragma warning restore S2077
       return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
     } catch (OperationCanceledException) {
@@ -1933,6 +1946,30 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore CA1848
       return 0;
     }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_record_type_lane_walk</c> (migration 793). A failure propagates: the window
+  /// answer's receptor fails and the answer is retried.</remarks>
+  public async Task<bool> IntegrityRecordTypeLaneWalkAsync(
+      BackfillWindowAnswer answer, DateTimeOffset now, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(answer);
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_type_lane_walk");
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    cmd.Parameters.AddWithValue("p_origin_service_id", answer.OriginServiceId);
+    cmd.Parameters.AddWithValue("p_request_id", answer.BackfillId);
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stopped_at", NpgsqlTypes.NpgsqlDbType.Bigint) {
+      Value = (object?)answer.StoppedAtCommitSequence ?? DBNull.Value
+    });
+    cmd.Parameters.AddWithValue("p_has_more", answer.HasMore);
+    cmd.Parameters.AddWithValue(P_NOW, now);
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_request_id,@p_stopped_at,@p_has_more,@p_now)";
+#pragma warning restore S2077
+    return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) > 0;
   }
 
   /// <inheritdoc />

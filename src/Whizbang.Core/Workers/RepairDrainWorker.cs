@@ -24,7 +24,8 @@ namespace Whizbang.Core.Workers;
 /// directed, range-bounded <see cref="RequestRedeliveryCommand"/> per (origin, tenant, type, window)
 /// group. It also asks again for a whole-type ask a comparison made (the type lane: a bulk backfill or a checkpoint
 /// gap) whose answer never came or left the bucket short, as that ask was made: no stream list, state only, over the
-/// window its row records, or the whole history when it records none (#2658). Each group's buckets are recorded as awaiting their answer before the request is sent, so they are not claimed
+/// window its row records, or the whole history when it records none (#2658), asked as one window of a walk that continues
+/// where the last answer stopped (#2664). Each group's buckets are recorded as awaiting their answer before the request is sent, so they are not claimed
 /// again while the answer is on its way (#2029) and an answer that outruns the send finds them waiting; a send that fails
 /// takes the record back and returns the claim's attempt (#2223). Inert without a drain-capable coordinator, a transport, or learned origins. Runs on the instance holding the
 /// maintainer duty, and only once the housekeeping idle gate admits integrity work (forced through after
@@ -36,7 +37,9 @@ namespace Whizbang.Core.Workers;
 /// <docs>resilience/stream-integrity#repair-waits-for-its-answer</docs>
 /// <docs>resilience/stream-integrity#outstanding-repair-answers-are-capped</docs>
 /// <docs>resilience/stream-integrity#an-unanswered-whole-type-ask-is-asked-again</docs>
+/// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/RepairDrainWorkerTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceTypeLaneWalkTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RepairDrainRecordsBeforeSendingTests.cs</tests>
 public sealed partial class RepairDrainWorker(
     IServiceScopeFactory scopeFactory,
@@ -215,6 +218,14 @@ public sealed partial class RepairDrainWorker(
       IntegrityTracing.SetCount(span, IntegrityTracing.ATTR_STREAMS, items.Count);
       var link = IntegrityTracing.LinkFrom(span, requestId);
       var typeLane = group.Key.TypeLane;
+      // #2664: a whole-history type lane (no window) is one window of a walk over the type's history. The origin answers
+      // at most its cap of it; asked as an ordinary request it answered the same first events every time. As a backfill
+      // window it selects in commit order after the row's walk position and says where it stopped, which the row keeps
+      // (IntegrityRecordTypeLaneWalkAsync), so the next attempt continues from there.
+      var walk = typeLane && fromSeq is null;
+      if (walk) {
+        fromSeq = items[0].WalkAfter;
+      }
       var command = new RequestRedeliveryCommand {
         TenantScope = string.IsNullOrEmpty(group.Key.TenantScope) ? null : group.Key.TenantScope,
         EventTypes = [group.Key.EventType],
@@ -231,6 +242,8 @@ public sealed partial class RepairDrainWorker(
         RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([group.Key.EventType]),
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
+        BackfillId = walk ? requestId : null,
+        BackfillWindow = walk ? 1 : 0,
       };
       // #2029, #2223: recorded as awaiting its answer before it is sent. An answer clears the wait, and the origin can
       // answer before the publish call returns (a fast origin, or this host's continuation delayed under load); recorded
@@ -239,8 +252,10 @@ public sealed partial class RepairDrainWorker(
       var keys = items.ConvertAll(i => new IntegrityRepairLedger.DivergenceKey(i.OriginServiceId, i.TenantScope, i.EventType, i.StreamId));
       // #2658: a whole-type ask is recorded over the window it asks for, which the type lane keeps and which covers the
       // per-stream rows of its type inside it; a whole-history one (no window) covers every row of the type.
+      // #2664: a walk step is recorded on its row, so the step's window answer moves the walk.
       await coordinator.IntegrityMarkAnswerPendingAsync(group.Key.OriginServiceId, keys,
-          typeLane ? group.Key.WindowFrom : null, typeLane ? group.Key.WindowUntil : null, now, answerTimeout, cancellationToken)
+          typeLane ? group.Key.WindowFrom : null, typeLane ? group.Key.WindowUntil : null, walk ? requestId : null,
+          now, answerTimeout, cancellationToken)
         .ConfigureAwait(false);
       try {
         await RedeliveryRequestDispatch.PublishAsync(

@@ -2699,6 +2699,53 @@ public interface IWorkCoordinator {
     Task.FromResult(0);
 
   /// <summary>
+  /// #2664: <see cref="IntegrityMarkAnswerPendingAsync(Guid, IReadOnlyList{IntegrityRepairLedger.DivergenceKey}, long?, long?, DateTimeOffset, TimeSpan, CancellationToken)"/>
+  /// for a request that may be one step of a whole-history walk: a type-lane key's own row also records
+  /// <paramref name="walkRequestId"/> as the walk step awaiting its window answer, which
+  /// <see cref="IntegrityRecordTypeLaneWalkAsync"/> applies by that id. Null records that no walk step is awaited, so a
+  /// late answer to an earlier step moves nothing. The paced drain marks every request through this overload. Default:
+  /// the overload without it.
+  /// </summary>
+  /// <param name="originServiceId">The origin the requests went to.</param>
+  /// <param name="keys">The requested buckets.</param>
+  /// <param name="windowFrom">The type-lane request's first origin commit sequence, in the ledger's window units.</param>
+  /// <param name="windowUntil">The type-lane request's last origin commit sequence, in the ledger's window units.</param>
+  /// <param name="walkRequestId">The walk step's request id (its window's backfill id); null when the request is none.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="timeout">How long the answer may take before the bucket may be asked for again.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The ledger rows marked.</returns>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatStoppedAtTheOriginsCap_IsWhereTheNextAskStartsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityMarkAnswerPendingAsync_WithAWalkRequest_WithoutProviderSupport_MarksAsTheOverloadWithoutItAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The keys, the type-lane window's two bounds, the walk step, the clock and the timeout are one record of a request that left.")]
+  Task<int> IntegrityMarkAnswerPendingAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
+    Guid? walkRequestId, DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) =>
+    IntegrityMarkAnswerPendingAsync(originServiceId, keys, windowFrom, windowUntil, now, timeout, cancellationToken);
+
+  /// <summary>
+  /// #2664: applies an origin's window answer to the whole-history walk step awaiting it: the type-lane row whose
+  /// recorded walk request is <see cref="BackfillWindowAnswer.BackfillId"/> continues after
+  /// <see cref="BackfillWindowAnswer.StoppedAtCommitSequence"/> when the answer stopped at the origin's cap with more left,
+  /// and starts again from the beginning when the answer reached the origin's head. Either way the step stops being
+  /// awaited. An answer to anything else (a subscription backfill, a later step, a row since asked another way) moves
+  /// nothing. Default: false.
+  /// </summary>
+  /// <param name="answer">The origin's window answer.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>True when a walk step was awaiting the answer and took it.</returns>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatStoppedAtTheOriginsCap_IsWhereTheNextAskStartsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatReachedTheHead_StartsTheNextWalkFromTheBeginningAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerToAStepNoLongerAwaited_MovesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordTypeLaneWalkAsync_WithoutProviderSupport_TakesNothingAsync</tests>
+  Task<bool> IntegrityRecordTypeLaneWalkAsync(
+    BackfillWindowAnswer answer, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
   /// #2223: takes back the answer-pending record of repair requests whose send failed. The paced drain records a request's
   /// buckets as awaiting their answer before it sends the request, so an origin that answers before the send returns
   /// finds them awaiting it; when the send then fails, the request never left, and this clears the wait and returns the

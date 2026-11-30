@@ -29,7 +29,7 @@ public class WorkCoordinatorDefaultsTests {
   /// inherited default. The abstract members throw, so a test that strays into one
   /// fails loudly instead of passing for the wrong reason.
   /// </summary>
-  private sealed class MinimalWorkCoordinator : IWorkCoordinator {
+  private class MinimalWorkCoordinator : IWorkCoordinator {
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default)
         => throw new NotImplementedException();
 
@@ -937,6 +937,42 @@ public class WorkCoordinatorDefaultsTests {
     var held = await coordinator.IntegrityHeldAsReceivedFromAsync(Guid.Empty, [Guid.Empty]);
 
     await Assert.That(held).IsEmpty().Because("#2657: an engine that cannot look up a received event proves nothing");
+  }
+
+  /// <summary>Records the mark without a walk request, so the walk overload's default is seen to reach it (#2664).</summary>
+  private sealed class MarkRecordingCoordinator : MinimalWorkCoordinator, IWorkCoordinator {
+    public List<(long? From, long? Until, DateTimeOffset Now, TimeSpan Timeout)> Marks { get; } = [];
+
+    public Task<int> IntegrityMarkAnswerPendingAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
+        DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) {
+      Marks.Add((windowFrom, windowUntil, now, timeout));
+      return Task.FromResult(keys.Count);
+    }
+  }
+
+  [Test]
+  public async Task IntegrityMarkAnswerPendingAsync_WithAWalkRequest_WithoutProviderSupport_MarksAsTheOverloadWithoutItAsync() {
+    var recording = new MarkRecordingCoordinator();
+    IWorkCoordinator coordinator = recording;
+    var key = new IntegrityRepairLedger.DivergenceKey(Guid.Empty, null, "Contracts.A", Guid.Empty);
+    var now = new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero);
+
+    var marked = await coordinator.IntegrityMarkAnswerPendingAsync(Guid.Empty, [key], 4, 9, Guid.NewGuid(), now, TimeSpan.FromMinutes(3));
+
+    await Assert.That(marked).IsEqualTo(1).Because("#2664: an engine that keeps no walk still records the wait");
+    await Assert.That(recording.Marks).IsEquivalentTo([((long?)4, (long?)9, now, TimeSpan.FromMinutes(3))]);
+  }
+
+  [Test]
+  public async Task IntegrityRecordTypeLaneWalkAsync_WithoutProviderSupport_TakesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var taken = await coordinator.IntegrityRecordTypeLaneWalkAsync(
+      new BackfillWindowAnswer { BackfillId = Guid.NewGuid(), Window = 1, HasMore = true, StoppedAtCommitSequence = 5 },
+      DateTimeOffset.UnixEpoch);
+
+    await Assert.That(taken).IsFalse().Because("#2664: an engine that keeps no walk takes no walk answer");
   }
 
   [Test]
