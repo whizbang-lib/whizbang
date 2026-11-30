@@ -89,6 +89,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the position requests one maintenance cycle sends, and a bound below one sends none (#2544)");
     _positive(failures, "OriginPositionFill:LapPause", options.OriginPositionFill.LapPause,
       "it is the pause before a finished walk asks again, and an empty pause re-asks every cycle (#2544)");
+    _positive(failures, "OriginPositionFill:UnknownRecheckAfter", options.OriginPositionFill.UnknownRecheckAfter,
+      "it is how long an unknown answer stands before the event is asked again, and an empty wait re-asks it every lap (#2701)");
     _atLeastOne(failures, "Exclusions:BatchSize", options.Exclusions.BatchSize,
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,

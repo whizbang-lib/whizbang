@@ -204,17 +204,22 @@ public partial class RedeliveryRequestReceptorTests {
   }
 
   [Test]
-  public async Task Receptor_EmptySelection_PublishesNothingAsync() {
+  public async Task Receptor_EmptySelection_AnswersWithOneEmptyBundleAsync() {
     var coordinator = new SelectingCoordinator();   // Selection stays empty
     var transport = new CaptureTransport();
-    await using var sp = _buildProvider(coordinator, transport);
+    var serializer = new CaptureSerializer();
+    await using var sp = _buildProvider(coordinator, transport, serializer);
     var receptor = new RedeliveryRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
 
-    await Assert.That(transport.Published.Count).IsEqualTo(0)
-      .Because("nothing selected means nothing to repair — no empty bundles on the wire.");
+    await Assert.That(transport.Published.Count).IsEqualTo(1)
+      .Because("#2703: a request is always answered; nothing selected is an empty answer, never silence");
+    var bundle = serializer.Captured.Single().Payload;
+    await Assert.That(bundle.InnerEventIds).IsEmpty();
+    await Assert.That((bundle.AnswerContinues, bundle.AnswerBundleCount)).IsEqualTo((false, (int?)1));
+    await Assert.That(bundle.NotServedEventTypes).IsNull().Because("the request named no type");
   }
 
   [Test]

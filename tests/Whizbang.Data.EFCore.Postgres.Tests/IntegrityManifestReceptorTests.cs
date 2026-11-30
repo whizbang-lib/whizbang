@@ -3328,6 +3328,37 @@ public partial class IntegrityManifestReceptorTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#2668: the floor of the lowest discrepancy repair gave up on, and the repair budgets it was asked with.</summary>
+    public long? UnresolvedFloor { get; set; }
+    public List<int> UnresolvedFloorBudgets { get; } = [];
+
+    public Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
+        Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) {
+      UnresolvedFloorBudgets.Add(maxRepairAttempts);
+      return Task.FromResult(UnresolvedFloor);
+    }
+
+    /// <summary>#2699: each whole-surface type-lane heal asked for, and the ages it answers (null: unsupported).</summary>
+    public List<(Guid Origin, long Through)> TypeLaneHeals { get; } = [];
+    public IReadOnlyList<double>? TypeLaneHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealTypeLanesThroughAsync(
+        Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+      TypeLaneHeals.Add((originServiceId, through));
+      return Task.FromResult(TypeLaneHealAges);
+    }
+
+    /// <summary>#2702: each absent-on-both-sides heal asked for, and the ages it answers (null: unsupported).</summary>
+    public List<(Guid Origin, IReadOnlyList<string> Types, long? Since, long? Through, IReadOnlyList<Guid> Present)> AbsentHeals { get; } = [];
+    public IReadOnlyList<double>? AbsentHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
+        CancellationToken cancellationToken = default) {
+      AbsentHeals.Add((originServiceId, eventTypes, since, through, presentStreams));
+      return Task.FromResult(AbsentHealAges);
+    }
+
     public Task<long> GetIntegrityOriginGenerationAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult(OriginGeneration);
 

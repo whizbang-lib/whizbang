@@ -74,6 +74,16 @@ public sealed record IntegrityBundleAnswer(
   IReadOnlyList<IntegrityRepairLedger.DivergenceKey> MarkedUnchanged) {
   /// <summary>Every event of the bundle was in the store, or refused by it, at commit: the bundle stored nothing.</summary>
   public bool AllPresent => Present + RefusedTruncated >= Children;
+
+  /// <summary>
+  /// #2699: buckets this record removed from the ledger as healed instead of marking them: a row compared over the whole
+  /// history whose local fold, folded again at commit, equals the origin digest it recorded. The gap had closed by
+  /// ordinary delivery (or a checkpoint overtook data still in transit), so the answer brought nothing new. Empty from a
+  /// store that cannot say.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-heals-a-gap-already-closed</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  public IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Healed { get; init; } = [];
 }
 
 /// <summary>What reconciling one redelivery bundle changed at the receiver.</summary>
@@ -162,7 +172,12 @@ public static partial class RedeliveryReconciler {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentNullException.ThrowIfNull(logger);
     var origin = composite.OriginServiceId;
-    if (origin == Guid.Empty || children.Count == 0) {
+    if (origin == Guid.Empty) {
+      return RedeliveryReconciliation.None;
+    }
+    // #2703: the origin named requested types it does not serve; no answer from it will ever bring them.
+    await _forgetNotServedAsync(composite, origin, services, logger, cancellationToken).ConfigureAwait(false);
+    if (children.Count == 0) {
       return RedeliveryReconciliation.None;
     }
     // #2365: the repair joins the trace the origin's answer carried, and names the request it answers.
@@ -211,6 +226,36 @@ public static partial class RedeliveryReconciler {
   }
 
   /// <summary>
+  /// #2703: forgets the repair-ledger rows of the types the origin said it does not serve, under that origin only
+  /// (<see cref="IWorkCoordinator.IntegrityForgetNonOwnerLedgerRowsAsync"/>). Asked again, it would answer the same, so
+  /// the rows could only spend their repair budget and then pin the origin's seal. A failure is logged and leaves the rows
+  /// to the audit's age-out.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerNotServedTests.cs</tests>
+  private static async Task _forgetNotServedAsync(
+      IIdentityPreservingComposite composite, Guid origin, IServiceProvider services, ILogger logger,
+      CancellationToken cancellationToken) {
+    if (composite is not RedeliveryComposite { NotServedEventTypes: { Count: > 0 } notServed }
+        || services.GetService<IWorkCoordinator>() is not { } coordinator) {
+      return;
+    }
+    var types = new HashSet<string>(notServed, StringComparer.Ordinal);
+    var named = string.Join(", ", types);
+    try {
+      var forgotten = await coordinator.IntegrityForgetNonOwnerLedgerRowsAsync(
+        (pairOrigin, eventType, _) => pairOrigin == origin && types.Contains(eventType), cancellationToken).ConfigureAwait(false);
+      if (forgotten > 0) {
+        LogForgotNotServed(logger, forgotten, origin, named);
+      }
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogForgetNotServedFailed(logger, origin, named, ex);
+    }
+  }
+
+  /// <summary>
   /// Records the bundle's answer at commit (<see cref="IWorkCoordinator.IntegrityRecordBundleAnswerAsync"/>) and reports
   /// each bucket it marked once. Null when the store cannot record it or the record failed (logged); the reconcile then
   /// judges the bundle as before.
@@ -237,6 +282,10 @@ public static partial class RedeliveryReconciler {
     }
     foreach (var key in answer.MarkedUnchanged) {
       LogRepairCannotChangeBucket(logger, key.EventType, key.TenantScope, key.StreamId, origin);
+    }
+    // #2699: a bucket whose gap had closed before the answer came is healed, not marked.
+    foreach (var key in answer.Healed) {
+      LogAnswerFoundBucketComplete(logger, key.EventType, key.TenantScope, key.StreamId, origin);
     }
     var marked = answer.MarkedRefusedTruncated.Count + answer.MarkedUnchanged.Count;
     if (marked > 0) {
@@ -575,6 +624,16 @@ public static partial class RedeliveryReconciler {
   }
 
   [LoggerMessage(Level = LogLevel.Information,
+    Message = "Forgot {Forgotten} repair-ledger row(s) under origin {OriginServiceId} of type(s) it answered it does not "
+            + "serve ({EventTypes}): no answer from it will ever bring them (#2703)")]
+  private static partial void LogForgotNotServed(ILogger logger, int forgotten, Guid originServiceId, string eventTypes);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Forgetting the repair-ledger rows under origin {OriginServiceId} of type(s) it answered it does not serve "
+            + "({EventTypes}) failed; the integrity audit ages them out once the origin has been silent about them")]
+  private static partial void LogForgetNotServedFailed(ILogger logger, Guid originServiceId, string eventTypes, Exception exception);
+
+  [LoggerMessage(Level = LogLevel.Information,
     Message = "Redelivery from origin {OriginServiceId} filled the origin identity of {Adopted} of its {Children} event(s) "
             + "that were stored before origins were recorded; they now verify under that origin")]
   private static partial void LogOriginsAdopted(ILogger logger, int adopted, int children, Guid originServiceId);
@@ -594,6 +653,12 @@ public static partial class RedeliveryReconciler {
             + "its own before it recorded origins; the origin may report them as a surplus")]
   private static partial void LogForeignOriginsRefused(
     ILogger logger, int refused, int children, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "A redelivery from origin {OriginServiceId} found {EventType} (tenant {TenantScope}) on stream {StreamId} "
+            + "already complete here: the gap closed before the answer came, so its ledger row is healed")]
+  static partial void LogAnswerFoundBucketComplete(
+    ILogger logger, string eventType, string? tenantScope, Guid streamId, Guid originServiceId);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Repair cannot change {EventType} (tenant {TenantScope}) on stream {StreamId} from origin {OriginServiceId}: "

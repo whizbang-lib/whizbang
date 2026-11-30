@@ -170,6 +170,17 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>Events selected and shipped in redelivery bundles as an origin.</summary>
   public PassiveCounter<long> RedeliveryEventsShipped { get; }
 
+  /// <summary>#2704: the reason a redelivered event was refused: it alone is over the transport's message size limit.</summary>
+  public const string REFUSED_TOO_LARGE = "too_large";
+
+  /// <summary>
+  /// #2704: events an origin left out of a redelivery answer because they cannot be shipped: tagged by reason
+  /// (<c>too_large</c>: the event alone serializes over the transport's message size limit and no body offload is
+  /// configured). The rest of the answer ships; the receiver never marks the event's stream covered by it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public PassiveCounter<long> RedeliveryEventsRefused { get; }
+
   /// <summary>Repair traffic discarded because RepairMode is ReportOnly: re-delivery requests declined as an
   /// origin, bundles completed without fan-out as a consumer, and parked rows swept by maintenance (tag
   /// <c>role</c>: origin_request, consumer_bundle, maintenance_sweep).</summary>
@@ -510,6 +521,9 @@ public sealed class StreamIntegrityMetrics {
     RedeliveryEventsShipped = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.redelivery_events_shipped",
       description: "Events selected and shipped in redelivery bundles as an origin");
+    RedeliveryEventsRefused = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.redelivery_events_refused",
+      description: "Events an origin left out of a redelivery answer because they cannot be shipped; tagged by reason (too_large)");
     ManifestPagesFollowed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.manifest_pages_followed",
       description: "Windowed stream pages followed via the resume cursor");
@@ -814,9 +828,10 @@ public sealed class StreamIntegrityMetrics {
     CheckDriftFound.Touch(CHECK_TAG, _checks);
     EpochsRechecked.Touch(CHECK_TAG, [CHECK_SEAL_RECHECK]);
     RepairTrafficDiscarded.Touch("role", _discardRoles);
-    RepairsDeferred.Touch("reason", _deferralReasons);
+    RepairsDeferred.Touch(REASON_TAG, _deferralReasons);
     BackfillsEnded.Touch("outcome", _backfillOutcomes);
     RedeliveryAnswersCapped.Touch("kind", _cappedKinds);
+    RedeliveryEventsRefused.Touch(REASON_TAG, _refusalReasons);
     foreach (var reason in Enum.GetValues<Whizbang.Core.Messaging.RepairReceptorReason>()) {
       RepairedEvents.Touch(_repairedTags(reason));
     }
@@ -875,7 +890,7 @@ public sealed class StreamIntegrityMetrics {
   // One delivery per reason: only a child the ledger proves never handled runs receptors.
   private static TagList _repairedTags(Whizbang.Core.Messaging.RepairReceptorReason reason) => new() {
     { "delivery", reason == Whizbang.Core.Messaging.RepairReceptorReason.NeverHandled ? "receptors" : "state_only" },
-    { "reason", _repairReasonNames[(int)reason] },
+    { REASON_TAG, _repairReasonNames[(int)reason] },
   };
 
   private static readonly string[] _repairReasonNames = [
@@ -885,6 +900,7 @@ public sealed class StreamIntegrityMetrics {
 
   private static readonly string[] _backfillOutcomes = ["complete", "unanswered"];
   private static readonly string[] _cappedKinds = ["window", "ordinary"];
+  private static readonly string[] _refusalReasons = [REFUSED_TOO_LARGE];
 
   private volatile BackfillGaugeSnapshot _backfill = BackfillGaugeSnapshot.Empty;
 

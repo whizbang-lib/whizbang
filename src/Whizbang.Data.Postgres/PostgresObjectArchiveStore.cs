@@ -463,6 +463,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       command.Parameters.AddWithValue(location);
       _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+    // #2701: the position of each event written here, kept against the object that now holds it, so this service still
+    // answers a receiver's position request for it once the staged rows are gone.
+    await _executeAsync(connection, transaction, $"SELECT {_prefix}_wh_index_archived_event_positions($1)", streamId,
+      cancellationToken).ConfigureAwait(false);
     await _executeAsync(connection, transaction, $"DELETE FROM {_prefix}wh_event_archive WHERE stream_id = $1", streamId,
       cancellationToken).ConfigureAwait(false);
     // The same events archived again write the same object names. An earlier restore may have queued those names for
@@ -603,6 +607,61 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
     return _drainAsync(streamId: null, maxObjects, cancellationToken);
   }
+
+  /// <summary>
+  /// Records the positions of the events in up to <paramref name="maxObjects"/> objects listed before the archive kept them
+  /// (#2701, migration 800): objects an earlier release wrote, or one an instance of the previous release writes during a
+  /// rolling deploy (<c>wh_archive_manifest.positions_indexed</c> false). Each object is read and checked like any read,
+  /// the position of each event written here with a commit sequence is recorded
+  /// (<c>wh_record_archived_event_positions</c>, under the stream's lock), and the object is marked indexed whether it held
+  /// such an event or not, so it is read once. Only objects of <see cref="ConfiguredLocation"/> are read; a database that
+  /// never wrote there reads nothing. An object a restore or delete removed meanwhile records nothing and is not counted.
+  /// </summary>
+  /// <param name="maxObjects">The most objects this call reads.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many objects were indexed.</returns>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs</tests>
+  public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) {
+    ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
+    var due = new List<(Guid Stream, ManifestRow Row)>();
+    await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
+      if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+        return 0;
+      }
+      await using var command = new NpgsqlCommand(
+        "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256 " +
+        $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND NOT positions_indexed " +
+        "ORDER BY stream_id, first_version LIMIT $2", connection);
+      command.Parameters.AddWithValue(location);
+      command.Parameters.AddWithValue(maxObjects);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        due.Add((reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
+          reader.GetInt64(5), reader.GetString(6), location, Recorded: null)));
+      }
+    }
+    var indexed = 0;
+    foreach (var (stream, row) in due) {
+      var written = (await _downloadAsync(stream, row, cancellationToken).ConfigureAwait(false))
+        .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
+        .ToList();
+      await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+      await using var record = new NpgsqlCommand(
+        $"SELECT {_prefix}wh_record_archived_event_positions($1, $2, $3, $4, $5, $6)", connection);
+      record.Parameters.AddWithValue(stream);
+      record.Parameters.AddWithValue(row.FirstVersion);
+      record.Parameters.AddWithValue(written.ConvertAll(l => l.EventId).ToArray());
+      record.Parameters.AddWithValue(written.ConvertAll(l => l.CommitSequence!.Value).ToArray());
+      record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = written.ConvertAll(l => l.Scope).ToArray() });
+      record.Parameters.AddWithValue(written.ConvertAll(l => l.EventType).ToArray());
+      if (await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true) {
+        indexed++;
+      }
+    }
+    return indexed;
+  }
+
 
   /// <summary>How often the maintenance step sweeps the location for orphaned objects, when a deletion delay is set.</summary>
   public static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromDays(1);

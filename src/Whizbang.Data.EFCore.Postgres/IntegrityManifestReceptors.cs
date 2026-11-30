@@ -518,7 +518,8 @@ public sealed partial class IntegrityManifestReceptor(
     if (message.ReceivedFromRequester is { Count: > 0 } proven) {
       await _returnProvenWrittenHereAsync(message, proven, cancellationToken).ConfigureAwait(false);
     }
-    if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted) {
+    if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted
+        && !_isCompleteRecheck(message)) {
       return;
     }
     // NON-QUEUEING by design. Waiting here looked free but was not: every queued manifest held
@@ -565,6 +566,14 @@ public sealed partial class IntegrityManifestReceptor(
   private static bool _continuesAWalk(IntegrityManifest message) =>
     message.Level == ManifestLevel.Streams && message.ResumeAfterStreamId is not null && message.RequestedEventTypes is { Count: > 0 };
 
+  /// <summary>
+  /// #2702: a stream-level re-check answer that is the whole answer (one chunk, no cursor) and names the types it was
+  /// asked for. Its silence about a stream is then an answer: the origin holds nothing of it the re-check covered.
+  /// </summary>
+  private static bool _isCompleteRecheck(IntegrityManifest message) =>
+    message.Recheck && message.Level == ManifestLevel.Streams && message.ChunkCount == 1
+    && message.ResumeAfterStreamId is null && message.RequestedEventTypes is { Count: > 0 };
+
   /// <summary>Metrics for the gate path, which runs before any scope exists. Root-resolved and
   /// cached — StreamIntegrityMetrics is a singleton wherever it is registered at all.</summary>
   private Whizbang.Core.Observability.StreamIntegrityMetrics? _gateMetrics;
@@ -609,9 +618,11 @@ public sealed partial class IntegrityManifestReceptor(
     // origin answering an older, wider request still names other types; a divergence in one of them can never heal,
     // because its redelivery is discarded on receive.
     var keeps = ConsumedMessageTypes.Keeps(services);
+    // #2702: the streams the answer named, before anything is left out of it: a stream named is not absent.
+    var answered = message;
     var kept = message.Digests.Where(d => keeps(d.EventType)).ToList();
     // #2225: a walk page left with nothing to compare still carries the walk's cursor; it is followed below.
-    if (kept.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message)) {
+    if (kept.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !_isCompleteRecheck(message)) {
       return;
     }
     if (kept.Count < message.Digests.Count) {
@@ -648,7 +659,7 @@ public sealed partial class IntegrityManifestReceptor(
       message = message with {
         Digests = [.. message.Digests.Where(d => !ownership.IsNotAuthoritative(d.EventType, message.OriginServiceId, ownDomains))],
       };
-      if (message.Digests.Count == 0 && !_continuesAWalk(message)) {
+      if (message.Digests.Count == 0 && !_continuesAWalk(message) && !_isCompleteRecheck(message)) {
         return;
       }
     }
@@ -657,6 +668,18 @@ public sealed partial class IntegrityManifestReceptor(
     // comparison reads it; a bucket holding a mark the origin has not placed yet is undecided.
     var exclusions = await IntegrityExclusionAdjustment.ApplyAsync(services, message, cancellationToken).ConfigureAwait(false);
     message = exclusions.Message;
+
+    // #2702: a complete re-check answer heals the rows whose bucket neither side holds; with no digest left, that is all.
+    var absentHealed = 0;
+    if (_isCompleteRecheck(answered)) {
+      absentHealed = await _healAbsentOnBothSidesAsync(services, coordinator, answered,
+        t => keeps(t) && !ownership.IsNotAuthoritative(t, answered.OriginServiceId, ownDomains), cancellationToken).ConfigureAwait(false);
+      if (message.Digests.Count == 0) {
+        services.GetService<StreamIntegrityMetrics>()?.LedgerRowsRecheckCleared.Add(absentHealed,
+          new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
+        return;
+      }
+    }
 
     // #2225: a stream-level page with nothing to compare (it held no digest, or every one was left out above) still says,
     // by its cursor, that the walk has more pages. Only an origin that echoes the walk's types can be followed: such a
@@ -803,7 +826,7 @@ public sealed partial class IntegrityManifestReceptor(
 
     // #2115: the rows this comparison removed, which a re-check's answer counts (a ledger that cannot say what it removed
     // counts nothing, never a guess).
-    var rowsCleared = 0;
+    var rowsCleared = absentHealed;
     if (undecidedKeys.Count > 0) {
       // Forgotten without a heal age: the bucket did not heal, it stopped being a confirmed deficit. Only the number of
       // rows removed is read back, for the re-check's count.
@@ -1313,8 +1336,12 @@ public sealed partial class IntegrityManifestReceptor(
       // #2349: the origin had nothing settled at or above the window's start, so there is nothing to fold or compare. When
       // the window started at or below the seal, the whole window above the seal matched: remember it, so the next audit
       // skips the ask while nothing moves.
-      if ((message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
+      var start = message.SinceSequence ?? 0;
+      if (start <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: true, cancellationToken).ConfigureAwait(false);
+        // #2699: everything the origin settled lies below the window's start (its watermark), at or below the seal.
+        await _healTypeLanesThroughAsync(services, coordinator, message.OriginServiceId, start, cancellationToken)
+          .ConfigureAwait(false);
       }
       return true;
     }
@@ -1398,6 +1425,11 @@ public sealed partial class IntegrityManifestReceptor(
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: true, cancellationToken)
           .ConfigureAwait(false);
         LogSealAdvanced(logger, message.OriginServiceName, through);
+        if (!message.WindowCapped) {
+          // #2699: the window reached the settled head, so the whole consumed surface is proven through it.
+          await _healTypeLanesThroughAsync(services, coordinator, message.OriginServiceId, through, cancellationToken)
+            .ConfigureAwait(false);
+        }
       }
       return true;   // every type roll-up matches: the whole subscribed surface is provably complete.
     }
@@ -1405,6 +1437,8 @@ public sealed partial class IntegrityManifestReceptor(
       // #2349: a window that disagrees is under repair; forgetting the last match makes the next audit ask again.
       await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: false, cancellationToken)
         .ConfigureAwait(false);
+      // #2668: the history below the first gap repair gave up on can still be sealed.
+      await _askBelowTheFirstGapAsync(services, coordinator, options, message, cancellationToken).ConfigureAwait(false);
     }
 
     var transport = services.GetService<ITransport>();
@@ -1557,6 +1591,51 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   /// <summary>
+  /// #2702: forgets the per-stream rows a complete re-check answer shows absent on both sides: of the types the re-check
+  /// asked for that this service compares, the rows the answer's window covered whose stream the answer did not name and
+  /// of which this service holds no digest (<see cref="IWorkCoordinator.IntegrityHealBucketsAbsentOnBothSidesAsync"/>).
+  /// A stream holding only ephemeral events on both sides is such a bucket: no digest counts them, so no comparison could
+  /// ever read it as matched. Each heal is recorded on the heal histogram.
+  /// </summary>
+  /// <returns>The rows forgotten.</returns>
+  /// <docs>resilience/stream-integrity#a-bucket-absent-on-both-sides-is-healed</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.HealPaths.cs</tests>
+  private static async Task<int> _healAbsentOnBothSidesAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, IntegrityManifest answered, Predicate<string> compares,
+      CancellationToken cancellationToken) {
+    var types = answered.RequestedEventTypes!.Where(t => compares(t)).ToList();
+    if (types.Count == 0) {
+      return 0;
+    }
+    var ages = await coordinator.IntegrityHealBucketsAbsentOnBothSidesAsync(
+      answered.OriginServiceId, types, answered.SinceSequence, answered.ComputedThrough,
+      [.. answered.Digests.Select(d => d.StreamId).Distinct()], cancellationToken).ConfigureAwait(false);
+    _recordHeals(services, ages);
+    return ages?.Count ?? 0;
+  }
+
+  /// <summary>
+  /// #2699: the comparison proved the whole consumed surface through <paramref name="through"/>, so every type-lane row
+  /// of the origin recorded through it is a gap already closed, including the row of a type whose whole history sits
+  /// below the seal (it is in no window's answer, so <see cref="_healProvenTypeLanesAsync"/> never reaches it). Each heal
+  /// is recorded on the heal histogram.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-proven-surface-heals-every-type-lane</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.HealPaths.cs</tests>
+  private static async Task _healTypeLanesThroughAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, Guid originServiceId, long through,
+      CancellationToken cancellationToken) =>
+    _recordHeals(services,
+      await coordinator.IntegrityHealTypeLanesThroughAsync(originServiceId, through, cancellationToken).ConfigureAwait(false));
+
+  private static void _recordHeals(IServiceProvider services, IReadOnlyList<double>? ages) {
+    var metrics = services.GetService<StreamIntegrityMetrics>();
+    foreach (var age in ages ?? []) {
+      metrics?.BucketHealSeconds.Record(age);
+    }
+  }
+
+  /// <summary>
   /// #2207: heals the type-lane ledger row (the empty stream) of every (tenant, type) this answer proves complete, so a
   /// deficit recorded on the type lane, by a bulk backfill or a checkpoint gap, clears once the type compares equal
   /// instead of waiting for a checkpoint window heal that a type with no new traffic never gets. The same proof covers
@@ -1606,6 +1685,50 @@ public sealed partial class IntegrityManifestReceptor(
   private async Task _continueAfterCappedWindowAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, long through, int window,
       CancellationToken cancellationToken) {
+    if (!await _askTypeWindowAsync(services, options, message, through, until: null, window, cancellationToken).ConfigureAwait(false)) {
+      LogCappedWindowNotContinued(logger, message.OriginServiceName, through);
+      return;
+    }
+    LogCappedWindowContinued(logger, message.OriginServiceName, through, window);
+  }
+
+  /// <summary>
+  /// #2668: the seal advances up to, never past, the lowest discrepancy repair gave up on. A window that starts at the
+  /// seal and holds such a gap does not match, so it never sealed any of itself. When the gap's floor lies above the seal
+  /// and inside the window, this asks the origin for the window from the seal to the floor; that answer is compared like
+  /// any other window, and a match advances the seal to the floor (<see cref="_compareTypeLevelAsync"/>). Nothing is
+  /// sealed that a compare did not prove. Only a single-chunk answer asks, so a window is not narrowed once per chunk; a
+  /// gap at the seal, a gap at or past the window's end, and a window starting above the seal ask nothing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-below-a-gap</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.SealBelowGap.cs</tests>
+  private async Task _askBelowTheFirstGapAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      CancellationToken cancellationToken) {
+    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    if (message.ChunkCount != 1 || (message.SinceSequence ?? 0) > seal) {
+      return;
+    }
+    var floor = await coordinator.IntegrityLowestUnresolvedDiscrepancyAsync(
+      message.OriginServiceId, options.MaxRepairAttemptsPerBucket, cancellationToken).ConfigureAwait(false);
+    if (floor is not long gap || gap <= seal || gap >= message.ComputedThrough.GetValueOrDefault()) {
+      return;
+    }
+    // The answer must not walk on: the window that did not match already continues the walk from where it stopped.
+    if (await _askTypeWindowAsync(services, options, message, seal, gap, options.MaxAuditWindowsPerAudit, cancellationToken)
+          .ConfigureAwait(false)) {
+      LogAskedBelowGap(logger, message.OriginServiceName, seal, gap);
+    }
+  }
+
+  /// <summary>
+  /// The type-level ask the scheduled audit makes, over the whole consumed surface, from <paramref name="since"/> (to
+  /// <paramref name="until"/> when bounded), numbered <paramref name="window"/>. Directed or not at all: false, and
+  /// nothing sent, without the origin's request address or this service's own transport, serializer, identity or topic.
+  /// </summary>
+  private static async Task<bool> _askTypeWindowAsync(
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, long since, long? until,
+      int window, CancellationToken cancellationToken) {
     var transport = services.GetService<ITransport>();
     var serializer = services.GetService<IEnvelopeSerializer>();
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
@@ -1614,8 +1737,7 @@ public sealed partial class IntegrityManifestReceptor(
     var originRequestTopic = services.GetService<IntegrityGapTracker>()?.GetRequestTopic(message.OriginServiceId);
     if (transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)
         || string.IsNullOrEmpty(originRequestTopic)) {
-      LogCappedWindowNotContinued(logger, message.OriginServiceName, through);
-      return;
+      return false;
     }
     var absorbed = ConsumedMessageTypes.AbsorbedNamespaces(services);
     var consumed = ConsumedMessageTypes.EventTypeNames(services);
@@ -1628,12 +1750,13 @@ public sealed partial class IntegrityManifestReceptor(
         TraceParent = IntegrityTracing.CurrentTraceParent,
         RequesterService = requester,
         Topic = topic,
-        // The same ask the scheduled audit makes, from the new seal: the whole consumed surface, type level.
+        // The same ask the scheduled audit makes: the whole consumed surface, type level.
         EventTypes = consumed,
         EventNamespaces = absorbed.Count > 0 ? absorbed : null,
         Level = ManifestLevel.Types,
         Windowed = true,
-        SinceSequence = through,
+        SinceSequence = since,
+        UntilSequence = until,
         WindowNumber = window,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
@@ -1649,7 +1772,7 @@ public sealed partial class IntegrityManifestReceptor(
     await transport.PublishAsync(serialized.JsonEnvelope,
       Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
       cancellationToken: cancellationToken).ConfigureAwait(false);
-    LogCappedWindowContinued(logger, message.OriginServiceName, through, window);
+    return true;
   }
 
   /// <summary>Type-level table reads, falling back to the recompute when the table has no rows: either
@@ -1850,6 +1973,11 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}; " +
               "asked for window {Window} of this audit from there")]
   static partial void LogCappedWindowContinued(ILogger logger, string originServiceName, long through, int window);
+
+  [LoggerMessage(EventId = 84, Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}': a discrepancy repair gave up on begins after sequence {Floor}; " +
+              "asked for the window from the seal at {Seal} to it, so the history below it can be sealed")]
+  static partial void LogAskedBelowGap(ILogger logger, string originServiceName, long seal, long floor);
 
   [LoggerMessage(EventId = 82, Level = LogLevel.Debug,
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}, " +

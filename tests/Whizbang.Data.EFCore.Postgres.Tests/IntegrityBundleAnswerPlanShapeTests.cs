@@ -143,7 +143,7 @@ public class IntegrityBundleAnswerPlanShapeTests : EFCoreTestBase {
 
   private static async Task _answerAsync(NpgsqlConnection conn, Guid origin, Guid eventId, DateTimeOffset now) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "SELECT count(*) FROM wh_integrity_record_bundle_answer($1, $2, $3, $4)";
+    cmd.CommandText = "SELECT count(*) FROM wh_integrity_record_bundle_answer_with_heals($1, $2, $3, $4)";
     cmd.Parameters.AddWithValue(origin);
     cmd.Parameters.AddWithValue(new[] { eventId });
     cmd.Parameters.AddWithValue(new long[] { 7 });

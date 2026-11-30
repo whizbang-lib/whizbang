@@ -63,6 +63,15 @@ public sealed class RedeliveryPumpOptions {
   /// 2000 ms (the common broker throttle guidance is "wait a couple of seconds and try again").
   /// </summary>
   public int PublishRetryBaseDelayMs { get; set; } = 2000;
+
+  /// <summary>
+  /// #2704: bytes kept free under the transport's message size limit (<see cref="ITransport.MaxMessageSizeBytes"/>) for
+  /// what rides beside the serialized bundle: the broker's headers and properties, and the fields an answer stamps on a
+  /// bundle when it publishes it. A bundle is split until it serializes to at most the limit less this; an event that
+  /// cannot fit alone is offloaded or refused. Default 16 KB. Ignored for a transport with no limit.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public int TransportHeadroomBytes { get; set; } = 16_384;
 }
 
 /// <summary>
@@ -159,6 +168,38 @@ public sealed class RedeliveryPump(
   /// <docs>resilience/stream-integrity#repair-answers-bundle-across-streams</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs</tests>
   public bool BundleAcrossStreams { get; init; }
+
+  /// <summary>
+  /// #2704: the host's JSON options, used to measure a bundle as the transport serializes it and to run the
+  /// post-serialize hooks; every registered context stands behind them. Null uses the registered contexts alone.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public System.Text.Json.JsonSerializerOptions? JsonOptions { get; init; }
+
+  /// <summary>
+  /// #2704: the post-serialize hooks every bundle runs through before it is sent, as the outbox's publishes do, so a
+  /// bundle the body-offload hook takes ships as a claim the receiver rehydrates. Null or empty sends the bytes as they
+  /// are.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public Whizbang.Core.Offloads.PostSerializeHookChain? PostSerializeHooks { get; init; }
+
+  /// <summary>
+  /// #2704: the service offloads a body over the transport's limit (a body store is configured), so an event that cannot
+  /// fit the limit alone still ships, as a claim, through <see cref="PostSerializeHooks"/>. False refuses it instead.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public bool OffloadsOversizedBodies { get; init; }
+
+  /// <summary>
+  /// #2704: the events this pump left out of what it published because each alone serializes over the transport's
+  /// message size limit and no body offload takes it. Their streams are named partial on the answer, so the receiver
+  /// never marks them covered by it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public IReadOnlyList<Guid> RefusedEventIds => _refused;
+
+  private readonly List<Guid> _refused = [];
 
   /// <summary>Namespace of <see cref="AnswerSessionFor"/>'s name-based ids.</summary>
   private static readonly Guid _answerSessionNamespace = NameBasedGuid.V5(Guid.Empty, "whizbang.redelivery-answer-session.v1");
@@ -318,7 +359,7 @@ public sealed class RedeliveryPump(
     // rides as the broker session key, so redelivered bundles keep stream FIFO.
     // #2149: how many of each stream's events this publish carries, so a bundle holding fewer names the stream partial.
     var perStream = answeredWindow is null ? null : _countPerStream(events);
-    return _compositeFactory.Create(new CompositeMintRequest<RedeliveryEvent> {
+    var planned = _compositeFactory.Create(new CompositeMintRequest<RedeliveryEvent> {
       Constituents = events,
       // Grouped by stream AND scope. A composite carries ONE hop scope, so a bundle spanning two
       // scopes could only be stamped with one of them — repairing one tenant's event under another
@@ -336,6 +377,82 @@ public sealed class RedeliveryPump(
         _bundleStreamFor(batch.Constituents[0].Scope, originServiceId, topic, target),
         answeredWindow, _partialStreams(batch.Constituents, perStream, answeredWindow?.PartialStreamIds), part: null),
     });
+    // #2704: the raw-byte budget bounds memory; the transport's limit bounds what the broker takes, measured serialized.
+    if (_transport.MaxMessageSizeBytes is not long max) {
+      return planned;
+    }
+    var fit = new BundleFit(this, max - Math.Max(0, _options.TransportHeadroomBytes), originServiceId, topic, target,
+      answeredWindow, perStream);
+    foreach (var plan in planned) {
+      fit.Add(plan);
+    }
+    return fit.Finish();
+  }
+
+  /// <summary>
+  /// #2704: fits one publish's planned bundles to the transport's limit. A bundle that serializes over it is split in
+  /// half until each part fits, in order. A single event over it is kept when the service offloads bodies (the hook chain
+  /// sends it as a claim) and refused otherwise; the streams of refused events are named partial on the last bundle of an
+  /// answer, so the receiver never marks them covered by it.
+  /// </summary>
+  private sealed class BundleFit(
+      RedeliveryPump pump, long limit, Guid originServiceId, string topic, string? target,
+      RedeliveryAnswerWindow? answeredWindow, Dictionary<Guid, int>? perStream) {
+    private readonly List<CompositeEnvelopePlan<RedeliveryEvent>> _fitted = [];
+    private readonly List<Guid> _refusedStreams = [];
+
+    public void Add(CompositeEnvelopePlan<RedeliveryEvent> plan) {
+      if (pump._serializedSize((RedeliveryComposite)plan.Composite, target, plan.Constituents[0].Scope) <= limit) {
+        _fitted.Add(plan);
+        return;
+      }
+      if (plan.Constituents.Count > 1) {
+        var half = plan.Constituents.Count / 2;
+        Add(_plan(plan.GroupKey, [.. plan.Constituents.Take(half)]));
+        Add(_plan(plan.GroupKey, [.. plan.Constituents.Skip(half)]));
+        return;
+      }
+      if (pump.OffloadsOversizedBodies) {
+        _fitted.Add(plan);
+        return;
+      }
+      pump._refused.Add(plan.Constituents[0].EventId);
+      _refusedStreams.Add(plan.Constituents[0].StreamId);
+    }
+
+    public List<CompositeEnvelopePlan<RedeliveryEvent>> Finish() {
+      if (_refusedStreams.Count == 0 || answeredWindow is null || _fitted.Count == 0) {
+        return _fitted;
+      }
+      var last = _fitted[^1];
+      var composite = (RedeliveryComposite)last.Composite;
+      List<Guid> partial = [.. (composite.AnsweredPartialStreamIds ?? []).Concat(_refusedStreams).Distinct()];
+      _fitted[^1] = last with {
+        Composite = pump._buildComposite(last.Constituents, originServiceId, composite.StreamId, answeredWindow, partial,
+          part: null, composite.InnerPayloads),
+      };
+      return _fitted;
+    }
+
+    private CompositeEnvelopePlan<RedeliveryEvent> _plan(string? groupKey, List<RedeliveryEvent> constituents) => new() {
+      GroupKey = groupKey,
+      Constituents = constituents,
+      Composite = pump._buildComposite(constituents, originServiceId,
+        pump._bundleStreamFor(constituents[0].Scope, originServiceId, topic, target), answeredWindow,
+        _partialStreams(constituents, perStream, answeredWindow?.PartialStreamIds), part: null),
+    };
+  }
+
+  /// <summary>#2704: the bytes <paramref name="composite"/>'s envelope serializes to, as the transport sends it.</summary>
+  private long _serializedSize(RedeliveryComposite composite, string? target, string? scope) {
+    var serialized = _envelopeSerializer.SerializeEnvelope<RedeliveryComposite>(
+      _wireEnvelope(composite, target, stateOnly: false, _scopeDeltaFor(scope)));
+    return _serializedBytes(serialized.JsonEnvelope).Length;
+  }
+
+  private byte[] _serializedBytes(IMessageEnvelope envelope) {
+    var jsonOptions = Serialization.JsonContextRegistry.WithCompleteChain(JsonOptions);
+    return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(envelope, jsonOptions.GetTypeInfo(envelope.GetType()));
   }
 
   /// <summary>
@@ -345,10 +462,27 @@ public sealed class RedeliveryPump(
   /// </summary>
   internal RedeliveryComposite AnswerBundle(
       CompositeEnvelopePlan<RedeliveryEvent> plan, Guid originServiceId, RedeliveryAnswerWindow answeredWindow,
-      RedeliveryAnswerPart part) {
+      RedeliveryAnswerPart part, List<string>? notServedEventTypes = null) {
     var planned = (RedeliveryComposite)plan.Composite;
     return _buildComposite(plan.Constituents, originServiceId, planned.StreamId, answeredWindow,
-      planned.AnsweredPartialStreamIds, part, planned.InnerPayloads);
+      planned.AnsweredPartialStreamIds, part, planned.InnerPayloads, notServedEventTypes);
+  }
+
+  /// <summary>
+  /// Publishes the one bundle of an answer that carried nothing (#2703): no events, the window the request asked for,
+  /// its place as the answer's only and last bundle, and the requested types this origin does not serve. It rides the
+  /// backfill's stream, or the answer's session, as a stream-spanning answer does: it has no stream of its own, and no
+  /// scope, since it carries nothing to write.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One empty answer bundle: where it goes, its origin, the window and place it answers, the types not served, its semantics and cancellation.")]
+  internal Task PublishEmptyAnswerAsync(
+      string topic, string? target, Guid originServiceId, RedeliveryAnswerWindow answeredWindow, RedeliveryAnswerPart part,
+      List<string>? notServedEventTypes, bool stateOnly, CancellationToken cancellationToken) {
+    var composite = _buildComposite([], originServiceId,
+      BundleStreamId ?? AnswerSessionFor(originServiceId, topic, target, scope: null), answeredWindow, partialStreams: null,
+      part, parsedPayloads: [], notServedEventTypes);
+    return _publishPlanAsync(composite, topic, target, stateOnly, scope: null, cancellationToken);
   }
 
   /// <summary>Publishes one planned bundle, as <paramref name="composite"/> (the plan's own, or its form as a bundle of an answer).</summary>
@@ -389,10 +523,12 @@ public sealed class RedeliveryPump(
   /// and the stream each event is stored on, which the receiver files it under (#1798).
   /// </summary>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamResolutionParityTests.cs:StoredStream_IsTheStreamTheProducerStoredItOnAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bundle: its events, origin and stream, the window and place it answers, the payloads already parsed and, on an answer's last bundle, the types not served.")]
   private RedeliveryComposite _buildComposite(
       IReadOnlyList<RedeliveryEvent> chunk, Guid originServiceId, Guid? bundleStreamId,
       RedeliveryAnswerWindow? answeredWindow, List<Guid>? partialStreams, RedeliveryAnswerPart? part,
-      List<System.Text.Json.JsonElement>? parsedPayloads = null) {
+      List<System.Text.Json.JsonElement>? parsedPayloads = null, List<string>? notServedEventTypes = null) {
     var innerPayloads = parsedPayloads ?? _parsePayloads(chunk);
     return new RedeliveryComposite {
       StreamId = bundleStreamId ?? chunk[0].StreamId,
@@ -423,6 +559,8 @@ public sealed class RedeliveryPump(
       AnswerBundleCount = part?.BundleCount,
       // #2341: only an answer to a whole-type request may mark a type lane.
       AnswersWholeType = part?.WholeType ?? false,
+      // #2703: on an answer's last bundle, the requested types this origin does not serve.
+      NotServedEventTypes = notServedEventTypes,
     };
   }
 
@@ -448,7 +586,21 @@ public sealed class RedeliveryPump(
       bool stateOnly,
       ScopeDelta? scope,
       CancellationToken cancellationToken) {
-    var wireEnvelope = new MessageEnvelope<RedeliveryComposite> {
+    var wireEnvelope = _wireEnvelope(composite, target, stateOnly, scope);
+
+    // The outbox's composite seam: typed → MessageEnvelope<JsonElement> + payload-derived wire type.
+    // Session-enabled subscriptions dead-letter sessionless deliveries. The bundle's own stream is the session key: the
+    // one stream of a per-stream bundle, or the key every bundle of a stream-spanning answer or backfill shares, so a
+    // stream's bundles keep FIFO either way (#2268).
+    var serialized = _envelopeSerializer.SerializeEnvelope<RedeliveryComposite>(wireEnvelope);
+    await _sendWithRetryAsync(serialized, _destination(topic, composite.StreamId, typeof(RedeliveryComposite)), cancellationToken)
+      .ConfigureAwait(false);
+  }
+
+  /// <summary>The envelope one bundle is sent in.</summary>
+  private MessageEnvelope<RedeliveryComposite> _wireEnvelope(
+      RedeliveryComposite composite, string? target, bool stateOnly, ScopeDelta? scope) =>
+    new() {
       Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
       MessageId = new MessageId(TrackedGuid.New()),
       Payload = composite,
@@ -474,15 +626,6 @@ public sealed class RedeliveryPump(
       StateOnly = stateOnly
     };
 
-    // The outbox's composite seam: typed → MessageEnvelope<JsonElement> + payload-derived wire type.
-    // Session-enabled subscriptions dead-letter sessionless deliveries. The bundle's own stream is the session key: the
-    // one stream of a per-stream bundle, or the key every bundle of a stream-spanning answer or backfill shares, so a
-    // stream's bundles keep FIFO either way (#2268).
-    var serialized = _envelopeSerializer.SerializeEnvelope<RedeliveryComposite>(wireEnvelope);
-    await _sendWithRetryAsync(serialized, _destination(topic, composite.StreamId, typeof(RedeliveryComposite)), cancellationToken)
-      .ConfigureAwait(false);
-  }
-
   /// <summary>A control-plane destination on <paramref name="sessionStreamId"/>'s session, with the answer time to live
   /// when one is set.</summary>
   private TransportDestination _destination(string topic, Guid sessionStreamId, Type payloadType) {
@@ -499,12 +642,25 @@ public sealed class RedeliveryPump(
   /// never retried.
   /// </summary>
   private async Task _sendWithRetryAsync(SerializedEnvelope serialized, TransportDestination destination, CancellationToken cancellationToken) {
+    IMessageEnvelope envelope = serialized.JsonEnvelope;
+    var envelopeType = serialized.EnvelopeType;
+    ReadOnlyMemory<byte>? bytes = null;
+    // #2704: the hooks the outbox's publishes run (the body offload among them), once, before the first attempt.
+    if (PostSerializeHooks is { IsEmpty: false } hooks) {
+      var jsonOptions = Serialization.JsonContextRegistry.WithCompleteChain(JsonOptions);
+      var outcome = await hooks.RunAsync(new Whizbang.Core.Offloads.PostSerializeContext(
+        envelope, envelopeType, _serializedBytes(envelope), "application/json", _transport.MaxMessageSizeBytes, jsonOptions,
+        destination), cancellationToken).ConfigureAwait(false);
+      envelope = outcome.FinalEnvelope;
+      envelopeType = outcome.FinalEnvelopeType;
+      bytes = outcome.FinalSerializedBytes;
+      destination = destination with { Metadata = outcome.MergedDestinationMetadata };
+    }
     var attempts = Math.Max(1, _options.PublishRetryAttempts);
     var attempt = 1;
     while (true) {
       try {
-        await _transport.PublishAsync(serialized.JsonEnvelope, destination, serialized.EnvelopeType,
-          cancellationToken: cancellationToken).ConfigureAwait(false);
+        await _transport.PublishAsync(envelope, destination, envelopeType, bytes, cancellationToken).ConfigureAwait(false);
         return;
       } catch (OperationCanceledException) {
         throw;

@@ -58,15 +58,16 @@ public sealed class SealPinMemory {
 
 /// <summary>
 /// The maintenance step that names every origin whose seal is pinned by a discrepancy repair gave up on (#2667). An
-/// origin's seal advances only when the whole window above it matches; an exhausted or unhealable ledger row at or above
-/// the seal never will, so the "cut waits for seal" gate holds every stream holding that origin's events from archiving
-/// for good. The step logs one Warning per pinned origin, naming the origin, the lowest such discrepancy's tenant, type
+/// origin's seal advances only over a window that starts at it and matches; an exhausted or unhealable ledger row at or
+/// above the seal never will, so the seal advances up to it and never past it (#2668), and the "cut waits for seal" gate
+/// holds every stream holding that origin's events at or above the seal from archiving until it is repaired or excluded. The step logs one Warning per pinned origin, naming the origin, the lowest such discrepancy's tenant, type
 /// and positions, and how many streams the seal holds; it does not repeat it per stream or per run.
 /// </summary>
 /// <remarks>
 /// It reads <c>wh_integrity_seal_pins(p_max_attempts)</c> (migration 796), one row per pinned origin, each maintenance
-/// cycle; the repair budget is <see cref="StreamIntegrityOptions.MaxRepairAttemptsPerBucket"/>. Whether a seal should
-/// advance past such a discrepancy is a separate design question; this step only makes the pin visible.
+/// cycle; the repair budget is <see cref="StreamIntegrityOptions.MaxRepairAttemptsPerBucket"/>. The seal never advances
+/// past such a discrepancy on its own (#2668, resilience/stream-integrity#a-seal-advances-below-a-gap); this step makes
+/// the pin visible.
 /// </remarks>
 /// <docs>resilience/stream-integrity#a-seal-repair-gave-up-on</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinReportSqlTests.cs</tests>

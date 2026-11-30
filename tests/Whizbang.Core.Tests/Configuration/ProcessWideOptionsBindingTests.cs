@@ -146,6 +146,7 @@ public sealed class ProcessWideOptionsBindingTests {
       ["Whizbang:Redelivery:SelectPageSize"] = "44",
       ["Whizbang:Redelivery:PublishRetryAttempts"] = "7",
       ["Whizbang:Redelivery:PublishRetryBaseDelayMs"] = "55",
+      ["Whizbang:Redelivery:TransportHeadroomBytes"] = "66",
     });
 
     var options = provider.GetRequiredService<IOptions<RedeliveryPumpOptions>>().Value;
@@ -156,6 +157,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.SelectPageSize).IsEqualTo(44);
     await Assert.That(options.PublishRetryAttempts).IsEqualTo(7);
     await Assert.That(options.PublishRetryBaseDelayMs).IsEqualTo(55);
+    await Assert.That(options.TransportHeadroomBytes).IsEqualTo(66);
     await Assert.That(provider.GetRequiredService<RedeliveryPumpOptions>()).IsSameReferenceAs(options)
       .Because("the re-delivery receptor resolves the plain instance, so it must be the bound one");
   }

@@ -258,6 +258,7 @@ Whizbang:Redelivery:MaxInnerEventsPerComposite
 Whizbang:Redelivery:PublishRetryAttempts
 Whizbang:Redelivery:PublishRetryBaseDelayMs
 Whizbang:Redelivery:SelectPageSize
+Whizbang:Redelivery:TransportHeadroomBytes
 Whizbang:Routing
 Whizbang:Routing:CommandNamespacesToInbox
 Whizbang:Routing:CommandNamespacesToInbox:*
@@ -416,6 +417,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:BatchSize
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter
 Whizbang:StreamIntegrity:PairGuard:HaltedAlertAfter
 Whizbang:StreamIntegrity:PublishReportEvents
 Whizbang:StreamIntegrity:ReattributionBatchSize
