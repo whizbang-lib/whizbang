@@ -79,7 +79,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     if (!_isPlainIdentifier(column.Name)) {
       throw new InvalidOperationException($"'{column.Name}' is not a plain column name.");
     }
-    return column.IsVector ? SharedVectorColumns.SelectVector(column, database, liveTable) : column.Name;
+    return column.IsVector ? SharedVectorColumns.SelectVector(column, database, liveTable) : PgIdentifier.QuoteFolded(column.Name);
   }
 
   /// <inheritdoc/>
@@ -373,8 +373,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   }
 
   /// <summary>
-  /// One parameter per physical column. A column name must be a plain identifier, since it is written into the
-  /// statement unquoted, exactly as the table's DDL declares it.
+  /// One parameter per physical column. A column name must be a plain identifier; it is written folded and quoted,
+  /// the column the table's DDL declares, so one named by a reserved word is written too (#2670).
   /// </summary>
   private static List<(string Column, NpgsqlParameter Parameter)> _physicalColumns(
       IDictionary<string, object?>? values, JsonSerializerOptions jsonOptions) {
@@ -384,7 +384,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
         throw new ArgumentException($"'{column}' is not a plain column name.", nameof(values));
       }
       var name = $"p_pf{columns.Count}";
-      columns.Add((column, PerspectivePhysicalFieldRegistry.IsJsonbColumn(typeof(TModel), column)
+      columns.Add((PgIdentifier.QuoteFolded(column), PerspectivePhysicalFieldRegistry.IsJsonbColumn(typeof(TModel), column)
         ? _jsonbParameter(name, value, jsonOptions)
         : _physicalParameter(name, value, jsonOptions)));
     }

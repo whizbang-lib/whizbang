@@ -345,7 +345,9 @@ public static class JsonIndexSql {
     }
 
     var fold = index.CaseInsensitive ? "_ci" : string.Empty;
-    var element = index.CaseInsensitive ? $"(lower({column}))" : column;
+    // Quoted in the expression and bare in the derived name, which carries a prefix and so is never a reserved word.
+    var quoted = PostgresIdentifiers.QuoteFolded(column);
+    var element = index.CaseInsensitive ? $"(lower({quoted}))" : quoted;
     if (index.Ordered) {
       yield return $"CREATE INDEX IF NOT EXISTS {PostgresIdentifiers.WithinLimit($"idx_{indexPrefix}_{column}{fold}")} "
         + $"ON {qualifiedTable} ({element});";
@@ -366,7 +368,7 @@ public static class JsonIndexSql {
   /// <returns>One statement.</returns>
   public static string ColumnSearchStatement(string column, string qualifiedTable, string indexPrefix) =>
     $"CREATE INDEX IF NOT EXISTS {PostgresIdentifiers.WithinLimit($"idx_{indexPrefix}_{column}_fold_trgm")} "
-      + $"ON {qualifiedTable} USING gin ({_schemaOf(qualifiedTable)}wh_fold({column}) gin_trgm_ops);";
+      + $"ON {qualifiedTable} USING gin ({_schemaOf(qualifiedTable)}wh_fold({PostgresIdentifiers.QuoteFolded(column)}) gin_trgm_ops);";
 
   /// <summary>The extension a trigram index needs.</summary>
   public const string TRIGRAM_EXTENSION = "pg_trgm";

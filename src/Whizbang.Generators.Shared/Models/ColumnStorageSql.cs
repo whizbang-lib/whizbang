@@ -216,7 +216,7 @@ public static class ColumnStorageSql {
     DO_BEGIN
     + $"  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '{qualifiedTable}'::regclass AND attname = '{column}'\n"
     + $"    AND attstorage <> '{_storageCode(storage)}') THEN\n"
-    + $"    ALTER TABLE {qualifiedTable} ALTER COLUMN {column} SET STORAGE {storage};\n"
+    + $"    ALTER TABLE {qualifiedTable} ALTER COLUMN {PostgresIdentifiers.QuoteFolded(column)} SET STORAGE {storage};\n"
     + END_IF
     + DO_END;
 
@@ -231,7 +231,7 @@ public static class ColumnStorageSql {
     DO_BEGIN
     + $"  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '{qualifiedTable}'::regclass AND attname = '{column}'\n"
     + $"    AND attcompression IS DISTINCT FROM '{compression[0]}') THEN\n"
-    + $"    ALTER TABLE {qualifiedTable} ALTER COLUMN {column} SET COMPRESSION {compression};\n"
+    + $"    ALTER TABLE {qualifiedTable} ALTER COLUMN {PostgresIdentifiers.QuoteFolded(column)} SET COMPRESSION {compression};\n"
     + END_IF
     + "EXCEPTION WHEN feature_not_supported THEN\n"
     + $"  RAISE WARNING 'Whizbang: {compression} compression is not available on this server; {column} keeps its compression';\n"
@@ -275,7 +275,7 @@ public static class ColumnStorageSql {
       + $"    ALTER TABLE {qualifiedTable} DROP CONSTRAINT {name};\n"
       + END_IF
       + $"  IF NOT EXISTS ({existing}) THEN\n"
-      + $"    ALTER TABLE {qualifiedTable} ADD CONSTRAINT {name} CHECK (pg_column_size({column}) <= {limit}) NOT VALID;\n"
+      + $"    ALTER TABLE {qualifiedTable} ADD CONSTRAINT {name} CHECK (pg_column_size({PostgresIdentifiers.QuoteFolded(column)}) <= {limit}) NOT VALID;\n"
       + END_IF
       + DO_END;
   }

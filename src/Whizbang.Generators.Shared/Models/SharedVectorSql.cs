@@ -81,5 +81,5 @@ public static class SharedVectorSql {
 
   /// <summary>The index on a shared field's reference column, which the foreign key's checks and the read view join on.</summary>
   public static string HashIndex(string indexName, string qualifiedTable, string column) =>
-    $"CREATE INDEX IF NOT EXISTS {indexName} ON {qualifiedTable} ({HashColumn(column)});";
+    $"CREATE INDEX IF NOT EXISTS {indexName} ON {qualifiedTable} ({PostgresIdentifiers.QuoteFolded(HashColumn(column))});";
 }

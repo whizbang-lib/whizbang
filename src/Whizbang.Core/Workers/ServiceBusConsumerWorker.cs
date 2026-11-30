@@ -578,7 +578,7 @@ public partial class ServiceBusConsumerWorker(
         AttemptNumber = null
       };
 
-      _fireDetachedStage(typedEnvelope, LifecycleStage.PreInboxDetached, lifecycleContext, ct);
+      _fireDetachedStage(typedEnvelope, LifecycleStage.PreInboxDetached, lifecycleContext);
       lifecycleContext = lifecycleContext with { CurrentStage = LifecycleStage.PreInboxInline };
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PreInboxInline, lifecycleContext, ct);
     }
@@ -634,7 +634,7 @@ public partial class ServiceBusConsumerWorker(
 
       // PostInbox is where this service handles the message, so ImmediateDetached fires once, after the
       // detached PostInbox stage (where a receptor without [FireAt] runs), and after no other stage (#1386)
-      _fireDetachedStage(typedEnvelope, LifecycleStage.PostInboxDetached, lifecycleContext, ct, thenImmediateDetached: true);
+      _fireDetachedStage(typedEnvelope, LifecycleStage.PostInboxDetached, lifecycleContext, thenImmediateDetached: true);
       lifecycleContext = lifecycleContext with { CurrentStage = LifecycleStage.PostInboxInline };
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PostInboxInline, lifecycleContext, ct);
 
@@ -695,12 +695,19 @@ public partial class ServiceBusConsumerWorker(
     return _runtimeReceptorRegistry.GetReceptorsFor(messageType, stage).Count > 0;
   }
 
+  /// <summary>Fires a detached lifecycle stage in a scope of its own, without waiting for it.</summary>
+  /// <remarks>
+  /// The stage outlives the message's handling, so it never runs on the handling's token; only the host stopping ends
+  /// it, and the task is started without a token so a stage the stop ends is still logged (#2661).
+  /// </remarks>
   private void _fireDetachedStage(
       IMessageEnvelope envelope, LifecycleStage stage,
-      LifecycleExecutionContext context, CancellationToken ct, bool thenImmediateDetached = false) {
+      LifecycleExecutionContext context, bool thenImmediateDetached = false) {
     var task = Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = _scopeFactory.CreateAsyncScope();
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
         await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
@@ -713,11 +720,11 @@ public partial class ServiceBusConsumerWorker(
             ctx with { CurrentStage = LifecycleStage.ImmediateDetached }, ct);
         }
       } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-        // Graceful shutdown
+        LogDetachedStageStopped(_logger, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         LogDetachedStageError(_logger, ex, stage, envelope.MessageId.Value);
       }
-    }, ct);
+    }, CancellationToken.None);
     DetachedWork.Track(task);
   }
 
@@ -733,17 +740,26 @@ public partial class ServiceBusConsumerWorker(
       IServiceScopeFactory scopeFactory, IMessageEnvelope envelope,
       LifecycleStage stage, LifecycleExecutionContext context) {
     return Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, default);
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
+        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
           return;
         }
         var ctx = context with { CurrentStage = stage };
-        await invoker.InvokeAsync(envelope, stage, ctx, default);
-      } catch (OperationCanceledException) {
-        // Graceful shutdown
+        await invoker.InvokeAsync(envelope, stage, ctx, ct);
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+        // The host's stop ran out the detached stages' grace period with this one still running (#2683)
+        using var logScope = scopeFactory.CreateScope();
+        ILogger stopLogger = logScope.ServiceProvider.GetLoggerOrNullLogger<ServiceBusConsumerWorker>();
+        LogDetachedStageStopped(stopLogger, stage, envelope.MessageId.Value);
+      } catch (OperationCanceledException ex) {
+        // Its token was not canceled, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        using var logScope = scopeFactory.CreateScope();
+        LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger<ServiceBusConsumerWorker>(), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
         // security-context failure) would fail the detached stage invisibly. Resolve a logger from a
@@ -767,6 +783,12 @@ public partial class ServiceBusConsumerWorker(
     Message = "Detached lifecycle stage {Stage} failed for message {MessageId}"
   )]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid? messageId);
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Detached lifecycle stage {Stage} for message {MessageId} was canceled by its receptor before it finished")]
+  private static partial void LogDetachedStageCanceled(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);
 
   /// <summary>
   /// Creates InboxMessage for work coordinator pattern.

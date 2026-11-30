@@ -187,6 +187,34 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await command.ExecuteNonQueryAsync();
   }
 
+  /// <summary>
+  /// Issue #2670: a promoted column named by a reserved word is selected quoted, so the reload reads it rather than
+  /// failing on the keyword.
+  /// </summary>
+  [Test]
+  public async Task GetByStreamIdAsync_AColumnNamedByAReservedWord_LoadsItAsync() {
+    var id = Guid.CreateVersion7();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand("""
+        CREATE TABLE wh_per_dapper_split_vector (id UUID PRIMARY KEY, data JSONB NOT NULL, "table" REAL[]);
+        INSERT INTO wh_per_dapper_split_vector (id, data, "table") VALUES (@id, '{"Label":"v"}', '{1,2,3}');
+        """, connection);
+      command.Parameters.AddWithValue(nameof(id), id);
+      await command.ExecuteNonQueryAsync();
+    }
+    SplitPhysicalFieldRegistry.Register(new SplitPhysicalFieldMap<VectorModel>(
+        [new SplitPhysicalColumn("table", IsVector: true)],
+        static (model, read) => {
+          model.Embedding = read.GetVector("table");
+          return model;
+        }));
+
+    var model = await _vectorStore().GetByStreamIdAsync(id);
+
+    await Assert.That(model!.Embedding).IsEquivalentTo(_components);
+  }
+
   [Test]
   public async Task GetByStreamIdAsync_AVectorColumn_LoadsItsComponentsAsync() {
     var id = Guid.CreateVersion7();

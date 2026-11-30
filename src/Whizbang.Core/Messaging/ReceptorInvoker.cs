@@ -317,7 +317,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     if (receptors.Count == 0) {
-      await _handleNoReceptorsRegisteredAsync(message, messageType, stage, envelope, scopeForTags, (context as LifecycleExecutionContext)?.Changes, cancellationToken).ConfigureAwait(false);
+      await _handleNoReceptorsRegisteredAsync(message, messageType, stage, envelope, scopeForTags, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
       return;
     }
 
@@ -348,7 +348,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     // Process message tags after all receptors complete at the current lifecycle stage
-    await _processTagsAsync(message, messageType, stage, scopeForTags, (context as LifecycleExecutionContext)?.Changes, cancellationToken).ConfigureAwait(false);
+    await _processTagsAsync(message, messageType, stage, scopeForTags, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -557,15 +557,14 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       LifecycleStage stage,
       IMessageEnvelope envelope,
       IScopeContext? scopeForTags,
-      Tags.MessageChanges? changes,
-      CancellationToken cancellationToken) {
+      Tags.MessageChanges? changes) {
     _ensureLogger();
     if (_logger?.IsEnabled(LogLevel.Debug) == true) {
 #pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
       ReceptorInvokerLog.NoReceptorsRegistered(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
     }
-    await _processTagsAsync(message, messageType, stage, scopeForTags, changes, cancellationToken).ConfigureAwait(false);
+    await _processTagsAsync(message, messageType, stage, scopeForTags, changes).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -1211,14 +1210,15 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       Type messageType,
       LifecycleStage stage,
       IScopeContext? scope,
-      Tags.MessageChanges? changes,
-      CancellationToken cancellationToken) {
+      Tags.MessageChanges? changes) {
     var tagProcessor = _scopedProvider.GetService<IMessageTagProcessor>();
     if (tagProcessor is null) {
       return ValueTask.CompletedTask;
     }
 
-    var task = tagProcessor.ProcessTagsAsync(message, messageType, stage, scope, changes, cancellationToken);
+    // The handlers outlive the stage that starts them, so they run on the detached-stage token, never the stage's own:
+    // a lease or a caller's token ends with the stage, and the host's stop ends them only after the grace period (#2683)
+    var task = tagProcessor.ProcessTagsAsync(message, messageType, stage, scope, changes, Lifecycle.DetachedStageCancellation.HostStopping(_scopedProvider));
 
     // Fast-path: if ProcessTagsAsync completed synchronously (common case: no tags
     // registered for this message type), no background observation is needed.
@@ -1235,8 +1235,14 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private async Task _observeTagProcessingAsync(Task task, Type messageType, LifecycleStage stage) {
     try {
       await task.ConfigureAwait(false);
-    } catch (OperationCanceledException) {
-      // Expected on shutdown — tag processor received the cancellation token and bailed.
+    } catch (OperationCanceledException ex) {
+      // A canceled tag handler did not finish its side effect, whether the host stopped or the handler gave up (#2661)
+      _ensureLogger();
+      if (_logger?.IsEnabled(LogLevel.Information) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+        ReceptorInvokerLog.TagProcessingCanceled(_logger, ex, TypeNameFormatter.ForLog(messageType), stage);
+#pragma warning restore CA1873
+      }
     } catch (Exception ex) {
       _ensureLogger();
       if (_logger is not null) {
@@ -1359,6 +1365,12 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       Exception exception,
       string messageType,
       LifecycleStage stage);
+
+    [LoggerMessage(
+      EventId = 22,
+      Level = LogLevel.Information,
+      Message = "[ReceptorInvoker] Fire-and-forget tag processing for {MessageType} at {Stage} was canceled before it finished.")]
+    public static partial void TagProcessingCanceled(ILogger logger, Exception exception, string messageType, LifecycleStage stage);
 
     [LoggerMessage(
       EventId = 20,

@@ -183,7 +183,7 @@ public class PhysicalFieldDiscoveryTests {
     // what a table can be given after it exists
     var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs");
     await Assert.That(generatedSource).IsNotNull();
-    await Assert.That(generatedSource).Contains("CHECK (length(sku) <= 200) NOT VALID");
+    await Assert.That(generatedSource).Contains("CHECK (length(\"\"sku\"\") <= 200) NOT VALID");
   }
 
   [Test]

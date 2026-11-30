@@ -46,9 +46,9 @@ public class PerspectiveSchemaBackfillTests {
   public async Task Extracted_EachPhysicalColumn_IsBackfilledFromTheDocumentAsync() {
     var sql = _schema("Extracted");
 
-    await Assert.That(sql).Contains("SET sku = (data ->> 'Sku') WHERE sku IS NULL AND jsonb_typeof(data -> 'Sku') <> 'null';");
-    await Assert.That(sql).Contains("SET amount = (data ->> 'Amount')::numeric WHERE amount IS NULL");
-    await Assert.That(sql).Contains("SET placed_at = (TIMESTAMPTZ 'epoch' + (data ->> 'PlacedAt')::bigint * INTERVAL '1 microsecond')")
+    await Assert.That(sql).Contains("SET \"\"sku\"\" = (data ->> 'Sku') WHERE \"\"sku\"\" IS NULL AND jsonb_typeof(data -> 'Sku') <> 'null';");
+    await Assert.That(sql).Contains("SET \"\"amount\"\" = (data ->> 'Amount')::numeric WHERE \"\"amount\"\" IS NULL");
+    await Assert.That(sql).Contains("SET \"\"placed_at\"\" = (TIMESTAMPTZ 'epoch' + (data ->> 'PlacedAt')::bigint * INTERVAL '1 microsecond')")
       .Because("an instant is stored in the document as microseconds since the epoch, and rebuilt exactly");
     await Assert.That(sql).DoesNotContain("SET embedding")
       .Because("a vector's column encoding is not something the document can reproduce");
@@ -59,7 +59,7 @@ public class PerspectiveSchemaBackfillTests {
   public async Task Extracted_TheBackfillFollowsTheTableItFillsAsync() {
     var sql = _schema("Extracted");
 
-    await Assert.That(sql.IndexOf("SET sku =", StringComparison.Ordinal))
+    await Assert.That(sql.IndexOf("SET \"\"sku\"\" =", StringComparison.Ordinal))
       .IsGreaterThan(sql.IndexOf("CREATE TABLE", StringComparison.Ordinal))
       .Because("the backfill is post-table DDL, so a column-copy migration runs it against the swapped-in table");
   }
@@ -69,7 +69,7 @@ public class PerspectiveSchemaBackfillTests {
   public async Task Split_IsBackfilledFromTheDocumentThePreviousReleaseWroteAsync() {
     var sql = _schema("Split");
 
-    await Assert.That(sql).Contains("SET sku = (data ->> 'Sku') WHERE sku IS NULL")
+    await Assert.That(sql).Contains("SET \"\"sku\"\" = (data ->> 'Sku') WHERE \"\"sku\"\" IS NULL")
       .Because("a field promoted on a Split model still has its value in the documents the previous release wrote (#1021)");
     await Assert.That(sql).DoesNotContain("SET embedding")
       .Because("a vector's column encoding is not something the document can reproduce");

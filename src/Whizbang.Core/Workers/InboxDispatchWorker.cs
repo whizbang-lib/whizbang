@@ -655,8 +655,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // Lifecycle stages: scope-once, fire Pre + Post + (optional) PostAllPerspectives/PostLifecycle.
       // The lifecycle invocation no-ops cleanly when ILifecycleMessageDeserializer or IReceptorInvoker
       // is absent — same as the legacy publisher's _invokeInboxLifecycleStagesAsync.
-      // Pass `ct` (lease token) for inline awaits + `stoppingToken` for fire-and-forget detached
-      // stages so the latter aren't canceled when the lease disposes on dispatch return.
+      // Pass `ct` (lease token) for inline awaits. Fire-and-forget detached stages never run on it: they run until the
+      // host's stop has run out their grace period (#2661, #2683), so the lease disposing on dispatch return leaves them be.
       await using var scope = _scopeFactory.CreateAsyncScope();
       var secTimeoutSeconds = _options.SecurityContextTimeoutSeconds;
       var secOutcome = await SecurityContextHelper.TryEstablishFullContextWithTimeoutAsync(
@@ -720,7 +720,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       if (!stateOnly) {
         refusalOutbox = await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
-          "PreInbox", ct, detachedCancellationToken: stoppingToken);
+          "PreInbox", ct);
         LogDiagPreInboxReturned(_logger, work.MessageId);
       }
 
@@ -736,7 +736,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       if (!stateOnly) {
         await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
-          "PostInbox", ct, detachedCancellationToken: stoppingToken);
+          "PostInbox", ct);
         LogDiagPostInboxReturned(_logger, work.MessageId);
       }
 
@@ -746,10 +746,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       if (!stateOnly && ReceivedEventPostPerspectiveStages.FiredOnReceipt(work.MessageType, typedEnvelope?.Payload, scope.ServiceProvider)) {
         await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PostAllPerspectivesDetached, LifecycleStage.PostAllPerspectivesInline,
-          "PostAllPerspectives", ct, detachedCancellationToken: stoppingToken);
+          "PostAllPerspectives", ct);
         await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PostLifecycleDetached, LifecycleStage.PostLifecycleInline,
-          "PostLifecycle", ct, detachedCancellationToken: stoppingToken);
+          "PostLifecycle", ct);
       }
     });
   }
@@ -1316,14 +1316,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LifecycleStage inlineStage,
       string stageName,
       CancellationToken cancellationToken,
-      CancellationToken detachedCancellationToken = default) {
+      CancellationToken? detachedCancellationToken = null) {
     // Phase H step 9: detached lifecycle stages run fire-and-forget on a separate scheduler
     // and outlive the dispatch. They MUST NOT use the lease token — when the lease disposes
     // on dispatch completion, the still-running detached tasks would throw a first-chance OCE
-    // each (production observed thousands of OCEs/sec on a consumer's service). Callers pass the worker's
-    // stoppingToken (or CancellationToken.None) here so detached stages run until shutdown.
-    // If left default, falls back to <paramref name="cancellationToken"/> for backward-compat.
-    var detachedCt = detachedCancellationToken == default ? cancellationToken : detachedCancellationToken;
+    // each (production observed thousands of OCEs/sec on a consumer's service). With no token given they run on the
+    // container's detached-stage token, which the host's stop cancels once their grace period has run out (#2683). The
+    // worker's own stopping token would end them as the stop began. A default token once fell back to the lease, which
+    // dropped every detached stage that went on after the dispatch returned (#2661).
     if (typedEnvelope is null || receptorInvoker is null) {
       return null;
     }
@@ -1390,6 +1390,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         // throughput collapse on a consumer's service (10 msg/min vs target 1000s/min) traced here.
         // If pool starvation comes back, fix it at the host via ThreadPool.SetMinThreads.
         DetachedWork.Track(Task.Run(async () => {
+          var detachedCt = CancellationToken.None;
           try {
             // Fresh DI scope is required (detached body outlives the dispatch scope; needs
             // its own DbContext etc.). But we do NOT re-establish security context: the
@@ -1399,6 +1400,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
             // Re-establishing wastes a security-extractor round-trip and (with DB-backed
             // extractors) competes for connections with the actual dispatch path.
             await using var detachedScope = _scopeFactory.CreateAsyncScope();
+            detachedCt = detachedCancellationToken ?? DetachedStageCancellation.HostStopping(detachedScope.ServiceProvider);
             var detachedInvoker = detachedScope.ServiceProvider.GetService<IReceptorInvoker>();
             if (detachedInvoker is null) {
               return;
@@ -1409,7 +1411,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
               await _invokeImmediateDetachedAsync(detachedInvoker, typedEnvelope, ctx, work.MessageId, detachedCt);
             }
           } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
-            // graceful shutdown
+            LogDetachedStageStopped(_logger, stageName + "Detached", work.MessageId);
           } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
             // #2653: a refusal is the message's outcome. Its completion is already queued (PostInbox) or about to be
             // (PreInbox); routing it to the failure channel would race that completion and retry a refused command.
@@ -1428,7 +1430,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
               Reason = ClassifyHandlerFailure(ex),
             }, detachedCt);
           }
-        }, detachedCt));
+          // Started without a token: a stage the stop ends still runs its body, which logs that it did not finish
+        }, CancellationToken.None));
       }
 
       // Inline: blocks until complete
@@ -1442,7 +1445,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         if (isHandlingStage && !hasDetached) {
           // ImmediateDetached is never part of the inbox unit of work (#1393): it starts after the handler, in its
           // own scope, and its failure is logged without failing the message
-          DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, lifecycleContext, work.MessageId, detachedCt));
+          DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, lifecycleContext, work.MessageId, detachedCancellationToken));
         }
       }
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
@@ -1495,11 +1498,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
   // ImmediateDetached after the handler, in a scope of its own, when no PostInboxDetached task is there to run it
   private Task _runImmediateDetachedAsync(IMessageEnvelope envelope, LifecycleExecutionContext context, Guid messageId,
-      CancellationToken detachedCt) =>
+      CancellationToken? detachedCt) =>
     Task.Run(async () => {
       await using var scope = _scopeFactory.CreateAsyncScope();
       if (scope.ServiceProvider.GetService<IReceptorInvoker>() is { } invoker) {
-        await _invokeImmediateDetachedAsync(invoker, envelope, context, messageId, detachedCt);
+        await _invokeImmediateDetachedAsync(invoker, envelope, context, messageId,
+          detachedCt ?? DetachedStageCancellation.HostStopping(scope.ServiceProvider));
       }
     }, CancellationToken.None);
 
@@ -1510,7 +1514,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await invoker.InvokeAsync(envelope, LifecycleStage.ImmediateDetached,
         context with { CurrentStage = LifecycleStage.ImmediateDetached }, detachedCt);
     } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
-      // graceful shutdown
+      LogDetachedStageStopped(_logger, nameof(LifecycleStage.ImmediateDetached), messageId);
     } catch (Exception ex) {
       _logLifecycleError(messageId, nameof(LifecycleStage.ImmediateDetached), ex);
     }
@@ -1670,6 +1674,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LogLifecycleError(_logger, messageId, stage, ex);
     }
   }
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, string stage, Guid messageId);
 
   [LoggerMessage(EventId = 26, Level = LogLevel.Warning, Message = "InboxDispatchWorker composite fan-out failed for message {MessageId}: {Reason} — {Detail}; dead-lettering composite row")]
   static partial void LogCompositeFanoutFailed(ILogger logger, Guid messageId, string reason, string? detail);

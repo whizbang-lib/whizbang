@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -67,6 +71,73 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
     await Assert.That(harness.Deserializer.Calls).IsEqualTo(0);
   }
 
+  /// <summary>
+  /// #2661: a detached stage runs on past the message's handling, so the token the handling was given is not its own.
+  /// A handling token canceled after the stage started no longer ends the stage.
+  /// </summary>
+  [Test]
+  public async Task Stages_AHandlingTokenCanceledAfterTheDetachedStageStarted_LeavesTheStageRunningAsync(CancellationToken cancellationToken) {
+    await using var harness = new Harness();
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var handed = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Registry.AddHeld(LifecycleStage.PreInboxDetached, "detached", async token => {
+      started.TrySetResult();
+      await release.Task.ConfigureAwait(false);
+      handed.TrySetResult(token);
+    });
+    using var handling = new CancellationTokenSource();
+
+    await harness.RunStagesAsync(handling.Token);
+    await started.Task.WaitAsync(cancellationToken);
+    await handling.CancelAsync();
+    release.SetResult();
+    await harness.DrainAsync();
+
+    await Assert.That((await handed.Task.WaitAsync(cancellationToken)).IsCancellationRequested).IsFalse()
+      .Because("the handling is over by the time the detached stage goes on; its token is not the stage's");
+  }
+
+  [Test]
+  public async Task Stages_ADetachedStageTheHostsStopEnds_IsLoggedAsync() {
+    var logger = new FakeLogger<ServiceBusConsumerWorker>();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+    await using var harness = new Harness(logger, new Whizbang.Core.Tests.Lifecycle.StoppingHostLifetime(stopping.Token));
+    harness.Registry.AddHeld(LifecycleStage.PreInboxDetached, "detached", token => {
+      token.ThrowIfCancellationRequested();
+      return Task.CompletedTask;
+    });
+
+    await harness.RunStagesAsync(CancellationToken.None);
+    await harness.DrainAsync();
+
+    await Assert.That(logger.Collector.GetSnapshot().Any(r => r.Level == LogLevel.Information
+        && r.Message.Contains(nameof(LifecycleStage.PreInboxDetached), StringComparison.Ordinal)
+        && r.Message.Contains("host is stopping", StringComparison.Ordinal))).IsTrue()
+      .Because("a detached stage the host's stop ended did not finish, and that is recorded rather than swallowed");
+  }
+
+  /// <summary>#2683: a detached stage in flight when the host stops runs out the grace period, then is canceled and logged.</summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task Stages_ADetachedStageInFlightAtStop_RunsOutTheGraceThenIsLoggedAsync(CancellationToken cancellationToken) {
+    var environment = new Whizbang.Core.Tests.Lifecycle.DetachedStageGraceEnvironment();
+    var logger = new FakeLogger<ServiceBusConsumerWorker>(environment.Logs);
+    await using var harness = new Harness(logger, configure: s => environment.AddTo(s));
+    var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Registry.AddHeld(LifecycleStage.PreInboxDetached, "detached", async token => {
+      started.TrySetResult(token);
+      await Whizbang.Core.Tests.Lifecycle.CancellationSignal.WhenCanceledAsync(token).ConfigureAwait(false);
+    });
+
+    await harness.RunStagesAsync(CancellationToken.None);
+    await environment.StopAndRunOutTheGraceAsync(await started.Task.WaitAsync(cancellationToken));
+    await harness.DrainAsync();
+
+    await Assert.That(environment.LoggedStopped(nameof(LifecycleStage.PreInboxDetached), harness.Work.MessageId)).IsTrue();
+  }
+
   // ========================================
   // Helpers
   // ========================================
@@ -75,14 +146,24 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
     private readonly ServiceProvider _provider;
     private readonly ServiceBusConsumerWorker _worker;
 
-    public Harness() {
+    public Harness(ILogger<ServiceBusConsumerWorker>? logger = null, IHostApplicationLifetime? host = null,
+        Action<IServiceCollection>? configure = null) {
       var services = new ServiceCollection();
+      configure?.Invoke(services);
       services.AddScoped<IReceptorInvoker>(sp => new ReceptorInvoker(Registry, sp));
+      if (host is not null) {
+        services.TryAddWhizbangDefaults();
+        services.AddSingleton(host);
+        // No grace period: the stop cancels the detached stage at once (#2683 covers the grace itself)
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+          .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DetachedStages:ShutdownGracePeriod"] = "00:00:00" })
+          .Build());
+      }
       _provider = services.BuildServiceProvider();
       _worker = new ServiceBusConsumerWorker(
         transport: new InertTransport(),
         scopeFactory: _provider.GetRequiredService<IServiceScopeFactory>(),
-        logger: NullLogger<ServiceBusConsumerWorker>.Instance,
+        logger: logger ?? NullLogger<ServiceBusConsumerWorker>.Instance,
         orderedProcessor: new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance, parallelizeStreams: false),
         lifecycleMessageDeserializer: Deserializer,
         envelopeSerializer: new EnvelopeSerializer(),
@@ -117,6 +198,14 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
       await _provider.DisposeAsync();
     }
 
+    public async Task RunStagesAsync(CancellationToken handlingToken) {
+      await using var scope = _provider.CreateAsyncScope();
+      await _worker.RunInboxStagesAsync([Work], scope.ServiceProvider.GetRequiredService<IReceptorInvoker>(), Strategy,
+        scope.ServiceProvider, handlingToken);
+    }
+
+    public ValueTask DrainAsync() => _worker.DrainDetachedAsync();
+
     public async Task RunAsync(bool withInvoker = true) {
       await using var scope = _provider.CreateAsyncScope();
       var invoker = withInvoker ? scope.ServiceProvider.GetRequiredService<IReceptorInvoker>() : null;
@@ -137,6 +226,20 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
           _ran.Add(id);
         }
         return toThrow is null ? ValueTask.FromResult<object?>(null) : ValueTask.FromException<object?>(toThrow);
+      });
+      lock (_byStage) {
+        if (!_byStage.TryGetValue(stage, out var list)) {
+          list = [];
+          _byStage[stage] = list;
+        }
+        list.Add(receptor);
+      }
+    }
+
+    public void AddHeld(LifecycleStage stage, string id, Func<CancellationToken, Task> hold) {
+      var receptor = new ReceptorInfo(typeof(HoldTable), id, async (_, _, _, _, token) => {
+        await hold(token).ConfigureAwait(false);
+        return null;
       });
       lock (_byStage) {
         if (!_byStage.TryGetValue(stage, out var list)) {

@@ -149,6 +149,7 @@ Whizbang:DeadLetterRecovery:WaitForIdle
 Whizbang:DebuggerAwareClock:FrozenThreshold
 Whizbang:DebuggerAwareClock:Mode
 Whizbang:DebuggerAwareClock:SamplingInterval
+Whizbang:DetachedStages:ShutdownGracePeriod
 Whizbang:DisableGuidTracking
 Whizbang:Ephemeral:BlockerReport:Enabled
 Whizbang:Ephemeral:PointerPrune:Enabled

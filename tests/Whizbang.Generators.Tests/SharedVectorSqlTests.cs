@@ -58,6 +58,6 @@ public class SharedVectorSqlTests {
   [Test]
   public async Task HashIndex_IndexesTheReferenceColumnAsync() {
     await Assert.That(SharedVectorSql.HashIndex("ix_docs_embedding_hash", "\"svc\".wh_per_docs", "embedding"))
-      .IsEqualTo("CREATE INDEX IF NOT EXISTS ix_docs_embedding_hash ON \"svc\".wh_per_docs (embedding_hash);");
+      .IsEqualTo("CREATE INDEX IF NOT EXISTS ix_docs_embedding_hash ON \"svc\".wh_per_docs (\"embedding_hash\");");
   }
 }

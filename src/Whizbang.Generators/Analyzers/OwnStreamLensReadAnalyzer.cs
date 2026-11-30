@@ -19,6 +19,9 @@ namespace Whizbang.Generators.Analyzers;
 /// <remarks>
 /// Only the handler itself is read (HandleAsync or Handle, whose first parameter is the message the receptor receives),
 /// so a helper that is given the message is not judged: the analyzer reports what it can show, not what it suspects.
+/// A receptor whose every <c>[FireAt]</c> stage runs after the perspectives have applied the event (PostPerspective,
+/// PostAllPerspectives and PostLifecycle, detached or inline) is not reported (#2673): there the lens row already
+/// holds the stream's latest events. A receptor without <c>[FireAt]</c> fires at its default stage, before them.
 /// </remarks>
 /// <docs>operations/diagnostics/whiz902</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Analyzers/OwnStreamLensReadAnalyzerTests.cs</tests>
@@ -26,6 +29,13 @@ namespace Whizbang.Generators.Analyzers;
 public sealed class OwnStreamLensReadAnalyzer : DiagnosticAnalyzer {
   private const string LENSES_NAMESPACE = "Whizbang.Core.Lenses";
   private const string GET_BY_ID = "GetByIdAsync";
+  private const string FIRE_AT_ATTRIBUTE = "Whizbang.Core.Messaging.FireAtAttribute";
+
+  // The stages that run once the perspectives have applied the event, where a lens read is current (#2673)
+  private static readonly ImmutableHashSet<string> _stagesAfterThePerspectives = ImmutableHashSet.Create(
+    "PostPerspectiveDetached", "PostPerspectiveInline",
+    "PostAllPerspectivesDetached", "PostAllPerspectivesInline",
+    "PostLifecycleDetached", "PostLifecycleInline");
 
   /// <inheritdoc/>
   public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [DiagnosticDescriptors.OwnStreamLensRead];
@@ -51,7 +61,7 @@ public sealed class OwnStreamLensReadAnalyzer : DiagnosticAnalyzer {
     if (!StreamModelShapes.ReceivedMessages(receptor).Contains(message.Type, SymbolEqualityComparer.Default)) {
       return;
     }
-    if (_ownStreamId(invocation.Arguments[0].Value) is not { } streamId) {
+    if (_ownStreamId(invocation.Arguments[0].Value) is not { } streamId || _firesOnlyAfterThePerspectives(receptor)) {
       return;
     }
     var model = target.IsGenericMethod ? target.TypeArguments[0] : target.ContainingType.TypeArguments[0];
@@ -61,6 +71,18 @@ public sealed class OwnStreamLensReadAnalyzer : DiagnosticAnalyzer {
       TypeNameUtilities.SimpleName(receptor),
       $"{TypeNameUtilities.SimpleName(message.Type)}.{streamId.Name}",
       TypeNameUtilities.SimpleName(model)));
+  }
+
+  /// <summary>
+  /// True when the receptor declares <c>[FireAt]</c> and every stage it names runs after the perspectives have applied
+  /// the event. No <c>[FireAt]</c> means the default stage, and a stage that names no member is not shown to be after.
+  /// </summary>
+  private static bool _firesOnlyAfterThePerspectives(INamedTypeSymbol receptor) {
+    var stages = receptor.GetAttributes()
+      .Where(attribute => TypeNameUtilities.IsNamed(attribute.AttributeClass, FIRE_AT_ATTRIBUTE))
+      .Select(attribute => AttributeUtilities.FirstArgumentEnumMember(attribute)?.Name)
+      .ToList();
+    return stages.Count > 0 && stages.TrueForAll(stage => stage is not null && _stagesAfterThePerspectives.Contains(stage));
   }
 
   /// <summary>

@@ -16,7 +16,7 @@ internal static class PerspectiveSchemas
 -- 3-Column JSONB Pattern: data (projection state), metadata (correlation/causation), scope (tenant/user)
 
 SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
-ALTER TABLE IF EXISTS wh_per_document ADD COLUMN IF NOT EXISTS embedding vector(1536);
+ALTER TABLE IF EXISTS wh_per_document ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
 -- Perspective: DocumentPerspective
 -- Estimated size: ~140 bytes
 CREATE TABLE IF NOT EXISTS wh_per_document (
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS wh_per_document (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   version BIGINT NOT NULL DEFAULT 0
 ,
-  embedding vector(1536)
+  ""embedding"" vector(1536)
 );
 
 -- Indexes for wh_per_document
@@ -62,7 +62,7 @@ CREATE INDEX IF NOT EXISTS ix_wh_per_document_tenant ON wh_per_document((scope->
 CREATE INDEX IF NOT EXISTS ix_wh_per_document_user ON wh_per_document((scope->>'u')) WHERE scope IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_wh_per_document_organization ON wh_per_document((scope->>'o')) WHERE scope IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_wh_per_document_customer ON wh_per_document((scope->>'c')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document USING ivfflat (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document USING ivfflat (""embedding"" vector_cosine_ops);
 -- @whizbang:table-storage wh_per_document
 SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
 SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
@@ -75,7 +75,7 @@ SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title
     /// </summary>
     public static readonly global::System.Collections.Generic.KeyValuePair<string, string>[] Entries = new global::System.Collections.Generic.KeyValuePair<string, string>[] {
         new global::System.Collections.Generic.KeyValuePair<string, string>("DocumentPerspective", @"SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
-ALTER TABLE IF EXISTS wh_per_document ADD COLUMN IF NOT EXISTS embedding vector(1536);
+ALTER TABLE IF EXISTS wh_per_document ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
 -- Perspective: DocumentPerspective
 -- Estimated size: ~140 bytes
 CREATE TABLE IF NOT EXISTS wh_per_document (
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS wh_per_document (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   version BIGINT NOT NULL DEFAULT 0
 ,
-  embedding vector(1536)
+  ""embedding"" vector(1536)
 );
 
 -- Indexes for wh_per_document
@@ -121,7 +121,7 @@ CREATE INDEX IF NOT EXISTS ix_wh_per_document_tenant ON wh_per_document((scope->
 CREATE INDEX IF NOT EXISTS ix_wh_per_document_user ON wh_per_document((scope->>'u')) WHERE scope IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_wh_per_document_organization ON wh_per_document((scope->>'o')) WHERE scope IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_wh_per_document_customer ON wh_per_document((scope->>'c')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document USING ivfflat (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document USING ivfflat (""embedding"" vector_cosine_ops);
 -- @whizbang:table-storage wh_per_document
 SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
 SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
