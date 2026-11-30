@@ -128,7 +128,7 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
     var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
     harness.Registry.AddHeld(LifecycleStage.PreInboxDetached, "detached", async token => {
       started.TrySetResult(token);
-      await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+      await Whizbang.Core.Tests.Lifecycle.CancellationSignal.WhenCanceledAsync(token).ConfigureAwait(false);
     });
 
     await harness.RunStagesAsync(CancellationToken.None);

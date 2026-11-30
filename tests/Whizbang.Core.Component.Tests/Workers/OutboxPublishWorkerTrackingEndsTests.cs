@@ -73,7 +73,7 @@ public sealed class OutboxPublishWorkerTrackingEndsTests {
       // The worker went idle after the row, so the publish is over and its lease disposed
       await probe.Started.Task.WaitAsync(cancellationToken);
       probe.Release.SetResult();
-    });
+    }, cancellationToken);
     var handed = await probe.Finished.Task.WaitAsync(cancellationToken);
 
     await Assert.That(handed.IsCancellationRequested).IsFalse()
@@ -141,14 +141,13 @@ public sealed class OutboxPublishWorkerTrackingEndsTests {
 
     public void Dispose() => _worker.Dispose();
 
-    public async Task RunUntilIdleAsync(OutboxWork work, Func<Task> afterIdle) {
-      using var timeout = new CancellationTokenSource(_testTimeout);
+    public async Task RunUntilIdleAsync(OutboxWork work, Func<Task> afterIdle, CancellationToken cancellationToken) {
       var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       _worker.OnWorkProcessingIdle += () => idle.TrySetResult();
       await _worker.StartAsync(CancellationToken.None);
       try {
-        await _channel.WriteAsync(work, timeout.Token);
-        await idle.Task.WaitAsync(timeout.Token);
+        await _channel.WriteAsync(work, cancellationToken);
+        await idle.Task.WaitAsync(cancellationToken);
         await afterIdle();
         await _coordinator.DrainAllDetachedAsync();
       } finally {

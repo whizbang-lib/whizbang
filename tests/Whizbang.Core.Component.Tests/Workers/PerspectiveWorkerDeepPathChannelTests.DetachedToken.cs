@@ -36,7 +36,7 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
   private static async Task _runOneBatchWithoutACoordinatorAsync(IReceptorInvoker invoker, EventIdSignalingLogger<PerspectiveWorker> logger,
       Microsoft.Extensions.Hosting.IHostApplicationLifetime? host, CancellationToken cancellationToken,
       Action<IServiceCollection>? configure = null, Func<Task>? beforeDrain = null) {
-    // Arrange — no ILifecycleCoordinator, so PrePerspective takes the direct-invocation fallback
+    // Arrange: no ILifecycleCoordinator, so PrePerspective takes the direct-invocation fallback
     // and fires PrePerspectiveDetached as fire-and-forget, from inside the batch.
     var streamId = Guid.CreateVersion7();
     var eventId = Guid.CreateVersion7();
@@ -112,7 +112,7 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
     if (beforeDrain is not null) {
       await beforeDrain();
     }
-    // Deterministic join on the fire-and-forget task itself — the handler under test runs inside it.
+    // Deterministic join on the fire-and-forget task itself: the handler under test runs inside it.
     await worker.DrainDetachedAsync();
     await cts.CancelAsync();
     try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
@@ -126,7 +126,7 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
 
     await _runOneBatchWithoutACoordinatorAsync(invoker, new EventIdSignalingLogger<PerspectiveWorker>(), host: null, cancellationToken);
 
-    // Assert — the stage ran, and on no token of the batch's
+    // Assert: the stage ran, and on no token of the batch's
     await Assert.That(invoker.Finished.Task.IsCompletedSuccessfully).IsTrue();
     await Assert.That((await invoker.Finished.Task).CanBeCanceled).IsFalse()
       .Because("a detached stage outlives the batch that started it; with no host to stop it, it never stops");

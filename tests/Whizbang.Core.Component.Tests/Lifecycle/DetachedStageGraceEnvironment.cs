@@ -71,6 +71,18 @@ internal sealed class GraceProbe(LifecycleStage held) : IReceptorInvoker {
       return;
     }
     Started.TrySetResult(cancellationToken);
-    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+    await CancellationSignal.WhenCanceledAsync(cancellationToken).ConfigureAwait(false);
+  }
+}
+
+/// <summary>A stage that runs until its token is canceled, and ends on that cancellation itself, not on any clock.</summary>
+internal static class CancellationSignal {
+  /// <summary>Completes as canceled at the moment <paramref name="cancellationToken"/> is canceled.</summary>
+  public static async Task WhenCanceledAsync(CancellationToken cancellationToken) {
+    var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    await using (cancellationToken.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), canceled)) {
+      await canceled.Task.ConfigureAwait(false);
+    }
+    cancellationToken.ThrowIfCancellationRequested();
   }
 }

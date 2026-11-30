@@ -29,7 +29,7 @@ public partial class DetachedStageCanceledByItsReceptorTests {
     public ValueTask ProcessTagsAsync(object message, Type messageType, LifecycleStage stage, IScopeContext? scope = null,
         CancellationToken ct = default) {
       Started.TrySetResult(ct);
-      return new(Task.Delay(Timeout.InfiniteTimeSpan, ct));
+      return new(CancellationSignal.WhenCanceledAsync(ct));
     }
   }
 
