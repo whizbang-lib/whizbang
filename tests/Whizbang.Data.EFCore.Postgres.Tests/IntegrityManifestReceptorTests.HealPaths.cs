@@ -86,7 +86,7 @@ public partial class IntegrityManifestReceptorTests {
   public async Task TypeLevel_AMismatchFromTheSeal_HealsNoTypeLaneAsync() {
     var (coordinator, _, receptor, _) = _typeLaneFixture();
     coordinator.Seal = 100;
-    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest(ONLY_TYPE_ABOVE_SEAL, 4, 5, 5)], ComputedThrough = 300 };
+    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest(ONLY_TYPE_ABOVE_SEAL, 1, 2, 5)], ComputedThrough = 300 };
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest(ONLY_TYPE_ABOVE_SEAL, 4, 5, 6)], ManifestLevel.Types)));
 
@@ -119,18 +119,17 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the history between the seal and the window's start was not verified");
   }
 
-  // A store that cannot heal answers null, and no metrics are registered: nothing is recorded and nothing fails.
+  // No metrics are registered: the heal still runs, with no histogram to record on.
   [Test]
-  public async Task TypeLevel_AProvenSurfaceOnAStoreThatCannotHeal_RecordsNothingAsync() {
-    var coordinator = new AuditCoordinator { Seal = 100, TypeLaneHealAges = null };
+  public async Task TypeLevel_AProvenSurfaceWithNoMetricsRegistered_StillHealsAsync() {
+    var coordinator = new AuditCoordinator { Seal = 100, TypeLaneHealAges = [1.0] };
     var sp = _provider(coordinator, new CaptureTransport(), new StreamIntegrityOptions { PublishReportEvents = false });
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest(ONLY_TYPE_ABOVE_SEAL, 4, 5, 6)], ComputedThrough = 300 };
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest(ONLY_TYPE_ABOVE_SEAL, 4, 5, 6)], ManifestLevel.Types)));
 
-    await Assert.That(coordinator.TypeLaneHeals).Count().IsEqualTo(1).Because("the heal is asked for");
-    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L).Because("the seal advances whatever the heal answered");
+    await Assert.That(coordinator.TypeLaneHeals).IsEquivalentTo([(coordinator.OriginId, 300L)]);
   }
 
   // ===== #2702: a bucket absent on both sides is healed =====

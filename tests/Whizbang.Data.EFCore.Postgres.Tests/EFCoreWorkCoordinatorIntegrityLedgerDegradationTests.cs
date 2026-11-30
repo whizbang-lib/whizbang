@@ -260,7 +260,7 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   [Test]
   public async Task IntegrityRecordBundleAnswer_WithTheLedgerUnavailable_ReturnsNullAsync() {
     await using var ctx = CreateDbContext();
-    await _dropFunctionAsync("wh_integrity_record_bundle_answer");
+    await _dropFunctionAsync("wh_integrity_record_bundle_answer_with_heals");
 
     var answer = await _build(ctx).IntegrityRecordBundleAnswerAsync(
       _originId, [Guid.Parse("55555555-5555-5555-5555-555555555555")], [3], _fixedNow);

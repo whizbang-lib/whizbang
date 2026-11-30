@@ -104,6 +104,10 @@ public partial class MigrationTransactionBoundaryGuardTests {
     ["wh_integrity_record_bundle_answer"] =
       "320 (#2033): judges a bundle at commit with the same child lookup as 253, so it reads error from wh_inbox_state "
       + "(alias ist); wh_inbox supplies only message_id, stream_id, scope and message_type, none of which moved",
+    ["wh_integrity_record_bundle_answer_with_heals"] =
+      "798 (#2699): wh_integrity_record_bundle_answer's body (530) under a new name for its new result, with the same "
+      + "child lookup: it reads error from wh_inbox_state (alias ist); wh_inbox supplies only message_id, stream_id, scope "
+      + "and message_type, none of which moved",
     ["wh_reconcile_redelivered_bundles"] =
       "335 (#2099): the batch form of 253's reconcile, with the same child lookup: it reads error from wh_inbox_state "
       + "(alias ist); wh_inbox supplies only message_id, stream_id, scope and message_type, none of which moved",

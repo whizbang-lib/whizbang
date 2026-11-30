@@ -248,6 +248,10 @@ public static partial class RedeliveryReconciler {
     foreach (var key in answer.MarkedUnchanged) {
       LogRepairCannotChangeBucket(logger, key.EventType, key.TenantScope, key.StreamId, origin);
     }
+    // #2699: a bucket whose gap had closed before the answer came is healed, not marked.
+    foreach (var key in answer.Healed) {
+      LogAnswerFoundBucketComplete(logger, key.EventType, key.TenantScope, key.StreamId, origin);
+    }
     var marked = answer.MarkedRefusedTruncated.Count + answer.MarkedUnchanged.Count;
     if (marked > 0) {
       services.GetService<StreamIntegrityMetrics>()?.RecordBucketsMarkedUnhealable(marked);
@@ -604,6 +608,12 @@ public static partial class RedeliveryReconciler {
             + "its own before it recorded origins; the origin may report them as a surplus")]
   private static partial void LogForeignOriginsRefused(
     ILogger logger, int refused, int children, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "A redelivery from origin {OriginServiceId} found {EventType} (tenant {TenantScope}) on stream {StreamId} "
+            + "already complete here: the gap closed before the answer came, so its ledger row is healed")]
+  static partial void LogAnswerFoundBucketComplete(
+    ILogger logger, string eventType, string? tenantScope, Guid streamId, Guid originServiceId);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Repair cannot change {EventType} (tenant {TenantScope}) on stream {StreamId} from origin {OriginServiceId}: "

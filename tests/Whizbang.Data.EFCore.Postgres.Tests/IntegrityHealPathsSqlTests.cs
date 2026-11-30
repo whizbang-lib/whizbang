@@ -169,6 +169,22 @@ public class IntegrityHealPathsSqlTests : EFCoreTestBase {
     await Assert.That(await _rowExistsAsync(conn, origin, Guid.Empty)).IsTrue();
   }
 
+  [Test]
+  public async Task LocalMatchesOrigin_AnOriginDigestOfZero_MatchesNothingAsync() {
+    var (_, _, conn, origin, type) = await _arrangeAsync();
+    var stream = TrackedGuid.New().Value;
+
+    var zero = await _scalarAsync<bool>(conn,
+      "SELECT _wh_integrity_local_matches_origin($1, '', $2, $3, 0::bigint, 0::bigint)", origin, type, stream);
+    await _localDigestAsync(conn, origin, type, stream, ORIGIN_LO, ORIGIN_HI);
+    var stored = await _scalarAsync<bool>(conn,
+      "SELECT _wh_integrity_local_matches_origin($1, '', $2, $3, $4, $5)", origin, type, stream, ORIGIN_LO, ORIGIN_HI);
+
+    await Assert.That(zero).IsFalse()
+      .Because("an empty bucket folds to zero, and a zero origin digest records no event, so the equality proves nothing");
+    await Assert.That(stored).IsTrue();
+  }
+
   // ===== #2699: a proven surface heals every type lane =====
 
   [Test]

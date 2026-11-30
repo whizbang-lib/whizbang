@@ -36,7 +36,7 @@ public class RedeliveryBundleCatalogChurnSqlTests : EFCoreTestBase {
   private static readonly int[] _firstBundle = [1];
 
   private const string RECORD_ANSWER =
-    "SELECT count(*) FROM wh_integrity_record_bundle_answer($1, $2, $3, $4)";
+    "SELECT count(*) FROM wh_integrity_record_bundle_answer_with_heals($1, $2, $3, $4)";
   private const string RECONCILE =
     "SELECT count(*) FROM wh_reconcile_redelivered_bundle_counting_satisfied($1, $2, $3, $4)";
   private const string RECONCILE_BATCH =
@@ -175,7 +175,7 @@ public class RedeliveryBundleCatalogChurnSqlTests : EFCoreTestBase {
 
   private static async Task<int> _absentAsync(NpgsqlConnection conn, int events) {
     await using var cmd = new NpgsqlCommand(
-      "SELECT absent_count FROM wh_integrity_record_bundle_answer($1, $2, $3, $4)", conn);
+      "SELECT absent_count FROM wh_integrity_record_bundle_answer_with_heals($1, $2, $3, $4)", conn);
     cmd.Parameters.Add(new NpgsqlParameter { Value = TrackedGuid.New().Value, NpgsqlDbType = NpgsqlDbType.Uuid });
     cmd.Parameters.Add(new NpgsqlParameter { Value = _ids(events), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
     cmd.Parameters.Add(new NpgsqlParameter { Value = new long?[events], NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint });

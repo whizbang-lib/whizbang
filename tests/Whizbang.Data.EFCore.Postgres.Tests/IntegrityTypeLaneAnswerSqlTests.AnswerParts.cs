@@ -411,7 +411,7 @@ public partial class IntegrityTypeLaneAnswerSqlTests {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
       SELECT COUNT(*) FILTER (WHERE stream_id = $1 AND marked IS NOT NULL) > 0
-      FROM wh_integrity_record_bundle_answer($2, $3, $4, $5, true, 100, 400, NULL, $6, $7, $8, $9, true)
+      FROM wh_integrity_record_bundle_answer_with_heals($2, $3, $4, $5, true, 100, 400, NULL, $6, $7, $8, $9, true)
       """;
     cmd.Parameters.Add(new NpgsqlParameter { Value = Guid.Empty });
     cmd.Parameters.Add(new NpgsqlParameter { Value = origin });
