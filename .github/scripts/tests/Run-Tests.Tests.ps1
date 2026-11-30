@@ -43,10 +43,24 @@ for a in "$@"; do
 done
 case "$1" in
   build)
-    if [ -z "$FAKE_BUILD_NO_OUTPUT" ]; then
-      mkdir -p "$FAKE_REPO/tests/A.Tests/bin/$cfg/net10.0"
-      touch "$FAKE_REPO/tests/A.Tests/bin/$cfg/net10.0/A.Tests.dll"
-    fi
+    # What it builds: the project or solution filter it is given, else every project in Whizbang.slnx. Each
+    # project built is logged as "built <name>" and gets its DLL (#2685).
+    target=""
+    for a in "$@"; do case "$a" in *.csproj|*.slnf) target="$a";; esac; done
+    case "$target" in
+      *.csproj) projs="$target";;
+      *.slnf) projs=$(grep -o '"[^"]*\.csproj"' "$target" | tr -d '"');;
+      *) projs=$(grep -o 'Path="[^"]*\.csproj"' "$FAKE_REPO/Whizbang.slnx" | sed 's/^Path="//; s/"$//');;
+    esac
+    for p in $projs; do
+      case "$p" in /*) ;; *) p="$FAKE_REPO/$p";; esac
+      name=$(basename "$p" .csproj)
+      echo "built $name" >> "$FAKE_LOG"
+      if [ -z "$FAKE_BUILD_NO_OUTPUT" ]; then
+        mkdir -p "$(dirname "$p")/bin/$cfg/net10.0"
+        touch "$(dirname "$p")/bin/$cfg/net10.0/$name.dll"
+      fi
+    done
     exit 0;;
   test)
     # As the platform does with --results-directory-layout per-module: each module's results under
@@ -551,6 +565,119 @@ Test run summary: Passed! - A.Tests.dll (net10.0|arm64)
     $calls | Should -Match "(?m)^reportgenerator -reports:\S*tests/A\.Tests/bin/$Configuration/net10\.0/TestResults/run\.cobertura\.xml"
     $r.Output | Should -Not -Match 'No cobertura XML files found'
     $r.ExitCode | Should -Be 0
+  }
+}
+
+# A run that finds a project already built used to run that build as it was: `dotnet test --test-modules` builds
+# nothing, and the build before it ran only when some project had no output at all. So a run tested whatever was
+# last built, not the tree (#2685). Every mode now builds every project it runs, unless -NoBuild says the build
+# output is already the tree's (CI). The fake `dotnet build` logs "built <name>" for each project it builds.
+Describe 'Run-Tests.ps1 builds every project it runs (#2685)' -Skip:$NoPosixShell {
+  BeforeAll {
+    $script:Passing = @'
+Test run summary: Passed! - A.Tests.dll (net10.0|arm64)
+  total: 3
+  failed: 0
+  succeeded: 3
+  skipped: 0
+'@
+
+    # The fake repository with a Unit (A.Tests), a Component (Comp.Tests) and an Integration (Integ.Tests) project
+    # in the solution, each already built in Debug: stale output a run must not trust.
+    function New-StaleRepo {
+      $repo = New-FakeRepo
+      foreach ($p in @(@{ Name = 'Comp.Tests'; Type = 'Component' }, @{ Name = 'Integ.Tests'; Type = 'Integration' })) {
+        $dir = Join-Path $repo 'tests' $p.Name
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir "$($p.Name).csproj") -Value "<Project><PropertyGroup><IsTestProject>true</IsTestProject><WhizbangTestType>$($p.Type)</WhizbangTestType><WhizbangTestTags>Fake</WhizbangTestTags></PropertyGroup></Project>"
+      }
+      Set-Content -LiteralPath (Join-Path $repo 'Whizbang.slnx') -Value '<Solution><Project Path="tests/A.Tests/A.Tests.csproj" /><Project Path="tests/Comp.Tests/Comp.Tests.csproj" /><Project Path="tests/Integ.Tests/Integ.Tests.csproj" /></Solution>'
+      foreach ($name in 'A.Tests', 'Comp.Tests', 'Integ.Tests') {
+        $bin = Join-Path $repo 'tests' $name 'bin' 'Debug' 'net10.0'
+        New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $bin "$name.dll") -Force | Out-Null
+      }
+      $repo
+    }
+
+    # The projects a run ran: its `dotnet test --test-modules` modules and its `dotnet run --project` projects.
+    function Get-RanProject([string[]]$Calls) {
+      @(foreach ($call in $Calls) {
+          if ($call -match '^dotnet test .*--test-modules (\S+)') {
+            $Matches[1] -split ';' | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) }
+          } elseif ($call -match '^dotnet run --project (\S+)') {
+            [IO.Path]::GetFileNameWithoutExtension($Matches[1])
+          }
+        }) | Sort-Object -Unique
+    }
+
+    function Get-BuiltProject([string[]]$Calls) {
+      @($Calls | Where-Object { $_ -match '^built (\S+)$' } | ForEach-Object { ($_ -split ' ')[1] }) | Sort-Object -Unique
+    }
+  }
+
+  It 'builds each project a <Mode> run runs<Case>' -ForEach @(
+    @{ Mode = 'Unit'; Extra = @(); Case = ''; Runs = @('A.Tests') }
+    @{ Mode = 'AiUnit'; Extra = @(); Case = ''; Runs = @('A.Tests') }
+    @{ Mode = 'Component'; Extra = @(); Case = ''; Runs = @('Comp.Tests') }
+    @{ Mode = 'AiComponent'; Extra = @(); Case = ''; Runs = @('Comp.Tests') }
+    @{ Mode = 'Integration'; Extra = @(); Case = ''; Runs = @('Integ.Tests') }
+    @{ Mode = 'AiIntegrations'; Extra = @(); Case = ''; Runs = @('Integ.Tests') }
+    @{ Mode = 'All'; Extra = @(); Case = ''; Runs = @('A.Tests', 'Comp.Tests', 'Integ.Tests') }
+    @{ Mode = 'Ai'; Extra = @(); Case = ''; Runs = @('A.Tests', 'Comp.Tests', 'Integ.Tests') }
+    @{ Mode = 'AiComponent'; Extra = @('-ProjectFilter', 'Comp'); Case = ' with a project filter'; Runs = @('Comp.Tests') }
+    @{ Mode = 'Ai'; Extra = @('-Tag', 'Fake'); Case = ' with a tag'; Runs = @('A.Tests', 'Comp.Tests', 'Integ.Tests') }
+    @{ Mode = 'AiComponent'; Extra = @('-Coverage'); Case = ' with -Coverage'; Runs = @('Comp.Tests') }
+  ) {
+    $repo = New-StaleRepo
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', $Mode, '-Configuration', 'Debug') + $Extra) -TestOutput $Passing
+    $ran = @(Get-RanProject $r.Calls)
+    $ran | Should -Be $Runs
+    $built = @(Get-BuiltProject $r.Calls)
+    foreach ($project in $ran) { $built | Should -Contain $project -Because "a $Mode run ran $project, so it must have built it first" }
+    $r.ExitCode | Should -Be 0
+  }
+
+  It 'builds each project once when the build of the solution already covered it' {
+    $repo = New-StaleRepo
+    Remove-Item -LiteralPath (Join-Path $repo 'tests' 'Integ.Tests' 'bin') -Recurse -Force
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'AiComponent', '-Configuration', 'Debug') -TestOutput $Passing
+    @($r.Calls | Where-Object { $_ -match '^built Comp\.Tests$' }).Count | Should -Be 1
+    $r.ExitCode | Should -Be 0
+  }
+
+  It 'builds nothing with -NoBuild, whose build output is already the tree''s' {
+    $repo = New-StaleRepo
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'AiComponent', '-Configuration', 'Debug', '-NoBuild') -TestOutput $Passing
+    ($r.Calls -join "`n") | Should -Not -Match '(?m)^dotnet build '
+    @(Get-RanProject $r.Calls) | Should -Be @('Comp.Tests')
+    $r.ExitCode | Should -Be 0
+  }
+
+  It 'fails, running nothing, when the build of the projects it runs fails' {
+    $repo = New-StaleRepo
+    $fake = Join-Path $repo '.fake' 'bin' 'dotnet'
+    (Get-Content -LiteralPath $fake -Raw).Replace("  build)`n", "  build)`n    echo 'error CS1002: ; expected'; exit 1`n") | Set-Content -LiteralPath $fake -NoNewline
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'AiComponent', '-Configuration', 'Debug') -TestOutput $Passing
+    ($r.Calls -join "`n") | Should -Match '(?m)^dotnet build '
+    ($r.Calls -join "`n") | Should -Not -Match '(?m)^dotnet test '
+    $r.ExitCode | Should -Be 1
+    $r.Output | Should -Match 'Build failed'
+  }
+}
+
+# Run-PR.ps1 builds the solution once, then runs each suite with -NoBuild. When that build was skipped (-SkipBuild)
+# or failed (and the run went on without -FailFast), -NoBuild would run whatever was last built (#2685), so a suite
+# takes -NoBuild only after the build step succeeded.
+Describe 'Get-RunTestsBuildArgument' {
+  BeforeAll {
+    Import-Module (Join-Path $Root 'scripts' 'lib' 'PR-Readiness-Common.psm1') -Force
+  }
+
+  It 'is <Expected> when the solution build <Case>' -ForEach @(
+    @{ Case = 'succeeded'; Built = $true; Expected = '-NoBuild' }
+    @{ Case = 'was skipped or failed'; Built = $false; Expected = '' }) {
+    Get-RunTestsBuildArgument -SolutionBuilt $Built | Should -BeExactly $Expected
   }
 }
 
