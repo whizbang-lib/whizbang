@@ -1480,24 +1480,31 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   public Task<Whizbang.Core.Observability.CutsAwaitingSeal> GetCutsAwaitingSealAsync(int cap, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      // 494: per task, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_task.
+      // 494: per task, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_task. 796 (#2667): per origin whose seal
+      // holds streams, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_origin (a row with an origin).
       cmd.CommandText = $"""
-        SELECT t.task, (SELECT COUNT(*) FROM (
+        SELECT t.task, NULL::uuid AS origin, (SELECT COUNT(*) FROM (
                           SELECT 1 FROM {schema}.wh_integrity_cuts_awaiting_seal c WHERE c.task = t.task
                           LIMIT GREATEST(@p_cap, 1)::BIGINT + 1) x) AS held
         FROM (VALUES ('truncate'), ('archive')) AS t(task)
+        UNION ALL
+        SELECT NULL, h.held_origin_service_id, h.held FROM {BuildSchemaQualifiedName(schema, "wh_integrity_cuts_held_by_origin")}(@p_cap) h
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_cap", cap));
       var tasks = new Dictionary<string, Whizbang.Core.Observability.PendingRows>(StringComparer.Ordinal);
+      var origins = new Dictionary<Guid, Whizbang.Core.Observability.PendingRows>();
       var limit = Math.Max(cap, 1);
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        var held = reader.GetInt64(1);
-        if (held > 0) {
-          tasks[reader.GetString(0)] = new Whizbang.Core.Observability.PendingRows(Math.Min(held, limit), held > limit);
+        var held = reader.GetInt64(2);
+        var rows = new Whizbang.Core.Observability.PendingRows(Math.Min(held, limit), held > limit);
+        if (!await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)) {
+          origins[reader.GetGuid(1)] = rows;
+        } else if (held > 0) {
+          tasks[reader.GetString(0)] = rows;
         }
       }
-      return new Whizbang.Core.Observability.CutsAwaitingSeal { Reported = true, Tasks = tasks };
+      return new Whizbang.Core.Observability.CutsAwaitingSeal { Reported = true, Tasks = tasks, Origins = origins };
     }, cancellationToken);
 
   /// <inheritdoc />

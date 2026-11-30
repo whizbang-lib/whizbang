@@ -109,12 +109,50 @@ public sealed partial class SealPinReportStep : IMaintenanceStep {
   /// <returns>Every pinned origin, warned about now or before.</returns>
   public async Task<IReadOnlyList<SealPin>> ReportAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    cancellationToken.ThrowIfCancellationRequested();
-    _ = _logger;
-    _ = _memory;
-    IReadOnlyList<SealPin> pins = [];
-    await Task.CompletedTask.ConfigureAwait(false);
+    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var maxAttempts = (services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions()).MaxRepairAttemptsPerBucket;
+    var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
+    var pins = new List<SealPin>();
+    await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
+      await using var command = new NpgsqlCommand(
+        "SELECT pin_origin_service_id, pin_origin_service_name, pin_sealed_through, pin_tenant_scope, pin_event_type, " +
+        "pin_window_from, pin_window_until, pin_state, pinning_buckets, held_streams, held_capped " +
+        $"FROM {prefix}wh_integrity_seal_pins($1, $2)", connection);
+      command.Parameters.AddWithValue(maxAttempts);
+      command.Parameters.AddWithValue(HELD_COUNT_CAP);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        pins.Add(new SealPin(
+          reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2), reader.GetString(3), reader.GetString(4),
+          await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
+          await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
+          reader.GetString(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetBoolean(10)));
+      }
+    }
+    _memory.KeepOnly(pins.ConvertAll(p => p.OriginServiceId));
+    foreach (var pin in pins.Where(p => _memory.FirstSighting(p.OriginServiceId))) {
+      LogPinned(_logger, pin.OriginServiceName, pin.OriginServiceId, pin.SealedThrough, pin.State, pin.TenantScope, pin.EventType,
+        _positions(pin), pin.PinningBuckets, pin.HeldStreams, pin.HeldCapped);
+    }
     return pins;
   }
 
+  /// <summary>The most held streams one origin's count reads; at the cap it reads as at least that many.</summary>
+  private const int HELD_COUNT_CAP = 100_000;
+
+  // A ledger row's window is stamped whole or not at all (097): both bounds, or neither for a whole-history compare.
+  private static string _positions(SealPin pin) =>
+    pin.WindowFrom is null
+      ? "the whole history"
+      : string.Create(CultureInfo.InvariantCulture, $"positions after {pin.WindowFrom} through {pin.WindowUntil}");
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log message: each parameter is a structured field an operator filters on (origin, tenant, type, positions, counts), so a parameter object would hide them from the log.")]
+  [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
+    Message = "Integrity seal vs origin {OriginServiceName} ({OriginServiceId}) cannot advance past {SealedThrough}: repair " +
+              "gave up ({State}) on tenant '{TenantScope}', type {EventType}, {Positions}, one of {PinningBuckets} such " +
+              "discrepancies at or above the seal. The cut-waits-for-seal gate holds {HeldStreams} streams (capped: {HeldCapped}) " +
+              "holding this origin's events from archiving until the discrepancy is repaired or excluded. Logged once per " +
+              "origin (#2667)")]
+  static partial void LogPinned(ILogger logger, string originServiceName, Guid originServiceId, long sealedThrough, string state,
+    string tenantScope, string eventType, string positions, long pinningBuckets, long heldStreams, bool heldCapped);
 }

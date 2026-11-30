@@ -120,6 +120,12 @@ public sealed class MaintenanceMetrics {
       "whizbang.maintenance.eligible_not_yet_deleted",
       _observeCutsAwaitingSeal,
       description: "Streams due for a cut (task: truncate | archive) that the seal gate holds, this service's seal or a consumer's; counted up to a cap (capped=true: at least that many); reported by the maintainer duty's holder only");
+    // #2667: the same reading, per origin whose seal holds the streams; read beside the origin's sealed_through and
+    // verified_percent (whizbang.stream_integrity.*), which carry the same origin_service_id.
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.eligible_not_yet_deleted_by_origin",
+      _observeCutsHeldByOrigin,
+      description: "Streams due for a cut that an origin's seal holds, per origin_service_id; counted up to a cap (capped=true: at least that many); a stream held only by a lane's open epoch or a consumer's seal is under no origin; reported by the maintainer duty's holder only");
     meter.CreateObservableGauge(
       "whizbang.ephemeral.history_walk_remaining",
       _observeHistoryWalkRemaining,
@@ -166,6 +172,13 @@ public sealed class MaintenanceMetrics {
     foreach (var (task, rows) in Volatile.Read(ref _cutsAwaitingSeal).Tasks) {
       yield return new Measurement<long>(
         rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>("capped", rows.Capped));
+    }
+  }
+
+  private IEnumerable<Measurement<long>> _observeCutsHeldByOrigin() {
+    foreach (var (origin, rows) in Volatile.Read(ref _cutsAwaitingSeal).Origins) {
+      yield return new Measurement<long>(rows.Rows,
+        new KeyValuePair<string, object?>("origin_service_id", origin.ToString()), new KeyValuePair<string, object?>("capped", rows.Capped));
     }
   }
 
