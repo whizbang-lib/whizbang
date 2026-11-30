@@ -1040,6 +1040,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityLowestUnresolvedDiscrepancyAsync_WithoutProviderSupport_NamesNoGapAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var floor = await coordinator.IntegrityLowestUnresolvedDiscrepancyAsync(Guid.Empty, 8);
+
+    await Assert.That(floor).IsNull()
+      .Because("an engine without a repair ledger names no gap, so the seal stays where a window that did not match left it");
+  }
+
+  [Test]
   public async Task AdvanceIntegritySealAsync_WithoutProviderSupport_UsesInheritedDefaultAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

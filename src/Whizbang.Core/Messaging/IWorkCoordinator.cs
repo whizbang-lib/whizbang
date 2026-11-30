@@ -3551,6 +3551,25 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #2668: where the lowest discrepancy repair gave up on against an origin begins. Among the origin's repair-ledger
+  /// rows that are unhealable, exhausted or at <paramref name="maxRepairAttempts"/>, and that reach the seal (their window
+  /// ends at or above it, or they have no window), the lowest window floor; a row compared over the whole history counts
+  /// as 0. Null when no such row exists. The seal may advance up to this position, never past it: when a window starting
+  /// at the seal does not match and this floor lies above the seal and inside the window, the consumer asks the origin
+  /// for the window from the seal to the floor, and a match there advances the seal to it. Default null (no ledger): the
+  /// seal stays where a window that did not match left it, as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="maxRepairAttempts">A ledger row at this many repair attempts counts as exhausted.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The floor of the lowest unresolved discrepancy, or null when none pins the seal.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advances-below-a-gap</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealAdvancesBelowGapSqlTests.cs</tests>
+  Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
+    Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) =>
+    Task.FromResult<long?>(null);
+
+  /// <summary>
   /// #2349: whether the audit asks an origin this cycle. <see cref="IntegrityAskDecision.Skip"/> when a full match is
   /// remembered, none of its four values moved, and the last ask is younger than <paramref name="maxSkip"/>; any other
   /// answer asks and records <paramref name="now"/> as the last ask. Default

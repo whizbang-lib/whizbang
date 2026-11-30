@@ -134,6 +134,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.GetFullHistoryCompareStartAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordCompareOutcomeAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityDecideOriginAskAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityLowestUnresolvedDiscrepancyAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.WithdrawSubscriptionBackfillWindowRequestAsync)] = INTEGRITY,
     // #2363: the cut gate, the consumer seals and the carried detail's resting period only matter to the integrity
     // compares, which a Dapper host never runs; its cuts still carry (the SQL is shared), and nothing reads the detail.

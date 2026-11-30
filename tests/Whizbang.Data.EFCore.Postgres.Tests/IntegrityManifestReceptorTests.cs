@@ -3328,6 +3328,16 @@ public partial class IntegrityManifestReceptorTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#2668: the floor of the lowest discrepancy repair gave up on, and the repair budgets it was asked with.</summary>
+    public long? UnresolvedFloor { get; set; }
+    public List<int> UnresolvedFloorBudgets { get; } = [];
+
+    public Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
+        Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) {
+      UnresolvedFloorBudgets.Add(maxRepairAttempts);
+      return Task.FromResult(UnresolvedFloor);
+    }
+
     public Task<long> GetIntegrityOriginGenerationAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult(OriginGeneration);
 
