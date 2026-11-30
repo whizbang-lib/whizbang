@@ -604,6 +604,15 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     return _drainAsync(streamId: null, maxObjects, cancellationToken);
   }
 
+  /// <summary>#2701 stub.</summary>
+  /// <param name="maxObjects">The most objects this call reads.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many objects were indexed.</returns>
+#pragma warning disable RCS1163, IDE0060, S2325, CA1822
+  public Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
+#pragma warning restore RCS1163, IDE0060, S2325, CA1822
+
   /// <summary>How often the maintenance step sweeps the location for orphaned objects, when a deletion delay is set.</summary>
   public static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromDays(1);
 

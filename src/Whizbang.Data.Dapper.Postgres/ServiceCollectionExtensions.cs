@@ -589,6 +589,9 @@ public static class ServiceCollectionExtensions {
     // is registered.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(
       ArchiveRestoreRequestStep.FromServices));
+    // #2701: the positions of events an object store archive holds from before the archive kept them, read from the objects.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchivedPositionIndexStep>(
+      ArchivedPositionIndexStep.FromServices));
     // An operator's exclusion of received events from integrity checks (#2588): the API, and the maintenance step that
     // applies its queued requests in bounded batches.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);

@@ -108,4 +108,7 @@ public sealed class OriginPositionFillOptions {
   /// 30 minutes). An event the origin had not stamped yet is asked again on the next lap. Must be positive.
   /// </summary>
   public TimeSpan LapPause { get; set; } = TimeSpan.FromMinutes(30);
+
+  /// <summary>#2701 stub.</summary>
+  public TimeSpan UnknownRecheckAfter { get; set; }
 }

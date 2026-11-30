@@ -91,6 +91,18 @@ public sealed class OriginPositionStore {
     return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), reader.GetBoolean(2));
   }
 
+  /// <summary>#2701 stub.</summary>
+  /// <param name="batchSize">The most held rows the batch reads.</param>
+  /// <param name="lapPause">The pause before a walk that reached the end starts over.</param>
+  /// <param name="unknownRecheckAfter">How long an unknown answer stands before it is asked again.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, or null when no origin is due.</returns>
+#pragma warning disable RCS1163, IDE0060
+  public Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, TimeSpan? unknownRecheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) => AskAsync(batchSize, lapPause, now, cancellationToken);
+#pragma warning restore RCS1163, IDE0060
+
   /// <summary>The origin's side: what it can say about each asked event (<c>wh_origin_positions_of</c>).</summary>
   /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
   /// <param name="cancellationToken">Cancellation.</param>
