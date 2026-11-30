@@ -38,7 +38,7 @@ namespace Whizbang.Core.Tests.Lifecycle;
 /// <code-under-test>src/Whizbang.Core/Workers/InboxDispatchWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/OutboxDrainWorker.cs</code-under-test>
 /// <docs>fundamentals/lifecycle/lifecycle-stages</docs>
-public class DetachedStageTokenTests {
+public partial class DetachedStageTokenTests {
   private sealed record TokenEvent(Guid Id) : IEvent;
 
   private static MessageEnvelope<TokenEvent> _eventEnvelope(Guid id) => new() {
@@ -48,9 +48,13 @@ public class DetachedStageTokenTests {
     DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
   };
 
+  // With a host, the detached stages' grace period is zero: a stop cancels them at once (#2683 covers the grace itself)
   private static ServiceProvider _provider(IReceptorInvoker invoker, IHostApplicationLifetime? host = null) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+      .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DetachedStages:ShutdownGracePeriod"] = "00:00:00" })
+      .Build());
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
     services.AddScoped(_ => invoker);
     services.AddScoped<IMessageContextAccessor, MessageContextAccessor>();
@@ -111,7 +115,7 @@ public class DetachedStageTokenTests {
   }
 
   [Test]
-  public async Task Tracking_UnderAHost_ADetachedStageRunsOnTheHostsStoppingTokenAsync(CancellationToken cancellationToken) {
+  public async Task Tracking_UnderAHost_ADetachedStageRunsUntilTheHostStopsAsync(CancellationToken cancellationToken) {
     var probe = DetachedStageTokenProbe.Released(LifecycleStage.PostLifecycleDetached);
     using var stopping = new CancellationTokenSource();
     await using var provider = _provider(probe, new StoppingHostLifetime(stopping.Token));
@@ -123,8 +127,11 @@ public class DetachedStageTokenTests {
     await tracking.AdvanceToAsync(LifecycleStage.PostLifecycleDetached, provider, CancellationToken.None);
     await tracking.DrainDetachedAsync();
 
-    await Assert.That(await probe.Finished.Task.WaitAsync(cancellationToken)).IsEqualTo(stopping.Token)
-      .Because("a detached stage runs until the host stops");
+    var handed = await probe.Finished.Task.WaitAsync(cancellationToken);
+    await Assert.That(handed.IsCancellationRequested).IsFalse();
+    await stopping.CancelAsync();
+    await Assert.That(handed.IsCancellationRequested).IsTrue()
+      .Because("a detached stage runs until the host stops (here with no grace period)");
   }
 
   [Test]

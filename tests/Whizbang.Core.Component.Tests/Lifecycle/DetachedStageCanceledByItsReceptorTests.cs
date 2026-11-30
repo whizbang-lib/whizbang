@@ -32,7 +32,7 @@ namespace Whizbang.Core.Tests.Lifecycle;
 /// <code-under-test>src/Whizbang.Core/Lifecycle/DestructionStageReceptors.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
 /// <docs>fundamentals/lifecycle/lifecycle-stages#detached-stages-run-until-the-host-stops</docs>
-public class DetachedStageCanceledByItsReceptorTests {
+public partial class DetachedStageCanceledByItsReceptorTests {
   private sealed record CanceledEvent(string Name) : IEvent;
 
   /// <summary>Throws a receptor's own cancellation at one stage; every other stage completes.</summary>

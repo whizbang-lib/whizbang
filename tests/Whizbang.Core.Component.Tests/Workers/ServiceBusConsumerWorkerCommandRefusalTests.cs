@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -117,6 +118,26 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
       .Because("a detached stage the host's stop ended did not finish, and that is recorded rather than swallowed");
   }
 
+  /// <summary>#2683: a detached stage in flight when the host stops runs out the grace period, then is canceled and logged.</summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task Stages_ADetachedStageInFlightAtStop_RunsOutTheGraceThenIsLoggedAsync(CancellationToken cancellationToken) {
+    var environment = new Whizbang.Core.Tests.Lifecycle.DetachedStageGraceEnvironment();
+    var logger = new FakeLogger<ServiceBusConsumerWorker>(environment.Logs);
+    await using var harness = new Harness(logger, configure: s => environment.AddTo(s));
+    var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Registry.AddHeld(LifecycleStage.PreInboxDetached, "detached", async token => {
+      started.TrySetResult(token);
+      await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+    });
+
+    await harness.RunStagesAsync(CancellationToken.None);
+    await environment.StopAndRunOutTheGraceAsync(await started.Task.WaitAsync(cancellationToken));
+    await harness.DrainAsync();
+
+    await Assert.That(environment.LoggedStopped(nameof(LifecycleStage.PreInboxDetached), harness.Work.MessageId)).IsTrue();
+  }
+
   // ========================================
   // Helpers
   // ========================================
@@ -125,11 +146,18 @@ public class ServiceBusConsumerWorkerCommandRefusalTests {
     private readonly ServiceProvider _provider;
     private readonly ServiceBusConsumerWorker _worker;
 
-    public Harness(ILogger<ServiceBusConsumerWorker>? logger = null, IHostApplicationLifetime? host = null) {
+    public Harness(ILogger<ServiceBusConsumerWorker>? logger = null, IHostApplicationLifetime? host = null,
+        Action<IServiceCollection>? configure = null) {
       var services = new ServiceCollection();
+      configure?.Invoke(services);
       services.AddScoped<IReceptorInvoker>(sp => new ReceptorInvoker(Registry, sp));
       if (host is not null) {
+        services.TryAddWhizbangDefaults();
         services.AddSingleton(host);
+        // No grace period: the stop cancels the detached stage at once (#2683 covers the grace itself)
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+          .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DetachedStages:ShutdownGracePeriod"] = "00:00:00" })
+          .Build());
       }
       _provider = services.BuildServiceProvider();
       _worker = new ServiceBusConsumerWorker(

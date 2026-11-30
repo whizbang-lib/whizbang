@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -32,8 +33,9 @@ namespace Whizbang.Core.Tests.Workers;
 public partial class PerspectiveWorkerDeepPathChannelTests {
 
   /// <summary>Runs one batch with no lifecycle coordinator and waits for the detached stage it started.</summary>
-  private static async Task _runOneBatchWithoutACoordinatorAsync(DetachedStageTokenProbe invoker, EventIdSignalingLogger<PerspectiveWorker> logger,
-      Microsoft.Extensions.Hosting.IHostApplicationLifetime? host, CancellationToken cancellationToken) {
+  private static async Task _runOneBatchWithoutACoordinatorAsync(IReceptorInvoker invoker, EventIdSignalingLogger<PerspectiveWorker> logger,
+      Microsoft.Extensions.Hosting.IHostApplicationLifetime? host, CancellationToken cancellationToken,
+      Action<IServiceCollection>? configure = null, Func<Task>? beforeDrain = null) {
     // Arrange — no ILifecycleCoordinator, so PrePerspective takes the direct-invocation fallback
     // and fires PrePerspectiveDetached as fire-and-forget, from inside the batch.
     var streamId = Guid.CreateVersion7();
@@ -55,8 +57,13 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
     services.AddSingleton<IEventStore>(eventStore);
     services.AddSingleton<IReceptorInvoker>(invoker);
     services.AddLogging();
+    configure?.Invoke(services);
     if (host is not null) {
       services.AddSingleton(host);
+      // No grace period: the stop cancels the detached stage at once (#2683 covers the grace itself)
+      services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DetachedStages:ShutdownGracePeriod"] = "00:00:00" })
+        .Build());
     }
     var serviceProvider = services.BuildServiceProvider();
 
@@ -102,6 +109,9 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
     }, cts.Token);
 
     await coordinator.FirstCompletion.WaitAsync(cancellationToken);
+    if (beforeDrain is not null) {
+      await beforeDrain();
+    }
     // Deterministic join on the fire-and-forget task itself — the handler under test runs inside it.
     await worker.DrainDetachedAsync();
     await cts.CancelAsync();
@@ -136,5 +146,21 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
         && l.Message.Contains(nameof(LifecycleStage.PrePerspectiveDetached), StringComparison.Ordinal)
         && l.Message.Contains("host is stopping", StringComparison.Ordinal))).IsTrue()
       .Because("a detached stage the host's stop ended did not finish, and that is recorded rather than swallowed");
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task Worker_WithoutACoordinator_ADetachedPrePerspectiveStageInFlightAtStop_RunsOutTheGraceThenIsLoggedAsync(CancellationToken cancellationToken) {
+    var environment = new DetachedStageGraceEnvironment();
+    var probe = new GraceProbe(LifecycleStage.PrePerspectiveDetached);
+    var logger = new EventIdSignalingLogger<PerspectiveWorker>();
+
+    await _runOneBatchWithoutACoordinatorAsync(probe, logger, host: null, cancellationToken,
+      configure: s => environment.AddTo(s),
+      beforeDrain: async () => await environment.StopAndRunOutTheGraceAsync(await probe.Started.Task.WaitAsync(cancellationToken)));
+
+    await Assert.That(logger.Lines.Any(l => l.Level == LogLevel.Information
+        && l.Message.Contains(nameof(LifecycleStage.PrePerspectiveDetached), StringComparison.Ordinal)
+        && l.Message.Contains("host is stopping", StringComparison.Ordinal))).IsTrue();
   }
 }
