@@ -3572,6 +3572,48 @@ public interface IWorkCoordinator {
     Task.FromResult<long?>(null);
 
   /// <summary>
+  /// #2699: forgets every type-lane ledger row (the empty stream) of the origin that a type-level comparison proved
+  /// healed: a row whose recorded window ends at or below <paramref name="through"/>, or that has no window. Called only
+  /// when the comparison proved the whole consumed surface through <paramref name="through"/>: a window that started at
+  /// or below the seal (everything beneath it was verified), was not cut short by the origin's cap, came in one chunk
+  /// and matched in every bucket, or an origin that had nothing settled above such a window's start. A type whose whole
+  /// history sits below the seal is in no such answer, so the per-type heal never reached its type lane. Returns each
+  /// forgotten row's age in seconds (first sighting to heal). Default null (no ledger): nothing is forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin the surface was proven against.</param>
+  /// <param name="through">The exclusive end of the proven history (the answer's watermark).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-proven-surface-heals-every-type-lane</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealTypeLanesThroughAsync(
+    Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
+  /// #2702: forgets the per-stream ledger rows of <paramref name="eventTypes"/> whose bucket a complete re-check answer
+  /// shows absent on both sides: the origin's answer named none of its stream (<paramref name="presentStreams"/> lists
+  /// every stream the answer named) and this service holds no digest of it. Only rows the answer covered: with a window
+  /// (<paramref name="through"/> set), a row whose recorded window lies inside [<paramref name="since"/>,
+  /// <paramref name="through"/>); without one, a row with no window (compared over the whole history). A stream holding
+  /// only ephemeral events on both sides is such a bucket: no digest counts them, so no comparison ever matched it.
+  /// Returns each forgotten row's age in seconds. Default null (no ledger): nothing is forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="eventTypes">The types the re-check asked for and this service compares.</param>
+  /// <param name="since">The answer's window start; null for an unwindowed answer.</param>
+  /// <param name="through">The answer's exclusive watermark; null for an unwindowed answer.</param>
+  /// <param name="presentStreams">Every stream the answer named a digest for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-bucket-absent-on-both-sides-is-healed</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
   /// #2349: whether the audit asks an origin this cycle. <see cref="IntegrityAskDecision.Skip"/> when a full match is
   /// remembered, none of its four values moved, and the last ask is younger than <paramref name="maxSkip"/>; any other
   /// answer asks and records <paramref name="now"/> as the last ask. Default

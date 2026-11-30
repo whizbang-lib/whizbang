@@ -260,7 +260,7 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   [Test]
   public async Task IntegrityRecordBundleAnswer_WithTheLedgerUnavailable_ReturnsNullAsync() {
     await using var ctx = CreateDbContext();
-    await _dropFunctionAsync("wh_integrity_record_bundle_answer");
+    await _dropFunctionAsync("wh_integrity_record_bundle_answer_with_heals");
 
     var answer = await _build(ctx).IntegrityRecordBundleAnswerAsync(
       _originId, [Guid.Parse("55555555-5555-5555-5555-555555555555")], [3], _fixedNow);
@@ -268,6 +268,49 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
     await Assert.That(answer).IsNull()
       .Because("null leaves the reconcile to judge the bundle as it did before, never a bundle judged on no evidence");
     await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypeLanesThrough_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_type_lanes_through");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next proof asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypeLanesThrough_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSides_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_absent_buckets");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealBucketsAbsentOnBothSidesAsync(_originId, ["OrderCreated"], 0, 300, []);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSides_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealBucketsAbsentOnBothSidesAsync(
+        _originId, ["OrderCreated"], null, null, [], stopping.Token))
+      .Throws<OperationCanceledException>();
   }
 
   [Test]

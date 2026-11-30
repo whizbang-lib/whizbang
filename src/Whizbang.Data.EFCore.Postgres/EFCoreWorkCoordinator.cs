@@ -1704,6 +1704,78 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>Null on any failure (logged): nothing is forgotten, and the next proving comparison asks again.</remarks>
+  public async Task<IReadOnlyList<double>?> IntegrityHealTypeLanesThroughAsync(
+      Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_type_lanes_through")}(@p_origin_service_id,@p_through)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
+        return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next proving comparison asks again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_heal_type_lanes_through failed for origin {OriginServiceId}; its type lanes stay until the next proof.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Null on any failure (logged): nothing is forgotten, and the next re-check asks again.</remarks>
+  public async Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
+      Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    ArgumentNullException.ThrowIfNull(presentStreams);
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_absent_buckets")}(@p_origin_service_id,@p_event_types,@p_since,@p_through,@p_present_streams)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = eventTypes.ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)since ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)through ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_present_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = presentStreams.ToArray()
+        });
+        return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next re-check asks again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_heal_absent_buckets failed for origin {OriginServiceId}; its rows stay until the next re-check.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <summary>
+  /// Reads a counted heal's (age_seconds, was_open) rows: each removed row's age, with the rows that were still open
+  /// recorded as closed by a heal (#2256: a row a mark had already closed is not closed again).
+  /// </summary>
+  private async Task<IReadOnlyList<double>> _readHealedAgesAsync(System.Data.Common.DbCommand cmd, CancellationToken cancellationToken) {
+    var ages = new List<double>();
+    var closed = 0;
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      ages.Add(reader.GetDouble(0));
+      closed += reader.GetBoolean(1) ? 1 : 0;
+    }
+    _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
+    return ages;
+  }
+
+  /// <inheritdoc />
   /// <remarks>Null on any failure (logged): the ledger then forgets the type lanes alone, through the batch heal.</remarks>
   public async Task<IReadOnlyList<double>?> IntegrityMarkTypesHealedWithAgesAsync(
       Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys,
@@ -2120,7 +2192,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>An unchanged bucket the answered window did not cover is answered and not marked (357, #2143), and so is one
   /// of a stream the bundle carried only in part (410, #2149). A type lane is marked only by the answer's last bundle (431,
   /// #2311), and, for a bundle that names its answer, only once every bundle of the answer has committed, and only for an
-  /// answer to a whole-type request (530, #2340, #2341).</remarks>
+  /// answer to a whole-type request (530, #2340, #2341). A row compared over the whole history whose local fold already
+  /// equals the origin's is removed as healed instead of marked (798, #2699): returned in
+  /// <see cref="IntegrityBundleAnswer.Healed"/>, and each one still open counted as a close.</remarks>
   public async Task<IntegrityBundleAnswer?> IntegrityRecordBundleAnswerAsync(
       Guid originServiceId, IReadOnlyList<Guid> eventIds, IReadOnlyList<long?> commitSequences,
       RedeliveryAnswerWindow? answeredWindow, DateTimeOffset now, CancellationToken cancellationToken = default) {
@@ -2132,7 +2206,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     try {
       using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
-      var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer");
+      var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_with_heals");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
@@ -2157,37 +2231,56 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // an answer to named streams marks no type lane.
       _bindAnswerPart(cmd, answeredWindow?.Part);
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
-      cmd.CommandText = $"SELECT stream_id, tenant_scope, event_type, present_count, absent_count, refused_truncated_count, adoptable_count, marked FROM {qualified}(@p_origin_service_id,@p_event_ids,@p_commit_sequences,@p_now,@p_answer_window_known,@p_answer_from,@p_answer_to,@p_partial_streams,@p_answer_continues,@p_answer_id,@p_bundle_index,@p_bundle_count,@p_answers_whole_type)";
+      cmd.CommandText = $"SELECT stream_id, tenant_scope, event_type, present_count, absent_count, refused_truncated_count, adoptable_count, marked, healed FROM {qualified}(@p_origin_service_id,@p_event_ids,@p_commit_sequences,@p_now,@p_answer_window_known,@p_answer_from,@p_answer_to,@p_partial_streams,@p_answer_continues,@p_answer_id,@p_bundle_index,@p_bundle_count,@p_answers_whole_type)";
 #pragma warning restore S2077
-      int present = 0, absent = 0, refused = 0, adoptable = 0;
-      var markedRefused = new List<IntegrityRepairLedger.DivergenceKey>();
-      var markedUnchanged = new List<IntegrityRepairLedger.DivergenceKey>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        present += reader.GetInt32(3);
-        absent += reader.GetInt32(4);
-        refused += reader.GetInt32(5);
-        adoptable += reader.GetInt32(6);
-        if (await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)) {
-          continue;
-        }
-        var tenant = reader.GetString(1);
-        var key = new IntegrityRepairLedger.DivergenceKey(
-          originServiceId, tenant.Length == 0 ? null : tenant, reader.GetString(2), reader.GetGuid(0));
-        (reader.GetString(7) == "refused_truncated" ? markedRefused : markedUnchanged).Add(key);
-      }
-      return new IntegrityBundleAnswer(
-        eventIds.Distinct().Count(), present, absent, refused, adoptable, markedRefused, markedUnchanged);
+      return await _readBundleAnswerAsync(reader, originServiceId, eventIds.Distinct().Count(), cancellationToken)
+        .ConfigureAwait(false);
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
 #pragma warning disable CA1848 // Rare error path; the reconcile judges the bundle as before.
       _log.LogWarning(ex,
-        "Integrity ledger wh_integrity_record_bundle_answer failed for origin {OriginServiceId}; the reconcile judges the bundle without the commit's view.",
+        "Integrity ledger wh_integrity_record_bundle_answer_with_heals failed for origin {OriginServiceId}; the reconcile judges the bundle without the commit's view.",
         originServiceId);
 #pragma warning restore CA1848
       return null;
     }
+  }
+
+  /// <summary>
+  /// Reads wh_integrity_record_bundle_answer's rows: the bundle's counts, the buckets it marked (refused or unchanged), and
+  /// the buckets it removed as healed (#2699, 798), recording each healed row that was still open as one close (a row a
+  /// mark had already closed is not closed again, 399).
+  /// </summary>
+  private async Task<IntegrityBundleAnswer> _readBundleAnswerAsync(
+      System.Data.Common.DbDataReader reader, Guid originServiceId, int children, CancellationToken cancellationToken) {
+    int present = 0, absent = 0, refused = 0, adoptable = 0, closed = 0;
+    var markedRefused = new List<IntegrityRepairLedger.DivergenceKey>();
+    var markedUnchanged = new List<IntegrityRepairLedger.DivergenceKey>();
+    var healed = new List<IntegrityRepairLedger.DivergenceKey>();
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      present += reader.GetInt32(3);
+      absent += reader.GetInt32(4);
+      refused += reader.GetInt32(5);
+      adoptable += reader.GetInt32(6);
+      var isMarked = !await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false);
+      var isHealed = !await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false);
+      if (!isMarked && !isHealed) {
+        continue;
+      }
+      var tenant = reader.GetString(1);
+      var key = new IntegrityRepairLedger.DivergenceKey(
+        originServiceId, tenant.Length == 0 ? null : tenant, reader.GetString(2), reader.GetGuid(0));
+      if (isHealed) {
+        healed.Add(key);
+        closed += reader.GetBoolean(8) ? 1 : 0;
+      } else {
+        (reader.GetString(7) == "refused_truncated" ? markedRefused : markedUnchanged).Add(key);
+      }
+    }
+    _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
+    return new IntegrityBundleAnswer(children, present, absent, refused, adoptable, markedRefused, markedUnchanged) { Healed = healed };
   }
 
   /// <summary>Binds the bundle's place in its answer (#2340, 530); all null, and not whole-type, when it names none.</summary>

@@ -74,6 +74,16 @@ public sealed record IntegrityBundleAnswer(
   IReadOnlyList<IntegrityRepairLedger.DivergenceKey> MarkedUnchanged) {
   /// <summary>Every event of the bundle was in the store, or refused by it, at commit: the bundle stored nothing.</summary>
   public bool AllPresent => Present + RefusedTruncated >= Children;
+
+  /// <summary>
+  /// #2699: buckets this record removed from the ledger as healed instead of marking them: a row compared over the whole
+  /// history whose local fold, folded again at commit, equals the origin digest it recorded. The gap had closed by
+  /// ordinary delivery (or a checkpoint overtook data still in transit), so the answer brought nothing new. Empty from a
+  /// store that cannot say.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-heals-a-gap-already-closed</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  public IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Healed { get; init; } = [];
 }
 
 /// <summary>What reconciling one redelivery bundle changed at the receiver.</summary>
@@ -272,6 +282,10 @@ public static partial class RedeliveryReconciler {
     }
     foreach (var key in answer.MarkedUnchanged) {
       LogRepairCannotChangeBucket(logger, key.EventType, key.TenantScope, key.StreamId, origin);
+    }
+    // #2699: a bucket whose gap had closed before the answer came is healed, not marked.
+    foreach (var key in answer.Healed) {
+      LogAnswerFoundBucketComplete(logger, key.EventType, key.TenantScope, key.StreamId, origin);
     }
     var marked = answer.MarkedRefusedTruncated.Count + answer.MarkedUnchanged.Count;
     if (marked > 0) {
@@ -639,6 +653,12 @@ public static partial class RedeliveryReconciler {
             + "its own before it recorded origins; the origin may report them as a surplus")]
   private static partial void LogForeignOriginsRefused(
     ILogger logger, int refused, int children, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "A redelivery from origin {OriginServiceId} found {EventType} (tenant {TenantScope}) on stream {StreamId} "
+            + "already complete here: the gap closed before the answer came, so its ledger row is healed")]
+  static partial void LogAnswerFoundBucketComplete(
+    ILogger logger, string eventType, string? tenantScope, Guid streamId, Guid originServiceId);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Repair cannot change {EventType} (tenant {TenantScope}) on stream {StreamId} from origin {OriginServiceId}: "
