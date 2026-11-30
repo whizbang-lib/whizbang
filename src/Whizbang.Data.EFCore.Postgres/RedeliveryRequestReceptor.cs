@@ -113,6 +113,12 @@ public sealed partial class RedeliveryRequestReceptor(
         // #2365: every bundle names the request it answers and carries the answer span's trace link.
         RequestId = message.RequestId,
         TraceParent = IntegrityTracing.CurrentTraceParent,
+        // #2704: bundles are measured as the transport serializes them, run through the outbox's post-serialize hooks,
+        // and an event too large for the transport ships as a body-offload claim when a body store is configured.
+        JsonOptions = services.GetService<System.Text.Json.JsonSerializerOptions>(),
+        PostSerializeHooks = services.GetService<Whizbang.Core.Offloads.PostSerializeHookChain>(),
+        OffloadsOversizedBodies = !string.IsNullOrWhiteSpace(
+          services.GetService<Microsoft.Extensions.Options.IOptionsMonitor<Whizbang.Core.Offloads.MessageBodyOffloadOptions>>()?.CurrentValue.ProviderName),
       };
 
       // #2008: only events of types this service owns are its own; the rest were received from their authors.
@@ -121,10 +127,12 @@ public sealed partial class RedeliveryRequestReceptor(
       var serve = new Serve(coordinator, pump, metrics, originServiceId, instanceProvider.ServiceName, ownedDomains, maxEvents, pageSize);
       if (message.BackfillId is { } backfillId) {
         await _answerWindowAsync(message, backfillId, serve, cancellationToken).ConfigureAwait(false);
+        _reportRefused(pump, metrics, message.RequesterService);
         return;
       }
       var notServed = _notServed(message, serve);
       var (totalShipped, totalComposites) = await _serveOrdinaryAsync(message, serve, notServed, cancellationToken).ConfigureAwait(false);
+      _reportRefused(pump, metrics, message.RequesterService);
 
       if (totalShipped == 0) {
         // #2703: still answered, with one empty bundle naming the requested types this origin does not serve.
@@ -138,6 +146,19 @@ public sealed partial class RedeliveryRequestReceptor(
     } finally {
       buildGate.Exit();
     }
+  }
+
+  /// <summary>
+  /// #2704: counts and logs the events the answer left out because each alone is over the transport's message size limit
+  /// and no body store takes it. The rest of the answer shipped, and each refused event's stream was named partial on it.
+  /// </summary>
+  private void _reportRefused(RedeliveryPump pump, Whizbang.Core.Observability.StreamIntegrityMetrics? metrics, string requester) {
+    if (pump.RefusedEventIds.Count == 0) {
+      return;
+    }
+    metrics?.RedeliveryEventsRefused.Add(pump.RefusedEventIds.Count,
+      new KeyValuePair<string, object?>("reason", Whizbang.Core.Observability.StreamIntegrityMetrics.REFUSED_TOO_LARGE));
+    LogEventsRefused(logger, pump.RefusedEventIds.Count, requester, pump.RefusedEventIds[0]);
   }
 
   /// <summary>What one serve needs, held together so each path takes it whole.</summary>
@@ -377,6 +398,10 @@ public sealed partial class RedeliveryRequestReceptor(
   [LoggerMessage(EventId = 51, Level = LogLevel.Debug,
     Message = "Re-delivery request from {RequesterService} ignored: it is this service's own request, come back on a shared topic")]
   static partial void LogOwnRequestIgnored(ILogger logger, string requesterService);
+
+  [LoggerMessage(EventId = 52, Level = LogLevel.Warning,
+    Message = "Re-delivery answer to {RequesterService} left out {Count} event(s) too large for the transport's message size limit, with no body store configured to offload them (first: {FirstEventId}); the rest of the answer shipped and their streams were named partial (#2704)")]
+  static partial void LogEventsRefused(ILogger logger, int count, string requesterService, Guid firstEventId);
 
   [LoggerMessage(EventId = 50, Level = LogLevel.Information,
     Message = "Re-delivery request from {RequesterService} on {Topic} declined: RepairMode is ReportOnly, so this origin serves no repair (the request is discarded, not retried)")]

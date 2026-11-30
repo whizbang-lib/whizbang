@@ -385,6 +385,11 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/events/archive-store#restore-requests</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(
           ArchiveRestoreRequestStep.FromServices));
+        // TURNKEY: the positions of events an object store archive holds from before the archive kept them, read from the
+        // objects (#2701), so their origin can still place them.
+        // <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchivedPositionIndexStep>(
+          ArchivedPositionIndexStep.FromServices));
         // TURNKEY: the maintenance step that distills staged event metadata into routes and traces (#1726), under the
         // maintainer duty.
         // <docs>data/event-store#distillation</docs>

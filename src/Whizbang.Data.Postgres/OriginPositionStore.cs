@@ -77,13 +77,32 @@ public sealed class OriginPositionStore {
   /// <param name="now">The clock.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>The batch, or null when no origin is due.</returns>
-  public async Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, DateTimeOffset now, CancellationToken cancellationToken) {
+  public Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, DateTimeOffset now, CancellationToken cancellationToken) =>
+    AskAsync(batchSize, lapPause, unknownRecheckAfter: null, now, cancellationToken);
+
+  /// <summary>
+  /// Takes the next batch to ask one origin for, advancing that origin's walk (<c>wh_origin_position_ask</c>), and asks an
+  /// event its origin answered unknown once more when the answer is at least <paramref name="unknownRecheckAfter"/> old
+  /// (#2701): an origin can come to place an event it could not (one archived to an object store before the archive kept
+  /// positions is indexed later). Asking again restarts the wait.
+  /// </summary>
+  /// <param name="batchSize">The most held rows the batch reads.</param>
+  /// <param name="lapPause">The pause before a walk that reached the end starts over.</param>
+  /// <param name="unknownRecheckAfter">How long an unknown answer stands before it is asked again; null never asks again.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, or null when no origin is due.</returns>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs</tests>
+  public async Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, TimeSpan? unknownRecheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT origin_service_id, event_ids, lap_ended FROM {_prefix}wh_origin_position_ask($1, $2, $3)", connection);
+      $"SELECT origin_service_id, event_ids, lap_ended FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(lapPause);
     command.Parameters.AddWithValue(now);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = (object?)unknownRecheckAfter ?? DBNull.Value });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;

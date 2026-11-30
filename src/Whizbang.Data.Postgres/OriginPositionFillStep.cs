@@ -122,7 +122,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         ask = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
         exclusionsCaughtUp = ask is null;
       }
-      ask ??= await store.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+      ask ??= await store.AskAsync(options.BatchSize, options.LapPause, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken)
+        .ConfigureAwait(false);
       if (ask is null) {
         return new OriginPositionFillCycle(batches, requested, CAUGHT_UP);
       }
