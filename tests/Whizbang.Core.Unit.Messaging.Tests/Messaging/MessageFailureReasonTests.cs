@@ -41,6 +41,8 @@ public class MessageFailureReasonTests {
     await Assert.That((int)MessageFailureReason.AwaitingStreamHead).IsEqualTo(30);
     // Written to wh_perspective_events.failure_reason by the perspective worker (#2591), so the number is stored data.
     await Assert.That((int)MessageFailureReason.EventBodyMissing).IsEqualTo(31);
+    // Written to wh_inbox by process_inbox_failures for a handling that lost a stream version race (#2659).
+    await Assert.That((int)MessageFailureReason.StreamVersionConflict).IsEqualTo(32);
     await Assert.That((int)MessageFailureReason.Unknown).IsEqualTo(99);
 #pragma warning restore TUnitAssertions0005
   }

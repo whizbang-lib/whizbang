@@ -282,6 +282,21 @@ internal sealed class RbEvents() : ForwardingEventStoreDecorator(new InMemoryEve
   public IReadOnlyList<MessageEnvelope<IEvent>> Stream(Guid streamId) =>
     _streams.TryGetValue(streamId, out var stream) ? stream : [];
 
+  /// <summary>Called before each read of a stream's last version, so a test can see what was read before it.</summary>
+  public Action<Guid>? OnHeadRead { get; set; }
+
+  /// <summary>Each read of a stream's last version, by stream.</summary>
+  public List<Guid> HeadReads { get; } = [];
+
+  /// <summary>The stream's highest version, or -1 when it has none, as the stores answer it.</summary>
+  public override Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    HeadReads.Add(streamId);
+    OnHeadRead?.Invoke(streamId);
+    return Task.FromResult(_streams.TryGetValue(streamId, out var stream) && stream.Count > 0
+      ? stream.Max(e => e.LocalStreamVersion ?? 0)
+      : -1L);
+  }
+
   /// <summary>Whether the store reads many streams with one read; false answers a batched read with null.</summary>
   public bool ReadsInBatches { get; set; }
 

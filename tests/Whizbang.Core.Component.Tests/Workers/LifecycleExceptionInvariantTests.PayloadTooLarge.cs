@@ -112,6 +112,17 @@ public partial class LifecycleExceptionInvariantTests {
   }
 
   [Test]
+  [Arguments("direct")]
+  [Arguments("inner")]
+  public async Task ClassifyHandlerFailure_AStreamThatMovedSinceItWasRead_IsAStreamVersionConflictAsync(string shape) {
+    // #2659: the attempt lost a race, so the row says so and is delivered again, which reads the stream again.
+    var cause = new StreamVersionConflictException("Stream x moved", Guid.NewGuid(), 1, 2);
+    Exception ex = shape == "direct" ? cause : new InvalidOperationException("handler failed", cause);
+
+    await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(ex)).IsEqualTo(MessageFailureReason.StreamVersionConflict);
+  }
+
+  [Test]
   public async Task ClassifyHandlerFailure_AnythingElse_IsUnknownAsync() {
     await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(new InvalidOperationException("x", new TimeoutException())))
       .IsEqualTo(MessageFailureReason.Unknown);

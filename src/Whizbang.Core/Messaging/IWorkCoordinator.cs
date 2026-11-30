@@ -5045,6 +5045,22 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MixedStreamGuardSqlTests.cs:Store_DirectCommitOfASourcedEventOnAnEphemeralStream_ThrowsMixedStreamEventExceptionAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamSealingSqlTests.cs:StoreOutboxMessages_AnAwaitedWriteToASealedStream_ThrowsStreamSealedException_AndStoresNothingAsync</tests>
   public bool RaiseOnMixedStream { get; init; }
+
+  /// <summary>
+  /// The version of this event's stream its unit of work read, when the event is the unit's first on that stream (#2659):
+  /// the store appends it only if the stream is still at that version, and otherwise refuses the write with
+  /// <see cref="StreamVersionConflictException"/>. Stamped by the unit of work when it reads the stream through
+  /// <see cref="Perspectives.IStreamModel{TModel}"/> (or names a version through <see cref="StreamVersionExpectation"/>),
+  /// never set by hand. Null (the default) appends as before.
+  /// </summary>
+  /// <remarks>
+  /// Checked only on a write its caller awaits (<see cref="RaiseOnMixedStream"/>): a background write carries many
+  /// callers' messages, and one caller's conflict must not roll back the others. Never stored: it rides the call that
+  /// stores the batch.
+  /// </remarks>
+  /// <docs>fundamentals/event-store/optimistic-concurrency</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingAnOlderVersion_RaisesAndStoresNothingAsync</tests>
+  public long? ExpectedStreamVersion { get; init; }
 }
 /// <summary>
 /// Per-group view over coalesce-pending outbox rows, returned by

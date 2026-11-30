@@ -8,4 +8,11 @@ namespace Whizbang.Core.Perspectives;
 /// <param name="Model">The model as of every committed and pending event, or null.</param>
 /// <docs>fundamentals/perspectives/fold-on-read</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseStreamFoldScopeTests.cs</tests>
-public readonly record struct StreamFold<TModel>(TModel? Model) where TModel : class;
+public readonly record struct StreamFold<TModel>(TModel? Model) where TModel : class {
+  /// <summary>
+  /// The stream's version, read before the fold (#2659): 0 for a stream with no events; null when
+  /// <see cref="StreamFoldOptions.ReadsStreamVersion"/> was not asked for.
+  /// </summary>
+  /// <docs>fundamentals/event-store/optimistic-concurrency</docs>
+  public long? StreamVersion { get; init; }
+}

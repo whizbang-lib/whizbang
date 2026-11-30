@@ -115,6 +115,25 @@ public class ScopedWorkCoordinatorStrategyTests {
   }
 
   /// <summary>
+  /// A write refused because its stream moved since its unit of work read it is withdrawn like a sealed one (#2659): the
+  /// caller has the conflict, and the disposal safety net does not write the stale work again.
+  /// </summary>
+  [Test]
+  public async Task FlushAsync_RefusedForAStreamThatMoved_DisposalDoesNotWriteTheRefusedWorkAsync() {
+    var fakeCoordinator = new FakeWorkCoordinator {
+      FailNextStoreWith = new StreamVersionConflictException("Stream x moved", Guid.NewGuid(), 1, 2)
+    };
+    var sut = _strategy(fakeCoordinator);
+    _queueTestOutboxMessage(sut);
+
+    await Assert.That(async () => await sut.FlushAsync(WorkBatchOptions.None)).Throws<StreamVersionConflictException>();
+    await sut.DisposeAsync();
+
+    await Assert.That(fakeCoordinator.LastNewOutboxMessages).IsEmpty()
+      .Because("the caller has the conflict; disposal writes only work nobody flushed");
+  }
+
+  /// <summary>
   /// The disposal safety net has no caller to tell, so a refusal there is dead-lettered by the store and the rest of
   /// the write is kept (#1546).
   /// </summary>

@@ -180,6 +180,7 @@ public class StreamModelScopeTests {
   /// <summary>A fold that records what it was asked for.</summary>
   internal sealed class OptionsFold : IPerspectiveStreamFold<RbModel> {
     public RbModel? Result { get; init; }
+    public long? Version { get; init; }
     public List<Guid> StreamIds { get; } = [];
     public List<StreamFoldOptions> Options { get; } = [];
     public List<IReadOnlyList<PendingStreamEvent>> Pending { get; } = [];
@@ -193,7 +194,7 @@ public class StreamModelScopeTests {
       StreamIds.Add(streamId);
       Options.Add(options);
       Pending.Add(pendingEvents);
-      return Task.FromResult(new StreamFold<RbModel>(Result));
+      return Task.FromResult(new StreamFold<RbModel>(Result) { StreamVersion = options.ReadsStreamVersion ? Version : null });
     }
   }
 

@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+#pragma warning disable RCS1163, S2325, IDE0060, CA1822 // RED stub (#2659): the implementation replaces it
+
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -85,6 +87,15 @@ public sealed class DispatchOutboxCollector {
   /// <returns><see langword="true"/> when a message on that stream is held.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
   internal bool HoldsStream(Guid streamId) => _collected.Exists(m => m.StreamId is { } held && held == streamId);
+
+  /// <summary>
+  /// Names <paramref name="version"/> on the open work's first held event on <paramref name="streamId"/> (#2659), looking
+  /// through every collector the work holds writes in, outermost first.
+  /// </summary>
+  /// <param name="streamId">The stream read.</param>
+  /// <param name="version">The version read.</param>
+  /// <returns><see langword="true"/> when an event on the stream was held, whether or not it already named a version.</returns>
+  internal bool TryNameVersionOnFirstHeldEvent(Guid streamId, long version) => throw new NotImplementedException();
 
   /// <summary>Disposable handle for an open collector. Disposing restores the previously-active collector.</summary>
   public readonly struct CollectingScope : IDisposable {

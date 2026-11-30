@@ -21,4 +21,11 @@ public sealed record StreamFoldOptions {
   /// Null reads across scopes.
   /// </summary>
   public ScopeFilterInfo? Scope { get; init; }
+
+  /// <summary>
+  /// Whether the fold reads the stream's version before anything else (#2659): the version the caller's unit of work
+  /// carries to its append, so the append is refused when the stream moved since. False reads no version.
+  /// </summary>
+  /// <docs>fundamentals/event-store/optimistic-concurrency</docs>
+  public bool ReadsStreamVersion { get; init; }
 }

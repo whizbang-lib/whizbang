@@ -526,6 +526,28 @@ public class ImmediateWorkCoordinatorStrategyTests {
   }
 
   /// <summary>
+  /// A write refused because its stream moved since its unit of work read it rolled back and its caller has the error
+  /// (#2659); the same write names the same stale version every time, so it is withdrawn like a sealed one.
+  /// </summary>
+  [Test]
+  public async Task FlushAsync_RefusedForAStreamThatMoved_TheNextFlushDoesNotWriteTheRefusedWorkAsync() {
+    var fakeCoordinator = new FakeWorkCoordinator {
+      FailNextStoreWith = new StreamVersionConflictException("Stream x moved", Guid.NewGuid(), 1, 2)
+    };
+    var sut = _strategy(fakeCoordinator);
+    sut.QueueOutboxMessage(_createOutboxMessage());
+
+    await Assert.That(async () => await sut.FlushAsync(WorkBatchOptions.None)).Throws<StreamVersionConflictException>();
+    var later = _createOutboxMessage();
+    sut.QueueOutboxMessage(later);
+    await sut.FlushAsync(WorkBatchOptions.None);
+
+    Guid[] onlyTheLaterWork = [later.MessageId];
+    await Assert.That(fakeCoordinator.LastNewOutboxMessages.Select(m => m.MessageId)).IsEquivalentTo(onlyTheLaterWork)
+      .Because("the caller has the conflict and retries with a fresh read; the stale write is never offered again");
+  }
+
+  /// <summary>
   /// A write refused because its stream is archived whole and its type refuses appends is withdrawn like a sealed one:
   /// the caller has the refusal, and the same write is refused every time until someone restores the stream (#1738).
   /// </summary>

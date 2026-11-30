@@ -298,6 +298,15 @@ public enum MessageFailureReason {
   EventBodyMissing = 31,
 
   /// <summary>
+  /// The handling's append named the stream version its unit of work read, and the stream had moved since: another writer
+  /// appended between the read and the commit (#2659). Nothing of the attempt was stored; the message is delivered again,
+  /// and its next handling reads the stream again.
+  /// </summary>
+  /// <docs>fundamentals/event-store/optimistic-concurrency#through-the-inbox</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamModels/StreamModelConcurrencyIntegrationTests.cs:AnInboxDeliveryThatLostTheRace_FailsItsAttempt_AndItsRedeliveryReadsAgainAndAppendsAsync</tests>
+  StreamVersionConflict = 32,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>
