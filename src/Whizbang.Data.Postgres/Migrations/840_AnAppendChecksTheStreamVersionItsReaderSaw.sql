@@ -68,6 +68,8 @@ COMMENT ON FUNCTION __SCHEMA__.wh_stream_head(UUID) IS
   '840 (#2659): the head an append''s optimistic-concurrency check reads, and the one a reader records before it folds the '
   'stream: one source, so a read and its append agree on where the stream is.';
 
+SELECT __SCHEMA__.drop_all_overloads('_wh_checked_stream_version');
+
 -- ---------------------------------------------------------------------------------------------
 -- _wh_checked_stream_version: new. The version an event that names the version its reader saw is stored at.
 -- ---------------------------------------------------------------------------------------------
@@ -75,7 +77,6 @@ COMMENT ON FUNCTION __SCHEMA__.wh_stream_head(UUID) IS
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingTheHeadItRead_IsStoredAtTheNextVersionAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingAnOlderVersion_RaisesAndStoresNothingAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_TwoWritesNamingTheSameVersion_ExactlyOneIsStoredAsync</tests>
-SELECT __SCHEMA__.drop_all_overloads('_wh_checked_stream_version');
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_checked_stream_version(
   p_stream_id UUID,
   p_event_id UUID,
