@@ -69,7 +69,8 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
 
   /// <summary>
   /// Starts pgbouncer with one database, <paramref name="alias"/>, that reaches this test's database on the shared
-  /// PostgreSQL server under its own name.
+  /// PostgreSQL server under its own name, pooling in transaction mode, as production does: each transaction may reach a
+  /// different server connection.
   /// </summary>
   private async Task<IContainer> _startPoolerAsync(string alias) {
     var server = new NpgsqlConnectionStringBuilder(ConnectionString);
@@ -82,7 +83,7 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
       listen_port = {PGBOUNCER_PORT}
       auth_type = plain
       auth_file = /etc/pgbouncer/userlist.txt
-      pool_mode = session
+      pool_mode = transaction
       ignore_startup_parameters = extra_float_digits,search_path
       """;
     var users = $"\"{server.Username}\" \"{server.Password}\"\n";
@@ -97,12 +98,17 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
     return container;
   }
 
+  /// <summary>
+  /// A pooled Npgsql client of the alias, set up for a transaction-mode pooler as production is: no session reset on
+  /// return to the pool, since the server connection behind it is not the client's to reset.
+  /// </summary>
   private string _aliasedConnectionString(IContainer pooler, string alias) =>
     new NpgsqlConnectionStringBuilder(ConnectionString) {
       Host = pooler.Hostname,
       Port = pooler.GetMappedPublicPort(PGBOUNCER_PORT),
       Database = alias,
-      Pooling = false,
+      Pooling = true,
+      NoResetOnClose = true,
     }.ConnectionString;
 
   /// <summary>A live instance of this build, which reads the UUID string.</summary>
