@@ -483,6 +483,14 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Only the main push (post-merge) reads through the helper; the PR step is not a gate.
+      - name: Checkout the GitHub API helper
+        if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Did the release branch already test this exact tree?
         id: main
         if: github.event_name == 'push'
@@ -491,22 +499,25 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
           # Fails SAFE: any doubt keeps the full matrix (skip=false), and this step never fails the run.
           keep() { echo "Keeping the full matrix on main: $1"; echo "Main push duplicate: **false** -- $1" >> "$GITHUB_STEP_SUMMARY"; echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0; }
           # Every fallible command falls back to keep(): a FAILED guard would make !failure() false
           # for every job downstream of it and skip the whole matrix, the opposite of failing safe.
-          # The commits API, not git: this job has no checkout, so the git fetch it used to run here
+          # The commits API, not git: this job checks out only the helper, so the git fetch it used to run here
           # always failed ("could not fetch", run 41247029910) and every main push ran the full matrix
           # (#2068). The API gives the same two facts: the merge's second parent and both trees.
-          COMMIT=$(gh api "repos/$REPO/commits/$GITHUB_SHA" 2>/dev/null) || keep "could not read commit $GITHUB_SHA"
+          COMMIT=$(ghapi "repos/$REPO/commits/$GITHUB_SHA" 2>/dev/null) || keep "could not read commit $GITHUB_SHA"
           SRC=$(jq -r '.parents[1].sha // ""' <<< "$COMMIT" 2>/dev/null || true)
           [ -n "$SRC" ] || keep "HEAD is not a merge"
           TREE=$(jq -r '.commit.tree.sha // ""' <<< "$COMMIT" 2>/dev/null || true)
-          SRC_TREE=$(gh api "repos/$REPO/commits/$SRC" --jq '.commit.tree.sha // ""' 2>/dev/null) || keep "could not read commit $SRC"
+          SRC_TREE=$(ghapi "repos/$REPO/commits/$SRC" --jq '.commit.tree.sha // ""' 2>/dev/null) || keep "could not read commit $SRC"
           [ -n "$TREE" ] && [ "$TREE" = "$SRC_TREE" ] \
             || keep "the merge changed the tree relative to its release-branch parent $SRC"
           # Addressed by workflow PATH, not by name (this workflow sets a run-name).
-          RUN_ID=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SRC&event=push&status=success&per_page=10" \
+          RUN_ID=$(ghapi "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SRC&event=push&status=success&per_page=10" \
             --jq '[.workflow_runs[] | select(.head_branch | startswith("release/v"))] | first | .id // ""' || true)
           [ -n "$RUN_ID" ] || keep "no green release-branch push run for $SRC"
           echo "Release-branch run $RUN_ID tested this exact tree ($SRC) — main yields its matrix to it."
@@ -537,6 +548,12 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Checkout the GitHub API helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download the determinism manifest of the run that built this tree
         env:
           GH_TOKEN: ${{ github.token }}
@@ -546,13 +563,16 @@ jobs:
           MANIFEST_RUN_ID: ${{ needs.queue-validated.outputs.manifest-run-id }}
         run: |
           set -euo pipefail
-          ART_ID=$(gh api "repos/$REPO/actions/runs/$MANIFEST_RUN_ID/artifacts?per_page=100" \
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
+          ART_ID=$(ghapi "repos/$REPO/actions/runs/$MANIFEST_RUN_ID/artifacts?per_page=100" \
             --jq '[.artifacts[] | select((.name | startswith("determinism-manifest-")) and (.expired | not))][0].id // ""')
           if [ -z "$ART_ID" ]; then
             echo "::error::Run $MANIFEST_RUN_ID no longer holds a determinism manifest (it expired after the reuse decision). Set repo variable PUSH_RUN_FULL_MATRIX=true and re-run all jobs."
             exit 1
           fi
-          gh api "repos/$REPO/actions/artifacts/$ART_ID/zip" > manifest.zip
+          ghapi "repos/$REPO/actions/artifacts/$ART_ID/zip" > manifest.zip
           mkdir -p queue-manifest && unzip -o -q manifest.zip -d queue-manifest
           echo "Verifying against the manifest from run $MANIFEST_RUN_ID."
           echo "manifest: built version '$(cat queue-manifest/version.txt)' on SDK $(cat queue-manifest/sdk.txt): $(wc -l < queue-manifest/assemblies.sha256) assemblies"
@@ -620,6 +640,12 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Checkout the GitHub API helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download the tested run's coverage and TRX artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -627,7 +653,10 @@ jobs:
           REPORTS_RUN_ID: ${{ needs.queue-validated.outputs.reports-run-id }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/actions/runs/$REPORTS_RUN_ID/artifacts?per_page=100" \
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
+          ghapi "repos/$REPO/actions/runs/$REPORTS_RUN_ID/artifacts?per_page=100" \
             --jq '.artifacts[] | select(.expired | not) | select((.name | startswith("coverage-")) or (.name | startswith("trx-"))) | "\(.id) \(.name)"' > artifacts.list
           if ! grep -q " coverage-" artifacts.list; then
             echo "::error::Run $REPORTS_RUN_ID no longer holds coverage (it expired after the reuse decision). Set PUSH_RUN_FULL_MATRIX=true and re-run all jobs."
@@ -635,7 +664,7 @@ jobs:
           fi
           mkdir -p coverage trx
           while read -r ID NAME; do
-            gh api "repos/$REPO/actions/artifacts/$ID/zip" > art.zip
+            ghapi "repos/$REPO/actions/artifacts/$ID/zip" > art.zip
             case "$NAME" in
               coverage-*) mkdir -p "coverage/$NAME" && unzip -o -q art.zip -d "coverage/$NAME" ;;
               trx-*)      mkdir -p "trx/$NAME"      && unzip -o -q art.zip -d "trx/$NAME" ;;
@@ -721,6 +750,9 @@ jobs:
           # NOTE: no `set -e`. Every exit path emits skip and returns 0, so the guard can
           # never fail the run — the worst case is skip=false (the full queue matrix).
           set -uo pipefail
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
           # Also written to the run summary. The verdict decides whether the whole matrix runs
           # again, so "why did the queue re-run everything" has to be answerable at a glance
           # rather than by reading this job's log.
@@ -769,18 +801,18 @@ jobs:
           # Addressed by path rather than by name: see the note in queue-validated. Filtering on
           # .name matched nothing here too, so this gate answered "full matrix" for every queue
           # entry and the suites the pull request had just passed ran again on the same tree.
-          PR_RUN=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=30" \
+          PR_RUN=$(ghapi "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=30" \
             --jq '[.workflow_runs[] | select(.status == "completed")]
                   | sort_by(.run_started_at) | last | .id // ""' 2>/dev/null) \
             || emit false "could not query the PR run — full matrix"
           if [ -z "$PR_RUN" ]; then emit false "no completed PR run for $PR_HEAD — full matrix"; fi
-          CONCL=$(gh api "repos/$REPO/actions/runs/$PR_RUN" --jq '.conclusion // ""' 2>/dev/null || echo "")
+          CONCL=$(ghapi "repos/$REPO/actions/runs/$PR_RUN" --jq '.conclusion // ""' 2>/dev/null || echo "")
           if [ "$CONCL" != "success" ]; then
             emit false "PR run $PR_RUN for $PR_HEAD is '$CONCL', not success — full matrix"
           fi
           # The job that ends the scan and enforces the coverage gate, by its exact name (the one
           # require-pr-gate reads): Quality's first half alone succeeding proves nothing.
-          QUALITY_OK=$(gh api "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100" \
+          QUALITY_OK=$(ghapi "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100" \
             --jq '[.jobs[] | select(.name == "Analyze · Quality / Sonar and coverage") | select(.conclusion == "success")] | length' \
             2>/dev/null || echo 0)
           if [ "${QUALITY_OK:-0}" -lt 1 ]; then
@@ -788,7 +820,7 @@ jobs:
           fi
           # A skip also skips this run's Build, so the develop push's verify-rebuild will read the
           # PR run's determinism manifest instead. Only skip while that manifest is still live.
-          MANIFEST=$(gh api "repos/$REPO/actions/runs/$PR_RUN/artifacts?per_page=100" \
+          MANIFEST=$(ghapi "repos/$REPO/actions/runs/$PR_RUN/artifacts?per_page=100" \
             --jq '[.artifacts[] | select((.name | startswith("determinism-manifest-")) and (.expired | not))] | length' \
             2>/dev/null || echo 0)
           if [ "${MANIFEST:-0}" -lt 1 ]; then
@@ -2050,6 +2082,13 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-pull-requests: write
 
+      # The GitHub API helper the classification reads through, and the gate action after it.
+      - name: Checkout the GitHub API helper and the gate action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
       - name: Classify the release branch and route its publish
         id: check
         env:
@@ -2059,6 +2098,9 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           VERSION: ${{ needs.version.outputs.semver }}
         run: |
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
           # If this release branch has an OPEN PR into main, the canonical publish happens on
           # merge (release.yml); publishing here too would compete for the nuget-publish approval
           # gate and attempt a duplicate version+tag.
@@ -2074,7 +2116,7 @@ jobs:
           # which is the recovery when the merge's publish found no packages. The merge's release.yml
           # promotes this run's packages, so there is nothing to route: opening a PR would fail ("No
           # commits between main and ...") and turn the run that must be green red.
-          AHEAD=$(gh api "repos/$REPO/compare/main...$GITHUB_SHA" --jq '.ahead_by')
+          AHEAD=$(ghapi "repos/$REPO/compare/main...$GITHUB_SHA" --jq '.ahead_by')
           if [ "$AHEAD" = 0 ]; then
             echo "$GITHUB_SHA is already in main: its release PR merged, and release.yml publishes from this run."
             { echo "should_publish=false"; echo "line=current"; } >> "$GITHUB_OUTPUT"
@@ -2084,7 +2126,7 @@ jobs:
           # Highest STABLE tag in the repo. A prerelease never counts: a line is only "older" once
           # something above it has actually shipped stable.
           # Captured separately so a failed lookup aborts (-e) instead of reading as "no tags".
-          TAG_REFS=$(gh api --paginate "repos/$REPO/git/matching-refs/tags/v" --jq '.[].ref')
+          TAG_REFS=$(ghapi --paginate "repos/$REPO/git/matching-refs/tags/v" --jq '.[].ref')
           HIGHEST=$(sed -n 's#^refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' <<< "$TAG_REFS" | sort -V | tail -1)
           if [ -z "$HIGHEST" ]; then
             echo "::error::No stable vX.Y.Z tag found — cannot tell a current-line hotfix from an older-line patch."
@@ -2115,7 +2157,7 @@ jobs:
             # An older-line fix publishes straight from this push, with no release PR to gate it, so it
             # must arrive through a PR into this branch: that PR's run is where 100% coverage of new
             # lines and zero Sonar findings are enforced. A direct push is refused, loudly.
-            FIX_PR=$(gh api "repos/$REPO/commits/$GITHUB_SHA/pulls" \
+            FIX_PR=$(ghapi "repos/$REPO/commits/$GITHUB_SHA/pulls" \
               | jq -r '[.[] | select(.merged_at != null and .base.ref == env.BRANCH)][0] | if . == null then "" else "\(.number) \(.head.sha)" end')
             if [ -z "$FIX_PR" ]; then
               echo "::error::$GITHUB_SHA was pushed to $BRANCH directly. An older-line hotfix publishes only a fix merged through a PR into $BRANCH (fix/* -> $BRANCH), so its coverage and Sonar gate runs. Open that PR."
@@ -2124,12 +2166,6 @@ jobs:
             echo "Older line; fix PR #${FIX_PR%% *} merged. Publishing once its gate is confirmed; develop gets a back-merge PR."
             { echo "should_publish=true"; echo "gate_sha=${FIX_PR##* }"; } >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Checkout the gate action
-        if: steps.check.outputs.should_publish == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
 
       # 100% coverage of new lines and zero Sonar findings, on the fix PR that brought this commit.
       - name: Require the fix PR's gate
