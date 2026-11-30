@@ -26,8 +26,9 @@
 --                 The events themselves stay counted by wh_origin_positions_unfilled (the waiting-positions gauge).
 --              3. Placing what was already cut. _wh_carry_cut records each event it carries without a position in
 --                 wh_unplaced_carried_events (its id, the id its digest counts, its bucket and when it was received). The
---                 walk (wh_origin_position_ask) asks for them with the held rows, by the same cursor; the gauge counts
---                 them. When the answer names a position, wh_fill_origin_positions places each
+--                 walk (wh_origin_position_ask, both of 800's forms) asks for them with the held rows, by the same
+--                 cursor, and asks an unknown answer again after 800's recheck interval; the gauge counts them. When the
+--                 answer names a position, wh_fill_origin_positions places each
 --                 (_wh_place_carried_events): its part moves from the removed row at epoch -1 to the removed row of the
 --                 epoch the position falls in, and that epoch is refolded when sealed. The digest then is exactly what it
 --                 would be had the event been positioned when it was cut: the closed window it belongs to answers in
@@ -47,14 +48,14 @@
 --              the fill one probe per answered event and one refold per sealed epoch a placement reaches. The backfill
 --              reads wh_event_archive once.
 --
---              Number 801: 798 to 800 are taken by changes in flight.
+--              Number 801: 798 to 800 are taken by changes in flight; 800 is the last word of wh_origin_position_ask.
 --
 -- Reversal: lossy (the record of carried events goes; a placed event's part stays in the epoch it was placed in, which
 --           is correct, and an unplaced one keeps counting in the open window as before)
 -- Dependencies: 452 (the held fold), 460 (wh_digest_epoch_removed, _wh_epoch_width), 494 and 795
 --               (wh_integrity_cuts_awaiting_seal and its record), 560 (wh_integrity_known_origins request_topic), 561
 --               (the position walk, wh_origin_position_unknown), 590 (wh_fill_origin_positions), 662 (_wh_cut_awaits_seal,
---               _wh_carry_cut, _wh_uncarry_restored, the eligibility rule, version 2), 663 (wh_origin_position_ask)
+--               _wh_carry_cut, _wh_uncarry_restored, the eligibility rule, version 2), 800 (last word of wh_origin_position_ask)
 -- Objects: wh_unplaced_carried_events, idx_unplaced_carried_events_walk, _wh_cut_awaits_seal, _wh_cut_position_holder,
 --          wh_record_cut_awaiting_seal, _wh_carry_cut, _wh_uncarry_restored, _wh_place_carried_events,
 --          wh_fill_origin_positions, wh_origin_position_ask, wh_origin_positions_unfilled,
@@ -615,18 +616,20 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_fill_origin_positions(UUID, UUID[], BIGINT[], UUID[], UUID[], TEXT[], UUID[], TIMESTAMPTZ) IS
 '590 (#2571, from 561): applies an origin''s position answer: fills only NULL positions of events held from p_origin (through wh_reconcile_redelivered_bundles_counting_satisfied, which refolds each touched sealed epoch once), records the events it answered unknown so they are not asked again, and rewinds each named perspective cursor from the trigger the caller found, the first version its own replay order changed at. 801 (#2700): also places the events a cut carried without a position (_wh_place_carried_events), records those answered unknown, and makes due the held streams that waited on a filled position.';
 
--- ── wh_origin_position_ask: last word 663, copied whole; 801 asks for the carried events with the held rows ──
+-- ── wh_origin_position_ask: last word 800, copied whole (both forms); 801 asks for the carried events with the held rows ──
 SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_ask');
 -- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Ask_WalksOneOriginInBoundedBatches_AndRestartsTheLapOnlyAfterThePauseAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Ask_ServesTheOriginServedLeastRecently_AndLeavesOutUnknownAnswersAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Ask_OnALargeStore_ReadsOnlyItsBatchOfTheHeldIndexAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_AnUnknownAnswerOlderThanTheRecheck_IsAskedOnceMore_AndWaitsTheIntervalAgainAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACutWithTheGateOff_RecordsWhatItCarriesUnplaced_TheAskAsksForIt_AndTheFillPlacesItInItsClosedWindowAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACarriedEventAnsweredUnknown_IsNotAskedAgain_StaysWaiting_AndKeepsCountingInTheOpenWindowAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
   p_batch_size INTEGER,
   p_lap_pause INTERVAL,
-  p_now TIMESTAMPTZ
+  p_now TIMESTAMPTZ,
+  p_unknown_recheck INTERVAL
 ) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], lap_ended BOOLEAN) AS $$
 #variable_conflict use_column
 DECLARE
@@ -678,7 +681,10 @@ BEGIN
   END IF;
 
   SELECT COALESCE(array_agg(b.event_id ORDER BY b.created_at, b.event_id)
-                    FILTER (WHERE NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_origin_position_unknown u WHERE u.event_id = b.event_id)
+                    FILTER (WHERE NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_origin_position_unknown u
+                                              WHERE u.event_id = b.event_id
+                                                -- 800 (#2701): an unknown answer at least p_unknown_recheck old is asked again.
+                                                AND (p_unknown_recheck IS NULL OR u.recorded_at > p_now - p_unknown_recheck))
                             -- 663 (#2588): an excluded row is not asked for; its mark is asked through wh_integrity_exclusion_ask.
                             AND NOT b.excluded),
                   ARRAY[]::UUID[]),
@@ -711,6 +717,13 @@ BEGIN
     LIMIT GREATEST(p_batch_size, 1)
   ) b;
 
+  -- 800 (#2701): an unknown answer asked again waits the whole interval before the next time.
+  IF p_unknown_recheck IS NOT NULL AND cardinality(v_ids) > 0 THEN
+    UPDATE __SCHEMA__.wh_origin_position_unknown u
+    SET recorded_at = p_now
+    WHERE u.event_id = ANY(v_ids);
+  END IF;
+
   IF v_read < GREATEST(p_batch_size, 1) THEN
     -- The lap reached the end: start over after the pause, so an event the origin has not stamped yet is asked again.
     UPDATE __SCHEMA__.wh_origin_position_walk w
@@ -726,9 +739,22 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ) IS
-'561 (#2544), 663 (#2588): the next batch of received events held without a position to ask their origin for: at most p_batch_size held rows of the origin served least recently, after its cursor, without those it answered unknown or an operator excluded. A lap that reaches the end restarts after p_lap_pause. 801 (#2700): the events a cut carried without a position are asked for with the held rows, by the same cursor.';
+COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTERVAL) IS
+'561 (#2544), 663 (#2588), 800 (#2701): the next batch of received events held without a position to ask their origin for: at most p_batch_size held rows of the origin served least recently, after its cursor, without those an operator excluded or the origin answered unknown less than p_unknown_recheck ago (null: never asked again). A lap that reaches the end restarts after p_lap_pause. 801 (#2700): the events a cut carried without a position are asked for with the held rows, by the same cursor, and rechecked alike.';
 
+-- The form an instance of the previous release calls during a rolling deploy: an unknown answer is never asked again.
+-- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_WithoutARecheck_NeverAsksAnUnknownAnswerAgainAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
+  p_batch_size INTEGER,
+  p_lap_pause INTERVAL,
+  p_now TIMESTAMPTZ
+) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], lap_ended BOOLEAN) AS $$
+  SELECT * FROM __SCHEMA__.wh_origin_position_ask(p_batch_size, p_lap_pause, p_now, NULL::INTERVAL);
+$$ LANGUAGE sql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ) IS
+'800 (#2701): wh_origin_position_ask without a recheck (an unknown answer is never asked again), the form the previous release calls. 801 (#2700): asks for the carried events too, through the four argument form.';
 
 -- ── wh_origin_positions_unfilled: last word 561, copied whole; 801 counts the carried events still waiting ──
 -- Per origin, the eligible events still held without a position: the maintained totals (452) plus the changes not folded
