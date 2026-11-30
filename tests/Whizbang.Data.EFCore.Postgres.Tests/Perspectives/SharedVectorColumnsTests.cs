@@ -24,9 +24,9 @@ public class SharedVectorColumnsTests {
   [Test]
   public async Task TheSelect_ReadsTheColumn_OrTheVectorItsReferenceNames_AsTheModelsComponentsAsync() {
     await Assert.That(SharedVectorColumns.Select("embedding", "\"svc\".\"wh_per_docs\"")).IsEqualTo(
-      "COALESCE(embedding, (SELECT wb_v.vector FROM \"svc\".wh_per_docs__embedding_vectors wb_v WHERE wb_v.vector_hash = embedding_hash))::real[]");
+      "COALESCE(\"embedding\", (SELECT wb_v.vector FROM \"svc\".wh_per_docs__embedding_vectors wb_v WHERE wb_v.vector_hash = \"embedding_hash\"))::real[]");
     await Assert.That(SharedVectorColumns.Select("embedding", "wh_per_docs")).IsEqualTo(
-      "COALESCE(embedding, (SELECT wb_v.vector FROM wh_per_docs__embedding_vectors wb_v WHERE wb_v.vector_hash = embedding_hash))::real[]")
+      "COALESCE(\"embedding\", (SELECT wb_v.vector FROM wh_per_docs__embedding_vectors wb_v WHERE wb_v.vector_hash = \"embedding_hash\"))::real[]")
       .Because("a bare table names its vector table bare, resolved where the table is");
   }
 
@@ -56,8 +56,8 @@ public class SharedVectorColumnsTests {
       await Assert.That(shared).IsEqualTo(SharedVectorColumns.Select("embedding", "wh_per_on"));
       await Assert.That(off).IsEqualTo(SharedVectorColumns.Select("embedding", "\"app\".\"wh_per_off\""))
         .Because("the field was turned off and some rows still hold a reference in that store");
-      await Assert.That(elsewhere).IsEqualTo("embedding::real[]").Because("in the public schema the field is not converting");
-      await Assert.That(plain).IsEqualTo("embedding::real[]");
+      await Assert.That(elsewhere).IsEqualTo("\"embedding\"::real[]").Because("in the public schema the field is not converting");
+      await Assert.That(plain).IsEqualTo("\"embedding\"::real[]");
     } finally {
       Whizbang.Core.Perspectives.SharedVectorFields.Replace(store, []);
     }

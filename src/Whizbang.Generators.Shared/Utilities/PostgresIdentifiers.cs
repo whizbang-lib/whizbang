@@ -32,6 +32,33 @@ public static class PostgresIdentifiers {
   public const int LIMIT = 63;
 
   /// <summary>
+  /// <paramref name="name"/> as a quoted identifier, its own double quotes doubled.
+  /// </summary>
+  /// <param name="name">The identifier, unquoted, exactly as it is to be stored.</param>
+  /// <returns>The identifier, quoted.</returns>
+  public static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+  /// <summary>
+  /// <paramref name="name"/> quoted as the identifier PostgreSQL stores for it written bare: ASCII letters folded to
+  /// lower case, as the parser folds an unquoted name, then quoted, so a column named by a reserved word
+  /// (<c>order</c>, <c>user</c>, <c>table</c>) is still a name to PostgreSQL (#2670).
+  /// </summary>
+  /// <remarks>
+  /// Every promoted column a schema or a store writes into SQL goes through this. Folding keeps each column exactly
+  /// the one an earlier release created and wrote with the name bare, so quoting changes no existing column, while
+  /// the quotes make every name a property or a <c>ColumnName</c> can give a valid identifier.
+  /// </remarks>
+  /// <param name="name">The column name as declared.</param>
+  /// <returns>The folded name, quoted.</returns>
+  public static string QuoteFolded(string name) {
+    var folded = new System.Text.StringBuilder(name.Length);
+    foreach (var c in name) {
+      folded.Append(c is >= 'A' and <= 'Z' ? (char)(c + ('a' - 'A')) : c);
+    }
+    return Quote(folded.ToString());
+  }
+
+  /// <summary>
   /// <paramref name="name"/> as it is when it fits, or shortened with a stable digest suffix when it
   /// does not.
   /// </summary>

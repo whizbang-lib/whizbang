@@ -59,12 +59,12 @@ public class ColumnStorageSqlTests {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(MODEL);
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    await Assert.That(sql).Contains("ALTER COLUMN data SET COMPRESSION lz4;");
+    await Assert.That(sql).Contains("ALTER COLUMN \"\"data\"\" SET COMPRESSION lz4;");
     await Assert.That(sql).Contains("SET (toast_tuple_target = 512);");
-    await Assert.That(sql).Contains("ALTER COLUMN filters SET STORAGE MAIN;");
-    await Assert.That(sql).Contains("ALTER COLUMN filters SET COMPRESSION pglz;");
-    await Assert.That(sql).Contains("CHECK (pg_column_size(filters) <= 1024) NOT VALID;");
-    await Assert.That(sql).DoesNotContain("ALTER COLUMN plain SET")
+    await Assert.That(sql).Contains("ALTER COLUMN \"\"filters\"\" SET STORAGE MAIN;");
+    await Assert.That(sql).Contains("ALTER COLUMN \"\"filters\"\" SET COMPRESSION pglz;");
+    await Assert.That(sql).Contains("CHECK (pg_column_size(\"\"filters\"\") <= 1024) NOT VALID;");
+    await Assert.That(sql).DoesNotContain("ALTER COLUMN \"\"plain\"\" SET")
       .Because("a field that declares nothing keeps the server's defaults.");
   }
 
@@ -77,7 +77,7 @@ public class ColumnStorageSqlTests {
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
     await Assert.That(sql).DoesNotContain("toast_tuple_target");
-    await Assert.That(sql).DoesNotContain("ALTER COLUMN data SET");
+    await Assert.That(sql).DoesNotContain("ALTER COLUMN \"\"data\"\" SET");
   }
 
   [Test]
@@ -86,9 +86,9 @@ public class ColumnStorageSqlTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(MODEL);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains("ALTER COLUMN data SET COMPRESSION lz4;");
-    await Assert.That(schema).Contains("ALTER COLUMN filters SET STORAGE MAIN;");
-    await Assert.That(schema).Contains("CHECK (pg_column_size(filters) <= 1024) NOT VALID;");
+    await Assert.That(schema).Contains("ALTER COLUMN \"\"data\"\" SET COMPRESSION lz4;");
+    await Assert.That(schema).Contains("ALTER COLUMN \"\"filters\"\" SET STORAGE MAIN;");
+    await Assert.That(schema).Contains("CHECK (pg_column_size(\"\"filters\"\") <= 1024) NOT VALID;");
   }
 
   [Test]
@@ -128,7 +128,7 @@ public class ColumnStorageSqlTests {
 
     await Assert.That(sql).Contains("NOT LIKE '%<= 2048)%'");
     await Assert.That(sql).Contains("DROP CONSTRAINT ck_t_c_size;");
-    await Assert.That(sql).Contains("ADD CONSTRAINT ck_t_c_size CHECK (pg_column_size(c) <= 2048) NOT VALID;");
+    await Assert.That(sql).Contains("ADD CONSTRAINT ck_t_c_size CHECK (pg_column_size(\"c\") <= 2048) NOT VALID;");
   }
 
   private const string AUTOVACUUM = """

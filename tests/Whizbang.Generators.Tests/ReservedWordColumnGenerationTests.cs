@@ -69,6 +69,9 @@ public class ReservedWordColumnGenerationTests {
       [PhysicalField]
       [Indexed(IndexKinds.Containment)]
       public Dictionary<string, int>? Select { get; init; }
+
+      [PhysicalField(ColumnName = "Having")]
+      public string? Clause { get; init; }
     }
 
     public class KeywordPerspective : IPerspectiveFor<KeywordModel, KeywordNoted> {
@@ -249,5 +252,21 @@ public class ReservedWordColumnGenerationTests {
 
     await Assert.That(sql).Contains("\"\"where\"\" vector(3),").And.Contains("\"\"where_hash\"\" BYTEA");
     await Assert.That(sql).Contains("ON wh_per_shared_keyword (\"\"where_hash\"\");");
+  }
+
+  // ===== A declared mixed-case name: folded, as the bare name always was =====
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task ADeclaredMixedCaseColumnName_IsFoldedAsTheBareNameWas_OnBothDriversAsync() {
+    var efCore = await _efCoreSchemaAsync();
+    var dapper = _dapperSchema();
+
+    await Assert.That(efCore).Contains("ADD COLUMN IF NOT EXISTS \"\"having\"\" TEXT;");
+    await Assert.That(efCore).DoesNotContain("\"\"Having\"\"")
+      .Because("an earlier release created the column bare, which PostgreSQL folded to having; quoting the declared "
+        + "case would add a second, empty column");
+    await Assert.That(dapper).Contains("ADD COLUMN IF NOT EXISTS \"\"having\"\" TEXT;");
+    await Assert.That(dapper).DoesNotContain("\"\"Having\"\"");
   }
 }

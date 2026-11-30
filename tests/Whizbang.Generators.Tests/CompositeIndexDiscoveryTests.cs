@@ -158,7 +158,7 @@ public class CompositeIndexDiscoveryTests {
       """);
 
     await Assert.That(found).Count().IsEqualTo(1);
-    await Assert.That(found[0].Elements[0].Element).IsEqualTo("tenant_key")
+    await Assert.That(found[0].Elements[0].Element).IsEqualTo("\"tenant_key\"")
       .Because("the index has to name the column the property was actually promoted to, not the one "
              + "the naming convention would have produced.");
   }
@@ -173,7 +173,7 @@ public class CompositeIndexDiscoveryTests {
         public Guid TenantId { get; init; }
       """);
 
-    await Assert.That(found[0].Elements[0].Element).IsEqualTo("tenant_id");
+    await Assert.That(found[0].Elements[0].Element).IsEqualTo("\"tenant_id\"");
   }
 
   /// <summary>A property the model does not have means no index.</summary>

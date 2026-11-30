@@ -745,7 +745,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     foreach (var field in _withStorageMode(perspective)) {
       perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.Arm(perspective.TableName, field));
       perspectiveSqlBuilder.AppendLine(
-        $"ALTER TABLE IF EXISTS {perspective.TableName} ADD COLUMN IF NOT EXISTS {field.ColumnName} {_mapToPostgresType(field)};");
+        $"ALTER TABLE IF EXISTS {perspective.TableName} ADD COLUMN IF NOT EXISTS {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {_mapToPostgresType(field)};");
     }
   }
 
@@ -766,13 +766,13 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       var sqlType = _mapToPostgresType(field);
 
       sb.Append("  ");
-      sb.Append(field.ColumnName);
+      sb.Append(PostgresIdentifiers.QuoteFolded(field.ColumnName));
       sb.Append(' ');
       sb.Append(sqlType);
       if (field.IsSharedVector) {
         // A shared vector's reference (#2629), declared with the table so the initializer's column comparison sees
         // the table it creates; the foreign key and the trigger are wired after the table exists.
-        sb.Append(",\n  ").Append(SharedVectorSql.HashColumn(field.ColumnName)).Append(" BYTEA");
+        sb.Append(",\n  ").Append(PostgresIdentifiers.QuoteFolded(SharedVectorSql.HashColumn(field.ColumnName))).Append(" BYTEA");
       }
 
       if (i < physicalFields.Length - 1) {
@@ -823,7 +823,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       sb.AppendLine($"  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}'");
       sb.AppendLine($"    AND conrelid = '{tableName}'::regclass) THEN");
       sb.AppendLine($"    ALTER TABLE {tableName} ADD CONSTRAINT {name}");
-      sb.AppendLine($"      CHECK (length({field.ColumnName}) <= {maxLength}) NOT VALID;");
+      sb.AppendLine($"      CHECK (length({PostgresIdentifiers.QuoteFolded(field.ColumnName)}) <= {maxLength}) NOT VALID;");
       sb.AppendLine("  END IF;");
       sb.AppendLine("END $$;");
     }
@@ -917,7 +917,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
         // Generate standard B-tree index
         var indexName = $"ix_{tableName}_{field.ColumnName}";
         var uniqueClause = field.IsUnique ? "UNIQUE " : "";
-        sb.AppendLine($"CREATE {uniqueClause}INDEX IF NOT EXISTS {indexName} ON {tableName}({field.ColumnName});");
+        sb.AppendLine($"CREATE {uniqueClause}INDEX IF NOT EXISTS {indexName} ON {tableName}({PostgresIdentifiers.QuoteFolded(field.ColumnName)});");
       }
     }
 
@@ -956,7 +956,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       withClause = $" WITH (lists = {field.VectorIndexLists.Value})";
     }
 
-    return $"CREATE INDEX IF NOT EXISTS {indexName} ON {tableName} USING {indexMethod} ({field.ColumnName} {opsClass}){withClause};";
+    return $"CREATE INDEX IF NOT EXISTS {indexName} ON {tableName} USING {indexMethod} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} {opsClass}){withClause};";
   }
 
   /// <summary>

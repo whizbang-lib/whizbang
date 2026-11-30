@@ -58,9 +58,9 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   /// with the persistence options the atomic upsert wrote it with.
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
-    Justification = "The only text is a quoted table identifier from the EF model and the rebuild's own shadow-table name, and plain column identifiers the generator registered; the id is a parameter.")]
+    Justification = "The only text is a quoted table identifier from the EF model and the rebuild's own shadow-table name, and quoted column identifiers the generator registered; the id is a parameter.")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
-    Justification = "The only text is a quoted table identifier from the EF model and the rebuild's own shadow-table name, and plain column identifiers the generator registered; the id is a parameter.")]
+    Justification = "The only text is a quoted table identifier from the EF model and the rebuild's own shadow-table name, and quoted column identifiers the generator registered; the id is a parameter.")]
   private async Task<(TModel? Model, PerspectiveMetadata? Metadata)> _readRedirectedAsync(
       string shadow, Guid id, CancellationToken cancellationToken) {
     SplitPhysicalFieldRegistry.TryGet<TModel>(out var split);
@@ -94,9 +94,14 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     return (model, metadata);
   }
 
-  /// <summary>A promoted column as the redirected read selects it: a vector as its components, a shared one by its reference.</summary>
+  /// <summary>
+  /// A promoted column as the redirected read selects it: a vector as its components, a shared one by its reference,
+  /// and quoted, so a column named by a reserved word reads (#2670).
+  /// </summary>
   private static string _selectColumn(SplitPhysicalColumn column, string database, string? liveTable) =>
-    column.IsVector ? Whizbang.Data.Postgres.Perspectives.SharedVectorColumns.SelectVector(column, database, liveTable!) : column.Name;
+    column.IsVector
+      ? Whizbang.Data.Postgres.Perspectives.SharedVectorColumns.SelectVector(column, database, liveTable!)
+      : Whizbang.Data.Postgres.PgIdentifier.QuoteFolded(column.Name);
 
   /// <summary>Closes a connection this store opened, and leaves one it found open as it was.</summary>
   private readonly struct ConnectionCloser(System.Data.Common.DbConnection connection, bool opened) : IAsyncDisposable {

@@ -128,9 +128,9 @@ public class EnumPhysicalFieldGenerationTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(WIDE_MODEL);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains("counted BIGINT")
+    await Assert.That(schema).Contains("\"\"counted\"\" BIGINT")
       .Because("A uint-backed enum does not fit a signed integer, so it widens to bigint.");
-    await Assert.That(schema).Contains("huge DECIMAL")
+    await Assert.That(schema).Contains("\"\"huge\"\" DECIMAL")
       .Because("No Postgres integer holds every ulong, so a ulong-backed enum is stored as decimal (numeric).");
   }
 
@@ -140,8 +140,8 @@ public class EnumPhysicalFieldGenerationTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(MODEL);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains("stage INTEGER");
-    await Assert.That(schema).Contains("size SMALLINT")
+    await Assert.That(schema).Contains("\"\"stage\"\" INTEGER");
+    await Assert.That(schema).Contains("\"\"size\"\" SMALLINT")
       .Because("A byte-backed enum widens to the smallest signed Postgres integer that holds it.");
   }
 
@@ -169,7 +169,7 @@ public class EnumPhysicalFieldGenerationTests {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(MODEL);
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS stage INTEGER;");
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"stage\"\" INTEGER;");
     await Assert.That(sql).Contains(
       "(\"enum-column:wh_per_ticket.stage\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.Build(\"testapp\", \"wh_per_ticket\", \"stage\", \"Stage\", \"INTEGER\", new (string Name, string Value)[] { (\"Draft\", \"0\"), (\"Open\", \"1\"), (\"Closed\", \"2\") }))")
       .Because("The generator writes the name-to-number mapping from the enum's own members, for the rewrite phase to apply.");
@@ -213,7 +213,7 @@ public class EnumPhysicalFieldGenerationTests {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(EMPTY_ENUM_MODEL);
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS pending INTEGER;");
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"pending\"\" INTEGER;");
     await Assert.That(sql).Contains(
       "(\"enum-column:wh_per_ticket.pending\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.Build(\"testapp\", \"wh_per_ticket\", \"pending\", \"Pending\", \"INTEGER\", new (string Name, string Value)[] {  }))")
       .Because("A member-less enumeration has nothing to map, so its rewrite carries an empty, still well-typed, mapping.");

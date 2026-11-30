@@ -522,22 +522,18 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Quotes a PostgreSQL identifier to handle reserved keywords (e.g., "user", "table", "select").
-  /// Always quotes to ensure safety regardless of the identifier value.
-  /// Example: "user" → "\"user\"", "bff" → "\"bff\""
-  /// </summary>
-  /// <summary>
   /// The namespace the generated helpers live in: the consumer's namespace plus <c>.Generated</c>,
   /// or just <c>Generated</c> when the consumer's type sits in the global namespace (issue #707).
   /// </summary>
   private static string _generatedNamespace(string consumerNamespace) =>
     string.IsNullOrEmpty(consumerNamespace) ? "Generated" : $"{consumerNamespace}.Generated";
 
-  private static string _quotePostgresIdentifier(string identifier) {
-    // Double quotes are the PostgreSQL standard for quoting identifiers
-    // This handles reserved keywords like "user", "table", "select", etc.
-    return $"\"{identifier}\"";
-  }
+  /// <summary>
+  /// Quotes a PostgreSQL identifier to handle reserved keywords (e.g., "user", "table", "select").
+  /// Always quotes to ensure safety regardless of the identifier value, verbatim (a schema keeps its case);
+  /// a promoted column is quoted folded instead (<see cref="PostgresIdentifiers.QuoteFolded"/>, #2670).
+  /// </summary>
+  private static string _quotePostgresIdentifier(string identifier) => PostgresIdentifiers.Quote(identifier);
 
   /// <summary>
   /// Extracts perspective candidate information from a class implementing IPerspectiveFor.
@@ -3135,7 +3131,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         var field = perspective.PhysicalFields[i];
         var columnType = _getPostgresColumnType(field);
         var isLast = i == perspective.PhysicalFields.Length - 1;
-        sb.AppendLine($"  {field.ColumnName} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
+        sb.AppendLine($"  {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
       }
     }
     sb.AppendLine(");");
@@ -3190,7 +3186,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine($"  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}'");
       sb.AppendLine($"    AND conrelid = '{table}'::regclass) THEN");
       sb.AppendLine($"    ALTER TABLE {table} ADD CONSTRAINT {name}");
-      sb.AppendLine($"      CHECK (length({field.ColumnName}) <= {maxLength}) NOT VALID;");
+      sb.AppendLine($"      CHECK (length({PostgresIdentifiers.QuoteFolded(field.ColumnName)}) <= {maxLength}) NOT VALID;");
       sb.AppendLine("  END IF;");
       sb.AppendLine("END $$;");
     }
@@ -3397,7 +3393,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       } else {
         // Regular B-tree index
         sb.AppendLine(PerspectiveIndexSql.Ensure(
-          $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({field.ColumnName});",
+          $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
           quotedSchema));
         sb.AppendLine();
       }
@@ -3408,7 +3404,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// The reference column a shared vector field (#2629) declares beside its column in <c>CREATE TABLE</c>, or nothing.
   /// </summary>
   private static string _sharedVectorReference(PhysicalFieldInfo field) =>
-    field.IsSharedVector ? $",\n  {SharedVectorSql.HashColumn(field.ColumnName)} BYTEA" : "";
+    field.IsSharedVector ? $",\n  {PostgresIdentifiers.QuoteFolded(SharedVectorSql.HashColumn(field.ColumnName))} BYTEA" : "";
 
   /// <summary>
   /// Wires a shared vector field (#2629), after its table exists: the vector table with its declared index (within
@@ -3544,7 +3540,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     var dimensions = field.VectorDimensions!.Value;
     if (dimensions <= 2000) {
       sb.AppendLine(PerspectiveIndexSql.Ensure(
-        $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{tableName} USING ivfflat ({field.ColumnName} vector_cosine_ops);",
+        $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{tableName} USING ivfflat ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} vector_cosine_ops);",
         quotedSchema));
       sb.AppendLine();
     } else {
@@ -3684,7 +3680,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         var field = perspective.PhysicalFields[j];
         var columnType = _getPostgresColumnType(field);
         var isLast = j == perspective.PhysicalFields.Length - 1;
-        perspSql.AppendLine($"  {field.ColumnName} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
+        perspSql.AppendLine($"  {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {columnType}{_sharedVectorReference(field)}{(isLast ? "" : ",")}");
       }
     }
     perspSql.AppendLine(");");
@@ -4047,11 +4043,11 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       } else if (field.IsIndexed) {
         if (field.IsVector && field.VectorDimensions.HasValue && field.VectorDimensions.Value <= 2000) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
-            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.TableName} USING ivfflat ({field.ColumnName} vector_cosine_ops);",
+            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.TableName} USING ivfflat ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} vector_cosine_ops);",
             quotedSchema));
         } else if (!field.IsVector) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
-            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({field.ColumnName});",
+            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
             quotedSchema));
         }
       }
