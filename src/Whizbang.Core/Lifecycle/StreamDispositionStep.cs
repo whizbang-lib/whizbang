@@ -34,7 +34,9 @@ namespace Whizbang.Core.Lifecycle;
 /// CryptoShred, and Compact with no handler, defer and log why. A disposition that ran clears the schedule and fires the
 /// PostDestruction hook; one that did not defers. An archive the seal gate holds (<c>awaiting_seal</c>) is recorded with
 /// <see cref="IWorkCoordinator.RecordCutAwaitingSealAsync"/> so it is counted as held back, and forgotten on any other
-/// answer (#2529).
+/// answer (#2529). A cut the gate holds, an archive or a version-cap prefix, backs off by its own refusals in a row
+/// (<see cref="HeldBackoff"/>, #2666), so held streams do not fill every batch the oldest-first pick takes; a seal that
+/// advances past a held stream makes it due at once.
 /// </para>
 /// <para>
 /// When <see cref="StreamLifecycleOptions.Enabled"/> is set and a stream type declares a trigger, the run then asks the
@@ -85,16 +87,27 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   /// <inheritdoc />
   public string Name => STEP_NAME;
 
-  /// <summary>The longest a stream the seal gate holds waits between tries (#2666).</summary>
+  /// <summary>
+  /// The longest a stream the seal gate holds waits between tries (#2666), unless the base backoff is longer. A seal that
+  /// advances past the stream makes it due at once, so the cap bounds only how often a stream held for good is asked.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
   public static readonly TimeSpan MaxHeldBackoff = TimeSpan.FromDays(1);
 
-  /// <summary>How long a stream the seal gate held waits before it is tried again (#2666).</summary>
-  /// <param name="backoff">The base backoff.</param>
-  /// <param name="refusals">The refusals in a row.</param>
+  /// <summary>
+  /// How long a stream whose cut the seal gate held waits before it is tried again (#2666): the base backoff for its
+  /// first refusal, doubled for each further refusal in a row, up to <see cref="MaxHeldBackoff"/> (or the base, when that
+  /// is longer). Held streams back off apart, so they stop filling every batch the oldest-first pick takes.
+  /// </summary>
+  /// <param name="backoff">The base backoff (<see cref="MaintenanceWorkerOptions.DestructionRetryBackoffSeconds"/>).</param>
+  /// <param name="refusals">The cut's refusals in a row, this one included; 0 when nothing counted them.</param>
   /// <returns>The wait.</returns>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:HeldBackoff_IsTheBaseDoubledPerRefusalAfterTheFirst_CappedAtADay_OrAtTheBaseWhenThatIsLongerAsync</tests>
   public static TimeSpan HeldBackoff(TimeSpan backoff, int refusals) {
-    _ = refusals;
-    return backoff;
+    var cap = backoff > MaxHeldBackoff ? backoff : MaxHeldBackoff;
+    var grown = backoff.TotalSeconds * Math.Pow(2, Math.Clamp(refusals - 1, 0, 40));
+    return grown < cap.TotalSeconds ? TimeSpan.FromSeconds(grown) : cap;
   }
 
   /// <inheritdoc />
@@ -119,7 +132,13 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   private sealed record Run(
       IServiceProvider Services, IStreamDispositionLedger Ledger, StreamLifecycleOptions Lifecycle, DateTimeOffset Now, TimeSpan Backoff) {
     public DateTimeOffset RetryAt => Now + Backoff;
+
+    // #2666: a cut the seal gate held backs off by its own refusals in a row.
+    public DateTimeOffset HeldUntil(int refusals) => Now + HeldBackoff(Backoff, refusals);
   }
+
+  // What running a disposition came to: whether it ran and, for an archive the seal gate held, its refusals in a row.
+  private readonly record struct Outcome(bool Ran, int? HeldRefusals = null);
 
   // A stream an end-of-life policy picked open: it is sealed before a purge or a compaction, only at the version seen.
   private sealed record OpenStreamGuard(long LastVersion, StreamEndOfLifeTrigger Trigger);
@@ -226,8 +245,11 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       await run.Ledger.SetTruncatedThroughAsync(candidate.StreamId, through, ct).ConfigureAwait(false);
       return;
     }
-    LogPrefixNotCut(_logger, candidate.StreamId, through, result.Status, run.RetryAt);
-    await run.Ledger.SetDueAsync(candidate.StreamId, run.RetryAt, ct).ConfigureAwait(false);
+    var retryAt = string.Equals(result.Status, ArchiveStatus.AWAITING_SEAL, StringComparison.Ordinal)
+      ? run.HeldUntil(result.HeldRefusals)
+      : run.RetryAt;
+    LogPrefixNotCut(_logger, candidate.StreamId, through, result.Status, retryAt);
+    await run.Ledger.SetDueAsync(candidate.StreamId, retryAt, ct).ConfigureAwait(false);
   }
 
   // Destroys one stream: deferred while it cannot go; otherwise its final snapshot, the PreDestruction hook, the seal
@@ -256,8 +278,10 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     if (guard is not null && !await _sealIfStillUnchangedAsync(run, streamId, disposition, guard, ct).ConfigureAwait(false)) {
       return;
     }
-    if (!await _runAsync(run.Services, disposition, context, ct).ConfigureAwait(false)) {
-      await run.Ledger.SetDueAsync(streamId, run.RetryAt, ct).ConfigureAwait(false);
+    var outcome = await _runAsync(run, disposition, context, ct).ConfigureAwait(false);
+    if (!outcome.Ran) {
+      await run.Ledger.SetDueAsync(streamId, outcome.HeldRefusals is { } refusals ? run.HeldUntil(refusals) : run.RetryAt, ct)
+        .ConfigureAwait(false);
       return;
     }
     await run.Ledger.SetDueAsync(streamId, null, ct).ConfigureAwait(false);
@@ -318,37 +342,50 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     }
   }
 
-  // Runs the disposition; true when it ran.
-  private async Task<bool> _runAsync(IServiceProvider services, Disposition disposition, DestructionContext context, CancellationToken ct) {
+  // Runs the disposition; whether it ran, and an archive the seal gate held with its refusals in a row.
+  private async Task<Outcome> _runAsync(Run run, Disposition disposition, DestructionContext context, CancellationToken ct) {
+    var services = run.Services;
     var streamId = context.StreamId!.Value;
     switch (disposition) {
-      case Disposition.Archive: {
-          var written = await services.GetRequiredService<IArchiveStore>()
-            .WriteAsync(ArchiveBatch.WholeStream(streamId), ct).ConfigureAwait(false);
-          // #2529: a whole-stream archive the seal gate holds is recorded as awaiting it, as the truncator records a
-          // prefix cut (#2365), so eligible_not_yet_deleted counts it; any other answer forgets the stream.
-          if (services.GetService<IWorkCoordinator>() is { } coordinator) {
-            _ = await coordinator.RecordCutAwaitingSealAsync(streamId,
-              string.Equals(written.Status, ArchiveStatus.AWAITING_SEAL, StringComparison.Ordinal) ? "archive" : null,
-              null, _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
-          }
-          if (!written.Archived) {
-            LogArchiveRefused(_logger, streamId, written.Status);
-          }
-          return written.Archived;
-        }
+      case Disposition.Archive:
+        return await _archiveAsync(run, streamId, ct).ConfigureAwait(false);
       case Disposition.Delete:
         await _purgeAsync(services, streamId, context.Reason, ct).ConfigureAwait(false);
-        return true;
+        return new Outcome(Ran: true);
       case Disposition.Compact when services.GetService<ICompactionHandler>() is { } compactor:
         await compactor.CompactAsync(context, ct).ConfigureAwait(false);
         await _purgeAsync(services, streamId, context.Reason, ct).ConfigureAwait(false);
-        return true;
+        return new Outcome(Ran: true);
       default:
         LogUnavailable(_logger, streamId, disposition,
           disposition == Disposition.Compact ? "it needs an ICompactionHandler registered, and none is" : "it has not shipped");
-        return false;
+        return new Outcome(Ran: false);
     }
+  }
+
+  // A whole-stream archive. #2529: one the seal gate holds is recorded as awaiting it, as the truncator records a prefix
+  // cut (#2365), so eligible_not_yet_deleted counts it; any other answer forgets the stream. #2666: the record counts the
+  // refusals in a row, which the stream backs off by; a held stream is logged at Debug, because the gate's holds are
+  // counted per origin and a pinned origin is warned about once (#2667), not once per stream per run.
+  private async Task<Outcome> _archiveAsync(Run run, Guid streamId, CancellationToken ct) {
+    var written = await run.Services.GetRequiredService<IArchiveStore>()
+      .WriteAsync(ArchiveBatch.WholeStream(streamId), ct).ConfigureAwait(false);
+    var held = string.Equals(written.Status, ArchiveStatus.AWAITING_SEAL, StringComparison.Ordinal);
+    var heldTask = held ? "archive" : null;
+    var refusals = 0;
+    if (run.Services.GetService<IWorkCoordinator>() is { } coordinator) {
+      refusals = await coordinator.RecordCutAwaitingSealAsync(streamId, heldTask, null, _timeProvider.GetUtcNow(), ct)
+        .ConfigureAwait(false);
+    }
+    if (held) {
+      var retryAt = run.HeldUntil(refusals);
+      LogArchiveHeld(_logger, streamId, refusals, retryAt);
+      return new Outcome(Ran: false, HeldRefusals: refusals);
+    }
+    if (!written.Archived) {
+      LogArchiveRefused(_logger, streamId, written.Status);
+    }
+    return new Outcome(written.Archived);
   }
 
   private static Task<StreamPurgeReport> _purgeAsync(IServiceProvider services, Guid streamId, DestructionReason reason, CancellationToken ct) =>
@@ -373,6 +410,9 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
 
   [LoggerMessage(Level = LogLevel.Warning, Message = "Archiving stream {StreamId} was refused ({Status}); its disposition is deferred")]
   static partial void LogArchiveRefused(ILogger logger, Guid streamId, string status);
+
+  [LoggerMessage(Level = LogLevel.Debug, Message = "Archiving stream {StreamId} is held by the seal gate (awaiting_seal, refusal {Refusals} in a row); retried at {RetryAt}")]
+  static partial void LogArchiveHeld(ILogger logger, Guid streamId, int refusals, DateTimeOffset retryAt);
 
   [LoggerMessage(Level = LogLevel.Warning, Message = "Stream {StreamId} kept: its disposition is {Disposition}, which cannot run: {Reason}")]
   static partial void LogUnavailable(ILogger logger, Guid streamId, Disposition disposition, string reason);
