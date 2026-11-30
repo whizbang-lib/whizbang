@@ -31,4 +31,8 @@ public sealed class StreamModel<TModel> : IStreamModel<TModel> where TModel : cl
   /// <inheritdoc/>
   public Task<TModel?> GetAsync(Guid streamId, CancellationToken cancellationToken = default) =>
     _fold.FoldAsync(streamId, PendingStreamEvents.Of(streamId, _fold.EventTypes, _services), cancellationToken);
+
+  /// <inheritdoc/>
+  public Task<TModel?> GetUnscopedAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
 }

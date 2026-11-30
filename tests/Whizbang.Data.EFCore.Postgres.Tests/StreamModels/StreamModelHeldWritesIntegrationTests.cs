@@ -34,6 +34,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.StreamModels;
 public class StreamModelHeldWritesIntegrationTests : EFCoreTestBase {
   [Test]
   public async Task AReceptorThatPublishesToItsStream_ThenReadsIt_SeesWhatItPublishedAsync() {
+    // The stream model applies the caller's scope (#2674), so the commands are sent as one tenant's caller.
+    using var caller = StreamModelHost.AsTenant("tenant-a");
     var probe = new HeldReadProbe();
     await using var provider = _compose(probe);
     var listId = TrackedGuid.New().Value;
@@ -50,6 +52,8 @@ public class StreamModelHeldWritesIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task ANestedLocalInvoke_ReadsTheStreamTheOuterReceptorPublishedTo_AndSeesTheOutersEventAsync() {
+    // The stream model applies the caller's scope (#2674), so the commands are sent as one tenant's caller.
+    using var caller = StreamModelHost.AsTenant("tenant-a");
     var probe = new HeldReadProbe();
     await using var provider = _compose(probe);
     var listId = TrackedGuid.New().Value;
@@ -69,7 +73,9 @@ public class StreamModelHeldWritesIntegrationTests : EFCoreTestBase {
     // The delivery carries no caller's scope; what is under test is the refusal, not the security gate
     await using var provider = StreamModelHost.Compose(CreateDbContext, services => services
       .AddSingleton(probe)
-      .Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true })));
+      .Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }))
+      // ...nor any tenant, so its stream model read is across scopes (#2674)
+      .Configure<Whizbang.Core.Configuration.WhizbangCoreOptions>(o => o.DefaultQueryScope = Whizbang.Core.Lenses.QueryScope.Global));
     var listId = TrackedGuid.New().Value;
     var envelope = new MessageEnvelope<AddRowThenRefuse> {
       MessageId = MessageId.New(),
@@ -95,6 +101,8 @@ public class StreamModelHeldWritesIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task ALocalCaller_ReadThenRefused_GetsTheRefusalAndNothingIsWrittenAsync() {
+    // The stream model applies the caller's scope (#2674), so the commands are sent as one tenant's caller.
+    using var caller = StreamModelHost.AsTenant("tenant-a");
     var probe = new HeldReadProbe();
     await using var provider = _compose(probe);
     var listId = TrackedGuid.New().Value;

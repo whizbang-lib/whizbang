@@ -69,6 +69,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
     return fold.Exists ? fold.Model : null;
   }
 
+  /// <inheritdoc/>
+  Task<StreamFold<TModel>> IPerspectiveStreamFold<TModel>.FoldAsync(
+      Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, StreamFoldOptions options, CancellationToken cancellationToken) =>
+    throw new NotImplementedException();
+
   /// <summary>The model a fold on read carries from event to event.</summary>
   private sealed class StreamFoldState(TModel? stored, TPerspective perspective, Guid streamId) {
     public TModel? Model { get; set; } = stored;
