@@ -543,7 +543,7 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     }
     if (info.EphemeralDestruction is not null) {
       initParts.Add(_snippet("INIT_EPHEMERAL", info.EphemeralDestruction, "__DESTRUCTION__")
-        .Replace("__STORAGE__", info.EphemeralStorage ?? string.Empty)
+        .Replace("__STORAGE__", info.EphemeralStorage)
         .Replace("__REWIND_GRACE_SECONDS__", _number(info.EphemeralRewindGraceSeconds))
         .Replace("__TTL_SECONDS__", _number(info.EphemeralTtlSeconds)));
     }
