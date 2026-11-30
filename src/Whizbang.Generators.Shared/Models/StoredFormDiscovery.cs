@@ -224,7 +224,7 @@ public static class StoredFormDiscovery {
     walk.Migrations.Add(new StoredFormInfo(0, $"{path}:renamed-from:{previous}",
       $"{STEP}Rename({_literal(path)}, {_literal(previous!)})",
       column, column is null ? StoredFormColumnAction.None : StoredFormColumnAction.Rename,
-      PreviousColumn: declaredColumn ?? NamingConventionUtilities.ToSnakeCase(previous!)));
+      PreviousColumn: PostgresIdentifiers.ColumnName(declaredColumn, previous!)));
   }
 
   private static void _retype(Walk walk, string path, ITypeSymbol? previously, ITypeSymbol current, string? column) {

@@ -1471,7 +1471,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         }
       }
 
-      columnName ??= NamingConventionUtilities.ToSnakeCase(property.Name);
+      // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+      columnName = PostgresIdentifiers.ColumnName(columnName, property.Name);
 
       return new PhysicalFieldInfoCompact(
           PropertyName: property.Name,

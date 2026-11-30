@@ -1113,8 +1113,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       }
     }
 
-    // Generate column name from property name if not specified
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     return new PhysicalFieldInfo(
         PropertyName: propertyName,
@@ -1188,8 +1188,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       }
     }
 
-    // Generate column name from property name if not specified
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     return new PhysicalFieldInfo(
         PropertyName: propertyName,
