@@ -129,7 +129,7 @@ public class SplitDocumentRegistryTests {
     await Assert.That(projection.Parameters.Single()).IsSameReferenceAs(_columns.Parameters[0])
       .Because("the projection is over the columns' own row, so the columns' body reads the projection's row");
     await Assert.That(call.Method.Name).IsEqualTo(nameof(SplitDocumentRegistry.WithColumns));
-    await Assert.That(call.Method.GetGenericArguments()).IsEquivalentTo(new[] { typeof(ProjectionProbeModel), typeof(ProbeColumns) });
+    await Assert.That(call.Method.GetGenericArguments()).IsEquivalentTo([typeof(ProjectionProbeModel), typeof(ProbeColumns)]);
     var data = (MemberExpression)call.Arguments[0];
     await Assert.That(data.Member.Name).IsEqualTo("Data");
     await Assert.That(data.Expression).IsSameReferenceAs(_columns.Parameters[0]);

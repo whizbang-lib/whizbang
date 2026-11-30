@@ -78,7 +78,7 @@ public partial class SplitProjectionShapesIntegrationTests {
 
     await Assert.That(filtered.Single().Id).IsEqualTo(first);
     await Assert.That(filtered.Single().Totals["tax"]).IsEqualTo(2).Because("the filter moves beneath the projection, which is still copied");
-    await Assert.That(sorted.Select(m => m.Id)).IsEquivalentTo(new[] { second, first }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(sorted.Select(m => m.Id)).IsEquivalentTo([second, first], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(sorted[0].Totals["tax"]).IsEqualTo(3);
     await Assert.That(grouped.Single().Key).IsEqualTo("open");
     await Assert.That(grouped.Single().Count).IsEqualTo(2);

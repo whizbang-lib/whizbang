@@ -254,7 +254,7 @@ public partial class SplitProjectionShapesIntegrationTests {
       new() { ["labels"] = new List<SplitLabel> { new("color", "red"), new("size", "L") } });
 
     foreach (var (way, model) in await _readEveryWayAsync<SplitShapeJsonbRecordList>(id)) {
-      await Assert.That(model.Labels).IsEquivalentTo(new[] { new SplitLabel("color", "red"), new SplitLabel("size", "L") }).Because(way);
+      await Assert.That(model.Labels).IsEquivalentTo([new SplitLabel("color", "red"), new SplitLabel("size", "L")]).Because(way);
     }
   }
 
@@ -299,7 +299,7 @@ public partial class SplitProjectionShapesIntegrationTests {
     foreach (var (way, model) in await _readEveryWayAsync<SplitShapePrimitiveCollections>(id)) {
       await Assert.That(model.Tags).IsEquivalentTo(_ab).Because(way);
       await Assert.That(model.Codes).IsEquivalentTo(_xy).Because(way);
-      await Assert.That(model.Refs).IsEquivalentTo(new[] { _ref }).Because(way);
+      await Assert.That(model.Refs).IsEquivalentTo([_ref]).Because(way);
       await Assert.That(model.Counts).IsEquivalentTo(_oneTwoThree).Because(way);
     }
   }
@@ -313,7 +313,7 @@ public partial class SplitProjectionShapesIntegrationTests {
 
     foreach (var (way, model) in await _readEveryWayAsync<SplitShapeDeclaredArrays>(id)) {
       await Assert.That(model.Words).IsEquivalentTo(_oneTwo).Because(way);
-      await Assert.That(model.Keys).IsEquivalentTo(new[] { _ref, _artwork }).Because(way);
+      await Assert.That(model.Keys).IsEquivalentTo([_ref, _artwork]).Because(way);
     }
   }
 
