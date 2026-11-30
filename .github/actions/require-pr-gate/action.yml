@@ -30,16 +30,19 @@ runs:
         SONAR_CHECK: 'SonarCloud Code Analysis'
       run: |
         set -euo pipefail
+        # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+        # a 4xx (#2684): a single 502 must not refuse a publish.
+        ghapi() { pwsh -NoProfile -File "$GITHUB_ACTION_PATH/../../scripts/Invoke-GhApi.ps1" "$@"; }
         # Addressed by workflow PATH, not by name: ci.yml sets a run-name.
-        PR_RUN=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=pull_request&status=completed&per_page=30" \
+        PR_RUN=$(ghapi "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=pull_request&status=completed&per_page=30" \
           --jq '[.workflow_runs[]] | sort_by(.run_started_at) | last | .id // ""')
         if [ -z "$PR_RUN" ]; then
           echo "::error::No completed pull-request CI run for $SHA, so its coverage and Sonar gate never ran. Changes reach a published build only through a PR."
           exit 1
         fi
-        QUALITY=$(gh api "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100" \
+        QUALITY=$(ghapi "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100" \
           | jq -r --arg n "$QUALITY_JOB" '[.jobs[] | select(.name == $n)][0].conclusion // "missing"')
-        SONAR=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=$(jq -rn --arg s "$SONAR_CHECK" '$s|@uri')&per_page=10" \
+        SONAR=$(ghapi "repos/$REPO/commits/$SHA/check-runs?check_name=$(jq -rn --arg s "$SONAR_CHECK" '$s|@uri')&per_page=10" \
           --jq '[.check_runs[] | .conclusion // "pending"] | if length == 0 then "missing" elif any(. == "success") then "success" else .[0] end')
         echo "PR run $PR_RUN for $SHA: '$QUALITY_JOB' = $QUALITY; '$SONAR_CHECK' = $SONAR"
         if [ "$QUALITY" != success ] || [ "$SONAR" != success ]; then

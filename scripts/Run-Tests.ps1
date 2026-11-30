@@ -1829,6 +1829,21 @@ try {
         exit 1
     }
 
+    # The projects in Whizbang.slnx: full path -> the path the solution names it by.
+    function Get-SolutionProjectMap {
+        $solutionPath = Join-Path -Path $repoRoot -ChildPath 'Whizbang.slnx'
+        $map = @{}
+        if (Test-Path $solutionPath) {
+            foreach ($m in [regex]::Matches((Get-Content $solutionPath -Raw), '<Project Path="([^"]+\.csproj)"')) {
+                $map[[System.IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $m.Groups[1].Value))] = $m.Groups[1].Value
+            }
+        }
+        return $map
+    }
+
+    # Whether this run has built the whole solution (Ensure-BuildExists), which builds every project in it.
+    $script:solutionBuilt = $false
+
     # Helper function to ensure build exists for dynamic DLL discovery
     function Ensure-BuildExists {
         # Discovery maps a BUILT DLL back to its .csproj and only then reads <WhizbangTestType>, so a
@@ -1848,13 +1863,7 @@ try {
         # so a project outside it (a benchmark, the soak suite) stays unbuilt however often it runs:
         # counting one made every invocation rebuild the whole solution for nothing. In CI that was
         # every test suite, about eight minutes each, on every run.
-        $solutionPath = Join-Path -Path $repoRoot -ChildPath 'Whizbang.slnx'
-        $solutionProjects = @{}
-        if (Test-Path $solutionPath) {
-            foreach ($m in [regex]::Matches((Get-Content $solutionPath -Raw), '<Project Path="([^"]+\.csproj)"')) {
-                $solutionProjects[[System.IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $m.Groups[1].Value))] = $true
-            }
-        }
+        $solutionProjects = Get-SolutionProjectMap
         $declaredProjects = @(
             Get-ChildItem -Path $repoRoot -Recurse -Filter "*.csproj" -ErrorAction SilentlyContinue |
                 Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
@@ -1914,6 +1923,55 @@ try {
                 Write-RunError "Build failed. Cannot discover test projects."
                 exit 1
             }
+            $script:solutionBuilt = $true
+        }
+    }
+
+    # Builds every project behind the test modules this run is about to run (#2685). `dotnet test --test-modules`
+    # builds nothing, and Ensure-BuildExists builds only when some test project has no output at all, so without
+    # this a run tests whatever was last built rather than the tree: a test added since then never runs, and a
+    # failure can belong to code that has since changed. -NoBuild skips it, because there the build output is the
+    # tree's (CI downloads it). Projects in the solution build together through a solution filter, in parallel
+    # and with their dependencies once; a project outside it builds on its own. A solution build this run already
+    # did covers every project in the solution.
+    function Build-RunProjects {
+        param([string[]]$ModulePaths)
+        if ($NoBuild) { return }
+        $solution = Get-SolutionProjectMap
+        $inSolution = [System.Collections.Generic.List[string]]::new()
+        $outside = [System.Collections.Generic.List[string]]::new()
+        foreach ($module in @($ModulePaths | Sort-Object -Unique)) {
+            $csproj = Get-CsprojForDll ([System.IO.FileInfo]::new($module))
+            if (-not $csproj) { continue }
+            $full = [System.IO.Path]::GetFullPath($csproj)
+            if ($solution.ContainsKey($full)) {
+                if (-not $script:solutionBuilt -and -not $inSolution.Contains($solution[$full])) { $inSolution.Add($solution[$full]) }
+            } elseif (-not $outside.Contains($full)) {
+                $outside.Add($full)
+            }
+        }
+        $count = $inSolution.Count + $outside.Count
+        if ($count -eq 0) { return }
+        Write-Host "Building the $count test project(s) this run runs..." -ForegroundColor Gray
+        $failed = @()
+        if ($inSolution.Count -gt 0) {
+            $filter = Join-Path ([System.IO.Path]::GetTempPath()) "run-tests-$PID-$([guid]::NewGuid().ToString('N')).slnf"
+            @{ solution = @{ path = (Join-Path $repoRoot 'Whizbang.slnx'); projects = @($inSolution) } } |
+                ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $filter
+            try {
+                & dotnet build $filter --configuration $Configuration --verbosity quiet @fastBuildArgs
+                if ($LASTEXITCODE -ne 0) { $failed += @($inSolution | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) }
+            } finally {
+                Remove-Item -LiteralPath $filter -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($project in $outside) {
+            & dotnet build $project --configuration $Configuration --verbosity quiet @fastBuildArgs
+            if ($LASTEXITCODE -ne 0) { $failed += [System.IO.Path]::GetFileNameWithoutExtension($project) }
+        }
+        if ($failed.Count -gt 0) {
+            Write-RunError "Build failed for the test project(s) this run runs ($($failed -join ', ')), so none of them ran."
+            exit 1
         }
     }
 
@@ -2012,6 +2070,8 @@ try {
                 "correct. Check for build failures first, then the property.")
         }
     }
+
+    Build-RunProjects -ModulePaths $script:testModulePaths
 
     # Each module's results (TRX, Cobertura, binary coverage, a hang dump) beside its own DLL, in
     # bin/<config>/<framework>/TestResults, where the CI uploads, Test-CoverageCollected.ps1 and the coverage report
@@ -2951,6 +3011,16 @@ try {
         # Tee output for failure detection (dotnet test may return 0 despite test failures)
         & dotnet @testArgs | Tee-Object -Variable _testOutput
         $script:_normalModeOutput = $_testOutput -join "`n"
+        # The totals the run history records, from the platform's summary of each module: this mode does not parse
+        # the output as it goes, and left unset they stopped every run under strict mode (ScriptHalted).
+        $totalPassed = 0; $totalFailed = 0; $totalSkipped = 0; $failedTests = @()
+        foreach ($m in [regex]::Matches($script:_normalModeOutput, '(?m)^\s*(succeeded|failed|skipped):\s*(\d+)\s*$')) {
+            switch ($m.Groups[1].Value) {
+                'succeeded' { $totalPassed += [int]$m.Groups[2].Value }
+                'failed' { $totalFailed += [int]$m.Groups[2].Value }
+                'skipped' { $totalSkipped += [int]$m.Groups[2].Value }
+            }
+        }
     }
 
     Move-ModuleTestResult -ResultsRoot $script:moduleResultsRoot -ModulePath $script:testModulePaths | Out-Null

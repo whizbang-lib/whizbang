@@ -648,7 +648,9 @@ function Invoke-Prepare {
         if (-not $continue -and $FailFast) { return @{ Passed = $false; Steps = $script:steps } }
     }
 
-    # Step 4: Build (captured by SonarScanner if started)
+    # Step 4: Build (captured by SonarScanner if started). The suites below take -NoBuild only when this build
+    # succeeded; otherwise each builds what it runs (#2685), rather than running whatever was last built.
+    $script:solutionBuilt = $false
     if ($SkipBuild) {
         $script:stepNumber++
         Write-Host "  ▶ [$($script:stepNumber)/$($script:totalSteps)] Build... ⏭️ Skipped $(Format-StepTiming 'Build')" -ForegroundColor DarkGray
@@ -657,6 +659,7 @@ function Invoke-Prepare {
         $continue = Run-Step -Name "Build" -FailureType "BuildFailure" -ShowOutput -Action {
             $buildResult = Invoke-ProcessWithProgressAndOutput -FilePath "dotnet" -Arguments "build --verbosity minimal" -WorkingDir $repoRoot
             $exitCode = $buildResult.ExitCode
+            $script:solutionBuilt = $exitCode -eq 0
             if ($exitCode -ne 0) {
                 # Extract error lines from build output
                 $errors = @($buildResult.Output -split "`n" |
@@ -694,7 +697,7 @@ function Invoke-Prepare {
         $unitTestLogFile = Join-Path $originalRepoRoot "logs" "pr-unit-tests.log"
         $continue = Run-Step -Name "Unit Tests" -FailureType "TestFailure" -ShowOutput -Action {
             $testScript = Join-Path $PSScriptRoot "Run-Tests.ps1"
-            $testArgs = "-Mode AiUnit -Coverage -FailFast -NoBuild -NoHeader -NoReport -LogFile `"$unitTestLogFile`" -LogMode All"
+            $testArgs = "-Mode AiUnit -Coverage -FailFast $(Get-RunTestsBuildArgument -SolutionBuilt $script:solutionBuilt) -NoHeader -NoReport -LogFile `"$unitTestLogFile`" -LogMode All"
             $testResult = Invoke-ProcessWithProgressAndOutput -FilePath "pwsh" -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$testScript`" $testArgs" -WorkingDir $repoRoot
             $exitCode = $testResult.ExitCode
             if ($exitCode -ne 0) {
@@ -715,7 +718,7 @@ function Invoke-Prepare {
         $componentTestLogFile = Join-Path $originalRepoRoot "logs" "pr-component-tests.log"
         $continue = Run-Step -Name "Component Tests" -FailureType "TestFailure" -ShowOutput -Action {
             $testScript = Join-Path $PSScriptRoot "Run-Tests.ps1"
-            $testArgs = "-Mode AiComponent -Coverage -FailFast -NoBuild -NoHeader -NoReport -LogFile `"$componentTestLogFile`" -LogMode All"
+            $testArgs = "-Mode AiComponent -Coverage -FailFast $(Get-RunTestsBuildArgument -SolutionBuilt $script:solutionBuilt) -NoHeader -NoReport -LogFile `"$componentTestLogFile`" -LogMode All"
             $testResult = Invoke-ProcessWithProgressAndOutput -FilePath "pwsh" -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$testScript`" $testArgs" -WorkingDir $repoRoot
             $exitCode = $testResult.ExitCode
             if ($exitCode -ne 0) {
@@ -735,7 +738,7 @@ function Invoke-Prepare {
         $integrationTestLogFile = Join-Path $originalRepoRoot "logs" "pr-integration-tests.log"
         $continue = Run-Step -Name "Integration Tests" -FailureType "TestFailure" -ShowOutput -Action {
             $testScript = Join-Path $PSScriptRoot "Run-Tests.ps1"
-            $testArgs = "-Mode AiIntegrations -Coverage -FailFast -NoBuild -NoHeader -NoReport -LogFile `"$integrationTestLogFile`" -LogMode All"
+            $testArgs = "-Mode AiIntegrations -Coverage -FailFast $(Get-RunTestsBuildArgument -SolutionBuilt $script:solutionBuilt) -NoHeader -NoReport -LogFile `"$integrationTestLogFile`" -LogMode All"
             $testResult = Invoke-ProcessWithProgressAndOutput -FilePath "pwsh" -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$testScript`" $testArgs" -WorkingDir $repoRoot
             $exitCode = $testResult.ExitCode
             if ($exitCode -ne 0) {
