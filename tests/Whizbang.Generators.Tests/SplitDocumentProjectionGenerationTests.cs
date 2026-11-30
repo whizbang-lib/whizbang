@@ -161,6 +161,50 @@ public class SplitDocumentProjectionGenerationTests {
     }
     """;
 
+  private const string SPLIT_JSONB_SOURCE = """
+    #nullable enable
+    using System;
+    using System.Collections.Generic;
+    using Microsoft.EntityFrameworkCore;
+    using Whizbang.Core;
+    using Whizbang.Core.Perspectives;
+    using Whizbang.Data.EFCore.Custom;
+
+    namespace TestApp;
+
+    public record TicketEvent : IEvent;
+
+    public record Zone(string Code);
+
+    public record Selection {
+      public Dictionary<string, Zone>? Narrowed { get; init; }
+    }
+
+    [PerspectiveStorage(FieldStorageMode.Split)]
+    public record TicketModel {
+      [StreamId]
+      public Guid Id { get; init; }
+
+      [PhysicalField]
+      public Selection Selection { get; init; } = new();
+
+      [PhysicalField]
+      public Dictionary<string, int> Totals { get; init; } = [];
+
+      [PhysicalField]
+      public string Status { get; init; } = "";
+    }
+
+    public class TicketPerspective : IPerspectiveFor<TicketModel, TicketEvent> {
+      public TicketModel Apply(TicketModel currentData, TicketEvent @event) => currentData;
+    }
+
+    [WhizbangDbContext]
+    public class TestDbContext : DbContext {
+      public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+    }
+    """;
+
   private static async Task<List<string>> _linesAsync(string source) {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
     var file = result.GeneratedSources.FirstOrDefault(s => s.HintName == REGISTRATION_FILE);
@@ -172,19 +216,22 @@ public class SplitDocumentProjectionGenerationTests {
   public async Task SplitRecord_RegistersAProjectionThatReadsEveryPromotedColumn_AndACopyWithAWithExpressionAsync() {
     var lines = await _linesAsync(SPLIT_RECORD_SOURCE);
 
-    await Assert.That(lines).Contains($"{REGISTRY}.Register<global::TestApp.TicketModel>(");
+    await Assert.That(lines).Contains($"{REGISTRY}.Register(");
     await Assert.That(lines).Contains(
-        $"r => {REGISTRY}.WithColumns(r.Data, new object?[] {{ "
-        + "global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, \"status\"), "
-        + "global::Microsoft.EntityFrameworkCore.EF.Property<int?>(r, \"size\"), "
-        + "global::Microsoft.EntityFrameworkCore.EF.Property<int>(r, \"priority\"), "
-        + "global::Microsoft.EntityFrameworkCore.EF.Property<global::Pgvector.Vector?>(r, \"embedding\") }),")
-      .Because("the query reads each promoted column the copy fills beside the document, in the order the copy reads them; "
-        + "a computed field is never copied into, so its column is not read");
+        "(global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.TicketModel> r) => new { "
+        + "C0 = global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, \"status\"), "
+        + "C1 = global::Microsoft.EntityFrameworkCore.EF.Property<int?>(r, \"size\"), "
+        + "C2 = global::Microsoft.EntityFrameworkCore.EF.Property<int>(r, \"priority\"), "
+        + "C3 = global::Microsoft.EntityFrameworkCore.EF.Property<global::Pgvector.Vector?>(r, \"embedding\") },")
+      .Because("the query reads each promoted column the copy fills beside the document, each as a typed member of one "
+        + "object rather than an element of an array the provider would build in the database (#2663); a computed field "
+        + "is never copied into, so its column is not read");
+    await Assert.That(lines.Any(l => l.Contains("object?[]", StringComparison.Ordinal))).IsFalse()
+      .Because("an array of the columns is a database array, which cannot hold a jsonb column beside the others (#2663)");
     await Assert.That(lines).Contains($"var row = new {REGISTRY}.Document<global::TestApp.TicketModel>(data);");
-    await Assert.That(lines).Contains("var _status = (string)columns[0]!;");
-    await Assert.That(lines).Contains("var _size = (int?)columns[1];");
-    await Assert.That(lines).Contains("var _embedding = (global::Pgvector.Vector?)columns[3];");
+    await Assert.That(lines).Contains("var _status = columns.C0;");
+    await Assert.That(lines).Contains("var _size = columns.C1;");
+    await Assert.That(lines).Contains("var _embedding = columns.C3;");
     await Assert.That(lines).Contains(
         "row.Data = row.Data with { Status = _status, Size = _size ?? row.Data.Size, Priority = _priority, "
         + "Embedding = _embedding is not null ? _embedding.ToArray() : row.Data.Embedding };")
@@ -196,7 +243,9 @@ public class SplitDocumentProjectionGenerationTests {
   public async Task SplitClass_WithAnInitOnlyPromotedField_RegistersACopyIntoANewInstanceAsync() {
     var lines = await _linesAsync(SPLIT_CLASS_SOURCE);
 
-    await Assert.That(lines.Count(l => l == $"{REGISTRY}.Register<global::TestApp.TicketModel>(")).IsEqualTo(1);
+    await Assert.That(lines.Count(l => l.StartsWith(
+        "(global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.TicketModel> r) => new {", StringComparison.Ordinal)))
+      .IsEqualTo(1);
     await Assert.That(lines.Count(l => l ==
         "row.Data = new global::TestApp.TicketModel { Id = row.Data.Id, Status = _status, Size = _size ?? row.Data.Size, Note = row.Data.Note };"))
       .IsEqualTo(3).Because("the projection's copy and both hydrators copy a class with an init-only promoted field the same way");
@@ -208,5 +257,18 @@ public class SplitDocumentProjectionGenerationTests {
 
     await Assert.That(lines.Any(l => l.Contains(REGISTRY, StringComparison.Ordinal))).IsFalse()
       .Because("an Extracted document keeps every promoted field, so its projection needs no columns");
+  }
+
+  [Test]
+  public async Task SplitRecord_WithJsonbColumns_ReadsEachAsATypedMemberBesideTheScalarsAsync() {
+    var lines = await _linesAsync(SPLIT_JSONB_SOURCE);
+
+    await Assert.That(lines).Contains(
+        "(global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.TicketModel> r) => new { "
+        + "C0 = global::Microsoft.EntityFrameworkCore.EF.Property<global::TestApp.Selection>(r, \"selection\"), "
+        + "C1 = global::Microsoft.EntityFrameworkCore.EF.Property<global::System.Collections.Generic.Dictionary<string, int>>(r, \"totals\"), "
+        + "C2 = global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, \"status\") },")
+      .Because("a jsonb column, an object or a dictionary, is read under its own converter as one member of the object (#2663)");
+    await Assert.That(lines).Contains("row.Data = row.Data with { Selection = _selection, Totals = _totals, Status = _status };");
   }
 }
