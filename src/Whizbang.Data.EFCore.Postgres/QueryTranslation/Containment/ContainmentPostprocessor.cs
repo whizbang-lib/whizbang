@@ -1,10 +1,12 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Internal;
 
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -21,6 +23,11 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 /// what the earlier attempt could not do.
 /// </remarks>
 /// <remarks>
+/// The base is Npgsql's own postprocessor, so every pass it runs also runs here: its type-mapping inference (which gives a
+/// primitive collection parameter such as <c>@ids</c> its mapping), unnest, set-operation typing and tree pruning (#2677).
+/// Derived from the relational postprocessor, a query Npgsql answers failed only on a Whizbang context.
+/// </remarks>
+/// <remarks>
 /// An application with a query postprocessor of its own derives from this one and calls <see cref="Process"/> on the base,
 /// before or after its own step, so Whizbang's rewrites still run; its factory derives from
 /// <see cref="ContainmentPostprocessorFactory"/> (#2518).
@@ -28,17 +35,19 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 /// <docs>contributors/perspective-query-pipeline</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/ContainmentSqlRewriterTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Convention_AQueryPostprocessorDerivedFromWhizbangs_RunsBesideItAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/NpgsqlPostprocessingParityTests.cs</tests>
+[SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+  Justification = "Npgsql's postprocessor has no public base; deriving from it runs every pass Npgsql runs, as the migrations differ derives from Entity Framework's (#2677).")]
 public class ContainmentPostprocessor(
     QueryTranslationPostprocessorDependencies dependencies,
     RelationalQueryTranslationPostprocessorDependencies relationalDependencies,
     RelationalQueryCompilationContext queryCompilationContext)
-    : RelationalQueryTranslationPostprocessor(dependencies, relationalDependencies, queryCompilationContext) {
+    : NpgsqlQueryTranslationPostprocessor(dependencies, relationalDependencies, queryCompilationContext) {
   /// <inheritdoc/>
   public override Expression Process(Expression query) {
     ArgumentNullException.ThrowIfNull(query);
 
     var translated = base.Process(query);
-
 
     // Unconditional, and first. A temporal inside a document is stored as the canonical number
     // whatever else is in force, so a query that reads one as a timestamp is refused by the database
