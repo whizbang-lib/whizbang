@@ -207,6 +207,19 @@ public class StrongIdScalarRewriteIntegrationTests {
       logger);
 
   /// <summary>
+  /// The most runs a settle loop takes before it fails: eight batches walk these tables, so a loop past this is one whose
+  /// rewrite never settles, and it fails naming what it ran rather than spinning (round 9).
+  /// </summary>
+  private const int MAX_SETTLE_RUNS = 20;
+
+  private static void _failUnlessSettlingWithin(int runs, int most, string what) {
+    if (runs >= most) {
+      throw new InvalidOperationException(
+        $"The rewrite had not settled after {runs} {what}; it should settle within eight batches.");
+    }
+  }
+
+  /// <summary>
   /// The fleet registry and the strong-id gate's settings, reduced to what the gate reads, with one live instance that
   /// reads and writes the UUID string: the fleet the rewrite runs for.
   /// </summary>
@@ -357,6 +370,7 @@ public class StrongIdScalarRewriteIntegrationTests {
     var runs = 2;
     while ((await _runAsync(batchSize: 2, maxBatches: 1)).Outcome != BatchedRewriteOutcome.Settled) {
       runs++;
+      _failUnlessSettlingWithin(runs, MAX_SETTLE_RUNS, "one-batch runs over five rows");
     }
     runs++;
 
@@ -416,6 +430,7 @@ public class StrongIdScalarRewriteIntegrationTests {
     var runs = (await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => _runAsync(batchSize: 2)))).ToList();
     while (runs[^1].Outcome != BatchedRewriteOutcome.Settled) {
       // A run that lost the lock to the other stops; this finishes whatever both left.
+      _failUnlessSettlingWithin(runs.Count, MAX_SETTLE_RUNS, "runs after two at once over six rows");
       runs.Add(await _runAsync(batchSize: 2));
     }
 

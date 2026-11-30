@@ -33,14 +33,29 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
 
   private const int PGBOUNCER_PORT = 6432;
 
+  /// <summary>
+  /// How long the pooler's port may take to listen once its container runs. Testcontainers' default wait retries for an
+  /// hour, each check a Docker exec with no timeout of its own (round 9).
+  /// </summary>
+  private static readonly TimeSpan _portWait = TimeSpan.FromMinutes(2);
+
+  /// <summary>How long starting the pooler may take in all, the image pull included.</summary>
+  private static readonly TimeSpan _startDeadline = TimeSpan.FromMinutes(3);
+
+  /// <summary>
+  /// Bounded so a pooler that never starts, or a statement that never returns through it, fails the test in minutes,
+  /// naming what it waited for, rather than holding the run (round 9).
+  /// </summary>
   [Test]
-  public async Task AWriterThroughAPoolerAlias_SeesTheGateOpenedOnADirectConnection_AndSaysSoInItsHeartbeatAsync() {
-    await using var pooler = await _startPoolerAsync("orders_alias");
+  [Timeout(300_000)]
+  public async Task AWriterThroughAPoolerAlias_SeesTheGateOpenedOnADirectConnection_AndSaysSoInItsHeartbeatAsync(
+      CancellationToken cancellationToken) {
+    await using var pooler = await _startPoolerAsync("orders_alias", cancellationToken);
     var aliased = _aliasedConnectionString(pooler, "orders_alias");
     await using (var direct = new NpgsqlConnection(ConnectionString)) {
-      await direct.OpenAsync();
+      await direct.OpenAsync(cancellationToken);
       await _beatAsync(direct, """{"stored_form_level":2,"strong_id_document_level":1}""");
-      await Assert.That((await StrongIdDocumentGate.CheckAsync(direct, "public")).State)
+      await Assert.That((await StrongIdDocumentGate.CheckAsync(direct, "public", cancellationToken: cancellationToken)).State)
         .IsEqualTo(StrongIdDocumentGateState.Open);
     }
     var (dataSource, options) = CreateContextOptions(aliased);
@@ -50,12 +65,12 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
 
     await using (var context = new WorkCoordinationDbContext(options)) {
       var store = new EFCorePostgresPerspectiveStore<Order>(context, "wh_per_order", new PostgresUpsertStrategy());
-      await store.UpsertAsync(streamId, new Order { OrderId = new TestOrderId(streamId), Amount = 5m, Status = "Created" });
+      await store.UpsertAsync(streamId, new Order { OrderId = new TestOrderId(streamId), Amount = 5m, Status = "Created" }, cancellationToken);
     }
     await using (var context = new WorkCoordinationDbContext(options)) {
       var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
         context, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
-      await coordinator.RecordHeartbeatAsync(new HeartbeatRequest(instance, "svc", "pooled", 1));
+      await coordinator.RecordHeartbeatAsync(new HeartbeatRequest(instance, "svc", "pooled", 1), cancellationToken);
     }
 
     await Assert.That(new NpgsqlConnectionStringBuilder(aliased).Database).IsEqualTo("orders_alias");
@@ -67,12 +82,24 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
       .Because("the heartbeat says what this process writes, so the stored-form rewrite can start");
   }
 
+  /// <summary>A pooler that misses its deadline fails at once, saying what it was waiting for, rather than hanging.</summary>
+  [Test]
+  [Timeout(60_000)]
+  public async Task APoolerThatMissesItsDeadline_FailsNamingWhatItWaitedForAsync(CancellationToken cancellationToken) {
+    var missed = await Assert.ThrowsAsync<TimeoutException>(
+      async () => await _startPoolerAsync("orders_alias", cancellationToken, startDeadline: TimeSpan.FromMilliseconds(1)));
+
+    await Assert.That(missed!.Message).Contains(PGBOUNCER_IMAGE).And.Contains("pulling the image")
+      .And.Contains(PGBOUNCER_PORT.ToString(System.Globalization.CultureInfo.InvariantCulture));
+  }
+
   /// <summary>
   /// Starts pgbouncer with one database, <paramref name="alias"/>, that reaches this test's database on the shared
   /// PostgreSQL server under its own name, pooling in transaction mode, as production does: each transaction may reach a
-  /// different server connection.
+  /// different server connection. Its port wait and its start, the image pull included, each have a deadline, and missing
+  /// one fails with a <see cref="TimeoutException"/> that says which.
   /// </summary>
-  private async Task<IContainer> _startPoolerAsync(string alias) {
+  private async Task<IContainer> _startPoolerAsync(string alias, CancellationToken cancellationToken, TimeSpan? startDeadline = null) {
     var server = new NpgsqlConnectionStringBuilder(ConnectionString);
     var ini = $"""
       [databases]
@@ -92,9 +119,21 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
       .WithResourceMapping(Encoding.UTF8.GetBytes(ini), "/etc/pgbouncer/pgbouncer.ini")
       .WithResourceMapping(Encoding.UTF8.GetBytes(users), "/etc/pgbouncer/userlist.txt")
       .WithPortBinding(PGBOUNCER_PORT, assignRandomHostPort: true)
-      .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(PGBOUNCER_PORT))
+      .WithWaitStrategy(Wait.ForUnixContainer()
+        .UntilInternalTcpPortIsAvailable(PGBOUNCER_PORT, wait => wait.WithTimeout(_portWait)))
       .Build();
-    await container.StartAsync();
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var allowed = startDeadline ?? _startDeadline;
+    deadline.CancelAfter(allowed);
+    try {
+      await container.StartAsync(deadline.Token);
+    } catch (Exception e) when (e is OperationCanceledException or TimeoutException) {
+      await container.DisposeAsync();
+      throw new TimeoutException(
+        $"pgbouncer ({PGBOUNCER_IMAGE}) did not start within {allowed}, or its port "
+        + $"{PGBOUNCER_PORT} did not listen within {_portWait}: pulling the image, starting the container "
+        + "or waiting for the port.", e);
+    }
     return container;
   }
 
