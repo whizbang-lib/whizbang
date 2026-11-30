@@ -1462,43 +1462,62 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
   }
 
-  /// <inheritdoc />
+  /// <summary>
+  /// The record call this driver published before #2666, kept so a consumer compiled against it still binds: it records a
+  /// whole-stream cut (no version) through the counting overload.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="now">When the cut was held.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsAwaitingSealSqlTests.cs:ThePublishedFourValueRecordOnTheDriver_StillRecordsAHeldWholeStreamCutAsync</tests>
   public Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
-      // 494: one row per stream the seal holds, by primary key; any other answer removes it.
-      cmd.CommandText = task is null
-        ? $"DELETE FROM {schema}.wh_integrity_cuts_awaiting_seal WHERE stream_id = @p_stream"
-        : $"""
-          INSERT INTO {schema}.wh_integrity_cuts_awaiting_seal (stream_id, task, since) VALUES (@p_stream, @p_task, @p_now)
-          ON CONFLICT (stream_id) DO UPDATE SET task = EXCLUDED.task
-          """;
+    RecordCutAwaitingSealAsync(streamId, task, throughVersion: null, now, cancellationToken);
+
+  /// <inheritdoc />
+  public Task<int> RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // 494, 795 (#2666): one row per stream the seal holds, by primary key, counting its refusals in a row and naming the
+      // origin whose seal holds it; any other answer removes it.
+#pragma warning disable S2077 // Schema-qualified function name built from a validated schema constant; every value is bound.
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_record_cut_awaiting_seal")}(@p_stream, @p_task, @p_through, @p_now)";
+#pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_task", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)task ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)throughVersion ?? DBNull.Value });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
-      return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
     }, cancellationToken);
 
   /// <inheritdoc />
   public Task<Whizbang.Core.Observability.CutsAwaitingSeal> GetCutsAwaitingSealAsync(int cap, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      // 494: per task, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_task.
+      // 494: per task, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_task. 796 (#2667): per origin whose seal
+      // holds streams, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_origin (a row with an origin).
       cmd.CommandText = $"""
-        SELECT t.task, (SELECT COUNT(*) FROM (
+        SELECT t.task, NULL::uuid AS origin, (SELECT COUNT(*) FROM (
                           SELECT 1 FROM {schema}.wh_integrity_cuts_awaiting_seal c WHERE c.task = t.task
                           LIMIT GREATEST(@p_cap, 1)::BIGINT + 1) x) AS held
         FROM (VALUES ('truncate'), ('archive')) AS t(task)
+        UNION ALL
+        SELECT NULL, h.held_origin_service_id, h.held FROM {BuildSchemaQualifiedName(schema, "wh_integrity_cuts_held_by_origin")}(@p_cap) h
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_cap", cap));
       var tasks = new Dictionary<string, Whizbang.Core.Observability.PendingRows>(StringComparer.Ordinal);
+      var origins = new Dictionary<Guid, Whizbang.Core.Observability.PendingRows>();
       var limit = Math.Max(cap, 1);
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        var held = reader.GetInt64(1);
-        if (held > 0) {
-          tasks[reader.GetString(0)] = new Whizbang.Core.Observability.PendingRows(Math.Min(held, limit), held > limit);
+        var held = reader.GetInt64(2);
+        var rows = new Whizbang.Core.Observability.PendingRows(Math.Min(held, limit), held > limit);
+        if (!await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)) {
+          origins[reader.GetGuid(1)] = rows;
+        } else if (held > 0) {
+          tasks[reader.GetString(0)] = rows;
         }
       }
-      return new Whizbang.Core.Observability.CutsAwaitingSeal { Reported = true, Tasks = tasks };
+      return new Whizbang.Core.Observability.CutsAwaitingSeal { Reported = true, Tasks = tasks, Origins = origins };
     }, cancellationToken);
 
   /// <inheritdoc />
@@ -3548,12 +3567,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // GREATEST: monotonic by construction — a late or replayed advance can only move forward.
+      // 795 (#2666): every held stream the seal now passes is made due at once, so it is retried on the next run rather
+      // than after its backoff. It runs only on an advance, and reads only that origin's held streams below the seal.
       cmd.CommandText = $"""
-        INSERT INTO {schema}.wh_integrity_seals (origin_service_id, sealed_through, updated_at)
-        VALUES (@p_origin, @p_through, NOW())
-        ON CONFLICT (origin_service_id) DO UPDATE
-          SET sealed_through = GREATEST(wh_integrity_seals.sealed_through, EXCLUDED.sealed_through),
-              updated_at = NOW()
+        WITH sealed AS (
+          INSERT INTO {schema}.wh_integrity_seals (origin_service_id, sealed_through, updated_at)
+          VALUES (@p_origin, @p_through, NOW())
+          ON CONFLICT (origin_service_id) DO UPDATE
+            SET sealed_through = GREATEST(wh_integrity_seals.sealed_through, EXCLUDED.sealed_through),
+                updated_at = NOW()
+          RETURNING sealed_through
+        )
+        SELECT {BuildSchemaQualifiedName(schema, "wh_release_cuts_held_by_seal")}(@p_origin, sealed.sealed_through) FROM sealed
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", through));

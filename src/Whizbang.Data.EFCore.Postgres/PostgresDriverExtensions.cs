@@ -460,6 +460,12 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#a-seal-nothing-audits</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, UnauditedSealReportStep>(
           UnauditedSealReportStep.FromServices));
+        // TURNKEY: the maintenance step that names every origin whose seal a discrepancy repair gave up on pins (#2667),
+        // once per origin; what it warned about is kept in a singleton, so later cycles do not warn again.
+        // <docs>resilience/stream-integrity#a-seal-repair-gave-up-on</docs>
+        selector.Services.TryAddSingleton<SealPinMemory>();
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SealPinReportStep>(
+          SealPinReportStep.FromServices));
         // TURNKEY: the maintenance step that asks origins for the commit sequences of the events this service received from
         // them without one (#2544), in bounded batches, idle-gated and under the maintainer turn.
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>

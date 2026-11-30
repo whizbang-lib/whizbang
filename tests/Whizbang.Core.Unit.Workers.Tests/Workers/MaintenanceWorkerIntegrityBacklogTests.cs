@@ -34,6 +34,8 @@ public class MaintenanceWorkerIntegrityBacklogTests {
     OutboundDeliveries = 4_100,
   };
 
+  private static readonly Guid _heldBy = new("0192f1a0-0000-7000-8000-000000002667");
+
   private sealed class BacklogCoordinator : IWorkCoordinator {
     public LedgerBacklogSnapshot Backlog { get; set; } = _backlog;
     public Exception? Throw { get; set; }
@@ -58,6 +60,7 @@ public class MaintenanceWorkerIntegrityBacklogTests {
       Task.FromResult(new CutsAwaitingSeal {
         Reported = true,
         Tasks = new Dictionary<string, PendingRows>(StringComparer.Ordinal) { ["truncate"] = new(7, false) },
+        Origins = new Dictionary<Guid, PendingRows> { [_heldBy] = new(5, false) },
       });
 
     public Task<IntegritySealReading> GetIntegritySealReadingAsync(
@@ -295,10 +298,15 @@ public class MaintenanceWorkerIntegrityBacklogTests {
     await worker.RunMaintenanceOnceAsync(CancellationToken.None);
     var held = ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.eligible_not_yet_deleted");
     await Assert.That(held.Single().Value).IsEqualTo(7L);
+    var byOrigin = ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.eligible_not_yet_deleted_by_origin");
+    await Assert.That(byOrigin.Single().Value).IsEqualTo(5L).Because("#2667: the same reading counts the streams per origin");
+    await Assert.That(byOrigin.Single().Tags["origin_service_id"]).IsEqualTo(_heldBy.ToString());
 
     await permit.ChangeAsync(RunState.Paused, CancellationToken.None);
     await worker.RunMaintenanceOnceAsync(CancellationToken.None);
     await Assert.That(ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.eligible_not_yet_deleted"))
+      .IsEmpty();
+    await Assert.That(ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.eligible_not_yet_deleted_by_origin"))
       .IsEmpty();
   }
 }
