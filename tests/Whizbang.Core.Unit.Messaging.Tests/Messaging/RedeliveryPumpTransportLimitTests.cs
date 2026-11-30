@@ -59,8 +59,8 @@ public class RedeliveryPumpTransportLimitTests {
 
     var published = await pump.PublishAsync([before, oversized, after], topic: "repair-topic", target: "svc");
 
-    await Assert.That(published).IsEqualTo(1);
-    await Assert.That(transport.Composites.Single().InnerEventIds).IsEquivalentTo([before.EventId, after.EventId],
+    await Assert.That(published).IsEqualTo(2).Because("the bundle was split around the event that cannot fit");
+    await Assert.That(transport.Composites.SelectMany(c => c.InnerEventIds).ToList()).IsEquivalentTo([before.EventId, after.EventId],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the event that cannot fit is left out; the rest of the request is still answered (#2704)");
     await Assert.That(pump.RefusedEventIds).IsEquivalentTo([oversized.EventId]);
@@ -146,6 +146,38 @@ public class RedeliveryPumpTransportLimitTests {
       .Because("a stream whose every event was refused is named too, so no bucket of it is marked from this answer");
     await Assert.That(bundle.AnswerBundleCount).IsEqualTo(1).Because("the answer still ends, with the bundles it has");
     await Assert.That(pump.RefusedEventIds.Count).IsEqualTo(3);
+  }
+
+  [Test]
+  public async Task PublishAnswer_AStreamWhoseOnlyEventIsRefused_IsNamedOnABundleThatCarriesItWholeOtherwiseAsync() {
+    var transport = new LimitedTransport(SERVICE_BUS_STANDARD);
+    var pump = _pump(transport);
+    var whole = TrackedGuid.New().Value;
+    var refused = TrackedGuid.New().Value;
+    var shipped = _evt(whole, 1);
+
+    _ = await pump.PublishAnswerAsync([shipped, _evt(refused, 1, bodyBytes: 300 * 1024)], new RedeliveryAnswerWindow(0, 100),
+      topic: "repair-topic", target: "svc");
+
+    var bundle = transport.Composites.Single();
+    await Assert.That(bundle.InnerEventIds).IsEquivalentTo([shipped.EventId]);
+    await Assert.That(bundle.AnsweredPartialStreamIds).IsEquivalentTo([refused])
+      .Because("the bundle carries its own stream whole, and names the refused one so no bucket of it is marked");
+  }
+
+  [Test]
+  public async Task Publish_WithAnEmptyHookChain_SendsTheBundleAsItIsAsync() {
+    var transport = new LimitedTransport(SERVICE_BUS_STANDARD);
+    var pump = new RedeliveryPump(transport, new EnvelopeSerializer(_json), _instance(), new CompositeFactory()) {
+      JsonOptions = _json,
+      PostSerializeHooks = new PostSerializeHookChain([]),
+    };
+    var evt = _evt(TrackedGuid.New().Value, 1);
+
+    _ = await pump.PublishAsync([evt], topic: "repair-topic", target: "svc");
+
+    await Assert.That(transport.Sent.Single().Bytes).IsNull().Because("no hook to run, so the transport serializes it");
+    await Assert.That(transport.Composites.Single().InnerEventIds).IsEquivalentTo([evt.EventId]);
   }
 
   [Test]

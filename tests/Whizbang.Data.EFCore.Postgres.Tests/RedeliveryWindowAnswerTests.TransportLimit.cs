@@ -64,6 +64,28 @@ public partial class RedeliveryWindowAnswerTests {
     await Assert.That(refused.Total("too_large")).IsEqualTo(0L);
   }
 
+  [Test]
+  public async Task Window_AnEventLargerThanTheTransportLimit_IsRefused_AndTheWindowIsStillAnsweredAsync() {
+    var small = _evt(_s1, 1, 1);
+    var oversized = _evt(_s2, 1, 2) with { EventData = "{\"pad\":\"" + new string('x', 300 * 1024) + "\"}" };
+    var coordinator = new WindowCoordinator { Events = [small, oversized] };
+    var transport = new LimitedTransport(256 * 1024);
+    var services = new ServiceCollection();
+    services.AddSingleton<IWorkCoordinator>(coordinator);
+    services.AddSingleton<ITransport>(transport);
+    services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(_limitJson));
+    services.AddSingleton(new RedeliveryPumpOptions());
+    services.AddSingleton(Options.Create(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped }));
+    services.AddSingleton<IServiceInstanceProvider>(new NamedInstance("orders-svc"));
+    await using var sp = services.BuildServiceProvider();
+
+    await _receptor(sp).HandleAsync(_window(TrackedGuid.New().Value, window: 1, from: null, max: 100));
+
+    await Assert.That(transport.EventIds).IsEquivalentTo([small.EventId])
+      .Because("a window with an event too large for the transport still ships the rest, with no metrics registered");
+    await Assert.That(transport.Answers).IsEqualTo(1).Because("the window is answered, so the backfill moves on");
+  }
+
   private static RequestRedeliveryCommand _ordinary() => new() {
     EventTypes = ["Contracts.ProbeHappened"],
     RequesterService = "damaged-svc",
@@ -103,6 +125,7 @@ public partial class RedeliveryWindowAnswerTests {
   private sealed class LimitedTransport(long limit) : ITransport {
     public List<Guid> EventIds { get; } = [];
     public int Claims { get; private set; }
+    public int Answers { get; private set; }
     public long? MaxMessageSizeBytes => limit;
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
@@ -117,6 +140,8 @@ public partial class RedeliveryWindowAnswerTests {
       using var document = JsonDocument.Parse(bytes);
       if (document.RootElement.TryGetProperty("claim", out _)) {
         Claims++;
+      } else if (envelopeType?.Contains(nameof(BackfillWindowAnswer), StringComparison.Ordinal) == true) {
+        Answers++;
       } else if (envelope is MessageEnvelope<JsonElement> json
           && json.Payload.ValueKind == JsonValueKind.Object
           && json.Payload.Deserialize<RedeliveryComposite>(_limitJson) is { InnerEventIds.Count: > 0 } composite) {

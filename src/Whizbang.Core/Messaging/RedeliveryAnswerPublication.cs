@@ -70,6 +70,10 @@ public sealed class RedeliveryAnswerPublication {
       return 0;
     }
     var plans = _pump.PlanBundles(events, _topic, _target, _originServiceId, answeredWindow);
+    if (plans.Count == 0) {
+      // #2704: every event of the selection was refused; the bundle held back stays held for the answer's end.
+      return 0;
+    }
     var published = 0;
     if (_held is { } held) {
       await _publishAsync(held.Plan, held.Window, bundleCount: null, cancellationToken).ConfigureAwait(false);
