@@ -1,7 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.Postgres;
 
@@ -33,27 +37,29 @@ internal static class StrongIdDocumentTarget {
   /// server gives it.
   /// </summary>
   /// <remarks>
-  /// The entries are read with automatic change detection off, so naming the schemas is not a second scan of every
-  /// tracked entity before the save's own. An entity changed since the last scan is then still <c>Unchanged</c>, which is
-  /// why every entry not being deleted counts, not only the added and modified ones: a schema of a row the save will not
-  /// write only keeps the form every release reads.
+  /// The entries are read from the state manager, which neither scans for changes nor builds an <c>EntityEntry</c> per
+  /// row, so naming the schemas is not a second scan before the save's own and costs the same however many rows are
+  /// tracked; each entity type's schema is read once. An entity changed since the last scan is then still
+  /// <c>Unchanged</c>, which is why every entry not being deleted counts, not only the added and modified ones: a schema
+  /// of a row the save will not write only keeps the form every release reads.
   /// </remarks>
   /// <param name="context">The context about to save.</param>
   /// <returns>The scope; disposing it restores the target before.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/StrongIdTrackedSaveFormTests.cs:FlushAsync_ScansForChangesOnceAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/StrongIdTrackedSaveFormTests.cs:FlushAsync_ARowOfAHeldSchemaChangedButNotYetDetected_StillHoldsTheFormAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/StrongIdDocumentTargetAllocationTests.cs:NamingTheTrackedSchemas_AllocatesTheSame_WhateverTheRowCountAsync</tests>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "The state manager is the only reader of the tracked entries that neither scans for changes nor allocates per row; the flush path runs it on every save.")]
+  [SuppressMessage("Minor Code Smell", "S3267:Loops should be simplified with \"LINQ\" expressions",
+    Justification = "A loop, so naming the schemas on every save allocates nothing per tracked row.")]
   internal static IDisposable OfTracked(DbContext context) {
-    var tracker = context.ChangeTracker;
-    var detects = tracker.AutoDetectChangesEnabled;
-    tracker.AutoDetectChangesEnabled = false;
-    List<string?> schemas;
-    try {
-      schemas = [.. tracker.Entries()
-        .Where(entry => entry.State is not (EntityState.Deleted or EntityState.Detached))
-        .Select(entry => entry.Metadata.GetSchema())
-        .Distinct(StringComparer.Ordinal)];
-    } finally {
-      tracker.AutoDetectChangesEnabled = detects;
+    var types = new HashSet<IEntityType>();
+    var schemas = new List<string?>();
+    foreach (var entry in context.GetService<IStateManager>().Entries) {
+      if (entry.EntityState is not (EntityState.Deleted or EntityState.Detached) && types.Add(entry.EntityType)
+          && !schemas.Contains(entry.EntityType.GetSchema())) {
+        schemas.Add(entry.EntityType.GetSchema());
+      }
     }
     return WhizbangIdDocumentForm.WritingTo(
       context.Database.IsRelational() ? PostgresServerDatabase.KeyOf(context.Database.GetDbConnection()) : null, schemas);
