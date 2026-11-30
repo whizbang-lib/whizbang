@@ -2,7 +2,9 @@
 <!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
 <!-- #2605: breaks against the 0.4521.0 baseline that reached develop while package validation could not fail a run
      (the pack ended in `|| true`). Each was a deliberate pre-1.0 change; the owner reviewed and accepted all of them on
-     2026-11-27, and from then on a break that is not recorded here fails the run. Here: the event store, work coordinator and startup assessor constructors changed with their dependencies. -->
+     2026-11-27, and from then on a break that is not recorded here fails the run. Here: the event store, work coordinator and startup assessor constructors changed with their dependencies.
+     #2663 (2026-11-30, pre-1.0 break accepted by the owner's standing rule): SplitDocumentRegistry.Register and WithColumns take
+     the promoted columns as one typed object instead of object?[], which the PostgreSQL provider could not type over jsonb. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -42,6 +44,34 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator`1.#ctor(`0,System.Text.Json.JsonSerializerOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator{`0}},Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Messaging.WorkCoordinatorGate,Whizbang.Core.Observability.IServiceInstanceProvider,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Configuration.WhizbangCoreOptions})</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register``1(System.Linq.Expressions.Expression{System.Func{Whizbang.Core.Lenses.PerspectiveRow{``0},``0}},System.Func{``0,System.Object[],``0})</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.WithColumns``1(``0,System.Object[])</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register``1(System.Linq.Expressions.Expression{System.Func{Whizbang.Core.Lenses.PerspectiveRow{``0},``0}},System.Func{``0,System.Object[],``0})</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.WithColumns``1(``0,System.Object[])</Target>
     <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
