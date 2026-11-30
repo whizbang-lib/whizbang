@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable RCS1163, S2325, IDE0060, CA1822 // RED stub (#2659): the implementation replaces it
-
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
@@ -24,5 +22,11 @@ public static class StreamVersionExpectation {
   /// <param name="version">The version the append expects the stream to be at: 0 for a stream that must have no events.</param>
   /// <exception cref="ArgumentOutOfRangeException"><paramref name="version"/> is negative.</exception>
   /// <exception cref="InvalidOperationException">No unit of work is open, so nothing would carry the version to the append.</exception>
-  public static void Expect(Guid streamId, long version) => throw new NotImplementedException();
+  public static void Expect(Guid streamId, long version) {
+    ArgumentOutOfRangeException.ThrowIfNegative(version);
+    var reads = StreamReads.Current ?? throw new InvalidOperationException(
+      "StreamVersionExpectation.Expect names the version an append expects on the open unit of work (a receptor's " +
+      "handling), which carries it to the append; no unit of work is open here, so nothing would carry it.");
+    reads.Observe(streamId, version);
+  }
 }

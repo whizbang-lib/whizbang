@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable RCS1163, S2325, IDE0060, CA1822 // RED stub (#2659): the implementation replaces it
-
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
@@ -27,11 +25,27 @@ internal sealed class StreamReads {
   private static readonly AsyncLocal<StreamReads?> _current = new();
   private readonly Lock _gate = new();
 
+  /// <summary>The streams read whose version no event of the work names yet, with the version read.</summary>
+  private Dictionary<Guid, long>? _read;
+
+  /// <summary>The streams whose first event in the work names a version: the work's later events follow it.</summary>
+  private HashSet<Guid>? _checked;
+
   /// <summary>The reads of the open handling, or null outside one.</summary>
   internal static StreamReads? Current => _current.Value;
 
   /// <summary>Opens the reads of a handling, or joins the open one, until the returned scope is disposed.</summary>
-  internal static Scope Begin() => throw new NotImplementedException();
+  internal static Scope Begin() {
+    if (_current.Value is not null) {
+      return default;
+    }
+    var opened = new StreamReads();
+    _current.Value = opened;
+    return new Scope(opened);
+  }
+
+  /// <summary><paramref name="message"/> as the open handling's reads stamp it, or as it is outside a handling.</summary>
+  internal static OutboxMessage Stamped(OutboxMessage message) => _current.Value?.Stamp(message) ?? message;
 
   /// <summary>
   /// Records that the open work read <paramref name="streamId"/> at <paramref name="version"/>: the work's first event on
@@ -39,20 +53,54 @@ internal sealed class StreamReads {
   /// </summary>
   internal void Observe(Guid streamId, long version) {
     lock (_gate) {
-      throw new NotImplementedException();
+      if (_checked?.Contains(streamId) == true || _read?.ContainsKey(streamId) == true) {
+        return;
+      }
+      // A receptor that published before it read: the event it holds is the work's first on the stream.
+      if (DispatchOutboxCollector.Current?.TryNameVersionOnFirstHeldEvent(streamId, version) == true) {
+        (_checked ??= []).Add(streamId);
+        return;
+      }
+      (_read ??= [])[streamId] = version;
     }
   }
 
   /// <summary><paramref name="message"/>, naming the version its stream was read at when it is the work's first event on it.</summary>
   internal OutboxMessage Stamp(OutboxMessage message) {
+    if (!message.IsEvent || message.StreamId is not { } streamId) {
+      return message;
+    }
     lock (_gate) {
-      throw new NotImplementedException();
+      if (_checked?.Contains(streamId) == true) {
+        return message;
+      }
+      if (message.ExpectedStreamVersion is not null) {
+        // Already named (a nested handling's event, handed back): it checks the stream for the whole work.
+        _read?.Remove(streamId);
+        (_checked ??= []).Add(streamId);
+        return message;
+      }
+      if (_read is null || !_read.Remove(streamId, out var version)) {
+        return message;
+      }
+      (_checked ??= []).Add(streamId);
+      return message with { ExpectedStreamVersion = version };
     }
   }
 
   /// <summary>Ends the reads <see cref="Begin"/> opened; a scope that joined an open one leaves it open.</summary>
   internal readonly struct Scope : IDisposable {
+    private readonly StreamReads? _opened;
+
+    internal Scope(StreamReads opened) {
+      _opened = opened;
+    }
+
     /// <inheritdoc />
-    public void Dispose() => throw new NotImplementedException();
+    public void Dispose() {
+      if (_opened is not null) {
+        _current.Value = null;
+      }
+    }
   }
 }

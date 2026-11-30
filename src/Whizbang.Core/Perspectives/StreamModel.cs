@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Lenses;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Security;
 
 namespace Whizbang.Core.Perspectives;
@@ -44,8 +45,15 @@ public sealed class StreamModel<TModel> : IStreamModel<TModel> where TModel : cl
     _readAsync(streamId, StreamFoldOptions.Unscoped, cancellationToken);
 
   private async Task<TModel?> _readAsync(Guid streamId, StreamFoldOptions options, CancellationToken cancellationToken) {
-    var fold = await _fold.FoldAsync(streamId, PendingStreamEvents.Of(streamId, _fold.EventTypes, _services), options, cancellationToken)
+    // #2659: inside a handling the read also takes the stream's version, which the handling carries to its first append
+    // to the stream; outside one nothing would carry it, so none is read.
+    var reads = StreamReads.Current;
+    var asked = reads is null ? options : options with { ReadsStreamVersion = true };
+    var fold = await _fold.FoldAsync(streamId, PendingStreamEvents.Of(streamId, _fold.EventTypes, _services), asked, cancellationToken)
       .ConfigureAwait(false);
+    if (reads is not null && fold.StreamVersion is { } version) {
+      reads.Observe(streamId, version);
+    }
     return fold.Model;
   }
 

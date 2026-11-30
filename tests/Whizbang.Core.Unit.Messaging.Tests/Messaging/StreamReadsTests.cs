@@ -161,6 +161,19 @@ public class StreamReadsTests {
   }
 
   [Test]
+  public async Task Observe_AnEventHeldOnlyByTheNestedUnit_IsTheOneThatNamesItAsync() {
+    using var reads = StreamReads.Begin();
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_event(TrackedGuid.New().Value));
+    using var inner = DispatchOutboxCollector.BeginCollecting();
+    inner.Collector.Add(_event(_stream));
+
+    StreamReads.Current!.Observe(_stream, 4);
+
+    await Assert.That(inner.Collector.Collected[0].ExpectedStreamVersion).IsEqualTo(4L);
+  }
+
+  [Test]
   public async Task Observe_AHeldEventAlreadyNamingAVersion_ChecksTheStreamAndKeepsItAsync() {
     using var reads = StreamReads.Begin();
     using var unit = DispatchOutboxCollector.BeginCollecting();

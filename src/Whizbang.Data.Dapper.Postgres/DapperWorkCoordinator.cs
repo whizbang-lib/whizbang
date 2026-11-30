@@ -239,8 +239,8 @@ public partial class DapperWorkCoordinator(
 
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
-    // StreamArchivedException.
-    await Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
+    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
@@ -255,7 +255,7 @@ public partial class DapperWorkCoordinator(
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
       // #720: ring the doorbells the store queued, after its commit.
       await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
-    }, logger: _logger, cancellationToken: cancellationToken))));
+    }, logger: _logger, cancellationToken: cancellationToken)))));
   }
 
   /// <inheritdoc />

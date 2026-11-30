@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable RCS1163, S2325, IDE0060, CA1822 // RED stub (#2659): the implementation replaces it
-
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -70,7 +68,8 @@ public sealed class DispatchOutboxCollector {
   /// <summary>Diverts one fully-built outbox message into the collector. Called by the dispatcher's outbox seam.</summary>
   public void Add(OutboxMessage message) {
     ArgumentNullException.ThrowIfNull(message);
-    _collected.Add(message);
+    // #2659: the open handling's first event on a stream it read names the version it read.
+    _collected.Add(StreamReads.Stamped(message));
   }
 
   /// <summary>
@@ -95,7 +94,19 @@ public sealed class DispatchOutboxCollector {
   /// <param name="streamId">The stream read.</param>
   /// <param name="version">The version read.</param>
   /// <returns><see langword="true"/> when an event on the stream was held, whether or not it already named a version.</returns>
-  internal bool TryNameVersionOnFirstHeldEvent(Guid streamId, long version) => throw new NotImplementedException();
+  internal bool TryNameVersionOnFirstHeldEvent(Guid streamId, long version) {
+    if (Outer?.TryNameVersionOnFirstHeldEvent(streamId, version) == true) {
+      return true;
+    }
+    var index = _collected.FindIndex(m => m.IsEvent && m.StreamId == streamId);
+    if (index < 0) {
+      return false;
+    }
+    if (_collected[index].ExpectedStreamVersion is null) {
+      _collected[index] = _collected[index] with { ExpectedStreamVersion = version };
+    }
+    return true;
+  }
 
   /// <summary>Disposable handle for an open collector. Disposing restores the previously-active collector.</summary>
   public readonly struct CollectingScope : IDisposable {

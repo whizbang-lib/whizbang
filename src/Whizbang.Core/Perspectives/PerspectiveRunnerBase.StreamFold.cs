@@ -36,6 +36,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
       Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, StreamFoldOptions options, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(pendingEvents);
     ArgumentNullException.ThrowIfNull(options);
+    // #2659: the stream's version, read before anything else.
+    var streamVersion = options.ReadsStreamVersion ? await _streamVersionAsync(streamId, cancellationToken).ConfigureAwait(false) : null;
     var (stored, position, rowScope) = await _readRowForFoldAsync(streamId, cancellationToken).ConfigureAwait(false);
     // #2674: the row keeps its stored scope whatever the fold reads, so a scoped read judges the row that exists.
     var rowExists = stored is not null;
@@ -75,13 +77,28 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
       _foldOnRead(fold, pending.MessageId, pending.Event, nothingBefore, pending.Scope);
       nothingBefore = false;
     }
-    var model = fold.Exists ? fold.Model : null;
-    // #2674: a scoped read answers only a model whose row, as the perspective would write it after these events, the
-    // caller's scope passes; a lens read of another scope's row finds none, and so does this one.
-    if (model is not null && options.Scope is { } scope && !ScopeFilterMatcher.Matches(scope, _foldedScope(fold, rowExists))) {
-      model = null;
+    return new StreamFold<TModel>(_visibleModel(fold, rowExists, options)) { StreamVersion = streamVersion };
+  }
+
+  /// <summary>
+  /// The stream's version for a fold that carries it to an append (#2659): a commit between this read and the fold can
+  /// only make it older than what is folded, so the append it guards is refused and retried, never accepted over an event
+  /// the read did not see. The stores answer -1 for a stream with no events; the store numbers a stream's first event 1,
+  /// so the version before it is 0.
+  /// </summary>
+  private async Task<long?> _streamVersionAsync(Guid streamId, CancellationToken cancellationToken) =>
+    Math.Max(await _eventStore.GetLastSequenceAsync(streamId, cancellationToken).ConfigureAwait(false), 0);
+
+  /// <summary>
+  /// The folded model, or null when there is none or (#2674) a scoped read's caller may not see it: a scoped read answers
+  /// only a model whose row, as the perspective would write it after these events, the caller's scope passes; a lens read
+  /// of another scope's row finds none, and so does this one.
+  /// </summary>
+  private TModel? _visibleModel(StreamFoldState fold, bool rowExists, StreamFoldOptions options) {
+    if (!fold.Exists) {
+      return null;
     }
-    return new StreamFold<TModel>(model);
+    return options.Scope is not { } scope || ScopeFilterMatcher.Matches(scope, _foldedScope(fold, rowExists)) ? fold.Model : null;
   }
 
   /// <summary>

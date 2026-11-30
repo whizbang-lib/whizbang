@@ -526,6 +526,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// </summary>
   internal static MessageFailureReason ClassifyHandlerFailure(Exception ex) => ex switch {
     MessagePayloadTooLargeException => MessageFailureReason.MessagePayloadTooLarge,
+    // #2659: the attempt lost a race for its stream; the redelivery reads the stream again
+    StreamVersionConflictException => MessageFailureReason.StreamVersionConflict,
     AggregateException aggregate => aggregate.InnerExceptions.Any(e => ClassifyHandlerFailure(e) == MessageFailureReason.MessagePayloadTooLarge)
       ? MessageFailureReason.MessagePayloadTooLarge
       : MessageFailureReason.Unknown,

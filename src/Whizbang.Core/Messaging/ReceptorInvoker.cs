@@ -967,6 +967,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       Activity? receptorActivity,
       Stopwatch stopwatch,
       CancellationToken cancellationToken) {
+    // #2659: one handling's reads span its body and the cascade of what it returns, which runs after the body's held
+    // writes are released, so the event a receptor returns names the stream version its body read.
+    using var reads = StreamReads.Begin();
     // Await perspective sync if needed — returns SyncContext to set in THIS execution context
     // (AsyncLocal values set inside child async methods don't flow back to the parent).
     var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, ctx.Message is IEvent, cancellationToken).ConfigureAwait(false);
