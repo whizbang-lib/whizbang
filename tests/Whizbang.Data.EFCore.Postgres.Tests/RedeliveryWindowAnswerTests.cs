@@ -152,7 +152,7 @@ public partial class RedeliveryWindowAnswerTests {
 
     await Assert.That(serializer.Composites).IsEmpty().Because("events another service authored are refused by every receiver (#1844)");
     var answer = serializer.Answers.Single().Payload;
-    await Assert.That(answer.EventCount).IsEqualTo(1);
+    await Assert.That(answer.EventCount).IsEqualTo(0).Because("#2703: the answer reports what it shipped, not what it selected");
     await Assert.That(answer.StoppedAtCommitSequence).IsEqualTo(1L).Because("the next window must not select the same rows again");
   }
 
