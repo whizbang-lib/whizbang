@@ -15,6 +15,8 @@
 --                                 goes out carrying its sequence: written here, and its outbox row still waiting to be
 --                                 published with a destination. An event that raced its stamp went out with no
 --                                 position, and one that is only stored never goes out, so neither is a predecessor.
+--                                 Stored only where it is read: on an order-critical event (the drain's wire) and on an
+--                                 event that does not go out positioned (the next stamp's continuation).
 --                wh_event_store.published_with_sequence  whether the row itself is such an event, so the next stamp of
 --                                 the stream continues from it without asking the outbox again (its row may be gone).
 --                stamp_pending_commit_sequences  569's definition copied, with the predecessor computed from the rows
@@ -25,8 +27,9 @@
 --              after it on such a stream records no predecessor, which a receiver treats as the normal flow.
 --
 --              Cost (no extra write): the update writes the same rows, once, in the same statement; the three columns are
---              in no index, and the update already changes commit_sequence, which idx_event_store_commit_sequence and the
---              unstamped partial indexes key on, so it was never heap-only and the wider tuple adds no index write. The
+--              in no index, and a published event of the normal flow (nearly every event) stores only the one-byte flag.
+--              The update already changes commit_sequence, which idx_event_store_commit_sequence and the unstamped
+--              partial indexes key on, so it was never heap-only and the wider tuple adds no index write. The
 --              reads it adds are bounded by the batch, never the backlog or the stream: one primary-key probe of wh_outbox
 --              per stamped row (the outbox row is the same one the post-stamp ring already probes the stream run of, and
 --              is hot), one backward probe of idx_event_store_stream (stream_id, version DESC, LIMIT 1) per stamped stream,
@@ -68,6 +71,7 @@ SELECT __SCHEMA__.drop_all_overloads('stamp_pending_commit_sequences');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StampPredecessorSqlTests.cs:Stamp_AnEventPublishedBeforeItsStamp_IsNotAPredecessorAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StampPredecessorSqlTests.cs:Stamp_AReceivedEvent_IsNotAPredecessorOfThisServicesOwnAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StampPredecessorSqlTests.cs:Stamp_AfterAnEventStampedBeforeThePredecessorWasRecorded_RecordsNoneAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StampPredecessorSqlTests.cs:Stamp_APublishedEventOfTheNormalFlow_RecordsNoPredecessor_ButStillCarriesTheChainAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SequenceIntegritySqlTests.cs:Stamp_AStreamWithPendingOutboxRows_RingsItsOutboxOwnerAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SequenceIntegritySqlTests.cs:Stamp_AStreamWithNoPendingOutboxRows_DoesNotRingTheOutboxAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CommitSequenceStreamOrderSqlTests.cs:Stamp_ABacklogTheStatisticsDoNotKnow_IsReadOnceThroughTheInsertXidIndexAsync</tests>
@@ -259,30 +263,43 @@ BEGIN
   -- (one backward probe of idx_event_store_stream per stream, its lowest unstamped version being the batch's first),
   -- whose own columns say whether it went out positioned and, if not, which event came before it. A row stamped before
   -- 850 recorded neither, so the stream starts again with no predecessor: a receiver treats that as the normal flow.
-  -- Nothing here writes: the three values ride on the update below, which writes the same rows once.
-  SELECT array_agg(c.pred_seq ORDER BY c.pos), array_agg(c.pred_type ORDER BY c.pos), array_agg(c.publishes ORDER BY c.pos)
+  -- Nothing here writes: the three values ride on the update below, which writes the same rows once. The predecessor is
+  -- stored only where it is read: on an order-critical event (held until stamped, whose outbox row says 'infinity'),
+  -- which the drain puts on the wire, and on an event that does not go out positioned, which the next stamp of the
+  -- stream continues from. A published event of the normal flow stores only its flag, since the next stamp continues
+  -- from its own position, so the event store does not grow by a type name per event.
+  SELECT array_agg(CASE WHEN c.keeps THEN c.pred_seq END ORDER BY c.pos),
+         array_agg(CASE WHEN c.keeps THEN c.pred_type END ORDER BY c.pos),
+         array_agg(c.publishes ORDER BY c.pos)
   INTO v_pred_seqs, v_pred_types, v_publishes
   FROM (
-    SELECT w.pos, w.publishes,
+    SELECT w.pos, w.publishes, (NOT w.publishes OR w.until_stamped) AS keeps,
            CASE WHEN w.pred_pos IS NOT NULL THEN v_sequences[v_ranks[w.pred_pos]]
                 ELSE first_value(w.start_seq) OVER (PARTITION BY w.stream_id ORDER BY w.pos) END AS pred_seq,
            CASE WHEN w.pred_pos IS NOT NULL THEN v_types[w.pred_pos]
                 ELSE first_value(w.start_type) OVER (PARTITION BY w.stream_id ORDER BY w.pos) END AS pred_type
     FROM (
-      SELECT r.pos, r.stream_id, r.publishes,
+      SELECT r.pos, r.stream_id, r.publishes, r.until_stamped,
              max(CASE WHEN r.publishes THEN r.pos END)
                OVER (PARTITION BY r.stream_id ORDER BY r.pos ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS pred_pos,
              st.chain_seq AS start_seq, st.chain_type AS start_type
       FROM (
-        SELECT b.pos, b.stream_id, b.version,
-               (b.is_local AND EXISTS (
-                 SELECT 1 FROM __SCHEMA__.wh_outbox o
-                 WHERE o.message_id = b.event_id
-                   AND o.destination IS NOT NULL
-                   AND o.published_at IS NULL
-                   AND o.processed_at IS NULL)) AS publishes,
-               (b.pos = 1 OR v_streams[b.pos - 1] IS DISTINCT FROM b.stream_id) AS is_first
-        FROM unnest(v_event_ids, v_streams, v_versions, v_locals) WITH ORDINALITY AS b(event_id, stream_id, version, is_local, pos)
+        SELECT k.pos, k.stream_id, k.version, k.is_first,
+               (k.is_local AND k.outbox_hold IS NOT NULL) AS publishes,
+               COALESCE(k.outbox_hold = 'infinity'::TIMESTAMPTZ, false) AS until_stamped
+        FROM (
+          SELECT b.pos, b.stream_id, b.version, b.is_local,
+                 (b.pos = 1 OR v_streams[b.pos - 1] IS DISTINCT FROM b.stream_id) AS is_first,
+                 -- The outbox row waiting to be published with a destination, and its hold ('-infinity' standing for
+                 -- none, so a row with no hold is still told apart from no row): one primary-key probe.
+                 (SELECT COALESCE(o.sequence_hold_until, '-infinity'::TIMESTAMPTZ)
+                  FROM __SCHEMA__.wh_outbox o
+                  WHERE o.message_id = b.event_id
+                    AND o.destination IS NOT NULL
+                    AND o.published_at IS NULL
+                    AND o.processed_at IS NULL) AS outbox_hold
+          FROM unnest(v_event_ids, v_streams, v_versions, v_locals) WITH ORDINALITY AS b(event_id, stream_id, version, is_local, pos)
+        ) k
       ) r
       LEFT JOIN LATERAL (
         SELECT CASE WHEN p.published_with_sequence THEN p.commit_sequence ELSE p.predecessor_commit_sequence END AS chain_seq,
