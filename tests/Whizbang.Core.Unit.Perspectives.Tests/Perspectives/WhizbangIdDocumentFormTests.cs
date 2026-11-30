@@ -170,6 +170,42 @@ public class WhizbangIdDocumentFormTests {
     await Assert.That(none).IsFalse().Because("a write that names no schema has no gate that allows the UUID string");
   }
 
+  /// <summary>
+  /// The form is read once for every strongly-typed id a document write serializes, so reading it allocates nothing:
+  /// inside a scope that names several schemas, inside one that names one, and outside any (#2518).
+  /// </summary>
+  [Test]
+  public async Task ReadingTheForm_AllocatesNothing_WhateverTheScopeAsync() {
+    var database = $"alloc-{TrackedGuid.New().Value}";
+    WhizbangIdDocumentForm.Open(database, "orders");
+    WhizbangIdDocumentForm.Open(database, "audit");
+
+    long several, one, unscoped;
+    using (WhizbangIdDocumentForm.WritingTo(database, ["orders", "audit"])) {
+      several = _allocatedReading(10_000);
+    }
+    using (WhizbangIdDocumentForm.WritingTo(database, "orders")) {
+      one = _allocatedReading(10_000);
+    }
+    unscoped = _allocatedReading(10_000);
+
+    await Assert.That(several).IsEqualTo(0L).Because("the document write path reads the form once per id");
+    await Assert.That(one).IsEqualTo(0L);
+    await Assert.That(unscoped).IsEqualTo(0L);
+  }
+
+  /// <summary>The bytes this thread allocates reading the form <paramref name="reads"/> times, after one warm read.</summary>
+  private static long _allocatedReading(int reads) {
+    var open = WhizbangIdDocumentForm.WritesUuidString;
+    var before = GC.GetAllocatedBytesForCurrentThread();
+    for (var i = 0; i < reads; i++) {
+      open &= WhizbangIdDocumentForm.WritesUuidString;
+    }
+    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    GC.KeepAlive(open);
+    return allocated;
+  }
+
   [Test]
   public async Task AScope_SetsTheFormForItsFlow_AndRestoresTheOneBeforeAsync() {
     var processForm = WhizbangIdDocumentForm.ProcessWritesUuidString;

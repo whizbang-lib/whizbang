@@ -49,8 +49,23 @@ public static class WhizbangIdDocumentForm {
   /// (<see cref="ScopeTo"/>); otherwise, inside <see cref="WritingTo"/>, whether that schema's gate is open; otherwise the
   /// process's (<see cref="ProcessWritesUuidString"/>).
   /// </summary>
+  /// <remarks>Read once for every id a document write serializes, so it allocates nothing.</remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/WhizbangIdDocumentFormTests.cs:ReadingTheForm_AllocatesNothing_WhateverTheScopeAsync</tests>
   public static bool WritesUuidString =>
-    _scoped.Value ?? (_target.Value is { } keys ? Array.TrueForAll(keys, _process.IsOpen) : _process.WritesUuidString);
+    _scoped.Value ?? (_target.Value is { } keys ? _allOpen(keys) : _process.WritesUuidString);
+
+  /// <summary>Whether every targeted schema's gate is open; a loop, not a delegate, so the read allocates nothing.</summary>
+  private static bool _allOpen(string[] keys) {
+    // S3267: All(...) would take a delegate, an allocation on every id a document write serializes (#2518).
+#pragma warning disable S3267
+    foreach (var key in keys) {
+      if (!_process.IsOpen(key)) {
+        return false;
+      }
+    }
+#pragma warning restore S3267
+    return true;
+  }
 
   /// <summary>
   /// Whether a document written to a database schema stores a strongly-typed id as its UUID string: the scoped choice
