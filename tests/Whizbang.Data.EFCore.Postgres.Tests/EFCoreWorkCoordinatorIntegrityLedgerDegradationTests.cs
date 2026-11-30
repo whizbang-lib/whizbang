@@ -271,6 +271,49 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task IntegrityHealTypeLanesThrough_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_type_lanes_through");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next proof asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypeLanesThrough_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSides_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_absent_buckets");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealBucketsAbsentOnBothSidesAsync(_originId, ["OrderCreated"], 0, 300, []);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSides_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealBucketsAbsentOnBothSidesAsync(
+        _originId, ["OrderCreated"], null, null, [], stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityRecordBundleAnswer_MismatchedArrays_AreRefusedAsync() {
     await using var ctx = CreateDbContext();
 

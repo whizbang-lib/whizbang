@@ -1050,6 +1050,24 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityHealTypeLanesThroughAsync_WithoutProviderSupport_HealsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var ages = await coordinator.IntegrityHealTypeLanesThroughAsync(Guid.Empty, 300);
+
+    await Assert.That(ages).IsNull().Because("an engine without a repair ledger has no type lane to forget");
+  }
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSidesAsync_WithoutProviderSupport_HealsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var ages = await coordinator.IntegrityHealBucketsAbsentOnBothSidesAsync(Guid.Empty, ["T"], 0, 300, []);
+
+    await Assert.That(ages).IsNull().Because("an engine without a repair ledger has no bucket to forget");
+  }
+
+  [Test]
   public async Task AdvanceIntegritySealAsync_WithoutProviderSupport_UsesInheritedDefaultAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

@@ -74,6 +74,16 @@ public sealed record IntegrityBundleAnswer(
   IReadOnlyList<IntegrityRepairLedger.DivergenceKey> MarkedUnchanged) {
   /// <summary>Every event of the bundle was in the store, or refused by it, at commit: the bundle stored nothing.</summary>
   public bool AllPresent => Present + RefusedTruncated >= Children;
+
+  /// <summary>
+  /// #2699: buckets this record removed from the ledger as healed instead of marking them: a row compared over the whole
+  /// history whose local fold, folded again at commit, equals the origin digest it recorded. The gap had closed by
+  /// ordinary delivery (or a checkpoint overtook data still in transit), so the answer brought nothing new. Empty from a
+  /// store that cannot say.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-heals-a-gap-already-closed</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  public IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Healed { get; init; } = [];
 }
 
 /// <summary>What reconciling one redelivery bundle changed at the receiver.</summary>
