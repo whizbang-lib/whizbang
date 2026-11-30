@@ -9,6 +9,8 @@ SELECT __SCHEMA__.drop_all_overloads('wh_record_archived_event_positions');
 SELECT __SCHEMA__.drop_all_overloads('_wh_index_archived_event_positions');
 DROP TABLE IF EXISTS __SCHEMA__.wh_archived_event_positions;
 DROP INDEX IF EXISTS __SCHEMA__.idx_archive_manifest_positions_unindexed;
+-- RECLAIM: not required: the dropped column is one boolean per archived object (a manifest row per chunk of
+--          events), a byte per row on a table that holds no event bodies.
 ALTER TABLE __SCHEMA__.wh_archive_manifest DROP COLUMN IF EXISTS positions_indexed;
 
 -- ── wh_origin_position_ask and wh_origin_positions_of: back to their definitions in 663 ──
