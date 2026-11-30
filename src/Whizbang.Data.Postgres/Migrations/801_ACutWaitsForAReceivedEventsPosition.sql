@@ -625,6 +625,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_ask');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_AnUnknownAnswerOlderThanTheRecheck_IsAskedOnceMore_AndWaitsTheIntervalAgainAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACutWithTheGateOff_RecordsWhatItCarriesUnplaced_TheAskAsksForIt_AndTheFillPlacesItInItsClosedWindowAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACarriedEventAnsweredUnknown_IsNotAskedAgain_StaysWaiting_AndKeepsCountingInTheOpenWindowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACarriedEventAnsweredUnknown_IsAskedAgainAfterTheRecheckInterval_ButNeverByThePreviousReleasesFormAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
   p_batch_size INTEGER,
   p_lap_pause INTERVAL,
@@ -745,6 +746,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTA
 -- The form an instance of the previous release calls during a rolling deploy: an unknown answer is never asked again.
 -- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_WithoutARecheck_NeverAsksAnUnknownAnswerAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACarriedEventAnsweredUnknown_IsAskedAgainAfterTheRecheckInterval_ButNeverByThePreviousReleasesFormAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
   p_batch_size INTEGER,
   p_lap_pause INTERVAL,

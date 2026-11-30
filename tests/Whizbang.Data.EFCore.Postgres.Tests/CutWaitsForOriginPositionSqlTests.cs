@@ -36,6 +36,7 @@ public class CutWaitsForOriginPositionSqlTests : EFCoreTestBase {
   private const int INTEGRITY_EXCLUDED = 256;
   private const int SUPERSEDING = 128;
   private static readonly DateTimeOffset _t0 = new(2026, 11, 30, 9, 0, 0, TimeSpan.Zero);
+  private static readonly TimeSpan _recheck = TimeSpan.FromDays(1);
 
   // ── the gate ─────────────────────────────────────────────────────────
 
@@ -165,7 +166,7 @@ public class CutWaitsForOriginPositionSqlTests : EFCoreTestBase {
     var archived = await _archiveAsync(conn, stream);
     var short_ = await _windowAsync(conn, origin, 0, 4);
     var waiting = (await _store().UnfilledAsync(CancellationToken.None)).Single(u => u.OriginServiceId == origin).Unfilled;
-    var ask = await _store().AskAsync(10, TimeSpan.FromMinutes(30), _t0, CancellationToken.None);
+    var ask = await _store().AskAsync(10, TimeSpan.FromMinutes(30), _recheck, _t0, CancellationToken.None);
     var answer = new OriginPositionsAnswer { OriginServiceId = origin, Positions = [new(ids[1], 3), new(ids[2], 5)] };
     var filled = await _store().FillAsync(answer, _t0, CancellationToken.None);
 
@@ -180,7 +181,7 @@ public class CutWaitsForOriginPositionSqlTests : EFCoreTestBase {
     await Assert.That(await _typeAnswerAsync(conn, origin)).IsEqualTo(total)
       .Because("placing moves the events from the open window into their epochs: the whole answer never changes");
     await Assert.That((await _store().UnfilledAsync(CancellationToken.None)).Any(u => u.OriginServiceId == origin)).IsFalse();
-    await Assert.That((await _store().AskAsync(10, TimeSpan.FromMinutes(30), _t0.AddHours(1), CancellationToken.None))!.EventIds).IsEmpty()
+    await Assert.That((await _store().AskAsync(10, TimeSpan.FromMinutes(30), _recheck, _t0.AddHours(1), CancellationToken.None))!.EventIds).IsEmpty()
       .Because("a placed event is never asked again");
     var again = new OriginPositionsAnswer { OriginServiceId = origin, Positions = [new(ids[1], 9)] };
     await Assert.That((await _store().FillAsync(again, _t0, CancellationToken.None)).Filled).IsEqualTo(0).Because("a placed event is never placed twice");
@@ -201,11 +202,33 @@ public class CutWaitsForOriginPositionSqlTests : EFCoreTestBase {
       _t0, CancellationToken.None);
 
     await Assert.That(answered.UnknownRecorded).IsEqualTo(1);
-    await Assert.That((await _store().AskAsync(10, TimeSpan.FromMinutes(30), _t0, CancellationToken.None))!.EventIds).IsEmpty()
+    await Assert.That((await _store().AskAsync(10, TimeSpan.FromMinutes(30), _recheck, _t0, CancellationToken.None))!.EventIds).IsEmpty()
       .Because("an origin that cannot place it is not asked again");
     await Assert.That((await _store().UnfilledAsync(CancellationToken.None)).Single(u => u.OriginServiceId == origin).Unfilled)
       .IsEqualTo(1L).Because("it is still waiting, and visible as such");
     await Assert.That(await _typeAnswerAsync(conn, origin)).IsEqualTo(total).Because("it keeps counting where it did");
+  }
+
+  [Test]
+  public async Task ACarriedEventAnsweredUnknown_IsAskedAgainAfterTheRecheckInterval_ButNeverByThePreviousReleasesFormAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await _receiveAsync(conn, origin, stream, [1, null]);
+    _ = await _archiveAsync(conn, stream);
+    _ = await _store().FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Unknown = [ids[1]] },
+      _t0, CancellationToken.None);
+
+    var previousRelease = await _askIdsAsync(conn, "SELECT event_ids FROM wh_origin_position_ask(10, INTERVAL '30 minutes', @n)",
+      _t0.AddDays(2));
+    var rechecked = await _store().AskAsync(10, TimeSpan.FromMinutes(30), _recheck, _t0.AddDays(3), CancellationToken.None);
+    var soonAfter = await _store().AskAsync(10, TimeSpan.FromMinutes(30), _recheck, _t0.AddDays(3).AddHours(1), CancellationToken.None);
+
+    await Assert.That(previousRelease).IsEmpty()
+      .Because("the three argument form a previous release calls never asks an unknown answer again (800)");
+    await Assert.That(rechecked!.EventIds).IsEquivalentTo([ids[1]])
+      .Because("a carried event's unknown answer is rechecked after the interval, as a held one's is (800)");
+    await Assert.That(soonAfter!.EventIds).IsEmpty().Because("and then waits the whole interval again");
   }
 
   [Test]
@@ -324,6 +347,13 @@ public class CutWaitsForOriginPositionSqlTests : EFCoreTestBase {
       throw new InvalidOperationException($"the setup stored {unpositioned} events with no origin position");
     }
     return ids;
+  }
+
+  private static async Task<Guid[]> _askIdsAsync(NpgsqlConnection conn, string sql, DateTimeOffset now) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    cmd.Parameters.AddWithValue("n", now);
+    return await cmd.ExecuteScalarAsync() is Guid[] ids ? ids : [];
   }
 
   private static async Task _sealAsync(NpgsqlConnection conn, int width) {
