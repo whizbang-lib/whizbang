@@ -167,8 +167,8 @@ internal sealed partial class LifecycleTrackingState(
       // Detached stages: fire-and-forget with own DI scope.
       // The receptor runs independently — if it calls WaitForStreamAsync, it blocks its own task, not the pipeline.
       // The stage outlives the caller, so it never runs on the caller's token: a lease canceled when the dispatch
-      // returns, or a request that ended, dropped it without a trace (#2661). Only the host stopping ends it, and the
-      // task is started without a token so a stage the stop ends is still logged.
+      // returns, or a request that ended, dropped it without a trace (#2661). Only the host stopping ends it, after the
+      // grace period (#2683), and the task is started without a token so a stage the stop ends is still logged.
       _recordStage(stage, stageStopwatch, startedAt);
       var scopeFactory = scopedProvider.GetRequiredService<IServiceScopeFactory>();
       var detachedCt = DetachedStageCancellation.HostStopping(scopedProvider);
@@ -193,6 +193,8 @@ internal sealed partial class LifecycleTrackingState(
       lock (_lock) {
         _detachedTasks.Add(detachedTask);
       }
+      // Recorded with the host, so its stop waits for the stage for the grace period before disposing the provider (#2683)
+      scopedProvider.GetService<DetachedLifecycleWork>()?.Track(detachedTask);
     } else {
       // Inline stages: await directly — blocks the pipeline until all receptors complete
       await invoker.InvokeAsync(_envelope, stage, context, ct).ConfigureAwait(false);

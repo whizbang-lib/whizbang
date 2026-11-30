@@ -93,6 +93,15 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // ...and the host's stop-time flush that stops the producers registered on it and waits for that work, after every
     // hosted service has stopped and before the container is disposed.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, Workers.BatchStrategyShutdownFlush>());
+    // The token every detached stage runs on: a stopping host lets the stages in flight finish for the grace period
+    // (Whizbang:DetachedStages:ShutdownGracePeriod) while the drains above wait, then cancels what is left (#2683).
+    services.AddOptions<Lifecycle.DetachedStageOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<Lifecycle.DetachedStageOptions>, Lifecycle.ConfigureDetachedStageOptions>(
+      sp => new Lifecycle.ConfigureDetachedStageOptions(sp.GetRequiredService<IConfiguration>())));
+    services.TryAddSingleton(sp => new Lifecycle.DetachedStageShutdown(
+      sp.GetRequiredService<IOptions<Lifecycle.DetachedStageOptions>>(),
+      sp.GetService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton<Messaging.IEventTypeProvider>(Messaging.NullEventTypeProvider.Instance);
     // Concurrency governors are keyed per worker: each worker sizes its own from its own options,
     // and a host that wants a different strategy for one worker registers it under that key.

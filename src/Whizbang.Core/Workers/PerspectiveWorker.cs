@@ -5249,17 +5249,24 @@ public partial class PerspectiveWorker(
       IServiceScopeFactory scopeFactory, MessageEnvelope<IEvent> envelope,
       LifecycleStage stage, LifecycleExecutionContext context) {
     return Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await _establishSecurityContextAsync(envelope, scope.ServiceProvider, default);
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
+        await _establishSecurityContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
           return;
         }
         var ctx = context with { CurrentStage = stage };
-        await invoker.InvokeAsync(envelope, stage, ctx, default);
+        await invoker.InvokeAsync(envelope, stage, ctx, ct);
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+        // The host's stop ran out the detached stages' grace period with this one still running (#2683)
+        using var logScope = scopeFactory.CreateScope();
+        ILogger stopLogger = logScope.ServiceProvider.GetLoggerOrNullLogger<PerspectiveWorker>();
+        LogDetachedStageStopped(stopLogger, stage, envelope.MessageId.Value);
       } catch (OperationCanceledException ex) {
-        // The stage runs on no token, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        // Its token was not canceled, so this cancellation is the receptor's own: the stage did not finish (#2661)
         using var logScope = scopeFactory.CreateScope();
         LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger<PerspectiveWorker>(), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {

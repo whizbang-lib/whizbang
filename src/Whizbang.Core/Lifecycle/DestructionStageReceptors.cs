@@ -130,14 +130,21 @@ public static partial class DestructionStageReceptors {
   private static Task _fireDetachedAsync(IServiceScopeFactory scopeFactory, MessageEnvelope<IEvent> envelope, LifecycleStage stage,
       LifecycleExecutionContext context) =>
     Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, default).ConfigureAwait(false);
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
+        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, ct).ConfigureAwait(false);
         if (scope.ServiceProvider.GetService<IReceptorInvoker>() is { } invoker) {
-          await invoker.InvokeAsync(envelope, stage, context, default).ConfigureAwait(false);
+          await invoker.InvokeAsync(envelope, stage, context, ct).ConfigureAwait(false);
         }
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+        // The host's stop ran out the detached stages' grace period with this one still running (#2683)
+        using var logScope = scopeFactory.CreateScope();
+        ILogger stopLogger = logScope.ServiceProvider.GetLoggerOrNullLogger("Whizbang.Core.Lifecycle.DestructionStages");
+        LogDestructionStageStopped(stopLogger, stage, envelope.MessageId.Value);
       } catch (OperationCanceledException ex) {
-        // The stage runs on no token, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        // Its token was not canceled, so this cancellation is the receptor's own: the stage did not finish (#2661)
         using var logScope = scopeFactory.CreateScope();
         LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger("Whizbang.Core.Lifecycle.DestructionStages"), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
@@ -151,4 +158,7 @@ public static partial class DestructionStageReceptors {
 
   [LoggerMessage(Level = LogLevel.Warning, Message = "Destruction stage {Stage} for event {EventId} was canceled by its receptor before it finished")]
   private static partial void LogDetachedStageCanceled(ILogger logger, Exception exception, LifecycleStage stage, Guid eventId);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Destruction stage {Stage} for event {EventId} did not finish: the host is stopping")]
+  private static partial void LogDestructionStageStopped(ILogger logger, LifecycleStage stage, Guid eventId);
 }
