@@ -2,7 +2,8 @@
 -- SPDX-License-Identifier: MIT
 
 -- The reverse of 850_TheStampRecordsEachEventsPublishedPredecessor.sql (#1627): stamp_pending_commit_sequences goes back
--- to its 569 definition, which records no predecessor, and the three columns it wrote go.
+-- to its 569 definition, which records no predecessor. The three columns it wrote are left in place: nothing reads them
+-- once 851 is reversed too, and dropping a column reclaims no space.
 
 SELECT __SCHEMA__.drop_all_overloads('stamp_pending_commit_sequences');
 
@@ -222,7 +223,3 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.stamp_pending_commit_sequences(INTEGER, BOOLEAN) IS
 '248 supersedes 205. Stamps rows past the visibility horizon (569, #2562: an autovacuum worker''s transaction id does not hold it back, since such a worker never writes the event store): the walk, its own statement with sort off, range-scans insert_xid past the horizon, earliest transaction first and insertion order within one, and stops at the batch; each stream it reaches is stamped from its lowest unstamped version and stops at the first that is not yet eligible or is held elsewhere; values go out in insertion order across the batch and version order within each stream. No step joins the batch with itself and the update reaches each row by its key, so a call costs what it stamps under any statistics or plan. The post-stamp ring is 132''s; 559 (#2542) also rings the outbox owners of stamped streams with pending outbox rows, which releases the events held for their stamp. p_notify_owners is retained for signature compatibility and ignored. Returns count of rows stamped.';
-
-ALTER TABLE __SCHEMA__.wh_event_store DROP COLUMN IF EXISTS predecessor_commit_sequence;
-ALTER TABLE __SCHEMA__.wh_event_store DROP COLUMN IF EXISTS predecessor_event_type;
-ALTER TABLE __SCHEMA__.wh_event_store DROP COLUMN IF EXISTS published_with_sequence;

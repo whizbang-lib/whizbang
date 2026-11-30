@@ -37,8 +37,8 @@
 --
 --              Number 850: the first of the range reserved for #1627.
 --
--- Reversal: reversible (the down file restores 569's definition and drops the three columns; nothing else reads them
---           until 851)
+-- Reversal: reversible (the down file restores 569's definition; the three columns are left, and nothing reads them
+--           once 851 is reversed)
 -- Dependencies: 569 (stamp_pending_commit_sequences, copied apart from the predecessor), 046 (wh_event_store.commit_sequence)
 -- Objects: stamp_pending_commit_sequences, wh_event_store.predecessor_commit_sequence, wh_event_store.predecessor_event_type, wh_event_store.published_with_sequence
 -- Constants: the double-underscore tokens in this file (for example __CATEGORY_OUTBOX__) are substituted from
