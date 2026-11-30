@@ -40,6 +40,7 @@ public static class IntegrityDigestMath {
   /// (zero or negative) it made a bucket a database clock running ahead had stamped read as "after now", so it was
   /// skipped and its divergence never recorded. No window holds nothing back, whatever stamped the bucket.
   /// </remarks>
+  /// <docs>resilience/stream-integrity#settle-window-two-clocks</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDigestMathBranchCoverageTests.cs:IsInsideSettle_NoWindow_OriginStampedAheadOfThisClock_IsOutsideAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleClockSkewTests.cs:Audit_NoSettleWindow_ABucketTheOriginsClockStampedAhead_IsStillComparedAsync</tests>
   public static bool IsInsideSettle(DateTimeOffset? originUpdatedAt, DateTimeOffset? localUpdatedAt, TimeSpan settle) {
