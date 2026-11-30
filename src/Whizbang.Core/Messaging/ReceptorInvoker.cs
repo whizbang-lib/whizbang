@@ -1235,8 +1235,14 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private async Task _observeTagProcessingAsync(Task task, Type messageType, LifecycleStage stage) {
     try {
       await task.ConfigureAwait(false);
-    } catch (OperationCanceledException) {
-      // Expected on shutdown — tag processor received the cancellation token and bailed.
+    } catch (OperationCanceledException ex) {
+      // A canceled tag handler did not finish its side effect, whether the host stopped or the handler gave up (#2661)
+      _ensureLogger();
+      if (_logger?.IsEnabled(LogLevel.Information) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+        ReceptorInvokerLog.TagProcessingCanceled(_logger, ex, TypeNameFormatter.ForLog(messageType), stage);
+#pragma warning restore CA1873
+      }
     } catch (Exception ex) {
       _ensureLogger();
       if (_logger is not null) {
@@ -1359,6 +1365,12 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       Exception exception,
       string messageType,
       LifecycleStage stage);
+
+    [LoggerMessage(
+      EventId = 22,
+      Level = LogLevel.Information,
+      Message = "[ReceptorInvoker] Fire-and-forget tag processing for {MessageType} at {Stage} was canceled before it finished.")]
+    public static partial void TagProcessingCanceled(ILogger logger, Exception exception, string messageType, LifecycleStage stage);
 
     [LoggerMessage(
       EventId = 20,

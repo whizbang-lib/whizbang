@@ -5258,8 +5258,10 @@ public partial class PerspectiveWorker(
         }
         var ctx = context with { CurrentStage = stage };
         await invoker.InvokeAsync(envelope, stage, ctx, default);
-      } catch (OperationCanceledException) {
-        // Graceful shutdown
+      } catch (OperationCanceledException ex) {
+        // The stage runs on no token, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        using var logScope = scopeFactory.CreateScope();
+        LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger<PerspectiveWorker>(), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
         // security-context failure) would fail the detached stage invisibly. Resolve a logger from a
@@ -5274,6 +5276,9 @@ public partial class PerspectiveWorker(
 
   [LoggerMessage(Level = LogLevel.Error, Message = "Detached lifecycle stage {Stage} failed for message {MessageId}")]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid? messageId);
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Detached lifecycle stage {Stage} for message {MessageId} was canceled by its receptor before it finished")]
+  private static partial void LogDetachedStageCanceled(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
 
   [LoggerMessage(Level = LogLevel.Information, Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
   private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);

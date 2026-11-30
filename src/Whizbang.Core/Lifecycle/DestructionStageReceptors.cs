@@ -136,8 +136,10 @@ public static partial class DestructionStageReceptors {
         if (scope.ServiceProvider.GetService<IReceptorInvoker>() is { } invoker) {
           await invoker.InvokeAsync(envelope, stage, context, default).ConfigureAwait(false);
         }
-      } catch (OperationCanceledException) {
-        // Shutdown
+      } catch (OperationCanceledException ex) {
+        // The stage runs on no token, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        using var logScope = scopeFactory.CreateScope();
+        LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger("Whizbang.Core.Lifecycle.DestructionStages"), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         using var logScope = scopeFactory.CreateScope();
         LogDetachedStageFailed(logScope.ServiceProvider.GetLoggerOrNullLogger("Whizbang.Core.Lifecycle.DestructionStages"), ex, stage, envelope.MessageId.Value);
@@ -146,4 +148,7 @@ public static partial class DestructionStageReceptors {
 
   [LoggerMessage(Level = LogLevel.Error, Message = "Destruction stage {Stage} failed for event {EventId}")]
   private static partial void LogDetachedStageFailed(ILogger logger, Exception exception, LifecycleStage stage, Guid eventId);
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Destruction stage {Stage} for event {EventId} was canceled by its receptor before it finished")]
+  private static partial void LogDetachedStageCanceled(ILogger logger, Exception exception, LifecycleStage stage, Guid eventId);
 }

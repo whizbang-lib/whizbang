@@ -162,4 +162,45 @@ public class DetachedStageCanceledByItsReceptorTests {
     await Assert.That(_loggedCanceled(logs, LogLevel.Information, nameof(LifecycleStage.PostLifecycleInline), nameof(CanceledEvent))).IsTrue()
       .Because("a tag handler that was canceled did not finish its side effect, and that is recorded");
   }
+
+  [Test]
+  public async Task TagHandling_ACanceledTagHandlerWithNoLoggerFactory_EndsQuietlyAsync(CancellationToken cancellationToken) {
+    var tags = new PendingTagProcessor();
+    var work = new DetachedLifecycleWork();
+    var services = new ServiceCollection();
+    services.AddSingleton<IMessageTagProcessor>(tags);
+    services.AddSingleton(work);
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var invoker = new ReceptorInvoker(NullReceptorRegistry.Instance, scope.ServiceProvider);
+
+    await invoker.InvokeAsync(_eventEnvelope(MessageId.New()), LifecycleStage.PostLifecycleInline, _context(LifecycleStage.PostLifecycleInline), cancellationToken);
+    await Assert.That(work.InFlightCount).IsEqualTo(1)
+      .Because("the tag handler is still running when the stage returns");
+    tags.Pending.SetCanceled(CancellationToken.None);
+    await work.DrainAsync(cancellationToken);
+
+    await Assert.That(work.InFlightCount).IsEqualTo(0)
+      .Because("with nowhere to log, the canceled handler still ends without faulting its observer");
+  }
+
+  [Test]
+  public async Task TagHandling_ACanceledTagHandlerWithInformationLoggingOff_IsNotLoggedAsync(CancellationToken cancellationToken) {
+    var tags = new PendingTagProcessor();
+    var collector = new FakeLogCollector();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddLogging(builder => builder.AddProvider(new FakeLoggerProvider(collector)).SetMinimumLevel(LogLevel.Warning));
+    services.AddSingleton<IMessageTagProcessor>(tags);
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var invoker = new ReceptorInvoker(NullReceptorRegistry.Instance, scope.ServiceProvider);
+
+    await invoker.InvokeAsync(_eventEnvelope(MessageId.New()), LifecycleStage.PostLifecycleInline, _context(LifecycleStage.PostLifecycleInline), cancellationToken);
+    tags.Pending.SetCanceled(CancellationToken.None);
+    await provider.GetRequiredService<DetachedLifecycleWork>().DrainAsync(cancellationToken);
+
+    await Assert.That(_loggedCanceled(collector, LogLevel.Information, nameof(LifecycleStage.PostLifecycleInline))).IsFalse()
+      .Because("the message type is formatted only when the line will be written");
+  }
 }
