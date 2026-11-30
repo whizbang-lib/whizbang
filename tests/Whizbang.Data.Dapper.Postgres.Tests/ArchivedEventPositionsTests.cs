@@ -212,6 +212,30 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task Index_AnObjectRemovedBeforeItIsRecorded_RecordsNothingAsync() {
+    var (stream, ids) = await _seedAsync(1);
+    var objects = _objects();
+    var coordinator = _coordinator(objects);
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    // A delete of the stream's archive lands while the step reads the object.
+    objects.Faults = (operation, _) => {
+      if (operation == "get") {
+        using var connection = new NpgsqlConnection(ConnectionString);
+        connection.Open();
+        connection.Execute("DELETE FROM wh_archive_manifest WHERE stream_id = @stream", new { stream });
+      }
+      return InMemoryArchiveObjectStore.Fault.None;
+    };
+
+    var indexed = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+
+    await Assert.That(indexed).IsEqualTo(0).Because("an object no longer listed has no position to keep");
+    await Assert.That(await _indexedAsync(stream)).IsEqualTo(0L);
+    await Assert.That((await _askAsync(ids)).Single().State).IsEqualTo("unknown");
+  }
+
+  [Test]
   public async Task Index_RefusesABoundBelowOneAsync() {
     var coordinator = _coordinator(_objects());
 

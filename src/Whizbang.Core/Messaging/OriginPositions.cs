@@ -109,6 +109,13 @@ public sealed class OriginPositionFillOptions {
   /// </summary>
   public TimeSpan LapPause { get; set; } = TimeSpan.FromMinutes(30);
 
-  /// <summary>#2701 stub.</summary>
-  public TimeSpan UnknownRecheckAfter { get; set; }
+  /// <summary>
+  /// How long an origin's unknown answer stands before the event is asked once more
+  /// (<c>...:OriginPositionFill:UnknownRecheckAfter</c>, default 1 day, #2701). An origin can come to place an event it
+  /// could not: one it archived to an object store before its archive kept positions is placed once its maintenance step
+  /// indexed the object. Asking again restarts the wait, so a still-unknown event is asked once per interval. Must be
+  /// positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public TimeSpan UnknownRecheckAfter { get; set; } = TimeSpan.FromDays(1);
 }
