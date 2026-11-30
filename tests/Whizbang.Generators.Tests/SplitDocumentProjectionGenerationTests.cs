@@ -205,6 +205,41 @@ public class SplitDocumentProjectionGenerationTests {
     }
     """;
 
+  private const string EXTRACTED_JSONB_SOURCE = """
+    #nullable enable
+    using System;
+    using System.Collections.Generic;
+    using Microsoft.EntityFrameworkCore;
+    using Whizbang.Core;
+    using Whizbang.Core.Perspectives;
+    using Whizbang.Data.EFCore.Custom;
+
+    namespace TestApp;
+
+    public record TicketEvent : IEvent;
+
+    [PerspectiveStorage(FieldStorageMode.Extracted)]
+    public record TicketModel {
+      [StreamId]
+      public Guid Id { get; init; }
+
+      [PhysicalField]
+      public Dictionary<string, int> Totals { get; init; } = [];
+
+      [PhysicalField]
+      public string Status { get; init; } = "";
+    }
+
+    public class TicketPerspective : IPerspectiveFor<TicketModel, TicketEvent> {
+      public TicketModel Apply(TicketModel currentData, TicketEvent @event) => currentData;
+    }
+
+    [WhizbangDbContext]
+    public class TestDbContext : DbContext {
+      public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+    }
+    """;
+
   private static async Task<List<string>> _linesAsync(string source) {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
     var file = result.GeneratedSources.FirstOrDefault(s => s.HintName == REGISTRATION_FILE);
@@ -270,5 +305,17 @@ public class SplitDocumentProjectionGenerationTests {
         + "C2 = global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, \"status\") },")
       .Because("a jsonb column, an object or a dictionary, is read under its own converter as one member of the object (#2663)");
     await Assert.That(lines).Contains("row.Data = row.Data with { Selection = _selection, Totals = _totals, Status = _status };");
+  }
+
+  [Test]
+  public async Task ExtractedModel_WithAJsonbColumn_RegistersAProjection_ItsDocumentMappingLeavesThatFieldOutAsync() {
+    var lines = await _linesAsync(EXTRACTED_JSONB_SOURCE);
+
+    await Assert.That(lines).Contains(
+        "(global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.TicketModel> r) => new { "
+        + "C0 = global::Microsoft.EntityFrameworkCore.EF.Property<global::System.Collections.Generic.Dictionary<string, int>>(r, \"totals\"), "
+        + "C1 = global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, \"status\") },")
+      .Because("a promoted jsonb field is left out of the mapped document even when Extracted, so a projected document "
+        + "reads it from its column like a Split field (#2663)");
   }
 }

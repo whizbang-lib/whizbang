@@ -81,8 +81,10 @@ public partial class SplitProjectionShapesIntegrationTests {
     context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetTableName()!;
 
   private async Task<Guid> _writeAsync<TModel>(TModel document, Dictionary<string, object?> columns, bool atomic = true)
+      where TModel : class => await _writeAsync(Guid.CreateVersion7(), document, columns, atomic);
+
+  private async Task<Guid> _writeAsync<TModel>(Guid id, TModel document, Dictionary<string, object?> columns, bool atomic = true)
       where TModel : class {
-    var id = Guid.CreateVersion7();
     await using var context = _context();
     var store = new EFCorePostgresPerspectiveStore<TModel>(context, _table<TModel>(context), UpsertWritePath.Strategy(atomic));
     await store.UpsertWithPhysicalFieldsAsync(id, document, columns);
@@ -150,9 +152,13 @@ public partial class SplitProjectionShapesIntegrationTests {
     await Assert.That(selection.Narrowed!["body"].Allowed).IsEquivalentTo(_oakAsh).Because(because);
   }
 
-  private async Task<Guid> _writeCatalogAsync(bool atomic = true) => await _writeAsync(
-    new SplitCatalogView { Name = "chair", Revision = 4, Variants = [new SplitVariant { Name = "team", Seats = 5 }] },
-    new Dictionary<string, object?> { ["selection"] = _selection() }, atomic);
+  // The document carries its stream id, as the runner writes it; the promoted member is only in its column.
+  private async Task<Guid> _writeCatalogAsync(bool atomic = true) {
+    var id = Guid.CreateVersion7();
+    return await _writeAsync(id,
+      new SplitCatalogView { Id = id, Name = "chair", Revision = 4, Variants = [new SplitVariant { Name = "team", Seats = 5 }] },
+      new Dictionary<string, object?> { ["selection"] = _selection() }, atomic);
+  }
 
   [Test]
   public async Task TheReportedShape_ThroughTheScopedLensQuery_CarriesThePromotedDictionariesAsync() {
