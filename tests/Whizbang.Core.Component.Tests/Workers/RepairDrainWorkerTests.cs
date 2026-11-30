@@ -446,6 +446,48 @@ public class RepairDrainWorkerTests {
     await Assert.That(streamMark.WindowFrom).IsNull().Because("a per-stream mark names its own buckets, as before");
   }
 
+  [Test]
+  public async Task DrainTick_AWholeHistoryTypeLane_AsksAsAWalkStep_FromWhereItsLastAnswerStoppedAsync() {
+    // #2664: an origin answers a whole-history ask with at most its per-request cap of events, from the start of the
+    // type's history. Asked as an ordinary request, every attempt re-shipped the same first events. Asked as one window
+    // of a walk, the origin selects in commit order from where the last answer stopped and says where this one stopped.
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions {
+      RepairMode = IntegrityRepairMode.AutoRepairCapped,
+      RepairDrainRatePerSecond = 10,
+    }, origin, learnTopic: true);
+    coordinator.Eligible.AddRange([
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", Guid.Empty, null, null, WalkAfter: 4_000),
+      new IntegrityRepairDrainItem(origin, "tenant-b", "Contracts.TypeA", Guid.Empty, null, null),
+      new IntegrityRepairDrainItem(origin, "tenant-c", "Contracts.TypeA", Guid.Empty, 100, 500, WalkAfter: 9),
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, null, null, WalkAfter: 9),
+    ]);
+
+    await worker.DrainTickAsync(1.0, _fixedNow, CancellationToken.None);
+
+    var requests = transport.Published.ConvertAll(p => _deserializeRedelivery(p.Envelope));
+    var resumed = requests.Single(r => r.TenantScope == "tenant-a" && r.StreamIds is not { Count: > 0 });
+    await Assert.That(resumed.BackfillId.HasValue).IsTrue().Because("a whole-history ask is one window of a walk");
+    await Assert.That(resumed.BackfillId).IsEqualTo(resumed.RequestId).Because("the window's id is the request's own");
+    await Assert.That(resumed.BackfillWindow).IsEqualTo(1L);
+    await Assert.That(resumed.FromCommitSequence).IsEqualTo(4_000L).Because("it continues after where the last answer stopped");
+    await Assert.That(resumed.ToCommitSequence).IsNull().Because("to the origin's head, bounded by its cap");
+    await Assert.That(resumed.StateOnly).IsTrue();
+    var fresh = requests.Single(r => r.TenantScope == "tenant-b");
+    await Assert.That(fresh.BackfillId.HasValue).IsTrue();
+    await Assert.That(fresh.FromCommitSequence).IsNull().Because("a walk with no position starts at the beginning");
+    var windowed = requests.Single(r => r.TenantScope == "tenant-c");
+    await Assert.That(windowed.BackfillId).IsNull().Because("a windowed ask is bounded by its window, not walked");
+    await Assert.That(windowed.FromCommitSequence).IsEqualTo(99L);
+    var stream = requests.Single(r => r.StreamIds is { Count: > 0 });
+    await Assert.That(stream.BackfillId).IsNull().Because("a per-stream ask is never walked");
+
+    await Assert.That(coordinator.WalkMarks.Single(m => m.Keys[0].TenantScope == "tenant-a" && m.Keys[0].StreamId == Guid.Empty)
+      .WalkRequestId).IsEqualTo(resumed.BackfillId).Because("the wait records the step, so its window answer finds the row");
+    await Assert.That(coordinator.WalkMarks.Single(m => m.Keys[0].TenantScope == "tenant-c").WalkRequestId).IsNull();
+    await Assert.That(coordinator.WalkMarks.Single(m => m.Keys[0].StreamId != Guid.Empty).WalkRequestId).IsNull();
+  }
+
   // ── ExecuteAsync: the paced loop itself ───────────────────────────────────
 
   private static (RepairDrainWorker Worker, DrainCoordinator Coordinator) _buildForLoop(
@@ -868,12 +910,22 @@ public class RepairDrainWorkerTests {
       return Task.FromResult(Math.Min(AnswerPending, limit));
     }
 
+    /// <summary>#2664: the walk step each mark recorded, by the buckets it named (null: no walk step).</summary>
+    public List<(IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, Guid? WalkRequestId)> WalkMarks { get; } = [];
+
     public Task<int> IntegrityMarkAnswerPendingAsync(
         Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
         DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) {
       PendingMarks.Add((originServiceId, keys, now, timeout, windowFrom, windowUntil));
       PendingKeys.AddRange(keys);
       return Task.FromResult(keys.Count);
+    }
+
+    public Task<int> IntegrityMarkAnswerPendingAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
+        Guid? walkRequestId, DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) {
+      WalkMarks.Add((keys, walkRequestId));
+      return IntegrityMarkAnswerPendingAsync(originServiceId, keys, windowFrom, windowUntil, now, timeout, cancellationToken);
     }
 
     /// <summary>The buckets awaiting an answer, as the ledger would hold them: marked, and neither answered nor withdrawn.</summary>

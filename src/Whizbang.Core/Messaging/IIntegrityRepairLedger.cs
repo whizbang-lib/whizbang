@@ -43,9 +43,13 @@ public readonly record struct IntegrityReportObservation(
 /// <param name="TraceParent">#2365: the W3C <c>traceparent</c> of the comparison that recorded the row, so the drain's
 /// request starts in the audit's trace; null when the comparison ran with no span.</param>
 /// <param name="TraceRequestId">#2365: the id of the manifest ask whose answer recorded the row; null when it named none.</param>
+/// <param name="WalkAfter">#2664: on a type lane with no recorded window, the origin commit sequence its whole-history
+/// walk continues after (where the last answer stopped at the origin's cap); null walks from the beginning.</param>
+/// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
 public readonly record struct IntegrityRepairDrainItem(
   Guid OriginServiceId, string? TenantScope, string EventType, Guid StreamId,
-  long? WindowFrom, long? WindowUntil, Guid? MissingEventId = null, string? TraceParent = null, Guid? TraceRequestId = null);
+  long? WindowFrom, long? WindowUntil, Guid? MissingEventId = null, string? TraceParent = null, Guid? TraceRequestId = null,
+  long? WalkAfter = null);
 
 /// <summary>
 /// What a manifest comparison needs to know before it adds deficit buckets to the paced repair
