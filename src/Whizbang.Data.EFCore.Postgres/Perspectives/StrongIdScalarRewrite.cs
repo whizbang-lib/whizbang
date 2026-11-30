@@ -86,7 +86,7 @@ public static class StrongIdScalarRewrite {
     var tables = ImmutableArray.CreateBuilder<StrongIdScalarTable>();
     foreach (var entityType in model.GetEntityTypes()) {
       if (!entityType.ClrType.IsGenericType || entityType.ClrType.GetGenericTypeDefinition() != typeof(PerspectiveRow<>)
-          || entityType.GetTableName() is not { } table) {
+          || PerspectiveRowTables.TableOf(entityType) is not { } table) {
         continue;
       }
       var paths = PathsOf(entityType, documentOptions);
