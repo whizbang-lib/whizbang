@@ -145,12 +145,12 @@ public partial class IntegrityManifestReceptorTests {
       with { Recheck = true, RequestedEventTypes = ["Contracts.TypeX"] });
 
     await Assert.That(coordinator.AbsentHeals).Count().IsEqualTo(1);
-    var heal = coordinator.AbsentHeals[0];
-    await Assert.That(heal.Origin).IsEqualTo(coordinator.OriginId);
-    await Assert.That(heal.Types).IsEquivalentTo(["Contracts.TypeX"]);
-    await Assert.That(heal.Since).IsEqualTo(100L);
-    await Assert.That(heal.Through).IsEqualTo(300L);
-    await Assert.That(heal.Present).IsEquivalentTo([named])
+    var (origin, types, since, through, present) = coordinator.AbsentHeals[0];
+    await Assert.That(origin).IsEqualTo(coordinator.OriginId);
+    await Assert.That(types).IsEquivalentTo(["Contracts.TypeX"]);
+    await Assert.That(since).IsEqualTo(100L);
+    await Assert.That(through).IsEqualTo(300L);
+    await Assert.That(present).IsEquivalentTo([named])
       .Because("a stream the origin named is not absent, whatever the comparison then finds");
     await Assert.That(cleared()).IsEqualTo(1L).Because("the re-check counts every row it cleared, these too");
   }

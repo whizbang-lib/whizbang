@@ -115,8 +115,8 @@ public class RedeliveryPumpTransportLimitTests {
     await Assert.That(published).IsEqualTo(2);
     await Assert.That(pump.RefusedEventIds).IsEmpty().Because("the body store takes what the transport cannot");
     await Assert.That(hook.Sizes.Max()).IsGreaterThan(SERVICE_BUS_STANDARD).Because("the hook saw the whole bundle");
-    var claimed = transport.Sent.Single(s => s.Bytes is not null && s.Bytes.Value.Length == ClaimHook.CLAIM.Length);
-    await Assert.That(claimed.Destination.Metadata!.ContainsKey(ClaimHook.HEADER)).IsTrue()
+    var (_, claimedDestination, _) = transport.Sent.Single(s => s.Bytes is not null && s.Bytes.Value.Length == ClaimHook.CLAIM.Length);
+    await Assert.That(claimedDestination.Metadata!.ContainsKey(ClaimHook.HEADER)).IsTrue()
       .Because("the hook's headers travel with the claim, so the receiver rehydrates it");
     await Assert.That(transport.LargestBody).IsLessThanOrEqualTo(SERVICE_BUS_STANDARD);
   }
