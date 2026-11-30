@@ -502,26 +502,7 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
   /// </summary>
   private static WhizbangIdInfo _resolveRoutes(SourceProductionContext context, IEnumerable<WhizbangIdInfo> routes) {
     var all = routes.ToList();
-    var resolved = _resolvePin(context, all, _resolveVersionRule(context, all));
-    _reportADerivationItRefuses(context, all, resolved);
-    return resolved;
-  }
-
-  /// <summary>
-  /// Reports WHIZ046 at the pin of an id that refuses UUIDv7: its pin is there for <c>DeriveFrom</c>, which derives a
-  /// UUIDv7, so every id it derived would be one its own <c>From</c> refuses (#2516, #2604).
-  /// </summary>
-  private static void _reportADerivationItRefuses(SourceProductionContext context, List<WhizbangIdInfo> all, WhizbangIdInfo resolved) {
-    if (resolved.PinnedId is null || resolved.AcceptAnyVersion || (resolved.Versions & UuidVersionMask.V7) != 0) {
-      return;
-    }
-    var pinned = all.Find(id => id.PinnedId is not null) ?? resolved;
-    context.ReportDiagnostic(Diagnostic.Create(
-        DiagnosticDescriptors.WhizbangIdDerivesARefusedVersion,
-        pinned.Location,
-        resolved.FullyQualifiedName,
-        UuidVersionMask.Describe(resolved.Versions)
-    ));
+    return _resolvePin(context, all, _resolveVersionRule(context, all));
   }
 
   /// <summary>
@@ -875,13 +856,20 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
 
   /// <summary>
   /// The id's <c>DeriveFrom(handling, purpose)</c> (#2604): deriving from its pinned id, which is baked in as the
-  /// <c>PinnedId</c> constant, or throwing when the id is not pinned (a call is WHIZ118).
+  /// <c>PinnedId</c> constant, or throwing when the id is not pinned (a call is WHIZ118). A pinned id whose versions leave
+  /// out the UUIDv7 <c>DeriveFrom</c> derives also gets <c>DeriveFromRefusedByVersions</c>, which makes a call WHIZ046: the
+  /// error is at the call, so a pinned id that is never derived is not one (#2516).
   /// </summary>
   private static string _deriveFrom(WhizbangIdInfo id) {
     var snippet = TemplateUtilities.ExtractSnippet(
         typeof(WhizbangIdGenerator).Assembly,
         "WhizbangIdSnippets.cs",
         id.PinnedId is null ? "DERIVE_FROM_UNPINNED" : "DERIVE_FROM_PINNED");
+    if (id.PinnedId is not null && !id.AcceptAnyVersion && (id.Versions & UuidVersionMask.V7) == 0) {
+      snippet += "\n\n" + TemplateUtilities.ExtractSnippet(
+          typeof(WhizbangIdGenerator).Assembly, "WhizbangIdSnippets.cs", "DERIVE_FROM_REFUSED_VERSION")
+        .Replace("__ACCEPTED__", UuidVersionMask.Describe(id.Versions));
+    }
     var code = snippet.Replace(TYPE_NAME_TOKEN, id.TypeName).Replace("__PINNED_ID__", id.PinnedId ?? string.Empty);
     return TemplateUtilities.IndentCode(code, "  ");
   }

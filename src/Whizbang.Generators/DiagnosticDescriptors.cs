@@ -301,18 +301,20 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
-  /// WHIZ046: Error - A pinned [WhizbangId] refuses UUIDv7, the version <c>DeriveFrom</c> derives (#2516, #2604).
+  /// WHIZ046: Error - <c>DeriveFrom</c> is called on a pinned [WhizbangId] that refuses UUIDv7, the version it derives
+  /// (#2516, #2604). Reported at the call; a pinned id that is never derived is not an error.
   /// </summary>
   /// <docs>operations/diagnostics/whiz046</docs>
-  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:APinnedIdThatRefusesUuidV7_ReportsWhiz046Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:ADeriveFromCall_OnAPinnedIdThatRefusesUuidV7_ReportsWhiz046AtTheCallAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:APinnedIdThatRefusesUuidV7_WithNoDeriveFromCall_StaysQuietAsync</tests>
   public static readonly DiagnosticDescriptor WhizbangIdDerivesARefusedVersion = new(
       id: "WHIZ046",
-      title: "Pinned WhizbangId Refuses The Version DeriveFrom Derives",
-      messageFormat: "'{0}' is pinned, so its DeriveFrom derives ids, but it accepts only {1} and DeriveFrom derives a UUIDv7, which its own From would refuse. Add UuidVersions.V7 to its Versions, or remove the pinned id if it derives no ids.",
+      title: "DeriveFrom On A WhizbangId That Refuses UUIDv7",
+      messageFormat: "'{0}.DeriveFrom' derives a UUIDv7, but '{0}' accepts only {1}, so its own From would refuse every id it derives. Add UuidVersions.V7 to its Versions, or create these ids another way.",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
-      description: "A strong id is pinned so DeriveFrom(handling, purpose) can derive ids from the pin, and every derived id is a UUIDv7. An id whose Versions list leaves out version 7 would derive values its own From, Parse and JSON reader refuse, so its pin is an error."
+      description: "DeriveFrom(handling, purpose) derives every id as a UUIDv7 from the id type's pin. Called on a pinned id whose Versions leave out version 7, it would derive values that id's own From, Parse and JSON reader refuse, so the call is an error. The pin alone is not: a pinned id that is never derived reports nothing."
   );
 
   /// <summary>

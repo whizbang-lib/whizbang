@@ -66,6 +66,14 @@ internal class WhizbangIdSnippets {
     throw global::Whizbang.Core.Messaging.StrongIdDerivation.NotPinned("__TYPE_NAME__");
   #endregion
 
+  #region DERIVE_FROM_REFUSED_VERSION
+  /// <summary>
+  /// The UUID versions __TYPE_NAME__ accepts, which leave out the UUIDv7 <see cref="DeriveFrom"/> derives: every id it
+  /// derived would be one its own <c>From</c> refuses, so a call to it does not compile (WHIZ046).
+  /// </summary>
+  public const string DeriveFromRefusedByVersions = "__ACCEPTED__";
+  #endregion
+
   // Placeholder declarations for IDE validation
   internal class __FULLY_QUALIFIED_NAME__ { }
   internal class __TYPE_NAME__ { }
