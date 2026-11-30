@@ -1,12 +1,16 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+extern alias shared;
+
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using DbSetNaming = shared::Whizbang.Generators.Shared.Utilities.DbSetNaming;
+using TypeNameUtilities = shared::Whizbang.Generators.Shared.Utilities.TypeNameUtilities;
 
 namespace Whizbang.Generators.Tests;
 
@@ -158,5 +162,49 @@ public partial class DbSetNamingTests {
     await Assert.That(errors).IsEmpty();
     await Assert.That(names["global::TestApp.Box<global::TestApp.Alpha>.Model"]).IsEqualTo("TestApp_Box_Models");
     await Assert.That(names["global::TestApp.Box<global::TestApp.Beta>.Model"]).IsEqualTo("TestApp_Box_Models2");
+  }
+
+  [Test]
+  public async Task Candidates_OfATypeInTheGlobalNamespace_StopAtItsNestingPathAsync() {
+    var compilation = GeneratorTestHelper.CreateCompilation("public static class Outer { public class Model { } } public class Top { }");
+
+    await Assert.That(TypeNameUtilities.GetDbSetPropertyNameCandidates(compilation.GetTypeByMetadataName("Outer+Model")!))
+      .IsEquivalentTo(["OuterModels", "Outer_Models"]);
+    await Assert.That(TypeNameUtilities.GetDbSetPropertyNameCandidates(compilation.GetTypeByMetadataName("Top")!))
+      .IsEquivalentTo(["Tops"]);
+  }
+
+  [Test]
+  public async Task Candidates_OfADeeplyNestedType_NameEveryContainerAsync() {
+    var compilation = GeneratorTestHelper.CreateCompilation(
+      "namespace App.Sales { public static class A { public static class B { public class Model { } } } }");
+
+    await Assert.That(TypeNameUtilities.GetDbSetPropertyNameCandidates(compilation.GetTypeByMetadataName("App.Sales.A+B+Model")!))
+      .IsEquivalentTo(["BModels", "A_B_Models", "App_Sales_A_B_Models"]);
+  }
+
+  [Test]
+  public async Task Assign_ANumberAnotherModelHolds_IsSkippedAsync() {
+    var names = DbSetNaming.Assign([
+      ("a", ["X"]),
+      ("b", ["X"]),
+      ("c", ["X2"]),
+    ]);
+
+    await Assert.That(names["a"]).IsEqualTo("X");
+    await Assert.That(names["b"]).IsEqualTo("X3").Because("X2 is another model's name");
+    await Assert.That(names["c"]).IsEqualTo("X2");
+  }
+
+  [Test]
+  public async Task Assign_AModelMovedIntoAnotherModelsName_MovesThatModelTooAsync() {
+    var names = DbSetNaming.Assign([
+      ("a", ["X", "Y"]),
+      ("b", ["X", "Z"]),
+      ("c", ["Y", "W"]),
+    ]);
+
+    await Assert.That(names.Values).IsEquivalentTo(["Y", "Z", "W"]);
+    await Assert.That(names["c"]).IsEqualTo("W").Because("a took Y on its second step, so c no longer held it alone");
   }
 }
