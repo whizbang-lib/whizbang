@@ -172,12 +172,14 @@ public class OrderedDeliveryE2ETests : EFCoreTestBase {
 
     public static async Task<Producer> CreateAsync() {
       var database = await EFCoreSchemaTemplate.CreateDatabaseAsync("producer");
-      var producer = new Producer { _name = database.Name };
-      producer._connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
-        Database = database.Name,
-        Timezone = "UTC",
-        IncludeErrorDetail = true,
-      }.ConnectionString;
+      var producer = new Producer {
+        _name = database.Name,
+        _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
+          Database = database.Name,
+          Timezone = "UTC",
+          IncludeErrorDetail = true,
+        }.ConnectionString,
+      };
       (producer._dataSource, producer._options) = CreateContextOptions(producer._connectionString);
       await using var ctx = new WorkCoordinationDbContext(producer._options);
       producer.ServiceId = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json).GetLocalServiceIdAsync();

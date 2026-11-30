@@ -30,20 +30,17 @@ namespace Whizbang.Core.Workers;
 /// </remarks>
 /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs</tests>
-public sealed partial class ReceivedStreamResequenceStep : IMaintenanceStep {
+/// <param name="logger">Logs each run; none logs nothing.</param>
+public sealed partial class ReceivedStreamResequenceStep(ILogger? logger = null) : IMaintenanceStep {
   /// <summary>Who the scheduled run is recorded as having been requested by.</summary>
   public const string REQUESTED_BY = "maintenance";
 
   private const string REASON =
     "Scheduled re-sequence of received streams stored out of their origins' order (#1627)";
 
-  private readonly ILogger _logger;
+  private readonly ILogger _logger = logger ?? NullLogger.Instance;
   private Guid? _resumeAfter;
   private DateTimeOffset? _nextLapAt;
-
-  /// <summary>Creates the step.</summary>
-  /// <param name="logger">Logs each run; none logs nothing.</param>
-  public ReceivedStreamResequenceStep(ILogger? logger = null) => _logger = logger ?? NullLogger.Instance;
 
   /// <summary>Builds the step from a host's services, logging to the host's logger when it has one.</summary>
   /// <param name="services">The host's services.</param>
