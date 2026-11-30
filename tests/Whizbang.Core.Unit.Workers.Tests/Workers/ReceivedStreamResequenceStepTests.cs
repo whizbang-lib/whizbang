@@ -186,7 +186,9 @@ public class ReceivedStreamResequenceStepTests {
 
     var valid = validator.Validate(null, new ReceivedStreamResequenceOptions());
     var invalid = validator.Validate(null, new ReceivedStreamResequenceOptions {
-      Interval = TimeSpan.Zero, BatchSize = 0, MaxStreamsPerCycle = 0,
+      Interval = TimeSpan.Zero,
+      BatchSize = 0,
+      MaxStreamsPerCycle = 0,
     });
 
     await Assert.That(valid.Succeeded).IsTrue();
