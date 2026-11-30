@@ -104,19 +104,18 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Simulate perspective worker calling MarkProcessedByPerspective after a short delay
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      syncEventTracker.MarkProcessedByPerspective([eventId], perspectiveName);
-    });
-
     // Act
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        syncEventTracker,
+        eventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)],
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => syncEventTracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
     // Assert - should have waited for event-driven completion
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
@@ -148,20 +147,18 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Simulate perspective worker calling MarkProcessedByPerspective for eventIdA only
-    // This verifies that filtering works - only eventIdA is waited for (not eventIdB)
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      syncEventTracker.MarkProcessedByPerspective([eventIdA], perspectiveName); // Only mark the filtered event type
-    });
-
     // Act - only filter for TestEventA
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)], // Only waiting for TestEventA
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        syncEventTracker,
+        eventIdA,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)], // Only waiting for TestEventA
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => syncEventTracker.MarkProcessedByPerspective([eventIdA], perspectiveName));
 
     // Assert - should complete when eventIdA is processed (eventIdB ignored)
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
@@ -198,20 +195,18 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Simulate perspective worker calling MarkProcessedByPerspective only for the matching perspective's event
-    // This verifies that filtering by perspective works
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      syncEventTracker.MarkProcessedByPerspective([eventIdMatchingPerspective], typeof(TestPerspective).FullName!); // Only mark matching perspective's event
-    });
-
     // Act
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        syncEventTracker,
+        eventIdMatchingPerspective,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)],
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => syncEventTracker.MarkProcessedByPerspective([eventIdMatchingPerspective], typeof(TestPerspective).FullName!));
 
     // Assert - should complete when matching perspective's event is processed
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
@@ -246,26 +241,28 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Simulate perspective worker calling MarkProcessedByPerspective after a delay
-    // This simulates the real scenario where PerspectiveWorker processes events
-    _ = Task.Run(async () => {
-      await Task.Delay(100); // Wait a bit to verify we're truly waiting
-      syncEventTracker.MarkProcessedByPerspective([eventId], perspectiveName);
-    });
-
-    // Act - should block until MarkProcessed is called
-    var sw = System.Diagnostics.Stopwatch.StartNew();
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
-    sw.Stop();
+    // Act - should block until MarkProcessed is called. The perspective worker marks the event
+    // once the wait has found it pending (signal, not delay: #2681), and records whether the
+    // wait was still blocked at that moment.
+    Task<SyncResult>? waitTask = null;
+    var stillWaitingAtMark = false;
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        syncEventTracker,
+        eventId,
+        () => waitTask = awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)],
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => {
+          stillWaitingAtMark = !waitTask!.IsCompleted;
+          syncEventTracker.MarkProcessedByPerspective([eventId], perspectiveName);
+        });
 
     // Assert - should have waited for event-driven completion
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
-    await Assert.That(sw.ElapsedMilliseconds).IsGreaterThanOrEqualTo(80)
+    await Assert.That(stillWaitingAtMark).IsTrue()
       .Because("Should have waited for MarkProcessed to be called");
   }
 
@@ -384,19 +381,18 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor()); // Shared singleton
 
-    // Simulate PerspectiveWorker processing the event
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName);
-    });
-
     // Act
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        sharedTracker,
+        eventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)],
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
     // Assert
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
@@ -432,19 +428,18 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Simulate PerspectiveWorker calling MarkProcessedByPerspective (which both signals waiters AND cleans up)
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName); // This removes from tracker
-    });
-
     // Act
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
+    // The perspective processes the event once the wait has found it pending (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        sharedTracker,
+        eventId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)],
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
     // Assert - sync succeeded
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
@@ -523,29 +518,30 @@ public class PerspectiveSyncAwaiterTrackerTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Simulate PerspectiveWorker processing the event after a delay
     // This is the CRITICAL cross-scope scenario:
     // - Request 1 tracked the event (above)
-    // - PerspectiveWorker processes it (simulated here)
-    // - Request 2 (awaiter.WaitForStreamAsync) is notified
-    _ = Task.Run(async () => {
-      await Task.Delay(100); // Simulate processing time
-      sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName); // PerspectiveWorker calls this
-    });
-
-    // Act - Request 2 waits for the event to be processed
-    var sw = System.Diagnostics.Stopwatch.StartNew();
-    var result = await awaiter.WaitForStreamAsync(
-        typeof(TestPerspective),
-        streamId,
-        eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
-        eventIdToAwait: null);
-    sw.Stop();
+    // - Request 2 (awaiter.WaitForStreamAsync) starts waiting and finds it pending
+    // - PerspectiveWorker processes it (simulated on the wait's announcement, not after a delay: #2681)
+    // - Request 2 is notified
+    Task<SyncResult>? waitTask = null;
+    var stillWaitingAtMark = false;
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        sharedTracker,
+        eventId,
+        () => waitTask = awaiter.WaitForStreamAsync(
+            typeof(TestPerspective),
+            streamId,
+            eventTypes: [typeof(TestEventA)],
+            timeout: TimeSpan.FromSeconds(5),
+            eventIdToAwait: null),
+        () => {
+          stillWaitingAtMark = !waitTask!.IsCompleted;
+          sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName); // PerspectiveWorker calls this
+        });
 
     // Assert - should have waited and then been notified via event-driven mechanism
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
-    await Assert.That(sw.ElapsedMilliseconds).IsGreaterThanOrEqualTo(80)
+    await Assert.That(stillWaitingAtMark).IsTrue()
       .Because("Should have waited for PerspectiveWorker to call MarkProcessed");
   }
 }

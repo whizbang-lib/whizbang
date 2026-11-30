@@ -192,15 +192,55 @@ public class CrossCommandPerspectiveSyncTests {
         tracker: NullScopedEventTracker.Instance,
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    // Mark event as processed for C only
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      // Only mark processed for C's tracking entry
-      // Now using MarkProcessedByPerspective so it only signals C, not D
-      singletonTracker.MarkProcessedByPerspective([eventBId], perspectiveCName);
-    });
+    // Act - wait for C; once the wait has found B pending, C processes it (D never does).
+    // MarkProcessedByPerspective signals C only, not D. Marking on the wait's own announcement,
+    // not after a delay, keeps the mark from landing before the wait reads the tracker (#2681).
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+        singletonTracker,
+        eventBId,
+        () => awaiter.WaitForStreamAsync(
+            typeof(TestPerspectiveC),
+            streamId,
+            eventTypes: [typeof(TestEventB)],
+            timeout: TimeSpan.FromMilliseconds(500)),
+        () => singletonTracker.MarkProcessedByPerspective([eventBId], perspectiveCName));
 
-    // Act - wait for C to process
+    // Assert
+    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
+    await Assert.That(singletonTracker.GetPendingEvents(streamId, perspectiveDName).Count).IsEqualTo(1)
+      .Because("Only C processed B; D's entry is still pending");
+  }
+
+  /// <summary>
+  /// The interleaving behind #2681, constructed deterministically: when C has already processed B
+  /// before the wait reads the tracker, there is nothing left to wait for, and the wait reports
+  /// NoPendingEvents at once. A test that marks B from a delayed background task can land here on a
+  /// loaded machine, which is why the sync tests mark on the wait's announcement instead.
+  /// </summary>
+  [Test]
+  public async Task MultiPerspective_ProcessedBeforeWaitReadsTracker_ReportsNoPendingEventsAsync() {
+    // Arrange
+    var streamId = Guid.NewGuid();
+    var eventBId = Guid.NewGuid();
+    var perspectiveCName = typeof(TestPerspectiveC).FullName!;
+    var perspectiveDName = typeof(TestPerspectiveD).FullName!;
+
+    var singletonTracker = new SyncEventTracker();
+    singletonTracker.TrackEvent(typeof(TestEventB), eventBId, streamId, perspectiveCName);
+    singletonTracker.TrackEvent(typeof(TestEventB), eventBId, streamId, perspectiveDName);
+
+    var awaiter = new PerspectiveSyncAwaiter(
+        coordinator: new MockWorkCoordinator(),
+        clock: new DebuggerAwareClock(new DebuggerAwareClockOptions { Mode = DebuggerDetectionMode.Disabled }),
+        logger: NullLogger<PerspectiveSyncAwaiter>.Instance,
+        syncEventTracker: singletonTracker,
+        tracker: NullScopedEventTracker.Instance,
+        lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
+
+    // C processes B before the wait starts
+    singletonTracker.MarkProcessedByPerspective([eventBId], perspectiveCName);
+
+    // Act
     var result = await awaiter.WaitForStreamAsync(
         typeof(TestPerspectiveC),
         streamId,
@@ -208,7 +248,7 @@ public class CrossCommandPerspectiveSyncTests {
         timeout: TimeSpan.FromMilliseconds(500));
 
     // Assert
-    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.Synced);
+    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents);
   }
 
   /// <summary>

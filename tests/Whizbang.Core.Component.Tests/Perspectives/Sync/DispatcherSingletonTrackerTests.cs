@@ -144,18 +144,18 @@ public class DispatcherSingletonTrackerTests {
       lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor()
     );
 
-    // Simulate perspective worker calling MarkProcessedByPerspective after a delay
-    _ = Task.Run(async () => {
-      await Task.Delay(50);
-      singletonTracker.MarkProcessedByPerspective([eventId], perspectiveName);
-    });
-
-    // Act
-    var result = await awaiter.WaitForStreamAsync(
-      typeof(SingletonTestProjection),
-      streamId,
-      [typeof(SingletonTestStartedEvent)],
-      timeout: TimeSpan.FromSeconds(5)
+    // Act - the perspective worker marks the event once the wait has found it pending
+    // (signal, not delay: #2681)
+    var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
+      singletonTracker,
+      eventId,
+      () => awaiter.WaitForStreamAsync(
+        typeof(SingletonTestProjection),
+        streamId,
+        [typeof(SingletonTestStartedEvent)],
+        timeout: TimeSpan.FromSeconds(5)
+      ),
+      () => singletonTracker.MarkProcessedByPerspective([eventId], perspectiveName)
     );
 
     // Assert
