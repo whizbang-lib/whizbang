@@ -105,6 +105,45 @@ public class OutboxPredecessorWireSqlTests : EFCoreTestBase {
     await Assert.That(second.PredecessorEventType).IsEqualTo("OrderCreated");
   }
 
+  /// <summary>
+  /// #2705: an event held until stamped, stored through the driver's own store, is not fetched before its stamp and is
+  /// then fetched with the commit sequence the stamper gave it, the position the drain puts on the wire (sseq).
+  /// </summary>
+  [Test]
+  public async Task AnUntilStampedEvent_IsFetchedOnlyOnceStamped_WithItsRealOriginPositionAsync() {
+    await using var dbContext = CreateDbContext();
+    var conn = await _openAsync(dbContext);
+    var instance = await _instanceAsync(conn);
+    var stream = (Guid)TrackedGuid.New();
+    var message = CreateTestOutboxMessage((Guid)TrackedGuid.New(), "orders", stream, isEvent: true) with {
+      SequenceHoldMilliseconds = SequenceHold.UNTIL_STAMPED_MILLISECONDS,
+    };
+    var coordinator = _coordinator(dbContext);
+    await coordinator.StoreOutboxMessagesAsync([message], partitionCount: 10000);
+    await using (var lease = conn.CreateCommand()) {
+      lease.CommandText = "UPDATE wh_outbox SET instance_id = @inst, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @id";
+      lease.Parameters.AddWithValue("inst", instance);
+      lease.Parameters.AddWithValue("id", message.MessageId);
+      await lease.ExecuteNonQueryAsync();
+    }
+
+    await Assert.That(await coordinator.FetchOutboxBatchAsync([stream], instance, 100, null)).IsEmpty()
+      .Because("an event held until stamped never goes out without its position");
+
+    await _stampAsync(conn);
+    long sequence;
+    await using (var read = conn.CreateCommand()) {
+      read.CommandText = "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id";
+      read.Parameters.AddWithValue("id", message.MessageId);
+      sequence = (long)(await read.ExecuteScalarAsync())!;
+    }
+    var row = (await coordinator.FetchOutboxBatchAsync([stream], instance, 100, null)).Single();
+
+    await Assert.That(sequence).IsGreaterThan(0L);
+    await Assert.That(row.CommitSequence).IsEqualTo(sequence)
+      .Because("the drain stamps the wire's origin position from this");
+  }
+
   // ============================================================================
   // helpers
   // ============================================================================
