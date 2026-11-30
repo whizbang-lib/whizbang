@@ -2573,6 +2573,19 @@ public interface IWorkCoordinator {
     Task.FromResult(0);
 
   /// <summary>
+  /// The record call published before #2666, kept so a consumer compiled against it still binds: it records a whole-stream
+  /// cut (no version) through the counting overload above, which is the one an implementation overrides.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="now">When the cut was held.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/PublishedSealHoldShapeTests.cs:ThePublishedFourValueRecord_StillBinds_AndRecordsAsAWholeStreamCutAsync</tests>
+  Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    RecordCutAwaitingSealAsync(streamId, task, throughVersion: null, now, cancellationToken);
+
+  /// <summary>
   /// #2365: the streams the seal gate holds, per task, each counted up to <paramref name="cap"/>. Read by the maintainer
   /// duty's holder. Default: not reported (no series).
   /// </summary>
@@ -4495,7 +4508,15 @@ public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status)
 /// refusals in a row the seal gate's record counted; 0 otherwise.
 /// </summary>
 /// <docs>fundamentals/events/event-streams#truncating-a-stream-prefix</docs>
-public sealed record StreamTruncateResult(string Status, long EventsTruncated, int HeldRefusals = 0);
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/PublishedSealHoldShapeTests.cs:ThePublishedTwoValueTruncateResult_StillConstructsAndDeconstructs_AndRefusalsAreSetByNameAsync</tests>
+public sealed record StreamTruncateResult(string Status, long EventsTruncated) {
+  /// <summary>
+  /// #2666: for an <c>awaiting_seal</c> answer, the cut's refusals in a row the seal gate's record counted; 0 otherwise.
+  /// A named member rather than a third positional value, so the published constructor and deconstruction keep their shape.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  public int HeldRefusals { get; init; }
+}
 
 /// <summary>
 /// The <see cref="StreamTruncateResult.Status"/> values the prefix truncator adds to the coordinator's when it runs a

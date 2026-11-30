@@ -1462,6 +1462,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
   }
 
+  /// <summary>
+  /// The record call this driver published before #2666, kept so a consumer compiled against it still binds: it records a
+  /// whole-stream cut (no version) through the counting overload.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="now">When the cut was held.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsAwaitingSealSqlTests.cs:ThePublishedFourValueRecordOnTheDriver_StillRecordsAHeldWholeStreamCutAsync</tests>
+  public Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    RecordCutAwaitingSealAsync(streamId, task, throughVersion: null, now, cancellationToken);
+
   /// <inheritdoc />
   public Task<int> RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {

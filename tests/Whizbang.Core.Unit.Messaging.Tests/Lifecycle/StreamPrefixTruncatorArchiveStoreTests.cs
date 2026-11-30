@@ -142,7 +142,7 @@ public class StreamPrefixTruncatorArchiveStoreTests {
     var cut = await new StreamPrefixTruncator(coordinator, NullLogger<StreamPrefixTruncator>.Instance, new CountingHook(), _noServices,
       archiveStore: null).TruncateAsync(_stream, throughVersion: 9, Disposition.Delete);
 
-    await Assert.That(held).IsEqualTo(new StreamTruncateResult("awaiting_seal", 0, 5));
+    await Assert.That(held).IsEqualTo(new StreamTruncateResult("awaiting_seal", 0) { HeldRefusals = 5 });
     await Assert.That(cut).IsEqualTo(new StreamTruncateResult("truncated", 5));
   }
 

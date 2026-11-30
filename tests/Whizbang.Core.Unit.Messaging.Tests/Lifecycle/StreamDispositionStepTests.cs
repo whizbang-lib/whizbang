@@ -99,7 +99,7 @@ public class StreamDispositionStepTests {
     public Task<StreamTruncateResult> TruncateAsync(Guid streamId, long throughVersion, Disposition disposition, DestructionReason reason, CancellationToken cancellationToken = default) {
       log.Add("truncate");
       Calls.Add((streamId, throughVersion, disposition, reason));
-      return Task.FromResult(new StreamTruncateResult(status, 3, heldRefusals));
+      return Task.FromResult(new StreamTruncateResult(status, 3) { HeldRefusals = heldRefusals });
     }
   }
 
