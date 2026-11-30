@@ -264,8 +264,9 @@ public sealed class WhizbangIdAttribute(string? targetNamespace = null) : Attrib
   /// </para>
   /// <para>
   /// It is not needed for ids the application makes. Mint a new id with <c>New()</c>, and derive one through the
-  /// framework's derivations (<c>GeneratedStreamIdentity.Derive</c>, <c>EmissionIdentity.Derive</c>,
-  /// <c>CompositeChildIdentity.ForChild</c>): all of them produce UUIDv7, which the default accepts.
+  /// framework's derivations (<c>DeriveFrom</c>, <c>GeneratedStreamIdentity.Derive</c>, <c>EmissionIdentity.Derive</c>,
+  /// <c>CompositeChildIdentity.ForChild</c>): all of them produce UUIDv7, which the default accepts. A pinned id, whose pin
+  /// is there for <c>DeriveFrom</c>, must keep version 7 in its list (WHIZ046).
   /// </para>
   /// <para>
   /// A value of another version costs what time-ordering gave. <c>IsTimeOrdered</c> is <c>false</c>,

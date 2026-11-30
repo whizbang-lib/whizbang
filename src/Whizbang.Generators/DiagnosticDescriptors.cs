@@ -301,6 +301,21 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
+  /// WHIZ046: Error - A pinned [WhizbangId] refuses UUIDv7, the version <c>DeriveFrom</c> derives (#2516, #2604).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz046</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:APinnedIdThatRefusesUuidV7_ReportsWhiz046Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdDerivesARefusedVersion = new(
+      id: "WHIZ046",
+      title: "Pinned WhizbangId Refuses The Version DeriveFrom Derives",
+      messageFormat: "'{0}' is pinned, so its DeriveFrom derives ids, but it accepts only {1} and DeriveFrom derives a UUIDv7, which its own From would refuse. Add UuidVersions.V7 to its Versions, or remove the pinned id if it derives no ids.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A strong id is pinned so DeriveFrom(handling, purpose) can derive ids from the pin, and every derived id is a UUIDv7. An id whose Versions list leaves out version 7 would derive values its own From, Parse and JSON reader refuse, so its pin is an error."
+  );
+
+  /// <summary>
   /// WHIZ043: Error - A [WhizbangId] accepts no UUID version (#2516).
   /// </summary>
   /// <docs>operations/diagnostics/whiz043</docs>

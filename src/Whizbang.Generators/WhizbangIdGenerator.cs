@@ -502,7 +502,26 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
   /// </summary>
   private static WhizbangIdInfo _resolveRoutes(SourceProductionContext context, IEnumerable<WhizbangIdInfo> routes) {
     var all = routes.ToList();
-    return _resolvePin(context, all, _resolveVersionRule(context, all));
+    var resolved = _resolvePin(context, all, _resolveVersionRule(context, all));
+    _reportADerivationItRefuses(context, all, resolved);
+    return resolved;
+  }
+
+  /// <summary>
+  /// Reports WHIZ046 at the pin of an id that refuses UUIDv7: its pin is there for <c>DeriveFrom</c>, which derives a
+  /// UUIDv7, so every id it derived would be one its own <c>From</c> refuses (#2516, #2604).
+  /// </summary>
+  private static void _reportADerivationItRefuses(SourceProductionContext context, List<WhizbangIdInfo> all, WhizbangIdInfo resolved) {
+    if (resolved.PinnedId is null || resolved.AcceptAnyVersion || (resolved.Versions & UuidVersionMask.V7) != 0) {
+      return;
+    }
+    var pinned = all.Find(id => id.PinnedId is not null) ?? resolved;
+    context.ReportDiagnostic(Diagnostic.Create(
+        DiagnosticDescriptors.WhizbangIdDerivesARefusedVersion,
+        pinned.Location,
+        resolved.FullyQualifiedName,
+        UuidVersionMask.Describe(resolved.Versions)
+    ));
   }
 
   /// <summary>

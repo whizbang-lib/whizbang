@@ -172,6 +172,42 @@ public class WhizbangIdDeriveFromTests {
       .Because("the kept pin does not depend on the order the routes are discovered in");
   }
 
+  /// <summary>
+  /// <c>DeriveFrom</c> always derives a UUIDv7, so a pinned id, whose pin is there for <c>DeriveFrom</c>, must accept
+  /// version 7: one whose <c>Versions</c> leave it out would derive an id its own <c>From</c> refuses. WHIZ046 is reported
+  /// at the pin (#2516, #2604).
+  /// </summary>
+  [Test]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4 | UuidVersions.V5), Whizbang.Core.Attributes.PinnedId(\"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("public record CreateProduct([WhizbangId(Versions = UuidVersions.V4, PinnedId = \"__PIN__\")] ProductId Id);")]
+  [RequiresAssemblyFiles()]
+  public async Task APinnedIdThatRefusesUuidV7_ReportsWhiz046Async(string declaration) {
+    var result = GeneratorTestHelper.RunGenerator<WhizbangIdGenerator>(
+      $"using Whizbang.Core;\nnamespace MyApp.Domain;\n{declaration.Replace("__PIN__", PIN, StringComparison.Ordinal)}");
+    var whiz046 = result.Diagnostics.Where(d => d.Id == "WHIZ046").ToList();
+
+    await Assert.That(whiz046).Count().IsEqualTo(1);
+    await Assert.That(whiz046[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
+    await Assert.That(whiz046[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+      .Contains("ProductId").And.Contains("UUIDv7").And.Contains("V7");
+    await Assert.That(whiz046[0].Location.IsInSource).IsTrue().Because("it is reported where the id is declared");
+  }
+
+  /// <summary>An id that accepts version 7, or is not pinned so derives nothing, is not WHIZ046.</summary>
+  [Test]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V7 | UuidVersions.V4, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(AcceptAnyVersion = true, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4)] public readonly partial struct ProductId;")]
+  [RequiresAssemblyFiles()]
+  public async Task AnIdThatAcceptsUuidV7_OrIsNotPinned_IsNotWhiz046Async(string declaration) {
+    var result = GeneratorTestHelper.RunGenerator<WhizbangIdGenerator>(
+      $"using Whizbang.Core;\nnamespace MyApp.Domain;\n{declaration.Replace("__PIN__", PIN, StringComparison.Ordinal)}");
+
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ046")).IsEmpty();
+  }
+
   [Test]
   [RequiresAssemblyFiles()]
   public async Task TwoNamesWithOnePin_DeriveThroughTheSameInput_SoARenameKeepsTheIdsAsync() {
