@@ -2951,6 +2951,16 @@ try {
         # Tee output for failure detection (dotnet test may return 0 despite test failures)
         & dotnet @testArgs | Tee-Object -Variable _testOutput
         $script:_normalModeOutput = $_testOutput -join "`n"
+        # The totals the run history records, from the platform's summary of each module: this mode does not parse
+        # the output as it goes, and left unset they stopped every run under strict mode (ScriptHalted).
+        $totalPassed = 0; $totalFailed = 0; $totalSkipped = 0; $failedTests = @()
+        foreach ($m in [regex]::Matches($script:_normalModeOutput, '(?m)^\s*(succeeded|failed|skipped):\s*(\d+)\s*$')) {
+            switch ($m.Groups[1].Value) {
+                'succeeded' { $totalPassed += [int]$m.Groups[2].Value }
+                'failed' { $totalFailed += [int]$m.Groups[2].Value }
+                'skipped' { $totalSkipped += [int]$m.Groups[2].Value }
+            }
+        }
     }
 
     Move-ModuleTestResult -ResultsRoot $script:moduleResultsRoot -ModulePath $script:testModulePaths | Out-Null
