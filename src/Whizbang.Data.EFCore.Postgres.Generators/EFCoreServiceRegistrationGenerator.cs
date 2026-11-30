@@ -1295,28 +1295,28 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Generates the SplitDocumentRegistry.Register call for a model with a Split field (#2304): the projection a query
+  /// Generates the SplitDocumentRegistry.Register call for a model with a Split field (#2304) or a promoted jsonb field,
+  /// which the mapped document leaves out in either mode (#2663): the projection a query
   /// whose result is the model's document is rewritten to, reading every promoted column the copy fills beside the
   /// document, and that copy, by the hydrators' rules. A Split document no longer holds its promoted fields, and a query
-  /// that projects the document materializes no row for a hydrator to fill.
+  /// that projects the document materializes no row for a hydrator to fill. The columns are read as the typed members of
+  /// one anonymous object, never an array: the provider builds an array as a database array, which cannot be typed over a
+  /// jsonb column (#2663).
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/SplitDocumentProjectionGenerationTests.cs:SplitRecord_RegistersAProjectionThatReadsEveryPromotedColumn_AndACopyWithAWithExpressionAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/SplitDocumentProjectionGenerationTests.cs:SplitRecord_WithJsonbColumns_ReadsEachAsATypedMemberBesideTheScalarsAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/SplitDocumentProjectionGenerationTests.cs:ExtractedModel_WithAJsonbColumn_RegistersAProjection_ItsDocumentMappingLeavesThatFieldOutAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SplitProjectionShapesIntegrationTests.cs</tests>
   /// <tests>tests/Whizbang.Generators.Tests/SplitDocumentProjectionGenerationTests.cs:ExtractedModel_RegistersNoProjection_ItsDocumentAlreadyHoldsTheFieldsAsync</tests>
   private static void _generateSplitDocumentRegistration(
       StringBuilder sb, RegistrationBlockSnippets snippets, PerspectiveModelInfo model) {
     var copied = _copiedFields(model);
-    var columns = string.Join(", ", copied.Select(f =>
-      $"global::Microsoft.EntityFrameworkCore.EF.Property<{(f.IsVector ? "global::Pgvector.Vector?" : f.TypeName)}>(r, \"{f.ColumnName}\")"));
+    // Each column is a member of an anonymous object, named by its position: a property's own name could be one an
+    // anonymous type already has (ToString, Equals), and a column name need not be an identifier.
+    var columns = string.Join(", ", copied.Select((f, i) =>
+      $"C{i} = global::Microsoft.EntityFrameworkCore.EF.Property<{(f.IsVector ? "global::Pgvector.Vector?" : f.TypeName)}>(r, \"{f.ColumnName}\")"));
     _appendSnippet(sb, snippets.SplitDocument, INDENT_METHOD_BODY, [(MODEL_TYPE, model.ModelTypeName), ("__COLUMNS__", columns)],
-      (COLUMN_COPY_MARKER, () => _appendColumnCopy(sb, model, field => {
-        var index = copied.IndexOf(field);
-        if (field.IsVector) {
-          return $"(global::Pgvector.Vector?)columns[{index}]";
-        }
-        // A value that cannot be null is unwrapped; a nullable one keeps its null for the copy to test.
-        var suppress = _isNullableTypeName(field.TypeName) ? "" : "!";
-        return $"({field.TypeName})columns[{index}]{suppress}";
-      })));
+      (COLUMN_COPY_MARKER, () => _appendColumnCopy(sb, model, field => $"columns.C{copied.IndexOf(field)}")));
     sb.AppendLine();
   }
 
@@ -2108,7 +2108,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
 
     _generatePhysicalFieldHydratorRegistration(sb, snippets, model);
     _generateChangeTrackerHydratorRegistration(sb, snippets, model);
-    if (model.PhysicalFields.Any(f => f.IsSplit)) {
+    // A Split field lives only in its column, and a promoted jsonb field, whatever the mode, is left out of the mapped
+    // document (its column is its only reader): either way a projected document needs the column read beside it.
+    if (model.PhysicalFields.Any(f => f.IsSplit || PhysicalFieldScalar.IsJsonb(f.ColumnType))) {
       _generateSplitDocumentRegistration(sb, snippets, model);
     }
   }

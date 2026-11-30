@@ -380,15 +380,17 @@ public static class GeneratedModelRegistration {
           entry.State = Microsoft.EntityFrameworkCore.EntityState.Detached;
         });
 
-        // Register the Split document projection for global::TestApp.TicketModel (zero reflection, AOT-safe)
-        Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register<global::TestApp.TicketModel>(
-          r => Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.WithColumns(r.Data, new object?[] { global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, "status"), global::Microsoft.EntityFrameworkCore.EF.Property<int?>(r, "size"), global::Microsoft.EntityFrameworkCore.EF.Property<int>(r, "priority"), global::Microsoft.EntityFrameworkCore.EF.Property<global::Pgvector.Vector?>(r, "embedding") }),
+        // Register the Split document projection for global::TestApp.TicketModel (zero reflection, AOT-safe). The columns are read as
+        // the members of one object, each under its own column's mapping: an array of them is a database array, which
+        // the provider cannot type over jsonb columns (#2663).
+        Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register(
+          (global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.TicketModel> r) => new { C0 = global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, "status"), C1 = global::Microsoft.EntityFrameworkCore.EF.Property<int?>(r, "size"), C2 = global::Microsoft.EntityFrameworkCore.EF.Property<int>(r, "priority"), C3 = global::Microsoft.EntityFrameworkCore.EF.Property<global::Pgvector.Vector?>(r, "embedding") },
           (data, columns) => {
           var row = new Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Document<global::TestApp.TicketModel>(data);
-          var _status = (string)columns[0]!;
-          var _size = (int?)columns[1];
-          var _priority = (int)columns[2]!;
-          var _embedding = (global::Pgvector.Vector?)columns[3];
+          var _status = columns.C0;
+          var _size = columns.C1;
+          var _priority = columns.C2;
+          var _embedding = columns.C3;
           row.Data = row.Data with { Status = _status, Size = _size ?? row.Data.Size, Priority = _priority, Embedding = _embedding is not null ? _embedding.ToArray() : row.Data.Embedding };
           return row.Data;
         });
@@ -415,13 +417,15 @@ public static class GeneratedModelRegistration {
           entry.State = Microsoft.EntityFrameworkCore.EntityState.Detached;
         });
 
-        // Register the Split document projection for global::TestApp.CaseModel (zero reflection, AOT-safe)
-        Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register<global::TestApp.CaseModel>(
-          r => Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.WithColumns(r.Data, new object?[] { global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, "status"), global::Microsoft.EntityFrameworkCore.EF.Property<int?>(r, "size") }),
+        // Register the Split document projection for global::TestApp.CaseModel (zero reflection, AOT-safe). The columns are read as
+        // the members of one object, each under its own column's mapping: an array of them is a database array, which
+        // the provider cannot type over jsonb columns (#2663).
+        Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register(
+          (global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.CaseModel> r) => new { C0 = global::Microsoft.EntityFrameworkCore.EF.Property<string>(r, "status"), C1 = global::Microsoft.EntityFrameworkCore.EF.Property<int?>(r, "size") },
           (data, columns) => {
           var row = new Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Document<global::TestApp.CaseModel>(data);
-          var _status = (string)columns[0]!;
-          var _size = (int?)columns[1];
+          var _status = columns.C0;
+          var _size = columns.C1;
           row.Data = new global::TestApp.CaseModel { Id = row.Data.Id, Status = _status, Size = _size ?? row.Data.Size, Note = row.Data.Note };
           return row.Data;
         });

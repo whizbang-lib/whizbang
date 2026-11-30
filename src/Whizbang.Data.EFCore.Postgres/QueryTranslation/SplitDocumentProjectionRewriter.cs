@@ -22,13 +22,14 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </para>
 /// <para>
 /// The projection is recognized as the identity read of the document on a row: a one-parameter lambda whose body is
-/// that parameter's <c>Data</c>, over the registered model's <c>PerspectiveRow</c>. A model with no registration (an
-/// Extracted or JSON-only model, whose document holds the fields) is not rewritten.
+/// that parameter's <c>Data</c>, over the registered model's <c>PerspectiveRow</c>. A model with no registration (a
+/// JSON-only model, or an Extracted one without promoted jsonb fields, whose document holds the fields) is not rewritten.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/physical-fields#a-projected-document-carries-its-promoted-fields</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SplitDocumentRegistryTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/InitOnlyPhysicalFieldHydrationTests.ProjectedDocument.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SplitProjectionShapesIntegrationTests.cs</tests>
 internal static class SplitDocumentProjectionRewriter {
   /// <summary>The query with its last projection of a Split document rewritten, or the query as it was.</summary>
   /// <param name="query">The query expression EF Core is about to compile.</param>

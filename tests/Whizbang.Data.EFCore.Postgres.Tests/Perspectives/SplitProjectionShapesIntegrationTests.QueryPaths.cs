@@ -58,10 +58,16 @@ public partial class SplitProjectionShapesIntegrationTests {
     var first = Guid.CreateVersion7();
     var second = Guid.CreateVersion7();
     await _writeAsync(first, new SplitShapeMixed { Id = first, Note = "doc" }, new() {
-      ["status"] = "open", ["totals"] = new Dictionary<string, int> { ["tax"] = 2 }, ["priority"] = 5, ["labels"] = null,
+      ["status"] = "open",
+      ["totals"] = new Dictionary<string, int> { ["tax"] = 2 },
+      ["priority"] = 5,
+      ["labels"] = null,
     });
     await _writeAsync(second, new SplitShapeMixed { Id = second, Note = "doc" }, new() {
-      ["status"] = "open", ["totals"] = new Dictionary<string, int> { ["tax"] = 3 }, ["priority"] = 1, ["labels"] = null,
+      ["status"] = "open",
+      ["totals"] = new Dictionary<string, int> { ["tax"] = 3 },
+      ["priority"] = 1,
+      ["labels"] = null,
     });
     await using var context = _context();
     var rows = _rows<SplitShapeMixed>(context);
