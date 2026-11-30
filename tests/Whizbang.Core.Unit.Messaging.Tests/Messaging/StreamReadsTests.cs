@@ -211,6 +211,7 @@ public class StreamReadsTests {
     using var unit = DispatchOutboxCollector.BeginCollecting();
     unit.Collector.Add(_event(TrackedGuid.New().Value));
     unit.Collector.Add(_event(_stream) with { IsEvent = false });
+    unit.Collector.Add(_event(_stream) with { StreamId = null });
 
     await Assert.That(unit.Collector.TryNameVersionOnFirstHeldEvent(_stream, 4)).IsFalse();
   }
