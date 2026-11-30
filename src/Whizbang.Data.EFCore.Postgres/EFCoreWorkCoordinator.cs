@@ -71,6 +71,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_LIMIT = "p_limit";
   private const string P_MAX = "p_max";
   private const string P_NOW = "p_now";
+  private const string P_THROUGH = "p_through";
   private const string P_LOOKBACK = "p_lookback";
   private const string P_ORIGIN = "p_origin";
   private const string P_ORIGIN_SERVICE_ID = "p_origin_service_id";
@@ -1485,7 +1486,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_task", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)task ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)throughVersion ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)throughVersion ?? DBNull.Value });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
       return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
     }, cancellationToken);
@@ -2369,7 +2370,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.CommandText = $"SELECT reattributed_count, hop_disagreement_count, unattributed_count, advanced FROM {fn}(@p_after, @p_through, @p_event_types, @p_owner_ids, @p_owner_names)";
 #pragma warning restore S2077
     cmd.Parameters.AddWithValue("p_after", batch.AfterCommitSequence);
-    cmd.Parameters.AddWithValue("p_through", batch.ThroughCommitSequence);
+    cmd.Parameters.AddWithValue(P_THROUGH, batch.ThroughCommitSequence);
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
       Value = batch.Targets.Select(t => t.EventType).ToArray()
     });
@@ -3581,7 +3582,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         SELECT {BuildSchemaQualifiedName(schema, "wh_release_cuts_held_by_seal")}(@p_origin, sealed.sealed_through) FROM sealed
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", through));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, through));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
 
@@ -7024,7 +7025,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       $"SELECT * FROM {functionName}(@p_stream_id, @p_through)",
       cmd => {
         cmd.Parameters.Add(new NpgsqlParameter(P_STREAM_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = streamId });
-        cmd.Parameters.Add(new NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = throughWorkIds.ToArray() });
+        cmd.Parameters.Add(new NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = throughWorkIds.ToArray() });
       },
       cancellationToken).ConfigureAwait(false);
   }

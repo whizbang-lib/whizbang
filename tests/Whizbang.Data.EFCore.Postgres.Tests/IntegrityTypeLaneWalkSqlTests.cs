@@ -60,6 +60,28 @@ public class IntegrityTypeLaneWalkSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Walk_UnderTheCoordinatorGate_RecordsWhereTheNextAskStarts_AsWithoutItAsync() {
+    // The gate a host may set bounds the coordinator's concurrent statements; recording a walk step takes it.
+    using var gate = new WorkCoordinatorGate(maxConcurrent: 1,
+      logger: Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkCoordinatorGate>.Instance);
+    var coordinator = _coordinator(gate);
+    var origin = TrackedGuid.New().Value;
+    var lane = _lane(origin);
+    await _askAsync(coordinator, lane, _t0);
+    var at = _t0 + _backoff;
+    _ = await _claimAsync(coordinator, origin, at);
+    var step = TrackedGuid.New().Value;
+    _ = await coordinator.IntegrityMarkAnswerPendingAsync(origin, [lane], null, null, step, at, _answerTimeout);
+
+    var taken = await coordinator.IntegrityRecordTypeLaneWalkAsync(_answer(origin, step, stoppedAt: 40, hasMore: true), at);
+    await _answeredAsync(origin, at.AddMinutes(1));
+
+    await Assert.That(taken).IsTrue().Because("the gated call records the step exactly as the ungated one does");
+    var next = await _claimAsync(coordinator, origin, at + TimeSpan.FromDays(1));
+    await Assert.That(next.Single().WalkAfter).IsEqualTo(40L);
+  }
+
+  [Test]
   public async Task Walk_AnAnswerThatReachedTheHead_StartsTheNextWalkFromTheBeginningAsync() {
     var coordinator = _coordinator();
     var origin = TrackedGuid.New().Value;
@@ -173,10 +195,10 @@ public class IntegrityTypeLaneWalkSqlTests : EFCoreTestBase {
 
   // ── helpers ──────────────────────────────────────────────────────────────
 
-  private IWorkCoordinator _coordinator() {
+  private IWorkCoordinator _coordinator(WorkCoordinatorGate? gate = null) {
     var ctx = CreateDbContext();
     _contexts.Add(ctx);
-    return new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+    return new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions(), gate: gate);
   }
 
   [After(Test)]
