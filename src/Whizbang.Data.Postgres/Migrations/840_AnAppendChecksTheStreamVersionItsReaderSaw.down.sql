@@ -955,3 +955,4 @@ COMMENT ON FUNCTION __SCHEMA__.store_outbox_messages(JSONB, UUID, TIMESTAMPTZ, T
   '567 (#2555): with the service''s switch on, no stored owner is pinned or leased to; leased by partition (wh_i_own). 573 (#2551): hands the events it inserted to the refusals and the emit chain in the order the producer emitted them (their position in p_messages), never sorted by id.';
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_checked_stream_version');
+SELECT __SCHEMA__.drop_all_overloads('wh_stream_head');

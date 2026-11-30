@@ -11,11 +11,18 @@
 --              before it in this batch, must still be the version that was read. When it is not, the append raises
 --              SQLSTATE WHV01 and the whole call rolls back; the driver turns it into StreamVersionConflictException.
 --
---              Cost: nothing on an append that names no version. The head was already read per row by a correlated
---              MAX(version); it moves into a lateral so the check compares against the very value the version is
---              numbered from. An event that names a version calls _wh_checked_stream_version once, which compares two
---              numbers and, only on a mismatch, probes wh_event_store's primary key so a re-store of an event already
---              stored (which ON CONFLICT then skips) is never refused. No extra round trip, no extra write.
+--              The head: wh_stream_head, one function both sides read. A reader records it (IEventStore
+--              .GetStreamHeadAsync) before it folds, and the check judges the append against it: the stream's highest
+--              stored version; with none, the ledger row's last version for a stream archived whole and not sealed (its
+--              next generation continues from it); otherwise 0. A stream whose hot events are gone while its ledger row
+--              stays open is numbered from 0, so its head is 0: a reader that took the ledger version would conflict
+--              on every append.
+--
+--              Cost: nothing on an append that names no version. The highest stored version was already read per row by
+--              a correlated MAX(version); it moves into a lateral and is handed to the check, which reads wh_stream_head
+--              only for a stream with none. An event that names a version calls _wh_checked_stream_version once, which
+--              compares two numbers and, only on a mismatch, probes wh_event_store's primary key so a re-store of an
+--              event already stored (which ON CONFLICT then skips) is never refused. No extra round trip, no extra write.
 --
 --              Where: store_outbox_messages reads the field only on an element of a write its caller awaits
 --              (RaiseOnMixedStream), as the sealed and archived refusals are raised only to such a caller: a background
@@ -35,8 +42,31 @@
 --
 -- Reversal: reversible (the down file restores each function's previous last word and drops the check)
 -- Dependencies: 720 (_emit_event_store_chain), 579 (store_outbox_messages)
--- Objects: _wh_checked_stream_version, _emit_event_store_chain, store_outbox_messages
+-- Objects: wh_stream_head, _wh_checked_stream_version, _emit_event_store_chain, store_outbox_messages
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
+
+-- ---------------------------------------------------------------------------------------------
+-- wh_stream_head: new. The head an append's check reads, and the one a reader records (IEventStore.GetStreamHeadAsync).
+-- ---------------------------------------------------------------------------------------------
+-- <docs>fundamentals/event-store/optimistic-concurrency#the-head</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AStreamOnlyItsLedgerRowRecords_ReadThroughTheEventStore_ThenAppended_IsStoredAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AStreamOnlyItsLedgerRowRecords_AStaleReadOfIt_StillConflictsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:GetStreamHead_OfAStreamArchivedWhole_IsTheVersionItsLedgerRowRecordsAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamVersionCheckTests.cs:StoreOutboxMessagesAsync_AStreamOnlyItsLedgerRowRecords_ReadThenAppended_IsStoredAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_stream_head(p_stream_id UUID) RETURNS BIGINT AS $$
+  -- The stream's highest stored version; with none, the version its ledger row records when the stream is archived whole
+  -- and not sealed (its next generation continues from it, as the emit chain numbers it); otherwise 0. A stream whose hot
+  -- events are gone while its ledger row stays open is numbered from 0, so its head is 0, never its ledger version.
+  SELECT COALESCE(
+    (SELECT MAX(es.version) FROM __SCHEMA__.wh_event_store es WHERE es.stream_id = p_stream_id),
+    (SELECT l.last_version FROM __SCHEMA__.wh_stream_lifecycle l
+     WHERE l.stream_id = p_stream_id AND l.state = 'Archived' AND l.sealed_at IS NULL),
+    0)::BIGINT;
+$$ LANGUAGE sql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_stream_head(UUID) IS
+  '840 (#2659): the head an append''s optimistic-concurrency check reads, and the one a reader records before it folds the '
+  'stream: one source, so a read and its append agree on where the stream is.';
 
 -- ---------------------------------------------------------------------------------------------
 -- _wh_checked_stream_version: new. The version an event that names the version its reader saw is stored at.
@@ -45,33 +75,38 @@
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingTheHeadItRead_IsStoredAtTheNextVersionAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingAnOlderVersion_RaisesAndStoresNothingAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_TwoWritesNamingTheSameVersion_ExactlyOneIsStoredAsync</tests>
+SELECT __SCHEMA__.drop_all_overloads('_wh_checked_stream_version');
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_checked_stream_version(
   p_stream_id UUID,
   p_event_id UUID,
   p_expected_version BIGINT,
-  p_head BIGINT,
+  p_hot_head BIGINT,
   p_row_num BIGINT
-) RETURNS BIGINT AS $$
+) RETURNS BOOLEAN AS $$
+DECLARE
+  -- The head the reader recorded comes from wh_stream_head; the stream's highest stored version is that head whenever
+  -- there is one (the append already read it), and only a stream with none reads the function.
+  v_head BIGINT := COALESCE(p_hot_head, __SCHEMA__.wh_stream_head(p_stream_id));
 BEGIN
   -- The event is its unit's first on the stream: whatever precedes it in this batch is another unit's, so the version
-  -- before it is the head plus those.
-  IF p_head + p_row_num - 1 = p_expected_version THEN
-    RETURN p_head + p_row_num;
+  -- before it is the head plus those. The append numbers the event itself, from its own head.
+  IF v_head + p_row_num - 1 = p_expected_version THEN
+    RETURN TRUE;
   END IF;
   -- A re-store of an event already stored is skipped by the append's ON CONFLICT; it conflicts with nothing.
   IF EXISTS (SELECT 1 FROM __SCHEMA__.wh_event_store es WHERE es.event_id = p_event_id) THEN
-    RETURN p_head + p_row_num;
+    RETURN TRUE;
   END IF;
   RAISE EXCEPTION 'Stream % was at version % when an append expected version %; event % was not stored.',
-    p_stream_id, p_head + p_row_num - 1, p_expected_version, p_event_id
+    p_stream_id, v_head + p_row_num - 1, p_expected_version, p_event_id
     USING ERRCODE = 'WHV01',
           HINT = 'The stream moved since its unit of work read it. Read it again and retry the message.';
 END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_checked_stream_version(UUID, UUID, BIGINT, BIGINT, BIGINT) IS
-  '840 (#2659): the version the emit chain stores an event at whose append names the stream version its unit of work '
-  'read; raises SQLSTATE WHV01 when the stream moved since. Called inside the append statement, under its locks.';
+  '840 (#2659): true when the stream is still at the version an event''s unit of work read, judged on wh_stream_head; '
+  'raises SQLSTATE WHV01 when it moved since. Called inside the emit chain''s append statement, under its locks.';
 
 -- ---------------------------------------------------------------------------------------------
 -- _emit_event_store_chain: copied from its last word (720), with the 840 delta: the expected version, read from the
@@ -349,7 +384,9 @@ BEGIN
       -- The check raises SQLSTATE WHV01 and the whole call rolls back when the stream moved since the read.
       CASE
         WHEN c.expected_version IS NULL THEN head.version + c.row_num
-        ELSE __SCHEMA__._wh_checked_stream_version(c.stream_id, c.message_id, c.expected_version, head.version, c.row_num)
+        -- The check either passes or raises; the event is numbered from the append's own head either way.
+        WHEN __SCHEMA__._wh_checked_stream_version(c.stream_id, c.message_id, c.expected_version, head.hot_version, c.row_num)
+          THEN head.version + c.row_num
       END,
       p_now,
       c.flags,
@@ -359,12 +396,15 @@ BEGIN
     -- 296 (#1734): a stream with nothing hot in a batch that held an archived stream may be a new generation, which
     -- continues from its ledger row's last version; any other batch reads nothing more. 840: read once per row as before,
     -- as a lateral so the check above compares against the same head the version is numbered from.
+    -- The highest stored version is kept apart (hot_version) for the check, which reads wh_stream_head only when it is null.
     CROSS JOIN LATERAL (
-      SELECT COALESCE((SELECT MAX(es.version) FROM __SCHEMA__.wh_event_store es WHERE es.stream_id = c.stream_id),
+      SELECT hot.version AS hot_version,
+             COALESCE(hot.version,
                       CASE WHEN v_any_archived THEN
                         (SELECT l.last_version FROM __SCHEMA__.wh_stream_lifecycle l WHERE l.stream_id = c.stream_id)
                       END,
                       0) AS version
+      FROM (SELECT MAX(es.version) AS version FROM __SCHEMA__.wh_event_store es WHERE es.stream_id = c.stream_id) AS hot
     ) AS head
     -- Phase H step 10 slice 4: DO NOTHING with NO constraint specifier so PG handles BOTH the
     -- event_id PK conflict (idempotent re-store) AND the idx_event_store_stream (stream_id, version)

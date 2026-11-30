@@ -83,11 +83,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
   /// <summary>
   /// The stream's version for a fold that carries it to an append (#2659): a commit between this read and the fold can
   /// only make it older than what is folded, so the append it guards is refused and retried, never accepted over an event
-  /// the read did not see. The stores answer -1 for a stream with no events; the store numbers a stream's first event 1,
-  /// so the version before it is 0.
+  /// the read did not see. It is the head the append's check reads (<see cref="IEventStore.GetStreamHeadAsync"/>), never
+  /// the stream's last sequence, which can answer a version its archived history records and the append never numbers
+  /// from.
   /// </summary>
   private async Task<long?> _streamVersionAsync(Guid streamId, CancellationToken cancellationToken) =>
-    Math.Max(await _eventStore.GetLastSequenceAsync(streamId, cancellationToken).ConfigureAwait(false), 0);
+    await _eventStore.GetStreamHeadAsync(streamId, cancellationToken).ConfigureAwait(false);
 
   /// <summary>
   /// The folded model, or null when there is none or (#2674) a scoped read's caller may not see it: a scoped read answers
