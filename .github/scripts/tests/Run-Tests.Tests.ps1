@@ -568,6 +568,27 @@ Test run summary: Passed! - A.Tests.dll (net10.0|arm64)
   }
 }
 
+# -Mode All, the default, passes the platform's own output through rather than parsing it as it goes, so it never set
+# the pass, fail and skip totals the run history records at the end: under strict mode every run then ended in
+# ScriptHalted, a failure, however its tests did. It reads them from the summary the platform printed.
+Describe 'Run-Tests.ps1 -Mode All records its totals' -Skip:$NoPosixShell {
+  It 'exits <Exit> for a <Case> run and records its counts in the run history' -ForEach @(
+    @{ Case = 'passing'; Exit = 0; Output = "Test run summary: Passed! - A.Tests.dll (net10.0|arm64)`n  total: 3`n  failed: 0`n  succeeded: 3`n  skipped: 0"; Passed = 3; Failed = 0; Skipped = 0 }
+    @{ Case = 'failing'; Exit = 1; Output = "Test run summary: Failed! - A.Tests.dll (net10.0|arm64)`n  total: 4`n  failed: 1`n  succeeded: 2`n  skipped: 1"; Passed = 2; Failed = 1; Skipped = 1 }
+  ) {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'All', '-Configuration', 'Release', '-NoBuild', '-NoFailFast') -TestOutput $Output -TestExitCode $Exit
+    $r.Output | Should -Not -Match 'ScriptHalted'
+    $r.ExitCode | Should -Be $Exit
+    $entry = Get-Content -LiteralPath (Join-Path $repo 'logs' 'test-runs.jsonl') | Select-Object -Last 1 | ConvertFrom-Json
+    $entry.mode | Should -Be 'All'
+    $entry.passed | Should -Be $Passed
+    $entry.failed | Should -Be $Failed
+    $entry.skipped | Should -Be $Skipped
+  }
+}
+
 # A run that finds a project already built used to run that build as it was: `dotnet test --test-modules` builds
 # nothing, and the build before it ran only when some project had no output at all. So a run tested whatever was
 # last built, not the tree (#2685). Every mode now builds every project it runs, unless -NoBuild says the build
