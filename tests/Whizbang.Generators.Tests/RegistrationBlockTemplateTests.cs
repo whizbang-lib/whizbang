@@ -180,7 +180,7 @@ public partial class RegistrationBlockTemplateTests {
 
     await Assert.That(generated).Contains("StreamIdRegistry.Register<global::TestApp.ItemModel>")
       .Because("the source must reach every kind, or an equal snapshot proves nothing about it");
-    await Assert.That(generated).Contains("SplitDocumentRegistry.Register<global::TestApp.CaseModel>");
+    await Assert.That(generated).Contains("(global::Whizbang.Core.Lenses.PerspectiveRow<global::TestApp.CaseModel> r) => new {");
     await Assert.That(generated).Contains("ILensQuery<global::TestApp.OrderModel, global::TestApp.ItemModel>");
     await Assert.That(generated).Contains("var data = row.Data;");
     await Assert.That(generated).IsEqualTo(_snapshot())

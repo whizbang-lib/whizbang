@@ -415,9 +415,11 @@ __PHYSICAL_FIELD_CONFIGS__
     #endregion
 
     #region REGISTER_SPLIT_DOCUMENT_SNIPPET
-    // Register the Split document projection for __MODEL_TYPE__ (zero reflection, AOT-safe)
-    Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register<__MODEL_TYPE__>(
-      r => Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.WithColumns(r.Data, new object?[] { __COLUMNS__ }),
+    // Register the Split document projection for __MODEL_TYPE__ (zero reflection, AOT-safe). The columns are read as
+    // the members of one object, each under its own column's mapping: an array of them is a database array, which
+    // the provider cannot type over jsonb columns (#2663).
+    Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register(
+      (global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__> r) => new { __COLUMNS__ },
       (data, columns) => {
       var row = new Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Document<__MODEL_TYPE__>(data);
       // __COLUMN_COPY__
