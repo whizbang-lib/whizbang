@@ -62,13 +62,13 @@ public class StreamModelScopeIntegrationTests : EFCoreTestBase {
     }
     await _storeRowAtTheTipAsync(provider, listId, new PerspectiveScope { TenantId = "tenant-a" });
 
-    var asOther = await _readAsAsync(provider, "tenant-b", listId);
-    var asOwner = await _readAsAsync(provider, "tenant-a", listId);
+    var (otherModel, otherLens) = await _readAsAsync(provider, "tenant-b", listId);
+    var (ownerModel, ownerLens) = await _readAsAsync(provider, "tenant-a", listId);
 
-    await Assert.That(asOther.Model).IsNull();
-    await Assert.That(asOther.Lens).IsNull().Because("the lens's default scope agrees");
-    await Assert.That(asOwner.Model!.Rows).IsEquivalentTo(["stored"]);
-    await Assert.That(asOwner.Lens!.Rows).IsEquivalentTo(["stored"]);
+    await Assert.That(otherModel).IsNull();
+    await Assert.That(otherLens).IsNull().Because("the lens's default scope agrees");
+    await Assert.That(ownerModel!.Rows).IsEquivalentTo(["stored"]);
+    await Assert.That(ownerLens!.Rows).IsEquivalentTo(["stored"]);
   }
 
   [Test]
@@ -80,10 +80,10 @@ public class StreamModelScopeIntegrationTests : EFCoreTestBase {
     }
     await _storeRowAtTheTipAsync(provider, listId, new PerspectiveScope());
 
-    var read = await _readAsAsync(provider, "tenant-a", listId);
+    var (model, lens) = await _readAsAsync(provider, "tenant-a", listId);
 
-    await Assert.That(read.Lens).IsNull();
-    await Assert.That(read.Model).IsNull().Because("a stream with no stored scope reads as the lens reads it");
+    await Assert.That(lens).IsNull();
+    await Assert.That(model).IsNull().Because("a stream with no stored scope reads as the lens reads it");
   }
 
   /// <summary>Writes the row as the perspective would have after the stream's last event, with <paramref name="scope"/>.</summary>

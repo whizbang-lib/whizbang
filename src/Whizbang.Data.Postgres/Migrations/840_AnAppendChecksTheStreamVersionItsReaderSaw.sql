@@ -22,6 +22,12 @@
 --              write carries many callers' messages, and one caller's conflict must not roll back the others. Every
 --              other caller of the chain passes no versions and appends as before.
 --
+--              How the versions reach the append: store_outbox_messages sets them, for the one chain call, in the
+--              transaction-local setting whizbang.expected_stream_versions (set_config(..., is_local => true), only
+--              when a write names one, cleared after the call), and the chain's append joins it once. The chain keeps
+--              its signature: older migrations define it at five parameters and cannot be edited, so a replay of one
+--              must replace it, never add an overload beside it (OverloadGuardsCoverEveryDefinitionSiteTests).
+--
 --              Rolling deploy: the field is new and optional. A producer built before this one sends none and is never
 --              checked; the stored rows (wh_outbox, wh_event_store) and the transport wire are unchanged.
 --
@@ -68,8 +74,8 @@ COMMENT ON FUNCTION __SCHEMA__._wh_checked_stream_version(UUID, UUID, BIGINT, BI
   'read; raises SQLSTATE WHV01 when the stream moved since. Called inside the append statement, under its locks.';
 
 -- ---------------------------------------------------------------------------------------------
--- _emit_event_store_chain: copied from its last word (720), with the 840 delta: the expected version, checked in the
--- append. The signature gains two parameters with defaults, so the old overload is dropped first.
+-- _emit_event_store_chain: copied from its last word (720), with the 840 delta: the expected version, read from the
+-- transaction-local setting store_outbox_messages names it in, checked in the append. Same signature.
 -- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain');
 -- <docs>data/event-store#packed-vectors</docs>
@@ -137,11 +143,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__._emit_event_store_chain(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
   p_now TIMESTAMPTZ,
-  p_partition_count INTEGER DEFAULT 10000,
-  -- 840 (#2659): the events whose append names the stream version its unit of work read, and those versions, same
-  -- positions. NULL (every caller but store_outbox_messages) checks nothing.
-  p_expected_event_ids UUID[] DEFAULT NULL,
-  p_expected_versions BIGINT[] DEFAULT NULL
+  p_partition_count INTEGER DEFAULT 10000
 ) RETURNS INTEGER AS $$
 DECLARE
   v_stored_event_ids UUID[];
@@ -262,8 +264,10 @@ BEGIN
       GROUP BY listed.message_id
     ) AS batch
     JOIN __SCHEMA__.wh_outbox o ON o.message_id = batch.message_id
-    -- 840 (#2659): empty unless the call names expected versions, so the join reads nothing on any other append.
-    LEFT JOIN unnest(p_expected_event_ids, p_expected_versions) AS expected(event_id, version)
+    -- 840 (#2659): the versions store_outbox_messages names for this call, in a transaction-local setting it sets only
+    -- when a write names one and clears after the call. Read once per statement; unset or empty, nothing is joined.
+    LEFT JOIN jsonb_to_recordset(NULLIF(current_setting('whizbang.expected_stream_versions', true), '')::jsonb)
+      AS expected(event_id UUID, version BIGINT)
       ON expected.event_id = o.message_id
     WHERE o.message_id = ANY(p_outbox_message_ids)
       AND o.is_event = true
@@ -989,16 +993,25 @@ BEGIN
   END IF;
 
   IF cardinality(v_inserted_event_ids) > 0 THEN
+    -- 840 (#2659): the versions the chain's append checks, handed over in a transaction-local setting so the chain keeps
+    -- its signature (a replay of an older definition must replace it, never add an overload beside it). Set only when a
+    -- write names one, cleared after the call; a raise rolls the setting back with everything else.
+    IF cardinality(v_expected_event_ids) > 0 THEN
+      PERFORM set_config('whizbang.expected_stream_versions',
+        (SELECT jsonb_agg(jsonb_build_object('event_id', e.event_id, 'version', e.version))
+         FROM unnest(v_expected_event_ids, v_expected_versions) AS e(event_id, version))::TEXT,
+        true);
+    END IF;
     PERFORM __SCHEMA__._emit_event_store_chain(
       v_inserted_event_ids,
       p_instance_id,
       p_lease_expiry,
       p_now,
-      p_partition_count,
-      -- 840 (#2659): checked by the chain's append, under its per-stream locks.
-      v_expected_event_ids,
-      v_expected_versions
+      p_partition_count
     );
+    IF cardinality(v_expected_event_ids) > 0 THEN
+      PERFORM set_config('whizbang.expected_stream_versions', '', true);
+    END IF;
 
     -- 114: the perspective edge is decided AFTER the emit chain, so it rings only for
     -- streams whose perspective queue was empty before this call AND for which this
