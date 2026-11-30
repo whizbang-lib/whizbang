@@ -61,6 +61,8 @@ public class AddRowReceptor(ILensQuery<RowsModel> rows) : IReceptor<AddRow> {
     await Assert.That(text).Contains("AddRowReceptor");
     await Assert.That(text).Contains("AddRow.ListId");
     await Assert.That(text).Contains("IStreamModel<RowsModel>");
+    // #2674: the fix the message names keeps the lens's scoping, so following it never widens what the receptor reads
+    await Assert.That(text).Contains("scoped to the caller as the lens's default scope is");
   }
 
   [Test]

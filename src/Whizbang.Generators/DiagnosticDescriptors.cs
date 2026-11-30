@@ -1194,11 +1194,11 @@ public static class DiagnosticDescriptors {
   public static readonly DiagnosticDescriptor OwnStreamLensRead = new(
       id: "WHIZ902",
       title: "Receptor reads its own stream through a lens",
-      messageFormat: "Receptor '{0}' reads the stream of {1} through a lens, which may not hold that stream's latest events yet. Inject IStreamModel<{2}> and call GetAsync to read the model as of every committed event.",
+      messageFormat: "Receptor '{0}' reads the stream of {1} through a lens, which may not hold that stream's latest events yet. Inject IStreamModel<{2}> and call GetAsync to read the model as of every committed event, scoped to the caller as the lens's default scope is.",
       category: RECEPTOR_SAFETY_CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
-      description: "A perspective applies a stream's events after they are committed, so a lens read of the receptor's own stream can miss the events the stream's earlier messages appended. A command validated against that row can be refused although it is valid. IStreamModel folds the stream's committed and pending events onto the row instead."
+      description: "A perspective applies a stream's events after they are committed, so a lens read of the receptor's own stream can miss the events the stream's earlier messages appended. A command validated against that row can be refused although it is valid. IStreamModel folds the stream's committed and pending events onto the row instead, and its GetAsync applies the caller's scope as the lens's default scope does (GetUnscopedAsync reads across scopes)."
   );
 
   /// <summary>

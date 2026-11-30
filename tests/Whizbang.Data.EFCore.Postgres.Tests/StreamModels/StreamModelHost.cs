@@ -60,4 +60,24 @@ internal static class StreamModelHost {
     configure?.Invoke(services);
     return services.BuildServiceProvider();
   }
+
+  /// <summary>
+  /// Runs the rest of the test as a caller of <paramref name="tenant"/>, as an authenticated request does: the dispatcher
+  /// stamps the tenant on what it sends, and a stream model read applies it (#2674). Disposing restores no caller.
+  /// </summary>
+  public static IDisposable AsTenant(string tenant) {
+    ScopeContextAccessor.CurrentContext = new ImmutableScopeContext(new SecurityExtraction {
+      Scope = new Whizbang.Core.Lenses.PerspectiveScope { TenantId = tenant },
+      Roles = new HashSet<string>(),
+      Permissions = new HashSet<Permission>(),
+      SecurityPrincipals = new HashSet<SecurityPrincipalId>(),
+      Claims = new Dictionary<string, string>(),
+      Source = "StreamModelHost",
+    }, shouldPropagate: true);
+    return new CallerReset();
+  }
+
+  private sealed class CallerReset : IDisposable {
+    public void Dispose() => ScopeContextAccessor.CurrentContext = null;
+  }
 }

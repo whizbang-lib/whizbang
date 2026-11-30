@@ -116,6 +116,8 @@ internal static class CommandRefusal {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
   internal static async ValueTask<TResult> HoldingWritesAsync<TState, TResult>(
       TState state, Func<TState, ValueTask<TResult>> body, Func<TState, IReadOnlyList<OutboxMessage>, ValueTask> releaseToOutbox) {
+    // #2659: the body's reads, joined with the handling's when one is open, so its writes name the versions it read
+    using var reads = StreamReads.Begin();
     var outer = DispatchOutboxCollector.Current;
     IReadOnlyList<OutboxMessage> held;
     TResult result = default!;

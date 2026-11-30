@@ -461,6 +461,8 @@ public abstract partial class Dispatcher(
   /// </summary>
   private async ValueTask<TResult> _invokeAndCascadeAsync<TResult>(ReceptorInvoker<TResult> invoker, object message, Type messageType,
       IMessageEnvelope envelope, CancellationToken cancellationToken) {
+    // #2659: the handling's reads span the receptor and the cascade of what it returns
+    using var reads = StreamReads.Begin();
     TResult result;
     try {
       result = await invoker(message);
@@ -555,6 +557,8 @@ public abstract partial class Dispatcher(
       if (!await _admitRuntimeReceptorAsync(receptor, message, envelope, scope.ServiceProvider, cancellationToken).ConfigureAwait(false)) {
         continue;
       }
+      // #2659: the handling's reads span the receptor and the cascade of what it returns
+      using var reads = StreamReads.Begin();
       var result = await receptor.InvokeAsync(scope.ServiceProvider, message, envelope, receptor.CallerInfo, cancellationToken).ConfigureAwait(false);
       // A result-returning runtime receptor's result cascades, as it does on a send (#1410 follow-up)
       await CascadeLocalResultAsync(result, message, messageType, envelope, cancellationToken).ConfigureAwait(false);
@@ -1604,7 +1608,9 @@ public abstract partial class Dispatcher(
     SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, cancellationToken));
 
     // Invoke using delegate - zero reflection, strongly typed. The invoker holds the handler's outbox writes, so a
-    // refusal drops them and reaches the caller as its exception (#2653).
+    // refusal drops them and reaches the caller as its exception (#2653). #2659: the handling's reads span the receptor
+    // and the cascade of what it returns, so a returned event names the stream version the receptor read.
+    using var reads = StreamReads.Begin();
     var result = await invoker(message);
 
     // Auto-cascade: Extract and publish any IEvent instances from result (tuples, arrays, etc.)
@@ -2170,6 +2176,8 @@ public abstract partial class Dispatcher(
         var msgTypeName = TypeNameFormatter.SimpleName(messageType);
         CascadeLogger.LogDebug("[CASCADE] VoidWithAnyInvoker: Invoking receptor for {MessageType}", msgTypeName);
       }
+      // #2659: the handling's reads span the receptor and the cascade of what it returns
+      using var reads = StreamReads.Begin();
       var result = await invoker(message);
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
         var resultTypeName = result is null ? "null" : TypeNameFormatter.SimpleName(result.GetType());
@@ -5029,7 +5037,7 @@ public abstract partial class Dispatcher(
     // Guard against ObjectDisposedException — the singleton IntervalWorkCoordinatorStrategy
     // may be disposed during host shutdown while in-flight receptors are still publishing.
     try {
-      await strategy.QueueOutboxMessageAsync(newOutboxMessage, cancellationToken).ConfigureAwait(false);
+      await strategy.QueueOutboxMessageAsync(StreamReads.Stamped(newOutboxMessage), cancellationToken).ConfigureAwait(false);
     } catch (ObjectDisposedException ex) {
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
       if (CascadeLogger.IsEnabled(LogLevel.Warning)) {
@@ -5130,7 +5138,7 @@ public abstract partial class Dispatcher(
       }
       // The cascade's token reaches the queue and the flush (#1410 follow-up)
       var cancellationToken = _ambientCopyWriteToken();
-      await strategy.QueueOutboxMessageAsync(newOutboxMessage, cancellationToken).ConfigureAwait(false);
+      await strategy.QueueOutboxMessageAsync(StreamReads.Stamped(newOutboxMessage), cancellationToken).ConfigureAwait(false);
       await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, cancellationToken);
     } finally {
       if (scope is IAsyncDisposable asyncDisposable) {
@@ -5525,7 +5533,7 @@ public abstract partial class Dispatcher(
         // Queue message for batched processing; the async path routes through the per-stream batcher. The
         // caller's cancellation, when it dispatched with options, reaches the queue and the flush.
         var cancellationToken = options?.CancellationToken ?? CancellationToken.None;
-        await strategy!.QueueOutboxMessageAsync(newOutboxMessage, cancellationToken).ConfigureAwait(false);
+        await strategy!.QueueOutboxMessageAsync(StreamReads.Stamped(newOutboxMessage), cancellationToken).ConfigureAwait(false);
 
         // Flush strategy to execute the batch (strategy determines when to actually flush)
         await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, cancellationToken);
@@ -5650,7 +5658,7 @@ public abstract partial class Dispatcher(
     if (collector is not null) {
       collector.Add(copy);
     } else {
-      await strategy!.QueueOutboxMessageAsync(copy, cancellationToken).ConfigureAwait(false);
+      await strategy!.QueueOutboxMessageAsync(StreamReads.Stamped(copy), cancellationToken).ConfigureAwait(false);
     }
   }
 

@@ -30,4 +30,21 @@ public interface IPerspectiveStreamFold<TModel> where TModel : class {
   /// <param name="cancellationToken">Cancels the read.</param>
   /// <exception cref="StreamModelReadException">An Apply threw, or the row changed under every read; retrying can succeed.</exception>
   Task<TModel?> FoldAsync(Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// The model of <paramref name="streamId"/> as of every event committed to it, with <paramref name="pendingEvents"/>
+  /// folded after them, as <paramref name="options"/> asks for it (#2674): with a scope, a model whose row would not pass
+  /// it is answered as none.
+  /// </summary>
+  /// <param name="streamId">The stream whose model is read.</param>
+  /// <param name="pendingEvents">Events of the stream the caller's unit of work holds and has not committed, in the order
+  /// they were emitted. One that is already committed is folded once.</param>
+  /// <param name="options">The caller's scope, or <see cref="StreamFoldOptions.Unscoped"/>.</param>
+  /// <param name="cancellationToken">Cancels the read.</param>
+  /// <returns>The fold.</returns>
+  /// <exception cref="StreamModelReadException">An Apply threw, or the row changed under every read; retrying can succeed.</exception>
+  /// <docs>fundamentals/perspectives/fold-on-read#scope</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseStreamFoldScopeTests.cs</tests>
+  Task<StreamFold<TModel>> FoldAsync(
+      Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, StreamFoldOptions options, CancellationToken cancellationToken = default);
 }

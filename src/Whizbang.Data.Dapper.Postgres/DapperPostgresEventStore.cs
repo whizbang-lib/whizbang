@@ -39,8 +39,11 @@ public partial class DapperPostgresEventStore(
   ILogger<DapperPostgresEventStore> logger,
   Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null,
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null
-  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering), Whizbang.Data.Postgres.IDirectAppendRowBuilder {
-#pragma warning restore CS9113
+  // IEventStore is re-implemented here (#2659): the base implements it, so without this an interface call of
+  // GetStreamHeadAsync would reach its default and never this store's read of wh_stream_head.
+#pragma warning disable RCS1182 // Remove redundant base interface: the re-implementation is what maps GetStreamHeadAsync
+  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
+#pragma warning restore RCS1182, CS9113
   private readonly IJsonbPersistenceAdapter<IMessageEnvelope> _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
   private readonly JsonbSizeValidator _sizeValidator = sizeValidator ?? throw new ArgumentNullException(nameof(sizeValidator));
   private readonly IPolicyEngine _policyEngine = policyEngine ?? throw new ArgumentNullException(nameof(policyEngine));
@@ -255,6 +258,17 @@ public partial class DapperPostgresEventStore(
   /// <remarks>#1933: a stream archived whole answers the last version its tombstone records, in the same statement.</remarks>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchivedStreamHistoryProbeTests.cs</tests>
   protected override string GetLastSequenceSql() => Whizbang.Data.Postgres.ArchivedStreamHistorySql.LastSequence(string.Empty);
+
+  /// <inheritdoc/>
+  /// <remarks>Reads <c>wh_stream_head</c>, the head the append's check reads (#2659).</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamVersionCheckTests.cs:StoreOutboxMessagesAsync_AStreamOnlyItsLedgerRowRecords_ReadThenAppended_IsStoredAsync</tests>
+  public async Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
+    EnsureConnectionOpen(connection);
+    return await Executor.ExecuteScalarAsync<long>(
+      connection, Whizbang.Data.Postgres.StreamHeadSql.Head(string.Empty), new { StreamId = streamId },
+      cancellationToken: cancellationToken);
+  }
 
   /// <summary>
   /// Perspective row retention, the resurrection-on-wake history probe: does this stream hold any
