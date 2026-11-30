@@ -9,8 +9,8 @@ namespace Whizbang.Data.Postgres;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Values are always bound as parameters, but an identifier cannot be — <c>SELECT @p()</c> is not a
-/// function call — so every schema-qualified statement in the data packages interpolates its schema
+/// Values are always bound as parameters, but an identifier cannot be (<c>SELECT @p()</c> is not a
+/// function call), so every schema-qualified statement in the data packages interpolates its schema
 /// name. That interpolation was written independently in ten places, each as
 /// <c>$"\"{schema}\".{name}"</c>, and none of them escaped a quote inside the name.
 /// PostgreSQL escapes a quote inside a quoted identifier by doubling it, so an unescaped one closes
@@ -60,15 +60,15 @@ internal static class PgIdentifier {
   }
 
   /// <summary>
-  /// Returns the schema prefix to put in front of an object name — <c>"schema".</c> — or an empty
+  /// Returns the schema prefix to put in front of an object name (<c>"schema".</c>) or an empty
   /// string when the schema is absent or <c>public</c>, so the caller never emits a leading dot.
   /// </summary>
   internal static string QualifyPrefix(string? schema)
     => string.IsNullOrWhiteSpace(schema) || schema == PUBLIC_SCHEMA ? string.Empty : $"{Quote(schema)}.";
 
   /// <summary>
-  /// Returns <paramref name="identifier"/> if it is a bare PostgreSQL identifier — letters, digits
-  /// and underscores only — and throws otherwise.
+  /// Returns <paramref name="identifier"/> if it is a bare PostgreSQL identifier (letters, digits
+  /// and underscores only) and throws otherwise.
   /// </summary>
   /// <remarks>
   /// For the case that cannot be quoted: an identifier read from a table and interpolated UNQUOTED,

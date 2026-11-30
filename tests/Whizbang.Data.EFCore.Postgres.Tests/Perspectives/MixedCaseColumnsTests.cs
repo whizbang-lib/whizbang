@@ -198,14 +198,14 @@ public class MixedCaseColumnsTests {
       .OrderByDescending(r => r.Data.Total)
       .Select(r => r.Id)
       .ToListAsync();
-    await Assert.That(byTotal).IsEquivalentTo(new[] { high, middle }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(byTotal).IsEquivalentTo([high, middle], TUnit.Assertions.Enums.CollectionOrdering.Matching);
 
     var byLane = await context.Set<PerspectiveRow<MixedCaseSplitModel>>().AsNoTracking()
       .Where(r => r.Data.Rank >= 5)
       .OrderBy(r => r.Data.Lane)
       .Select(r => r.Id)
       .ToListAsync();
-    await Assert.That(byLane).IsEquivalentTo(new[] { high, middle }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(byLane).IsEquivalentTo([high, middle], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a Split model's values are only in its columns, so the filter and the sort read the folded columns");
 
     var byRank = await context.Set<PerspectiveRow<MixedCaseSplitModel>>().AsNoTracking()
@@ -213,6 +213,6 @@ public class MixedCaseColumnsTests {
       .OrderBy(r => r.Data.Rank)
       .Select(r => r.Id)
       .ToListAsync();
-    await Assert.That(byRank).IsEquivalentTo(new[] { low, middle }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(byRank).IsEquivalentTo([low, middle], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 }

@@ -15,7 +15,7 @@ namespace Whizbang.Core.Messaging;
 /// named, is the one checked.
 /// </remarks>
 /// <docs>fundamentals/event-store/optimistic-concurrency#naming-a-version</docs>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DispatchOutboxCollectorStreamVersionTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamReadsTests.cs</tests>
 public static class StreamVersionExpectation {
   /// <summary>Has the open unit of work's next append to <paramref name="streamId"/> expect <paramref name="version"/>.</summary>
   /// <param name="streamId">The stream.</param>

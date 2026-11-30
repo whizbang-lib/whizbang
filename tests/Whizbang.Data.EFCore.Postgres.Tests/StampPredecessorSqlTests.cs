@@ -23,6 +23,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public class StampPredecessorSqlTests : EFCoreTestBase {
   private const string TOPIC = "orders";
 
+  // A row's published or processed mark only has to be present; the stamp reads whether it is set, never its time.
+  private static readonly DateTimeOffset _marked = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
   private readonly record struct Recorded(long? Sequence, long? PredecessorSequence, string? PredecessorType, bool? Published);
 
   [Test]
@@ -211,10 +214,10 @@ public class StampPredecessorSqlTests : EFCoreTestBase {
       Value = outbox == Outbox.NoDestination ? DBNull.Value : TOPIC
     });
     ob.Parameters.Add(new NpgsqlParameter("published", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
-      Value = outbox == Outbox.AlreadyPublished ? DateTimeOffset.UtcNow : DBNull.Value
+      Value = outbox == Outbox.AlreadyPublished ? _marked : DBNull.Value
     });
     ob.Parameters.Add(new NpgsqlParameter("processed", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
-      Value = outbox == Outbox.AlreadyProcessed ? DateTimeOffset.UtcNow : DBNull.Value
+      Value = outbox == Outbox.AlreadyProcessed ? _marked : DBNull.Value
     });
     await ob.ExecuteNonQueryAsync();
     return id;
