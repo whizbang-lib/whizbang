@@ -19,8 +19,11 @@ namespace Whizbang.Core.Tests.Dispatcher;
 /// handling: a void local invoke that generates the event's stream every time (the default, <c>OnlyIfEmpty = false</c>)
 /// allocates exactly what the same invoke allocates when it asks the same questions of the event and then generates
 /// nothing (<c>OnlyIfEmpty = true</c> on an event that already names its stream). The difference between the two is the
-/// stream generation the void path reaches outside a handling, so it must be zero. Measured on the current thread after
-/// a warm-up call, as the dispatch policy's allocation tests are, so the only bytes counted are the invokes' own.
+/// stream generation the void path reaches outside a handling, so per invoke it must be zero. Measured on the current
+/// thread after a warm-up call, as the dispatch policy's allocation tests are, so the only bytes counted are the invokes'
+/// own. The two totals are compared per invoke, not for exact equality: a one-off allocation in either window (a lazy
+/// cache entry, runtime bookkeeping) is a few hundred bytes at most, while any per-invoke allocation is at least an object
+/// header per invoke, so the difference stays under one byte per invoke exactly when generating allocates nothing (#2678).
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Dispatcher.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/GeneratedStreamAssignments.cs</code-under-test>
@@ -72,8 +75,10 @@ public class DispatcherLocalInvokeGeneratedStreamAllocationTests {
       .Because("the baseline invokes asked for the policy and the stream and generated nothing");
     await Assert.That(streamEvent.StreamId).IsNotEqualTo(Guid.Empty)
       .Because("the measured invokes generated the event's stream");
-    await Assert.That(generated).IsEqualTo(skipped)
-      .Because("outside a handling the stream is the instance's minted one, read back without allocating: the void path pays nothing for it");
+    // Smallest managed object is 24 bytes on 64-bit, so one allocation per invoke adds at least 24 * ITERATIONS;
+    // a one-off allocation in either window adds far less than ITERATIONS (#2678).
+    await Assert.That(Math.Abs(generated - skipped)).IsLessThan(ITERATIONS)
+      .Because("outside a handling the stream is the instance's minted one, read back without allocating: the void path pays nothing for it per invoke");
   }
 
   /// <summary>Bytes the current thread allocates over <see cref="ITERATIONS"/> void invokes of one instance, after one warm-up invoke.</summary>
