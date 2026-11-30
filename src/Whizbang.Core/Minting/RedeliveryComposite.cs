@@ -206,6 +206,16 @@ public sealed class RedeliveryComposite
   /// <docs>resilience/stream-integrity#only-a-whole-type-answer-marks-the-type-lane</docs>
   public bool AnswersWholeType { get; init; }
 
+  /// <summary>
+  /// The requested event types this origin does not serve (#2703): types outside its owned domains, whose events it never
+  /// ships however many it holds (#2008). Named on the answer's last bundle only, which is an empty bundle when the answer
+  /// carried nothing. The receiver forgets its repair-ledger rows of these types under this origin, since no answer from
+  /// it will ever bring them. Null when the request named no such type, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerNotServedTests.cs:NotServedEventTypes_RoundTripsOnTheWire_AndIsAbsentFromAnOlderOriginsBundleAsync</tests>
+  public List<string>? NotServedEventTypes { get; init; }
+
   IReadOnlyList<Guid> IIdentityPreservingComposite.InnerEventIds => InnerEventIds;
 
   Guid IIdentityPreservingComposite.OriginServiceId => OriginServiceId;

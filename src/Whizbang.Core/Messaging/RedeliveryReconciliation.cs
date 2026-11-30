@@ -162,7 +162,12 @@ public static partial class RedeliveryReconciler {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentNullException.ThrowIfNull(logger);
     var origin = composite.OriginServiceId;
-    if (origin == Guid.Empty || children.Count == 0) {
+    if (origin == Guid.Empty) {
+      return RedeliveryReconciliation.None;
+    }
+    // #2703: the origin named requested types it does not serve; no answer from it will ever bring them.
+    await _forgetNotServedAsync(composite, origin, services, logger, cancellationToken).ConfigureAwait(false);
+    if (children.Count == 0) {
       return RedeliveryReconciliation.None;
     }
     // #2365: the repair joins the trace the origin's answer carried, and names the request it answers.
@@ -208,6 +213,36 @@ public static partial class RedeliveryReconciler {
       coordinator, new BundleAdoption(origin, originServiceName, eventIds, sequences, answer?.AllPresent, window), services, logger,
       now, cancellationToken).ConfigureAwait(false);
     return reconciled with { MarkedUnhealable = reconciled.MarkedUnhealable + markedAtCommit };
+  }
+
+  /// <summary>
+  /// #2703: forgets the repair-ledger rows of the types the origin said it does not serve, under that origin only
+  /// (<see cref="IWorkCoordinator.IntegrityForgetNonOwnerLedgerRowsAsync"/>). Asked again, it would answer the same, so
+  /// the rows could only spend their repair budget and then pin the origin's seal. A failure is logged and leaves the rows
+  /// to the audit's age-out.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerNotServedTests.cs</tests>
+  private static async Task _forgetNotServedAsync(
+      IIdentityPreservingComposite composite, Guid origin, IServiceProvider services, ILogger logger,
+      CancellationToken cancellationToken) {
+    if (composite is not RedeliveryComposite { NotServedEventTypes: { Count: > 0 } notServed }
+        || services.GetService<IWorkCoordinator>() is not { } coordinator) {
+      return;
+    }
+    var types = new HashSet<string>(notServed, StringComparer.Ordinal);
+    var named = string.Join(", ", types);
+    try {
+      var forgotten = await coordinator.IntegrityForgetNonOwnerLedgerRowsAsync(
+        (pairOrigin, eventType, _) => pairOrigin == origin && types.Contains(eventType), cancellationToken).ConfigureAwait(false);
+      if (forgotten > 0) {
+        LogForgotNotServed(logger, forgotten, origin, named);
+      }
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogForgetNotServedFailed(logger, origin, named, ex);
+    }
   }
 
   /// <summary>
@@ -573,6 +608,16 @@ public static partial class RedeliveryReconciler {
       ? null
       : name;
   }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Forgot {Forgotten} repair-ledger row(s) under origin {OriginServiceId} of type(s) it answered it does not "
+            + "serve ({EventTypes}): no answer from it will ever bring them (#2703)")]
+  private static partial void LogForgotNotServed(ILogger logger, int forgotten, Guid originServiceId, string eventTypes);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Forgetting the repair-ledger rows under origin {OriginServiceId} of type(s) it answered it does not serve "
+            + "({EventTypes}) failed; the integrity audit ages them out once the origin has been silent about them")]
+  private static partial void LogForgetNotServedFailed(ILogger logger, Guid originServiceId, string eventTypes, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Redelivery from origin {OriginServiceId} filled the origin identity of {Adopted} of its {Children} event(s) "

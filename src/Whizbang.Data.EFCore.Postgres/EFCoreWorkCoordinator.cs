@@ -1858,8 +1858,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>Two statements on one connection: the ledger's distinct (origin, type) pairs with their origin's last report
-  /// (<c>wh_integrity_ledger_origin_types</c>, migrations 370 and 372), then the judged ones forgotten
+  /// <remarks>Two statements on one connection: the ledger's distinct (origin, type) pairs with the pair's own last report
+  /// (<c>wh_integrity_ledger_origin_types</c>, migrations 370, 372 and 799), then the judged ones forgotten
   /// (<c>wh_integrity_forget_origin_types_counted</c>, migration 399); the second is skipped when nothing is judged. Best-effort: a prune that
   /// cannot reach the ledger is logged and answers 0, and the next audit cycle prunes.</remarks>
   public async Task<int> IntegrityForgetNonOwnerLedgerRowsAsync(
