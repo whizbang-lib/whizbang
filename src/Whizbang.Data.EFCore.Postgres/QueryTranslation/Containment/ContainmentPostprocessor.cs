@@ -20,9 +20,15 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 /// running afterwards sees a fully mapped tree in the stored form. Arranging that on the LINQ tree is
 /// what the earlier attempt could not do.
 /// </remarks>
+/// <remarks>
+/// An application with a query postprocessor of its own derives from this one and calls <see cref="Process"/> on the base,
+/// before or after its own step, so Whizbang's rewrites still run; its factory derives from
+/// <see cref="ContainmentPostprocessorFactory"/> (#2518).
+/// </remarks>
 /// <docs>contributors/perspective-query-pipeline</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/ContainmentSqlRewriterTests.cs</tests>
-public sealed class ContainmentPostprocessor(
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Convention_AQueryPostprocessorDerivedFromWhizbangs_RunsBesideItAsync</tests>
+public class ContainmentPostprocessor(
     QueryTranslationPostprocessorDependencies dependencies,
     RelationalQueryTranslationPostprocessorDependencies relationalDependencies,
     RelationalQueryCompilationContext queryCompilationContext)
@@ -64,18 +70,39 @@ public sealed class ContainmentPostprocessor(
 /// <summary>
 /// Supplies the containment postprocessor in place of the provider's own.
 /// </summary>
+/// <remarks>
+/// <para>
+/// A context whose model maps a strongly-typed id needs this factory, or one derived from it: its postprocessor makes an
+/// <c>ExecuteUpdate</c> set an id in the form the fleet reads, and the model build fails without it (#2518).
+/// </para>
+/// <para>
+/// An application with a query postprocessor of its own derives its factory from this one, overrides <see cref="Create"/>
+/// to return its postprocessor, derived from <see cref="ContainmentPostprocessor"/> and built from
+/// <see cref="Dependencies"/> and <see cref="RelationalDependencies"/>, and registers it with
+/// <c>ReplaceService&lt;IQueryTranslationPostprocessorFactory, TFactory&gt;()</c> after <c>UseWhizbangFunctions()</c>.
+/// </para>
+/// </remarks>
+/// <param name="dependencies">The provider-independent postprocessor dependencies.</param>
+/// <param name="relationalDependencies">The relational postprocessor dependencies.</param>
 /// <docs>contributors/perspective-query-pipeline</docs>
-public sealed class ContainmentPostprocessorFactory(
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Convention_AQueryPostprocessorDerivedFromWhizbangs_RunsBesideItAsync</tests>
+public class ContainmentPostprocessorFactory(
     QueryTranslationPostprocessorDependencies dependencies,
     RelationalQueryTranslationPostprocessorDependencies relationalDependencies)
     : IQueryTranslationPostprocessorFactory {
+  /// <summary>The provider-independent postprocessor dependencies, for a derived factory's postprocessor.</summary>
+  protected QueryTranslationPostprocessorDependencies Dependencies { get; } = dependencies;
+
+  /// <summary>The relational postprocessor dependencies, for a derived factory's postprocessor.</summary>
+  protected RelationalQueryTranslationPostprocessorDependencies RelationalDependencies { get; } = relationalDependencies;
+
   /// <inheritdoc/>
-  public QueryTranslationPostprocessor Create(QueryCompilationContext queryCompilationContext) {
+  public virtual QueryTranslationPostprocessor Create(QueryCompilationContext queryCompilationContext) {
     ArgumentNullException.ThrowIfNull(queryCompilationContext);
 
     return new ContainmentPostprocessor(
-      dependencies,
-      relationalDependencies,
+      Dependencies,
+      RelationalDependencies,
       (RelationalQueryCompilationContext)queryCompilationContext);
   }
 }

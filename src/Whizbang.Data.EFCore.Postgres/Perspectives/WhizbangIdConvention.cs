@@ -59,13 +59,31 @@ public static class WhizbangIdConvention {
         replaced += _apply(complex.ComplexType);
       }
     }
-    if (replaced > 0 && !CarriesThePostprocessor(context.GetService<IDbContextOptions>())) {
-      throw new InvalidOperationException(
-        $"{Whizbang.Core.TypeNameFormatter.SimpleName(context.GetType())} maps strongly-typed ids, but its options do not carry Whizbang's query postprocessor, "
-        + "so an ExecuteUpdate could write an id in a document in a form the fleet cannot read yet (#2518). Configure it "
-        + "with npgsql.UseWhizbangFunctions(), or call WhizbangIdConvention.Configure(optionsBuilder) at the end of its "
-        + "OnConfiguring. A pooled context's options cannot be changed in OnConfiguring: it needs UseWhizbangFunctions().");
+    var options = context.GetService<IDbContextOptions>();
+    if (replaced > 0 && !CarriesThePostprocessor(options)) {
+      throw new InvalidOperationException(_missingPostprocessor(context, options));
     }
+  }
+
+  /// <summary>
+  /// Why a context's options carry no Whizbang query postprocessor, and the fix: the extension or <see cref="Configure"/>,
+  /// or, for options that replace the postprocessor with one of their own, deriving it from Whizbang's so both run.
+  /// </summary>
+  private static string _missingPostprocessor(DbContext context, IDbContextOptions options) {
+    var name = Whizbang.Core.TypeNameFormatter.SimpleName(context.GetType());
+    const string RISK = "so an ExecuteUpdate could write an id in a document in a form the fleet cannot read yet (#2518).";
+    var own = options.FindExtension<CoreOptionsExtension>()?.ReplacedServices?
+      .FirstOrDefault(r => r.Key.Item1 == typeof(IQueryTranslationPostprocessorFactory)).Value;
+    if (own is not null) {
+      return $"{name} maps strongly-typed ids, but its options replace the query postprocessor with "
+        + $"{Whizbang.Core.TypeNameFormatter.SimpleName(own)}, which does not derive from Whizbang's, {RISK} Derive the "
+        + $"factory from {nameof(ContainmentPostprocessorFactory)} and its postprocessor from "
+        + $"{nameof(Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.ContainmentPostprocessor)}, calling "
+        + "base.Process before or after your own step, so both run.";
+    }
+    return $"{name} maps strongly-typed ids, but its options do not carry Whizbang's query postprocessor, {RISK} Configure "
+      + "it with npgsql.UseWhizbangFunctions(), or call WhizbangIdConvention.Configure(optionsBuilder) at the end of its "
+      + "OnConfiguring. A pooled context's options cannot be changed in OnConfiguring: it needs UseWhizbangFunctions().";
   }
 
   /// <summary>Whether options carry the framework's query postprocessor, or one derived from it.</summary>

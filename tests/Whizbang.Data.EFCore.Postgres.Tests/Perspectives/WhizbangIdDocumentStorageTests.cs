@@ -751,6 +751,82 @@ public class WhizbangIdDocumentStorageTests {
   }
 
   /// <summary>
+  /// An application's own query postprocessor, derived from Whizbang's as the startup failure says: its options replace
+  /// the factory with one derived from <c>ContainmentPostprocessorFactory</c>, the model builds, and both its own step and
+  /// Whizbang's run, so an <c>ExecuteUpdate</c> still sets an id in the form the fleet reads (#2518).
+  /// </summary>
+  [Test]
+  public async Task Convention_AQueryPostprocessorDerivedFromWhizbangs_RunsBesideItAsync() {
+    var before = CountingPostprocessor.Processed;
+
+    await _executeUpdateWhileTheGateIsClosedAsync(capture => new ConventionContext(
+      new DbContextOptionsBuilder().AddInterceptors(capture)
+        .UseNpgsql(_dataSource!)
+        .ReplaceService<Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory, CountingPostprocessorFactory>()
+        .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
+        .Options));
+
+    await Assert.That(CountingPostprocessor.Processed).IsGreaterThan(before).Because("the application's own step ran too");
+  }
+
+  /// <summary>
+  /// Options that replace the query postprocessor with one not derived from Whizbang's fail when the model is built, and
+  /// the message names the supported way to keep both, rather than only the extension, which would replace theirs (#2518).
+  /// </summary>
+  [Test]
+  public async Task Convention_AnUnrelatedQueryPostprocessor_FailsNamingHowToDeriveFromWhizbangsAsync() {
+    await using var context = new ConventionContext(new DbContextOptionsBuilder()
+      .UseNpgsql(_dataSource!)
+      .ReplaceService<Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory, OwnPostprocessorFactory>()
+      .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
+      .Options);
+
+    var refused = Assert.Throws<InvalidOperationException>(() => _ = context.Model);
+
+    await Assert.That(refused.Message).Contains(nameof(OwnPostprocessorFactory))
+      .And.Contains("ContainmentPostprocessorFactory").And.Contains("ContainmentPostprocessor").And.Contains("base.Process");
+  }
+
+  /// <summary>An application's query postprocessor factory of its own, not derived from Whizbang's.</summary>
+  private sealed class OwnPostprocessorFactory(
+      Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessorDependencies relationalDependencies)
+      : Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory {
+    public Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessor Create(
+        Microsoft.EntityFrameworkCore.Query.QueryCompilationContext queryCompilationContext) =>
+      new Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessor(dependencies, relationalDependencies,
+        (Microsoft.EntityFrameworkCore.Query.RelationalQueryCompilationContext)queryCompilationContext);
+  }
+
+  /// <summary>An application's query postprocessor factory, derived from Whizbang's.</summary>
+  private sealed class CountingPostprocessorFactory(
+      Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessorDependencies relationalDependencies)
+      : Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.ContainmentPostprocessorFactory(dependencies, relationalDependencies) {
+    public override Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessor Create(
+        Microsoft.EntityFrameworkCore.Query.QueryCompilationContext queryCompilationContext) =>
+      new CountingPostprocessor(Dependencies, RelationalDependencies,
+        (Microsoft.EntityFrameworkCore.Query.RelationalQueryCompilationContext)queryCompilationContext);
+  }
+
+  /// <summary>An application's query postprocessor: its own step, then Whizbang's.</summary>
+  private sealed class CountingPostprocessor(
+      Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessorDependencies relationalDependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryCompilationContext queryCompilationContext)
+      : Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.ContainmentPostprocessor(
+        dependencies, relationalDependencies, queryCompilationContext) {
+    private static int _processed;
+
+    public static int Processed => Volatile.Read(ref _processed);
+
+    public override System.Linq.Expressions.Expression Process(System.Linq.Expressions.Expression query) {
+      Interlocked.Increment(ref _processed);
+      return base.Process(query);
+    }
+  }
+
+  /// <summary>
   /// Plain options get the query postprocessor; options that already carry one, and a pooled
   /// context's frozen options, are left as they are: the first has the extension's (or the consumer's own), and the
   /// second cannot be changed by <c>OnConfiguring</c>.
