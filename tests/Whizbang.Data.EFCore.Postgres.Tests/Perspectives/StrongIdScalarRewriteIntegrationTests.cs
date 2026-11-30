@@ -218,7 +218,7 @@ public class StrongIdScalarRewriteIntegrationTests {
       AS 'SELECT instance_id FROM wh_service_instances';
     INSERT INTO wh_service_instances (instance_id, service_name, host_name, metadata) VALUES
       ('00000000-0000-0000-0000-000000000001', 'svc', 'host',
-       '{"stored_form_level":2,"strong_id_document_form":"uuid-string"}');
+       '{"stored_form_level":3,"strong_id_document_form":"uuid-string"}');
     """);
 
   private async Task<string> _journalAsync(string column, string? name = null) =>

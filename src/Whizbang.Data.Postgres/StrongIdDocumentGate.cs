@@ -54,7 +54,7 @@ public sealed record StrongIdDocumentGateAnswer(
   }
 }
 
-/// <summary>A live instance below stored form level 2, which cannot read a strongly-typed id stored as its UUID string.</summary>
+/// <summary>A live instance below stored form level 3, which cannot read a strongly-typed id stored as its UUID string.</summary>
 /// <param name="InstanceId">The instance.</param>
 /// <param name="ServiceName">Its service.</param>
 /// <param name="HostName">Its host.</param>
@@ -219,7 +219,7 @@ public static class StrongIdDocumentGate {
       return new StrongIdDocumentGateAnswer(state, status);
     }
 
-    // Open: an instance below level 2 now is one of an earlier release that joined after the switch.
+    // Open: an instance below level 3 now is one of an earlier release that joined after the switch.
     var unreadable = new List<StrongIdUnreadableInstance>();
     await using (var command = new NpgsqlCommand(
         $"SELECT instance_id, service_name, host_name, stored_form_level FROM {quoted}.wh_strong_id_document_unreadable_instances()",

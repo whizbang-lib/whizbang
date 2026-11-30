@@ -15,7 +15,7 @@ namespace Whizbang.Core.Perspectives;
 /// <para>
 /// A release before #2518 maps an id in a document as a complex type, so its Entity Framework reader throws on a UUID
 /// string. The UUID string is therefore written only once every live instance reads it: each instance announces that it
-/// does (stored form level 2, <see cref="Whizbang.Core.Messaging.HeartbeatRequest.STORED_FORM_LEVEL"/>), and a schema's
+/// does (stored form level 3, <see cref="Whizbang.Core.Messaging.HeartbeatRequest.STORED_FORM_LEVEL"/>), and a schema's
 /// gate latches once every live instance in it has. Until then this process writes the object form.
 /// </para>
 /// <para>

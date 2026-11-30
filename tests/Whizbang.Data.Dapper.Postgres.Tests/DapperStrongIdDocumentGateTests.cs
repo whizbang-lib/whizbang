@@ -30,7 +30,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperSchemaInitializationRunner.cs</code-under-test>
 [Category("Integration")]
 public class DapperStrongIdDocumentGateTests {
-  private const string WRITES = """{"stored_form_level":2,"strong_id_document_form":"uuid-string"}""";
+  private const string WRITES = """{"stored_form_level":3,"strong_id_document_form":"uuid-string"}""";
 
   private PerTestDatabase _database;
 

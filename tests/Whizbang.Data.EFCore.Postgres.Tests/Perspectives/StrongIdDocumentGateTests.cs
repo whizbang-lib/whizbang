@@ -17,7 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
 /// <summary>
 /// #2518: a strongly-typed id in a perspective document is written as its UUID string, and the stored-form rewrite runs,
-/// only once the whole fleet can take it. Each instance's heartbeat says it reads the UUID string (stored form level 2;
+/// only once the whole fleet can take it. Each instance's heartbeat says it reads the UUID string (stored form level 3;
 /// a release before says 1 or nothing) and, once it does, that it writes it. The schema's gate
 /// (<c>wh_strong_id_document_gate</c>) latches once every live instance reads it, which switches this process's writes;
 /// the rewrite waits until every live instance also writes it. A version comparison decides nothing: two prereleases
@@ -29,9 +29,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard2")]
 public class StrongIdDocumentGateTests : EFCoreTestBase {
-  private const string READS = """{"stored_form_level":2}""";
-  private const string WRITES = """{"stored_form_level":2,"strong_id_document_form":"uuid-string"}""";
+  private const string READS = """{"stored_form_level":3}""";
+  private const string WRITES = """{"stored_form_level":3,"strong_id_document_form":"uuid-string"}""";
   private const string EARLIER = """{"stored_form_level":1}""";
+  private const string PACKED_VECTORS = """{"stored_form_level":2}""";
   private static readonly DateTime _written = new(2026, 11, 24, 0, 0, 0, DateTimeKind.Utc);
 
   [Test]
@@ -44,9 +45,9 @@ public class StrongIdDocumentGateTests : EFCoreTestBase {
 
     await Assert.That(empty.State).IsEqualTo(StrongIdDocumentGateState.Closed);
     await Assert.That(empty.Status).IsEqualTo("closed (0 of 0 live instances read strong ids as UUID strings)");
-    await Assert.That(registered.Status).IsEqualTo("opened").Because("the one live instance is this build, whose heartbeat says level 2");
+    await Assert.That(registered.Status).IsEqualTo("opened").Because("the one live instance is this build, whose heartbeat says level 3");
     await Assert.That(await _scalarAsync(conn, "SELECT metadata ->> 'stored_form_level' FROM wh_service_instances LIMIT 1"))
-      .IsEqualTo("2").Because("the EF Core driver's heartbeat wrote this build's level");
+      .IsEqualTo("3").Because("the EF Core driver's heartbeat wrote this build's level");
     await Assert.That(await _flagAsync(conn)).IsEqualTo("true");
     await Assert.That(StrongIdDocumentForms.IsOpen(conn.Database, "public")).IsTrue()
       .Because("this process's writes switch with the gate");
@@ -85,6 +86,26 @@ public class StrongIdDocumentGateTests : EFCoreTestBase {
 
     await Assert.That(after.Status).IsEqualTo("opened").Because("the last instance that could not read it has left");
     await Assert.That(StrongIdDocumentForms.IsOpen(conn.Database, "public")).IsTrue();
+  }
+
+  /// <summary>
+  /// Level 2 is the release that reads packed vectors (#2625), which reads no strongly-typed id stored as its UUID string:
+  /// an instance at level 2 holds the write form and the rewrite, like any instance below level 3.
+  /// </summary>
+  [Test]
+  public async Task AnInstanceAtThePackedVectorLevel_HoldsTheWriteFormAndTheRewriteAsync() {
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, PACKED_VECTORS, "0.4600.0");
+    await _registerAsync(conn, WRITES, "0.4601.0");
+
+    var gate = await StrongIdDocumentGate.CheckAsync(conn, "public");
+    var run = await _runRewriteAsync();
+
+    await Assert.That(gate.State).IsEqualTo(StrongIdDocumentGateState.Closed)
+      .Because("an instance at level 2 reads packed vectors but not a strongly-typed id stored as its UUID string");
+    await Assert.That(gate.Status).IsEqualTo("closed (1 of 2 live instances read strong ids as UUID strings)");
+    await Assert.That(run.Outcome).IsEqualTo(BatchedRewriteOutcome.HeldForFleet);
+    await Assert.That(await _flagAsync(conn)).IsNull();
   }
 
   /// <summary>

@@ -25,7 +25,7 @@
 --
 --              Nothing writes the UUID string, and the rewrite does not start, until the whole fleet reads it: a release
 --              before #2518 cannot read it through Entity Framework. Each instance of this release says in its heartbeat
---              that it reads the UUID string (stored_form_level 2); wh_strong_id_document_gate latches wh_settings
+--              that it reads the UUID string (stored_form_level 3); wh_strong_id_document_gate latches wh_settings
 --              'strong_id_uuid_string_documents' once every live instance does, and each instance then switches its writes
 --              and says so (strong_id_document_form). The rewrite runs once every live instance writes the UUID string,
 --              under its own advisory lock key, so a starting instance's schema pass never waits on it.
@@ -130,9 +130,10 @@ COMMENT ON COLUMN __SCHEMA__.wh_stored_form_migrations.pass_rows_converted IS
 -- Where a schema's strong-id document stands, read-only: it never latches anything, so an operator can ask it at any time.
 -- A release before #2518 maps a strongly-typed id in a document as a complex type, and its Entity Framework reader throws
 -- on a UUID string; so the UUID string is written only once every live instance reads it. Each heartbeat of this release
--- says stored_form_level 2 in its registry row's metadata (HeartbeatRequest.STORED_FORM_LEVEL); an earlier release says 1
--- or nothing. Once the gate has latched (wh_strong_id_document_gate) each instance writes the UUID string and says so in
--- its heartbeat (strong_id_document_form = 'uuid-string'); the rewrite starts only once every live instance has.
+-- says stored_form_level 3 in its registry row's metadata (HeartbeatRequest.STORED_FORM_LEVEL); an earlier release says 2
+-- (it reads packed vectors, #2625), 1 or nothing. Once the gate has latched (wh_strong_id_document_gate) each instance
+-- writes the UUID string and says so in its heartbeat (strong_id_document_form = 'uuid-string'); the rewrite starts only
+-- once every live instance has.
 -- Returns 'closed (n of m live instances read strong ids as UUID strings)' (the next gate check latches it when n = m and
 -- m > 0), 'open (n of m live instances write strong ids as UUID strings)', with '; k live instances cannot read them'
 -- appended when an instance of an earlier release is live after the latch, or 'ready' (every live instance writes them).
@@ -148,7 +149,7 @@ DECLARE
 BEGIN
   SELECT count(*),
          count(*) FILTER (WHERE jsonb_typeof(si.metadata -> 'stored_form_level') = 'number'
-                            AND (si.metadata ->> 'stored_form_level')::NUMERIC >= 2),
+                            AND (si.metadata ->> 'stored_form_level')::NUMERIC >= 3),
          count(*) FILTER (WHERE si.metadata ->> 'strong_id_document_form' = 'uuid-string')
     INTO v_live, v_reading, v_writing
   FROM __SCHEMA__.wh_service_instances si
@@ -173,7 +174,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_strong_id_document_status() IS
   'Issue #2518, read-only: where the strong-id document gate stands. Returns closed (...), open (...) or ready; never '
   'latches. wh_strong_id_document_gate is the one that latches.';
 
--- The live instances that cannot read a strongly-typed id stored as its UUID string: below stored_form_level 2. Before
+-- The live instances that cannot read a strongly-typed id stored as its UUID string: below stored_form_level 3. Before
 -- the latch they keep the gate closed; after it they are instances of an earlier release that joined a fleet already
 -- writing the UUID string, which fail on every converted row, so each check reports them by name.
 -- <docs>fundamentals/identity/whizbang-ids#stored-form-switch</docs>
@@ -186,17 +187,17 @@ BEGIN
   FROM __SCHEMA__.wh_service_instances si
   WHERE si.instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l)
     AND NOT (jsonb_typeof(si.metadata -> 'stored_form_level') = 'number'
-             AND (si.metadata ->> 'stored_form_level')::NUMERIC >= 2)
+             AND (si.metadata ->> 'stored_form_level')::NUMERIC >= 3)
   ORDER BY si.service_name, si.host_name, si.instance_id;
 END;
 $$ LANGUAGE plpgsql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_strong_id_document_unreadable_instances() IS
-  'Issue #2518: the live instances below stored_form_level 2, which cannot read a strongly-typed id stored as its UUID '
+  'Issue #2518: the live instances below stored_form_level 3, which cannot read a strongly-typed id stored as its UUID '
   'string.';
 
 -- The strong-id document gate: latches wh_settings 'strong_id_uuid_string_documents' once at least one instance is live
--- (the one liveness rule, wh_live_instance_ids) and every live instance is at stored_form_level 2 or higher, then says
+-- (the one liveness rule, wh_live_instance_ids) and every live instance is at stored_form_level 3 or higher, then says
 -- where the schema stands. One-way, like the trim gate (537): an instance of an earlier release that starts after it
 -- cannot read rows written since, and rolling back below this release is then not supported. Asked by every instance at
 -- startup and each maintenance cycle; an operator asks wh_strong_id_document_status, which never latches.
@@ -214,7 +215,7 @@ BEGIN
       WHERE s.setting_key = 'strong_id_uuid_string_documents' AND s.setting_value = 'true') THEN
     SELECT count(*),
            count(*) FILTER (WHERE jsonb_typeof(si.metadata -> 'stored_form_level') = 'number'
-                              AND (si.metadata ->> 'stored_form_level')::NUMERIC >= 2)
+                              AND (si.metadata ->> 'stored_form_level')::NUMERIC >= 3)
       INTO v_live, v_reading
     FROM __SCHEMA__.wh_service_instances si
     WHERE si.instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l);
@@ -235,7 +236,7 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_strong_id_document_gate() IS
   'Issue #2518: latches wh_settings strong_id_uuid_string_documents once every live instance reads strongly-typed ids '
-  'stored as UUID strings (stored_form_level 2), then returns opened or what wh_strong_id_document_status returns. '
+  'stored as UUID strings (stored_form_level 3), then returns opened or what wh_strong_id_document_status returns. '
   'Operators ask wh_strong_id_document_status, which never latches.';
 
 -- @whizbang:bootstrap-end
