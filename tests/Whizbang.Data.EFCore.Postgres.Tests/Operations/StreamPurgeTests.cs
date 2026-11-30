@@ -296,6 +296,8 @@ public class StreamPurgeTests : EFCoreTestBase {
       .Because("the driver registers the composite-child repair (#1798) over the same data source");
     await Assert.That(sp.GetRequiredService<IReceivedStreamResequencer>()).IsTypeOf<PostgresReceivedStreamResequencer>()
       .Because("the driver registers the received-stream re-sequence (#1629) over the same data source");
+    await Assert.That(sp.GetServices<Whizbang.Core.Workers.IMaintenanceStep>().OfType<Whizbang.Core.Workers.ReceivedStreamResequenceStep>().Count())
+      .IsEqualTo(1).Because("the driver runs the re-sequence on a schedule by default (#1627)");
     await Assert.That(sp.GetService<IPerspectiveTableSwapper>()).IsTypeOf<Whizbang.Data.Postgres.Perspectives.PostgresPerspectiveTableSwapper>()
       .Because("the driver registers the blue-green rebuild's swapper over an independent connection");
   }
