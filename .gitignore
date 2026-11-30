@@ -484,3 +484,6 @@ Whizbang.Analysis.slnx
 
 # Per-suite build slice markers written by .github/scripts/Get-TestSlice.ps1 in the build job
 test-slice-*.txt
+
+# Generated .whizbang/ ledgers in test projects are build output; only library projects commit theirs (#2676).
+tests/**/.whizbang/

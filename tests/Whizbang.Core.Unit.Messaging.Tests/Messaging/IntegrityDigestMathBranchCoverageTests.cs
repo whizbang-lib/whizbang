@@ -55,4 +55,25 @@ public class IntegrityDigestMathBranchCoverageTests {
     await Assert.That(IntegrityDigestMath.IsInsideSettle(null, null, _settle)).IsFalse()
       .Because("recomputed rows carry no update time, and a null time must never skip the comparison");
   }
+
+  // #2676: update times are stamped by the database's clock and the floor is read from this host's. A database clock
+  // running ahead of the host's (a container VM drifts ahead of its host) stamps a bucket "after now", and with no
+  // settle window that bucket was skipped as in flight, so the audit never recorded its divergence.
+  [Test]
+  public async Task IsInsideSettle_NoWindow_OriginStampedAheadOfThisClock_IsOutsideAsync() {
+    await Assert.That(IntegrityDigestMath.IsInsideSettle(_inside(), null, TimeSpan.Zero)).IsFalse()
+      .Because("with no settle window nothing is held back, whatever clock stamped the bucket");
+  }
+
+  [Test]
+  public async Task IsInsideSettle_NoWindow_LocalStampedAheadOfThisClock_IsOutsideAsync() {
+    await Assert.That(IntegrityDigestMath.IsInsideSettle(null, _inside(), TimeSpan.Zero)).IsFalse()
+      .Because("with no settle window the local side holds nothing back either");
+  }
+
+  [Test]
+  public async Task IsInsideSettle_ANegativeWindow_IsNoWindowAsync() {
+    await Assert.That(IntegrityDigestMath.IsInsideSettle(_inside(), _inside(), TimeSpan.FromMinutes(-5))).IsFalse()
+      .Because("a negative window is no window, not a floor moved into the future");
+  }
 }

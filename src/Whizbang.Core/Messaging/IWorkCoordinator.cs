@@ -2558,13 +2558,32 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="streamId">The stream.</param>
   /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="throughVersion">The last version the cut would remove; null for a whole-stream cut.</param>
   /// <param name="now">When the cut was held.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <returns>
+  /// #2666: the cut's refusals in a row, counting this one (the end-of-life step backs the stream off by them); 0 when the
+  /// stream was forgotten, or unsupported.
+  /// </returns>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsAwaitingSealSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldStreamBackoffSqlTests.cs:Record_CountsEachRefusalInARow_NamesTheOriginWhoseSealHoldsIt_AndForgetsOnAnyOtherAnswerAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:AWholeStreamArchiveTheSealHolds_IsRecordedAsAwaitingIt_ForEligibleNotYetDeletedAsync</tests>
+  Task<int> RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// The record call published before #2666, kept so a consumer compiled against it still binds: it records a whole-stream
+  /// cut (no version) through the counting overload above, which is the one an implementation overrides.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="now">When the cut was held.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/PublishedSealHoldShapeTests.cs:ThePublishedFourValueRecord_StillBinds_AndRecordsAsAWholeStreamCutAsync</tests>
   Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    Task.CompletedTask;
+    RecordCutAwaitingSealAsync(streamId, task, throughVersion: null, now, cancellationToken);
 
   /// <summary>
   /// #2365: the streams the seal gate holds, per task, each counted up to <paramref name="cap"/>. Read by the maintainer
@@ -2697,6 +2716,53 @@ public interface IWorkCoordinator {
     Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
     DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) =>
     Task.FromResult(0);
+
+  /// <summary>
+  /// #2664: <see cref="IntegrityMarkAnswerPendingAsync(Guid, IReadOnlyList{IntegrityRepairLedger.DivergenceKey}, long?, long?, DateTimeOffset, TimeSpan, CancellationToken)"/>
+  /// for a request that may be one step of a whole-history walk: a type-lane key's own row also records
+  /// <paramref name="walkRequestId"/> as the walk step awaiting its window answer, which
+  /// <see cref="IntegrityRecordTypeLaneWalkAsync"/> applies by that id. Null records that no walk step is awaited, so a
+  /// late answer to an earlier step moves nothing. The paced drain marks every request through this overload. Default:
+  /// the overload without it.
+  /// </summary>
+  /// <param name="originServiceId">The origin the requests went to.</param>
+  /// <param name="keys">The requested buckets.</param>
+  /// <param name="windowFrom">The type-lane request's first origin commit sequence, in the ledger's window units.</param>
+  /// <param name="windowUntil">The type-lane request's last origin commit sequence, in the ledger's window units.</param>
+  /// <param name="walkRequestId">The walk step's request id (its window's backfill id); null when the request is none.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="timeout">How long the answer may take before the bucket may be asked for again.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The ledger rows marked.</returns>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatStoppedAtTheOriginsCap_IsWhereTheNextAskStartsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityMarkAnswerPendingAsync_WithAWalkRequest_WithoutProviderSupport_MarksAsTheOverloadWithoutItAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The keys, the type-lane window's two bounds, the walk step, the clock and the timeout are one record of a request that left.")]
+  Task<int> IntegrityMarkAnswerPendingAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
+    Guid? walkRequestId, DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) =>
+    IntegrityMarkAnswerPendingAsync(originServiceId, keys, windowFrom, windowUntil, now, timeout, cancellationToken);
+
+  /// <summary>
+  /// #2664: applies an origin's window answer to the whole-history walk step awaiting it: the type-lane row whose
+  /// recorded walk request is <see cref="BackfillWindowAnswer.BackfillId"/> continues after
+  /// <see cref="BackfillWindowAnswer.StoppedAtCommitSequence"/> when the answer stopped at the origin's cap with more left,
+  /// and starts again from the beginning when the answer reached the origin's head. Either way the step stops being
+  /// awaited. An answer to anything else (a subscription backfill, a later step, a row since asked another way) moves
+  /// nothing. Default: false.
+  /// </summary>
+  /// <param name="answer">The origin's window answer.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>True when a walk step was awaiting the answer and took it.</returns>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatStoppedAtTheOriginsCap_IsWhereTheNextAskStartsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatReachedTheHead_StartsTheNextWalkFromTheBeginningAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerToAStepNoLongerAwaited_MovesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordTypeLaneWalkAsync_WithoutProviderSupport_TakesNothingAsync</tests>
+  Task<bool> IntegrityRecordTypeLaneWalkAsync(
+    BackfillWindowAnswer answer, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
 
   /// <summary>
   /// #2223: takes back the answer-pending record of repair requests whose send failed. The paced drain records a request's
@@ -4485,10 +4551,19 @@ public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status)
 /// active destruction hold covers an event in the range | <c>cursor_behind</c> = a perspective whose cursor is in
 /// the range has not yet consumed the first surviving event, so its cursor cannot move onto it | <c>debug_skipped</c>
 /// | <c>unsupported</c>) and how many events were truncated (0 unless <c>truncated</c>). Named
-/// <c>StreamCloseResult</c> until #1731.
+/// <c>StreamCloseResult</c> until #1731. <c>HeldRefusals</c> (#2666) is, for an <c>awaiting_seal</c> answer, the cut's
+/// refusals in a row the seal gate's record counted; 0 otherwise.
 /// </summary>
 /// <docs>fundamentals/events/event-streams#truncating-a-stream-prefix</docs>
-public sealed record StreamTruncateResult(string Status, long EventsTruncated);
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/PublishedSealHoldShapeTests.cs:ThePublishedTwoValueTruncateResult_StillConstructsAndDeconstructs_AndRefusalsAreSetByNameAsync</tests>
+public sealed record StreamTruncateResult(string Status, long EventsTruncated) {
+  /// <summary>
+  /// #2666: for an <c>awaiting_seal</c> answer, the cut's refusals in a row the seal gate's record counted; 0 otherwise.
+  /// A named member rather than a third positional value, so the published constructor and deconstruction keep their shape.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  public int HeldRefusals { get; init; }
+}
 
 /// <summary>
 /// The <see cref="StreamTruncateResult.Status"/> values the prefix truncator adds to the coordinator's when it runs a

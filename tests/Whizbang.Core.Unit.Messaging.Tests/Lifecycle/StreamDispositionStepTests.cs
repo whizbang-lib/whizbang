@@ -90,7 +90,7 @@ public class StreamDispositionStepTests {
     }
   }
 
-  private sealed class Truncator(List<string> log, string status = "truncated") : IStreamPrefixTruncator {
+  private sealed class Truncator(List<string> log, string status = "truncated", int heldRefusals = 0) : IStreamPrefixTruncator {
     public List<(Guid Stream, long Through, Disposition Disposition, DestructionReason Reason)> Calls { get; } = [];
 
     public Task<StreamTruncateResult> TruncateAsync(Guid streamId, long throughVersion, Disposition disposition = Disposition.Delete, CancellationToken cancellationToken = default) =>
@@ -99,7 +99,7 @@ public class StreamDispositionStepTests {
     public Task<StreamTruncateResult> TruncateAsync(Guid streamId, long throughVersion, Disposition disposition, DestructionReason reason, CancellationToken cancellationToken = default) {
       log.Add("truncate");
       Calls.Add((streamId, throughVersion, disposition, reason));
-      return Task.FromResult(new StreamTruncateResult(status, 3));
+      return Task.FromResult(new StreamTruncateResult(status, 3) { HeldRefusals = heldRefusals });
     }
   }
 
@@ -388,12 +388,14 @@ public class StreamDispositionStepTests {
     await Assert.That(h.Logger.Entries.Exists(e => e.Message.Contains(ArchiveStatus.BLOCKED, StringComparison.Ordinal))).IsTrue();
   }
 
-  private sealed class SealRecordingCoordinator : Whizbang.Core.Tests.Workers.NoOpWorkCoordinator, IWorkCoordinator {
+  private sealed class SealRecordingCoordinator(int refusals = 1) : Whizbang.Core.Tests.Workers.NoOpWorkCoordinator, IWorkCoordinator {
     public List<(Guid Stream, string? Task, DateTimeOffset Now)> Recorded { get; } = [];
+    public List<long?> Throughs { get; } = [];
 
-    Task IWorkCoordinator.RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken) {
+    Task<int> IWorkCoordinator.RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken) {
       Recorded.Add((streamId, task, now));
-      return Task.CompletedTask;
+      Throughs.Add(throughVersion);
+      return Task.FromResult(task is null ? 0 : refusals);
     }
   }
 
@@ -406,7 +408,55 @@ public class StreamDispositionStepTests {
 
     await Assert.That(coordinator.Recorded).IsEquivalentTo([(_stream, (string?)"archive", _now)])
       .Because("#2529: a whole-stream archive the seal gate holds is counted, or the held-back streams stay invisible");
-    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))]);
+    await Assert.That(coordinator.Throughs).IsEquivalentTo([(long?)null]).Because("a whole-stream archive cuts every version");
+    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))])
+      .Because("its first refusal waits the base backoff");
+  }
+
+  /// <summary>
+  /// #2666: a stream the seal gate holds backs off by its own refusals in a row, doubling from the base backoff up to
+  /// <see cref="StreamDispositionStep.MaxHeldBackoff"/>, so held streams stop filling every batch and the archivable
+  /// streams behind them are reached.
+  /// </summary>
+  [Test]
+  [Arguments(2, 2 * BACKOFF_SECONDS)]
+  [Arguments(3, 4 * BACKOFF_SECONDS)]
+  [Arguments(9, 256 * BACKOFF_SECONDS)]
+  [Arguments(10, 24 * 60 * 60)]
+  [Arguments(int.MaxValue, 24 * 60 * 60)]
+  public async Task AWholeStreamArchiveTheSealHolds_BacksOffByItsRefusalsInARow_DoublingUpToTheCapAsync(int refusals, int seconds) {
+    var coordinator = new SealRecordingCoordinator(refusals);
+    var h = _harness(hookFor: log => new Hook(log), storeStatus: ArchiveStatus.AWAITING_SEAL, coordinator: coordinator);
+
+    await h.RunAsync();
+
+    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(seconds))]);
+    await Assert.That(h.Logger.Entries.Exists(e => e.Level >= LogLevel.Warning)).IsFalse()
+      .Because("#2667: a held stream is counted per origin and its origin is warned about once; a warning per stream per run is noise");
+  }
+
+  [Test]
+  public async Task AnArchiveTheSealHolds_OnAHostWithNoCoordinator_WaitsTheBaseBackoffAsync() {
+    var h = _harness(hookFor: log => new Hook(log), storeStatus: ArchiveStatus.AWAITING_SEAL);
+
+    await h.RunAsync();
+
+    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))])
+      .Because("with nothing counting its refusals, a held stream is treated as held for the first time");
+  }
+
+  [Test]
+  [Arguments(0, 300, 300)]
+  [Arguments(1, 300, 300)]
+  [Arguments(4, 300, 2400)]
+  [Arguments(3, 2 * 24 * 60 * 60, 2 * 24 * 60 * 60)]
+  [Arguments(1, 0, 0)]
+  public async Task HeldBackoff_IsTheBaseDoubledPerRefusalAfterTheFirst_CappedAtADay_OrAtTheBaseWhenThatIsLongerAsync(
+      int refusals, int baseSeconds, int expectedSeconds) {
+    var backoff = StreamDispositionStep.HeldBackoff(TimeSpan.FromSeconds(baseSeconds), refusals);
+
+    await Assert.That(backoff).IsEqualTo(TimeSpan.FromSeconds(expectedSeconds));
+    await Assert.That(StreamDispositionStep.MaxHeldBackoff).IsEqualTo(TimeSpan.FromDays(1));
   }
 
   [Test]
@@ -657,6 +707,18 @@ public class StreamDispositionStepTests {
     await Assert.That(refused.Logger.Entries.Exists(e => e.Message.Contains("blocked", StringComparison.Ordinal))).IsTrue();
     await Assert.That(missing.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))]);
     await Assert.That(missing.Logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains(nameof(IStreamPrefixTruncator), StringComparison.Ordinal))).IsTrue();
+  }
+
+  /// <summary>#2666: a version-cap cut the seal gate holds backs off by the refusals the truncator counted, as an archive does.</summary>
+  [Test]
+  public async Task TheVersionCap_ACutTheSealHolds_BacksOffByItsRefusalsInARowAsync() {
+    var h = _harness(lifecycle: _policies(), due: [], candidates: [_candidate(StreamEndOfLifeTrigger.VersionCap, through: 9)],
+      truncatorFor: log => new Truncator(log, ArchiveStatus.AWAITING_SEAL, heldRefusals: 4));
+
+    await h.RunAsync();
+
+    await Assert.That(h.Ledger.Floors).IsEmpty();
+    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(8 * BACKOFF_SECONDS))]);
   }
 
   [Test]

@@ -14,9 +14,11 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// starts exactly where this one stopped (#2098), counts the window's events per type, and logs the type's finish when
 /// the owner had nothing more. A late or duplicate answer applies to nothing and counts nothing. Report-only takes no
 /// part in backfill, so the answer is not applied there. Lives in the driver assembly for the same reason as
-/// <see cref="RedeliveryRequestReceptor"/>, and is registered beside it.
+/// <see cref="RedeliveryRequestReceptor"/>, and is registered beside it. An answer no backfill awaits is offered to the
+/// paced repair drain's whole-history walk (<see cref="IWorkCoordinator.IntegrityRecordTypeLaneWalkAsync"/>, #2664).
 /// </summary>
 /// <docs>resilience/stream-integrity#paced-backfill</docs>
+/// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/BackfillWindowAnswerReceptorTests.cs</tests>
 public sealed partial class BackfillWindowAnswerReceptor(
     IServiceScopeFactory scopeFactory,
@@ -40,6 +42,12 @@ public sealed partial class BackfillWindowAnswerReceptor(
     var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
     var progress = await coordinator.RecordSubscriptionBackfillAnswerAsync(message, now, cancellationToken).ConfigureAwait(false);
     if (progress is null) {
+      // #2664: the paced repair drain asks a whole-history repair as one window of a walk; its answer belongs to no
+      // backfill and moves the walk instead.
+      if (await coordinator.IntegrityRecordTypeLaneWalkAsync(message, now, cancellationToken).ConfigureAwait(false)) {
+        LogWalkMoved(logger, message.OriginServiceName, message.EventCount, message.HasMore);
+        return;
+      }
       LogStale(logger, message.Window, message.BackfillId);
       return;
     }
@@ -55,6 +63,10 @@ public sealed partial class BackfillWindowAnswerReceptor(
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Backfill of {EventType} from '{OwnerServiceName}' finished: {EventCount} events in {WindowCount} window request(s)")]
   private static partial void LogFinished(ILogger logger, string eventType, string ownerServiceName, long eventCount, long windowCount);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Whole-history repair walk step answered by '{OriginServiceName}': {EventCount} event(s), more remaining: {HasMore}")]
+  private static partial void LogWalkMoved(ILogger logger, string? originServiceName, int eventCount, bool hasMore);
 
   [LoggerMessage(Level = LogLevel.Debug,
     Message = "Backfill window {Window} answer for backfill {BackfillId} applied to nothing (late, duplicate or ended)")]

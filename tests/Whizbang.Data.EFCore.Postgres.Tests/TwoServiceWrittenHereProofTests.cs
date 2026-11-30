@@ -4,7 +4,9 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -26,6 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class TwoServiceWrittenHereProofTests : EFCoreTestBase {
   private const string TYPE = "Contracts.ProofProbe, Contracts";
+  private const string NO_DIGEST_TYPE = "Contracts.ProofNoDigestProbe, Contracts";
 
   [Test]
   public async Task Recheck_AnEventTheOriginHoldsAsReceivedFromHere_IsReturnedToTheLocalLane_AndTheSurplusClearsAsync() {
@@ -76,9 +79,43 @@ public class TwoServiceWrittenHereProofTests : EFCoreTestBase {
     await Assert.That(await _surplusRowsAsync(h, stream)).IsEqualTo(1L).Because("the surplus stands, reported as before");
   }
 
+  [Test]
+  public async Task Recheck_TheOriginHasNoDigestsToAnswer_StillReturnsTheNamedEventsAsync() {
+    // #2665: the origin holds nothing of its own of the type, so it has no digest to answer with. It used to stay silent,
+    // and its proof that the consumer wrote the event went with the silence.
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, []);
+    var stream = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync(new TwoServiceEmit(stream, NO_DIGEST_TYPE, 0, null, """{"n":1}"""));
+    await h.DeliverAsync(ids);
+    var writtenHere = ids[0];
+    await h.RecordAsReceivedOnTheOriginAsync(writtenHere, h.ConsumerId);
+    var storedType = await _storedTypeAsync(h, writtenHere);
+    await using (var ctx = new WorkCoordinationDbContext(h.Consumer.Options)) {
+      var consumer = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+      _ = await consumer.IntegrityTryBeginReportBatchAsync(h.OriginId, [new IntegrityReportObservation(
+        new IntegrityRepairLedger.DivergenceKey(h.OriginId, "", storedType, stream), 11, 21, 31, 41, IsDeficit: false,
+        DeficitEvents: -1)], new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), TimeSpan.FromMinutes(60));
+    }
+    await Assert.That(await _surplusRowsAsync(h, stream)).IsEqualTo(1L).Because("precondition: the surplus is on the ledger");
+
+    await h.RunConsumerRecheckAsync();
+
+    await Assert.That(await _isUnderAsync(h, writtenHere, null)).IsTrue()
+      .Because("the origin's answer carries its proof even with no digest in it, so the consumer's own event is local");
+  }
+
   private static Task<long> _surplusRowsAsync(TwoServiceHarness h, Guid stream) =>
     TwoServiceHarness.CountAsync(h.Consumer,
       "SELECT count(*) FROM wh_integrity_ledger WHERE stream_id = @s AND NOT is_deficit AND deficit_events < 0", ("s", stream));
+
+  private static async Task<string> _storedTypeAsync(TwoServiceHarness h, Guid eventId) {
+    await using var conn = new Npgsql.NpgsqlConnection(h.Consumer.ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT event_type FROM wh_event_store WHERE event_id = @e";
+    cmd.Parameters.AddWithValue("e", eventId);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
 
   // Whether the consumer stores the event under the lane: null is its own (local) lane.
   private static async Task<bool> _isUnderAsync(TwoServiceHarness h, Guid eventId, Guid? lane) =>

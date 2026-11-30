@@ -107,6 +107,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegritySurplusCandidatesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityHeldAsReceivedFromAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRestoreProvenWrittenHereAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityRecordTypeLaneWalkAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityMarkTypesHealedWithAgesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityMarkUnhealableBatchAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityProbeRepairBacklogAsync)] = INTEGRITY,

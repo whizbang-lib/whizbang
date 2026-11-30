@@ -101,6 +101,120 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task RequestReceptor_WithNoDigestsToAnswer_StillSendsTheProof_AloneAsync(bool windowed) {
+    // #2665: an origin with nothing of its own to report for the re-check (none of the type, or nothing settled in the
+    // window) stayed silent, and the proof it held went with the silence.
+    var coordinator = new AuditCoordinator {
+      WindowedStreamResult = new WindowedDigestResult { Digests = [], ComputedThrough = 100 },
+    };
+    var asker = TrackedGuid.New().Value;
+    var held = TrackedGuid.New().Value;
+    coordinator.HeldAsReceived[(asker, held)] = true;
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport);
+    var receptor = new IntegrityManifestRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(new RequestIntegrityManifest {
+      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RequesterService = "auditor-svc",
+      Topic = "inbox",
+      EventTypes = ["Contracts.TypeX"],
+      Level = ManifestLevel.Streams,
+      Recheck = true,
+      Windowed = windowed,
+      SinceSequence = windowed ? 100 : 0,
+      UntilSequence = windowed ? 200 : null,
+      RequestId = TrackedGuid.New().Value,
+      RequesterServiceId = asker,
+      WrittenHereCandidates = [held],
+    });
+
+    var answer = _answerOf(transport.Published.Single().Envelope);
+    await Assert.That(answer.ReceivedFromRequester).IsEquivalentTo([held])
+      .Because("the proof travels on its own when there is nothing else to say");
+    await Assert.That(answer.Digests).IsEmpty();
+    await Assert.That(answer.ComputedThrough).IsNull()
+      .Because("the proof says nothing about the window, so the asker compares nothing and moves no seal on it");
+    await Assert.That(answer.ResumeAfterStreamId).IsNull();
+    await Assert.That(answer.Recheck).IsTrue();
+  }
+
+  [Test]
+  public async Task RequestReceptor_WithNoDigestsToAnswer_AndNoInstanceProvider_SendsTheProofUnnamedAsync() {
+    // A host that registers no instance provider still answers the proof; the answer carries no origin name.
+    var coordinator = new AuditCoordinator {
+      WindowedStreamResult = new WindowedDigestResult { Digests = [], ComputedThrough = 100 },
+    };
+    var asker = TrackedGuid.New().Value;
+    var held = TrackedGuid.New().Value;
+    coordinator.HeldAsReceived[(asker, held)] = true;
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport, withInstanceProvider: false);
+    var receptor = new IntegrityManifestRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(new RequestIntegrityManifest {
+      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RequesterService = "auditor-svc",
+      Topic = "inbox",
+      EventTypes = ["Contracts.TypeX"],
+      Level = ManifestLevel.Streams,
+      Recheck = true,
+      RequestId = TrackedGuid.New().Value,
+      RequesterServiceId = asker,
+      WrittenHereCandidates = [held],
+    });
+
+    var answer = _answerOf(transport.Published.Single().Envelope);
+    await Assert.That(answer.ReceivedFromRequester).IsEquivalentTo([held]);
+    await Assert.That(answer.OriginServiceName).IsEqualTo(string.Empty)
+      .Because("with no instance provider the origin has no name to give, and the proof still travels");
+  }
+
+  [Test]
+  public async Task RequestReceptor_WithNoDigestsToAnswer_AndNothingProven_StaysSilentAsync() {
+    var coordinator = new AuditCoordinator();
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport);
+    var receptor = new IntegrityManifestRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(new RequestIntegrityManifest {
+      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RequesterService = "auditor-svc",
+      Topic = "inbox",
+      EventTypes = ["Contracts.TypeX"],
+      Level = ManifestLevel.Streams,
+      Recheck = true,
+      RequesterServiceId = TrackedGuid.New().Value,
+      WrittenHereCandidates = [TrackedGuid.New().Value],
+    });
+
+    await Assert.That(transport.Published).IsEmpty().Because("silence, as before, when there is no proof to carry either");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_AProofAloneAnswer_ReturnsTheEvents_AndComparesNothingAsync() {
+    var coordinator = new AuditCoordinator();
+    var proven = TrackedGuid.New().Value;
+    var sp = _provider(coordinator, new CaptureTransport());
+    var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, []) with {
+      Level = ManifestLevel.Streams,
+      ComputedThrough = null,
+      Recheck = true,
+      ReceivedFromRequester = [proven],
+    });
+
+    await Assert.That(coordinator.ProvenRestores.Single().Ids).IsEquivalentTo([proven]);
+    await Assert.That(coordinator.CompareOutcomes).IsEmpty().Because("an answer with no digests has nothing to compare");
+  }
+
+  [Test]
   public async Task ManifestReceptor_AnAnswerThatNamesEventsHeldAsReceivedFromHere_ReturnsThemToTheLocalLaneAsync() {
     var coordinator = new AuditCoordinator();
     var stream = TrackedGuid.New().Value;

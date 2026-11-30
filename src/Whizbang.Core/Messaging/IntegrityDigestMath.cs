@@ -34,7 +34,19 @@ public static class IntegrityDigestMath {
   /// <summary>True when either side's bucket changed inside the settle window — the table-driven
   /// equivalent of the recompute's created-at settle filter: an in-flight delivery must never
   /// read as divergence. Null update times (recomputed rows) never skip.</summary>
+  /// <remarks>
+  /// #2676: the update times are stamped by the database's clock and the floor is read from this host's, and the two
+  /// disagree by milliseconds to seconds. Inside a positive window that only moves its edge a little; with no window
+  /// (zero or negative) it made a bucket a database clock running ahead had stamped read as "after now", so it was
+  /// skipped and its divergence never recorded. No window holds nothing back, whatever stamped the bucket.
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#settle-window-two-clocks</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDigestMathBranchCoverageTests.cs:IsInsideSettle_NoWindow_OriginStampedAheadOfThisClock_IsOutsideAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleClockSkewTests.cs:Audit_NoSettleWindow_ABucketTheOriginsClockStampedAhead_IsStillComparedAsync</tests>
   public static bool IsInsideSettle(DateTimeOffset? originUpdatedAt, DateTimeOffset? localUpdatedAt, TimeSpan settle) {
+    if (settle <= TimeSpan.Zero) {
+      return false;
+    }
     var floor = DateTimeOffset.UtcNow - settle;
     return originUpdatedAt > floor || localUpdatedAt > floor;
   }

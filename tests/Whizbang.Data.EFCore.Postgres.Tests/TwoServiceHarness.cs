@@ -75,6 +75,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private RedeliveryRequestReceptor _originRedeliveryReceptor = null!;
   private RequestOriginPositionsReceptor _originPositionsReceptor = null!;
   private OriginPositionsAnswerReceptor _consumerPositionsReceptor = null!;
+  private BackfillWindowAnswerReceptor _consumerWindowAnswerReceptor = null!;
   private IntegrityManifestReceptor _consumerManifestReceptor = null!;
   private int _processedOrigin;
   private int _processedConsumer;
@@ -104,7 +105,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
       Dictionary<string, EventFlags> markers, IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? consumerClock = null,
       IRuleFingerprintSource? originRules = null, IRuleFingerprintSource? consumerRules = null, bool repairDrainEnabled = false,
-      StreamIntegrityMetrics? consumerMetrics = null, Action<StreamIntegrityOptions>? configure = null) {
+      StreamIntegrityMetrics? consumerMetrics = null, Action<StreamIntegrityOptions>? configure = null,
+      int? originMaxEventsPerRequest = null) {
     var originDbName = (await EFCoreSchemaTemplate.CreateDatabaseAsync("origin")).Name;
     var h = new TwoServiceHarness(markers) {
       Consumer = new TwoServiceStore("consumer", consumerConnectionString, consumerOptions),
@@ -136,7 +138,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     };
     configure?.Invoke(both);
     h._originProvider = h._buildProvider(h.Origin, h._originTransport, new IntegrityWireDispatcher(), ORIGIN_NAME, both, tracker: null,
-      rules: originRules);
+      rules: originRules, pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null);
     var tracker = new IntegrityGapTracker();
     tracker.RecordCheckpoint(h.OriginId, ORIGIN_NAME, DateTimeOffset.UnixEpoch, ORIGIN_REQUEST_TOPIC);
     h._buildConsumer = () => h._buildProvider(h.Consumer, h._consumerTransport, h._consumerDispatcher, CONSUMER_NAME, both, tracker,
@@ -152,6 +154,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       h._originProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<RequestOriginPositionsReceptor>.Instance);
     h._consumerPositionsReceptor = new OriginPositionsAnswerReceptor(
       h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<OriginPositionsAnswerReceptor>.Instance);
+    h._consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(
+      h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackfillWindowAnswerReceptor>.Instance);
     return h;
   }
 
@@ -164,6 +168,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     _consumerProvider = _buildConsumer!();
     _consumerManifestReceptor = new IntegrityManifestReceptor(
       _consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+    _consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(
+      _consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackfillWindowAnswerReceptor>.Instance);
   }
 
   public async ValueTask DisposeAsync() {
@@ -359,12 +365,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 
   /// <summary>
   /// One pass of the consumer's paced repair drain (#2365), pumped until both sides are quiet: the deficits an audit
-  /// recorded are requested of the origin, and its answers applied.
+  /// recorded are requested of the origin, and its answers applied. <paramref name="at"/> is the drain's clock (#2664);
+  /// null runs it on the system clock.
   /// </summary>
-  public async Task RunConsumerDrainAsync() {
+  public async Task RunConsumerDrainAsync(DateTimeOffset? at = null) {
     var worker = new RepairDrainWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
-      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<RepairDrainWorker>.Instance);
+      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<RepairDrainWorker>.Instance,
+      at is DateTimeOffset now ? new FixedClock(now) : null);
     await worker.DrainOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
@@ -459,6 +467,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
           await _applyBundleAsync(envelope);
         } else if (envelopeType?.Contains(nameof(OriginPositionsAnswer), StringComparison.Ordinal) == true) {
           await _consumerPositionsReceptor.HandleAsync(_payload<OriginPositionsAnswer>(envelope));
+        } else if (envelopeType?.Contains(nameof(BackfillWindowAnswer), StringComparison.Ordinal) == true) {
+          await _consumerWindowAnswerReceptor.HandleAsync(_payload<BackfillWindowAnswer>(envelope));
         } else if (envelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true) {
           var manifest = _payload<IntegrityManifest>(envelope);
           await _consumerManifestReceptor.HandleAsync(OriginPredatesRuleFingerprint ? manifest with { RuleFingerprint = null } : manifest);
@@ -578,8 +588,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       TwoServiceStore store, IntegrityWireTransport transport, IntegrityWireDispatcher dispatcher, string serviceName,
       StreamIntegrityOptions options, IntegrityGapTracker? tracker,
       IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? clock = null, IRuleFingerprintSource? rules = null,
-      StreamIntegrityMetrics? metrics = null) {
+      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) {
     var services = new ServiceCollection();
+    if (pump is not null) {
+      services.AddSingleton(pump);
+    }
     if (metrics is not null) {
       services.AddSingleton(metrics);
     }
