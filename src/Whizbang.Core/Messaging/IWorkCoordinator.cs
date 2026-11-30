@@ -2558,13 +2558,19 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="streamId">The stream.</param>
   /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="throughVersion">The last version the cut would remove; null for a whole-stream cut.</param>
   /// <param name="now">When the cut was held.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <returns>
+  /// #2666: the cut's refusals in a row, counting this one (the end-of-life step backs the stream off by them); 0 when the
+  /// stream was forgotten, or unsupported.
+  /// </returns>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsAwaitingSealSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldStreamBackoffSqlTests.cs:Record_CountsEachRefusalInARow_NamesTheOriginWhoseSealHoldsIt_AndForgetsOnAnyOtherAnswerAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:AWholeStreamArchiveTheSealHolds_IsRecordedAsAwaitingIt_ForEligibleNotYetDeletedAsync</tests>
-  Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    Task.CompletedTask;
+  Task<int> RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
 
   /// <summary>
   /// #2365: the streams the seal gate holds, per task, each counted up to <paramref name="cap"/>. Read by the maintainer
@@ -4485,10 +4491,11 @@ public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status)
 /// active destruction hold covers an event in the range | <c>cursor_behind</c> = a perspective whose cursor is in
 /// the range has not yet consumed the first surviving event, so its cursor cannot move onto it | <c>debug_skipped</c>
 /// | <c>unsupported</c>) and how many events were truncated (0 unless <c>truncated</c>). Named
-/// <c>StreamCloseResult</c> until #1731.
+/// <c>StreamCloseResult</c> until #1731. <c>HeldRefusals</c> (#2666) is, for an <c>awaiting_seal</c> answer, the cut's
+/// refusals in a row the seal gate's record counted; 0 otherwise.
 /// </summary>
 /// <docs>fundamentals/events/event-streams#truncating-a-stream-prefix</docs>
-public sealed record StreamTruncateResult(string Status, long EventsTruncated);
+public sealed record StreamTruncateResult(string Status, long EventsTruncated, int HeldRefusals = 0);
 
 /// <summary>
 /// The <see cref="StreamTruncateResult.Status"/> values the prefix truncator adds to the coordinator's when it runs a

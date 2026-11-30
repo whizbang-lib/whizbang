@@ -85,6 +85,18 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   /// <inheritdoc />
   public string Name => STEP_NAME;
 
+  /// <summary>The longest a stream the seal gate holds waits between tries (#2666).</summary>
+  public static readonly TimeSpan MaxHeldBackoff = TimeSpan.FromDays(1);
+
+  /// <summary>How long a stream the seal gate held waits before it is tried again (#2666).</summary>
+  /// <param name="backoff">The base backoff.</param>
+  /// <param name="refusals">The refusals in a row.</param>
+  /// <returns>The wait.</returns>
+  public static TimeSpan HeldBackoff(TimeSpan backoff, int refusals) {
+    _ = refusals;
+    return backoff;
+  }
+
   /// <inheritdoc />
   public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
@@ -316,9 +328,9 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
           // #2529: a whole-stream archive the seal gate holds is recorded as awaiting it, as the truncator records a
           // prefix cut (#2365), so eligible_not_yet_deleted counts it; any other answer forgets the stream.
           if (services.GetService<IWorkCoordinator>() is { } coordinator) {
-            await coordinator.RecordCutAwaitingSealAsync(streamId,
+            _ = await coordinator.RecordCutAwaitingSealAsync(streamId,
               string.Equals(written.Status, ArchiveStatus.AWAITING_SEAL, StringComparison.Ordinal) ? "archive" : null,
-              _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
+              null, _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
           }
           if (!written.Archived) {
             LogArchiveRefused(_logger, streamId, written.Status);

@@ -163,9 +163,9 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
     // #2365: a cut the seal gate holds is recorded as awaiting it, by task, for eligible_not_yet_deleted; any other
     // answer forgets the stream.
     var heldTask = archive ? "archive" : "truncate";
-    await _coordinator.RecordCutAwaitingSealAsync(streamId,
+    _ = await _coordinator.RecordCutAwaitingSealAsync(streamId,
       string.Equals(result.Status, "awaiting_seal", StringComparison.Ordinal) ? heldTask : null,
-      TimeProvider.System.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+      throughVersion, TimeProvider.System.GetUtcNow(), cancellationToken).ConfigureAwait(false);
     if (string.Equals(result.Status, "truncated", StringComparison.Ordinal)) {
       // #2365: the cut carried its digest (#2363), whichever way it removed the events.
       services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.RecordCarriedCompaction(archive);

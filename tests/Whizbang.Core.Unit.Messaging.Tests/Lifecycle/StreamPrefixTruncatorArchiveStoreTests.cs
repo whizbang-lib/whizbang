@@ -51,11 +51,14 @@ public class StreamPrefixTruncatorArchiveStoreTests {
   private sealed class CountingCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
     public List<(Guid Stream, long Through, bool Archive)> Truncates { get; } = [];
     public List<(Guid Stream, string? Task)> AwaitingSeal { get; } = [];
+    public List<long?> Throughs { get; } = [];
     public string Status { get; set; } = "truncated";
+    public int Refusals { get; set; } = 3;
 
-    Task IWorkCoordinator.RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken) {
+    Task<int> IWorkCoordinator.RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken) {
       AwaitingSeal.Add((streamId, task));
-      return Task.CompletedTask;
+      Throughs.Add(throughVersion);
+      return Task.FromResult(task is null ? 0 : Refusals);
     }
 
     Task<StreamTruncateResult> IWorkCoordinator.TruncateStreamPrefixAsync(
@@ -121,6 +124,26 @@ public class StreamPrefixTruncatorArchiveStoreTests {
 
     await Assert.That(coordinator.AwaitingSeal).IsEquivalentTo(
       (List<(Guid, string?)>)[(_stream, "truncate"), (_stream, "archive"), (_stream, null)]);
+    await Assert.That(coordinator.Throughs).IsEquivalentTo((List<long?>)[9L, 9L, 9L])
+      .Because("#2666: the record names the prefix the cut would remove, so the origin holding it is the one recorded");
+  }
+
+  /// <summary>
+  /// #2666: a cut the seal gate holds answers with the refusals in a row the record counted, so the end-of-life step
+  /// backs the stream off by them; a cut that answered otherwise carries none.
+  /// </summary>
+  [Test]
+  public async Task ACutTheSealHolds_AnswersWithItsRefusalsInARow_AndAnyOtherAnswerWithNoneAsync() {
+    var coordinator = new CountingCoordinator { Status = "awaiting_seal", Refusals = 5 };
+
+    var held = await new StreamPrefixTruncator(coordinator, NullLogger<StreamPrefixTruncator>.Instance, new CountingHook(), _noServices,
+      archiveStore: null).TruncateAsync(_stream, throughVersion: 9, Disposition.Delete);
+    coordinator.Status = "truncated";
+    var cut = await new StreamPrefixTruncator(coordinator, NullLogger<StreamPrefixTruncator>.Instance, new CountingHook(), _noServices,
+      archiveStore: null).TruncateAsync(_stream, throughVersion: 9, Disposition.Delete);
+
+    await Assert.That(held).IsEqualTo(new StreamTruncateResult("awaiting_seal", 0, 5));
+    await Assert.That(cut).IsEqualTo(new StreamTruncateResult("truncated", 5));
   }
 
   [Test]

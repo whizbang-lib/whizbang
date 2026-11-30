@@ -29,18 +29,18 @@ public class CutsAwaitingSealSqlTests : EFCoreTestBase {
     var coordinator = _coordinator();
     var (a, b, c) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
 
-    await coordinator.RecordCutAwaitingSealAsync(a, "truncate", _now);
-    await coordinator.RecordCutAwaitingSealAsync(b, "truncate", _now);
-    await coordinator.RecordCutAwaitingSealAsync(c, "archive", _now);
-    await coordinator.RecordCutAwaitingSealAsync(a, "truncate", _now.AddMinutes(1));   // asked again: still one stream
+    await coordinator.RecordCutAwaitingSealAsync(a, "truncate", null, _now);
+    await coordinator.RecordCutAwaitingSealAsync(b, "truncate", null, _now);
+    await coordinator.RecordCutAwaitingSealAsync(c, "archive", null, _now);
+    await coordinator.RecordCutAwaitingSealAsync(a, "truncate", null, _now.AddMinutes(1));   // asked again: still one stream
     var held = await coordinator.GetCutsAwaitingSealAsync(cap: 100);
 
     await Assert.That(held.Reported).IsTrue();
     await Assert.That(held.Tasks["truncate"]).IsEqualTo(new Whizbang.Core.Observability.PendingRows(2, false));
     await Assert.That(held.Tasks["archive"]).IsEqualTo(new Whizbang.Core.Observability.PendingRows(1, false));
 
-    await coordinator.RecordCutAwaitingSealAsync(a, null, _now.AddMinutes(2));
-    await coordinator.RecordCutAwaitingSealAsync(c, null, _now.AddMinutes(2));
+    await coordinator.RecordCutAwaitingSealAsync(a, null, null, _now.AddMinutes(2));
+    await coordinator.RecordCutAwaitingSealAsync(c, null, null, _now.AddMinutes(2));
     var after = await coordinator.GetCutsAwaitingSealAsync(cap: 100);
 
     await Assert.That(after.Tasks["truncate"].Rows).IsEqualTo(1L).Because("a cut that answered otherwise is no longer held");
@@ -51,7 +51,7 @@ public class CutsAwaitingSealSqlTests : EFCoreTestBase {
   public async Task TheCount_StopsAtItsCap_AndSaysSoAsync() {
     var coordinator = _coordinator();
     for (var i = 0; i < 3; i++) {
-      await coordinator.RecordCutAwaitingSealAsync(TrackedGuid.New().Value, "truncate", _now);
+      await coordinator.RecordCutAwaitingSealAsync(TrackedGuid.New().Value, "truncate", null, _now);
     }
 
     var held = await coordinator.GetCutsAwaitingSealAsync(cap: 2);

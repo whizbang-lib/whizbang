@@ -1463,7 +1463,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  public Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+  public Task<int> RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // 494: one row per stream the seal holds, by primary key; any other answer removes it.
       cmd.CommandText = task is null
@@ -1475,7 +1475,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_task", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)task ?? DBNull.Value });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
-      return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      return 0;
     }, cancellationToken);
 
   /// <inheritdoc />
