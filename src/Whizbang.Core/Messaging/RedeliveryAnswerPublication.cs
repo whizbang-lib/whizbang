@@ -35,6 +35,8 @@ public sealed class RedeliveryAnswerPublication {
   // #2340: the answer's id, the same on every one of its bundles, and the place the next bundle published takes.
   private readonly Guid _answerId = TrackedGuid.New().Value;
   private int _nextIndex;
+  // #2703: the answer ended with its last bundle; nothing more is published.
+  private bool _ended;
 
   internal RedeliveryAnswerPublication(
       RedeliveryPump pump, string topic, string? target, Guid originServiceId, bool stateOnly, bool answersWholeType) {
@@ -72,11 +74,11 @@ public sealed class RedeliveryAnswerPublication {
     var plans = _pump.PlanBundles(events, _topic, _target, _originServiceId, answeredWindow);
     var published = 0;
     if (_held is { } held) {
-      await _publishAsync(held.Plan, held.Window, bundleCount: null, cancellationToken).ConfigureAwait(false);
+      await _publishAsync(held.Plan, held.Window, bundleCount: null, notServed: null, cancellationToken).ConfigureAwait(false);
       published++;
     }
     for (var i = 0; i < plans.Count - 1; i++) {
-      await _publishAsync(plans[i], answeredWindow, bundleCount: null, cancellationToken).ConfigureAwait(false);
+      await _publishAsync(plans[i], answeredWindow, bundleCount: null, notServed: null, cancellationToken).ConfigureAwait(false);
       published++;
     }
     _held = (plans[plans.Count - 1], answeredWindow);
@@ -91,23 +93,57 @@ public sealed class RedeliveryAnswerPublication {
   /// <returns>The number of bundles this call published: 1, or 0 when the answer carried nothing.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.WholeAnswer.cs</tests>
   public async Task<int> CompleteAsync(CancellationToken cancellationToken = default) {
-    if (_held is not { } held) {
+    if (_ended || _held is not { } held) {
       return 0;
     }
     _held = null;
+    _ended = true;
     // #2340: the last bundle's place plus one is the number of bundles the answer has.
-    await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, cancellationToken).ConfigureAwait(false);
+    await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, notServed: null, cancellationToken).ConfigureAwait(false);
     return 1;
   }
 
   /// <summary>
-  /// Publishes one bundle of the answer with its place in it (#2340): the next index, and on the last bundle the count.
+  /// Ends the answer so the requester always hears it end (#2703): the held-back bundle as the answer's last, or, when no
+  /// selection published anything, one empty bundle answering <paramref name="requestedWindow"/>. The last bundle names
+  /// <paramref name="notServedEventTypes"/>, the requested types this origin does not serve, so the requester can let go
+  /// of what no answer from it will ever bring. An answer that already ended publishes nothing more.
+  /// </summary>
+  /// <param name="requestedWindow">The window the request asked for, which an empty answer covers.</param>
+  /// <param name="notServedEventTypes">The requested types this origin does not serve; null or empty names none.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The number of bundles this call published: 1, or 0 when the answer had already ended.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.NotServed.cs</tests>
+  public async Task<int> CompleteWholeAsync(
+      RedeliveryAnswerWindow requestedWindow, IReadOnlyList<string>? notServedEventTypes,
+      CancellationToken cancellationToken = default) {
+    if (_ended) {
+      return 0;
+    }
+    _ended = true;
+    List<string>? notServed = notServedEventTypes is { Count: > 0 } named ? [.. named] : null;
+    if (_held is { } held) {
+      _held = null;
+      await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, notServed, cancellationToken).ConfigureAwait(false);
+      return 1;
+    }
+    var part = new RedeliveryAnswerPart(_answerId, _nextIndex, _nextIndex + 1, AnswersWholeType);
+    _nextIndex++;
+    await _pump.PublishEmptyAnswerAsync(_topic, _target, _originServiceId, requestedWindow, part, notServed, _stateOnly,
+      cancellationToken).ConfigureAwait(false);
+    return 1;
+  }
+
+  /// <summary>
+  /// Publishes one bundle of the answer with its place in it (#2340): the next index, and on the last bundle the count
+  /// and the types not served (#2703).
   /// </summary>
   private Task _publishAsync(
-      CompositeEnvelopePlan<RedeliveryEvent> plan, RedeliveryAnswerWindow window, int? bundleCount,
+      CompositeEnvelopePlan<RedeliveryEvent> plan, RedeliveryAnswerWindow window, int? bundleCount, List<string>? notServed,
       CancellationToken cancellationToken) {
     var part = new RedeliveryAnswerPart(_answerId, _nextIndex++, bundleCount, AnswersWholeType);
-    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window, part), _topic, _target,
+    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window, part, notServed), _topic, _target,
       _stateOnly, cancellationToken);
   }
 }

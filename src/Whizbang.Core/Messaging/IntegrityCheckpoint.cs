@@ -788,8 +788,9 @@ public sealed class StreamIntegrityOptions {
   /// A type no service owns (no claim in the ownership map, and outside this service's own owned domains) is compared
   /// against the origin that reports it, so while that origin reports, its next comparison heals or refreshes the row.
   /// Once it stops, nothing compares the row again and no owner exists to repair it, so the row would hold
-  /// <c>whizbang.stream_integrity.unhealed_buckets</c> up for good. The audit forgets it once the origin's last report
-  /// (the later of its last checkpoint and the row's last report) is older than this. A week outlasts a weekend outage or
+  /// <c>whizbang.stream_integrity.unhealed_buckets</c> up for good. The audit forgets it once the origin's last report of
+  /// that type (the latest report across the (origin, type) pair's rows) is older than this. The origin's checkpoints do
+  /// not count: an origin that checkpoints the types it owns says nothing about one it never answers for (#2703). A week outlasts a weekend outage or
   /// a paused deployment; an origin that comes back after it simply has its divergence found again by the next audit.
   /// </para>
   /// <para>

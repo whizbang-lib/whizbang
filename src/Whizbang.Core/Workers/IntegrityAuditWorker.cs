@@ -334,7 +334,8 @@ public sealed partial class IntegrityAuditWorker(
     var ownDomains = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains
       ?? (IReadOnlyCollection<string>)[];
     // #2185: in the same sweep, a row for a type no service owns goes once the origin that reported it has been silent
-    // past the threshold: no owner can repair it, and its origin no longer answers.
+    // past the threshold: no owner can repair it, and its origin no longer answers. #2703: silent about that type, judged by
+    // the pair's own reports, so an origin that keeps checkpointing the types it owns cannot hold the row forever.
     var silenceDays = _options.UnownedTypeOriginSilenceDays;
     var silentBefore = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().AddDays(-silenceDays);
     var forgottenNonOwner = await coordinator.IntegrityForgetNonOwnerLedgerRowsAsync(

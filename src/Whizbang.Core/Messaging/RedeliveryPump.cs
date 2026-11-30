@@ -345,10 +345,27 @@ public sealed class RedeliveryPump(
   /// </summary>
   internal RedeliveryComposite AnswerBundle(
       CompositeEnvelopePlan<RedeliveryEvent> plan, Guid originServiceId, RedeliveryAnswerWindow answeredWindow,
-      RedeliveryAnswerPart part) {
+      RedeliveryAnswerPart part, List<string>? notServedEventTypes = null) {
     var planned = (RedeliveryComposite)plan.Composite;
     return _buildComposite(plan.Constituents, originServiceId, planned.StreamId, answeredWindow,
-      planned.AnsweredPartialStreamIds, part, planned.InnerPayloads);
+      planned.AnsweredPartialStreamIds, part, planned.InnerPayloads, notServedEventTypes);
+  }
+
+  /// <summary>
+  /// Publishes the one bundle of an answer that carried nothing (#2703): no events, the window the request asked for,
+  /// its place as the answer's only and last bundle, and the requested types this origin does not serve. It rides the
+  /// backfill's stream, or the answer's session, as a stream-spanning answer does: it has no stream of its own, and no
+  /// scope, since it carries nothing to write.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One empty answer bundle: where it goes, its origin, the window and place it answers, the types not served, its semantics and cancellation.")]
+  internal Task PublishEmptyAnswerAsync(
+      string topic, string? target, Guid originServiceId, RedeliveryAnswerWindow answeredWindow, RedeliveryAnswerPart part,
+      List<string>? notServedEventTypes, bool stateOnly, CancellationToken cancellationToken) {
+    var composite = _buildComposite([], originServiceId,
+      BundleStreamId ?? AnswerSessionFor(originServiceId, topic, target, scope: null), answeredWindow, partialStreams: null,
+      part, parsedPayloads: [], notServedEventTypes);
+    return _publishPlanAsync(composite, topic, target, stateOnly, scope: null, cancellationToken);
   }
 
   /// <summary>Publishes one planned bundle, as <paramref name="composite"/> (the plan's own, or its form as a bundle of an answer).</summary>
@@ -389,10 +406,12 @@ public sealed class RedeliveryPump(
   /// and the stream each event is stored on, which the receiver files it under (#1798).
   /// </summary>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamResolutionParityTests.cs:StoredStream_IsTheStreamTheProducerStoredItOnAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bundle: its events, origin and stream, the window and place it answers, the payloads already parsed and, on an answer's last bundle, the types not served.")]
   private RedeliveryComposite _buildComposite(
       IReadOnlyList<RedeliveryEvent> chunk, Guid originServiceId, Guid? bundleStreamId,
       RedeliveryAnswerWindow? answeredWindow, List<Guid>? partialStreams, RedeliveryAnswerPart? part,
-      List<System.Text.Json.JsonElement>? parsedPayloads = null) {
+      List<System.Text.Json.JsonElement>? parsedPayloads = null, List<string>? notServedEventTypes = null) {
     var innerPayloads = parsedPayloads ?? _parsePayloads(chunk);
     return new RedeliveryComposite {
       StreamId = bundleStreamId ?? chunk[0].StreamId,
@@ -423,6 +442,8 @@ public sealed class RedeliveryPump(
       AnswerBundleCount = part?.BundleCount,
       // #2341: only an answer to a whole-type request may mark a type lane.
       AnswersWholeType = part?.WholeType ?? false,
+      // #2703: on an answer's last bundle, the requested types this origin does not serve.
+      NotServedEventTypes = notServedEventTypes,
     };
   }
 

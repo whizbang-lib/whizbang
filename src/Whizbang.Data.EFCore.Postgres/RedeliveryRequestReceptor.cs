@@ -123,10 +123,12 @@ public sealed partial class RedeliveryRequestReceptor(
         await _answerWindowAsync(message, backfillId, serve, cancellationToken).ConfigureAwait(false);
         return;
       }
-      var (totalShipped, totalComposites) = await _serveOrdinaryAsync(message, serve, cancellationToken).ConfigureAwait(false);
+      var notServed = _notServed(message, serve);
+      var (totalShipped, totalComposites) = await _serveOrdinaryAsync(message, serve, notServed, cancellationToken).ConfigureAwait(false);
 
       if (totalShipped == 0) {
-        LogNothingSelected(logger, message.RequesterService);
+        // #2703: still answered, with one empty bundle naming the requested types this origin does not serve.
+        LogNothingSelected(logger, message.RequesterService, notServed.Count);
         return;
       }
       metrics?.RedeliveryEventsShipped.Add(totalShipped);
@@ -149,7 +151,7 @@ public sealed partial class RedeliveryRequestReceptor(
   /// with more selected is counted and logged (#2098): this request has no window to continue from.
   /// </summary>
   private async Task<(int Shipped, int Composites)> _serveOrdinaryAsync(
-      RequestRedeliveryCommand message, Serve serve, CancellationToken cancellationToken) {
+      RequestRedeliveryCommand message, Serve serve, List<string> notServed, CancellationToken cancellationToken) {
     // #2311: every selection publishes into one answer, whose last bundle says the answer ends with it.
     var tally = new OrdinaryTally {
       Answer = serve.Pump.BeginAnswer(message.Topic, message.RequesterService, _answersWholeType(message), serve.OriginServiceId, message.StateOnly),
@@ -166,7 +168,11 @@ public sealed partial class RedeliveryRequestReceptor(
     } else {
       _ = await _shipSelectionAsync(message, serve, message.StreamIds, null, tally, cancellationToken).ConfigureAwait(false);
     }
-    tally.Composites += await tally.Answer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+    // #2703: the answer always ends with a bundle, an empty one when it carried nothing, and names the requested types
+    // this origin does not serve, so the requester never waits on an answer that is not coming.
+    tally.Composites += await tally.Answer.CompleteWholeAsync(
+      new RedeliveryAnswerWindow(message.FromCommitSequence, message.ToCommitSequence), notServed, cancellationToken)
+      .ConfigureAwait(false);
     return (tally.Shipped, tally.Composites);
   }
 
@@ -321,7 +327,8 @@ public sealed partial class RedeliveryRequestReceptor(
       Window = message.BackfillWindow,
       OriginServiceId = serve.OriginServiceId,
       OriginServiceName = serve.OriginServiceName,
-      EventCount = selected,
+      // #2703: what the window shipped; events of types this origin does not own are selected and never shipped.
+      EventCount = shipped,
       FirstCommitSequence = first,
       StoppedAtCommitSequence = selected > 0 ? floor : null,
       HasMore = !exhausted,
@@ -331,7 +338,7 @@ public sealed partial class RedeliveryRequestReceptor(
       serve.Metrics?.RedeliveryAnswersCapped.Add(1, new KeyValuePair<string, object?>("kind", "window"));
     }
     serve.Metrics?.RedeliveryEventsShipped.Add(shipped);
-    LogWindowAnswered(logger, message.BackfillWindow, selected, composites, message.RequesterService, !exhausted);
+    LogWindowAnswered(logger, message.BackfillWindow, shipped, composites, message.RequesterService, !exhausted);
   }
 
   /// <summary>
@@ -340,6 +347,16 @@ public sealed partial class RedeliveryRequestReceptor(
   /// </summary>
   private static bool _answersWholeType(RequestRedeliveryCommand message) =>
     message.StreamIds is not { Count: > 0 } && message.EventIds is not { Count: > 0 };
+
+  /// <summary>
+  /// #2703: the requested types this origin does not serve: outside its owned domains, so their events are never shipped
+  /// (#2008), each named once. Empty when the request named no type, or only types it owns.
+  /// </summary>
+  private static List<string> _notServed(RequestRedeliveryCommand message, Serve serve) =>
+    message.EventTypes is { Count: > 0 } requested
+      ? [.. requested.Where(t => !Whizbang.Core.Routing.OwnedNamespaceMatcher.IsLocalEventType(t, serve.OwnedDomains))
+          .Distinct(StringComparer.Ordinal)]
+      : [];
 
   private static List<RedeliveryEvent> _owned(IReadOnlyList<RedeliveryEvent> page, Serve serve) =>
     [.. page.Where(e => Whizbang.Core.Routing.OwnedNamespaceMatcher.IsLocalEventType(e.EventType, serve.OwnedDomains))];
@@ -350,8 +367,8 @@ public sealed partial class RedeliveryRequestReceptor(
   static partial void LogMissingInfrastructure(ILogger logger, bool coordinatorMissing, bool transportMissing, bool envelopeSerializerMissing);
 
   [LoggerMessage(EventId = 48, Level = LogLevel.Information,
-    Message = "Re-delivery request from {RequesterService} selected no events; nothing published")]
-  static partial void LogNothingSelected(ILogger logger, string requesterService);
+    Message = "Re-delivery request from {RequesterService} selected no events this service serves; answered with an empty answer naming {NotServedCount} requested type(s) it does not serve")]
+  static partial void LogNothingSelected(ILogger logger, string requesterService, int notServedCount);
 
   [LoggerMessage(EventId = 49, Level = LogLevel.Information,
     Message = "Re-delivered {EventCount} events as {CompositeCount} composites to {RequesterService} on {Topic}")]
