@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
@@ -9,6 +10,7 @@ using NpgsqlTypes;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -330,7 +332,7 @@ public class OrderedDeliveryE2ETests : EFCoreTestBase {
     await using var cmd = (await _openAsync()).CreateCommand();
     cmd.CommandText = "SELECT version FROM wh_event_store WHERE event_id = @id";
     cmd.Parameters.AddWithValue("id", eventId);
-    return await cmd.ExecuteScalarAsync() is long version ? version : null;
+    return await cmd.ExecuteScalarAsync() is { } version and not DBNull ? Convert.ToInt64(version, CultureInfo.InvariantCulture) : null;
   }
 
   private async Task<long?[]> _versionsAsync(IEnumerable<Wire> wire) {
@@ -375,6 +377,9 @@ public class OrderedDeliveryE2ETests : EFCoreTestBase {
     cmd.Parameters.AddWithValue("s", stream);
     cmd.Parameters.AddWithValue("n", PERSPECTIVE);
     await using var reader = await cmd.ExecuteReaderAsync();
-    return await reader.ReadAsync() ? (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetGuid(1)) : (0, null);
+    if (!await reader.ReadAsync()) {
+      return (0, null);
+    }
+    return (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetGuid(1));
   }
 }

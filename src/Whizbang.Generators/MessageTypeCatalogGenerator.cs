@@ -146,6 +146,7 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         MaxPayloadBytes: _maxPayloadBytes(typeSymbol),
         SequenceIntegrity: sequenceIntegrity?.Mode,
         SequenceHoldMilliseconds: sequenceIntegrity?.HoldMilliseconds ?? 0,
+        SequenceGapWaitMilliseconds: sequenceIntegrity?.GapWaitMilliseconds ?? 0,
         DefaultRouting: _defaultRouting(typeSymbol),
         // WS-3 S4: a terminal event ends its stream. Only an event is stored on a stream, so only an event can be one.
         IsTerminal: kind == EVENT_KIND && _isTerminal(typeSymbol),
@@ -218,8 +219,9 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
   private const string SEQUENCE_INTEGRITY = "global::Whizbang.Core.Messaging.SequenceIntegrity";
 
   // The type's [SequenceIntegrity] (on it or the nearest base type that declares one; the attribute is inherited),
-  // rendered as the enum member and the hold time it names, or null when none does and the configured default applies.
-  private static (string Mode, int HoldMilliseconds)? _sequenceIntegrity(INamedTypeSymbol typeSymbol) {
+  // rendered as the enum member, the hold time and the gap wait (#1627) it names, or null when none does and the configured
+  // default applies.
+  private static (string Mode, int HoldMilliseconds, int GapWaitMilliseconds)? _sequenceIntegrity(INamedTypeSymbol typeSymbol) {
     for (var type = typeSymbol; type is not null; type = type.BaseType) {
       var attribute = type.GetAttributes().FirstOrDefault(a =>
         TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, SEQUENCE_INTEGRITY_ATTRIBUTE));
@@ -235,7 +237,12 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         var hold = attribute.ConstructorArguments.Skip(1)
           .Select(a => System.Convert.ToInt32(a.Value, System.Globalization.CultureInfo.InvariantCulture))
           .FirstOrDefault();
-        return (literal, hold);
+        // #1627: the gap wait is a named argument; absent, the receiver takes the configured one.
+        var gapWait = attribute.NamedArguments
+          .Where(a => a.Key == "GapWaitMilliseconds")
+          .Select(a => System.Convert.ToInt32(a.Value.Value, System.Globalization.CultureInfo.InvariantCulture))
+          .FirstOrDefault();
+        return (literal, hold, gapWait);
       }
     }
     return null;
@@ -554,6 +561,9 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     if (info.SequenceHoldMilliseconds > 0) {
       initParts.Add($"SequenceHoldMilliseconds = {info.SequenceHoldMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
     }
+    if (info.SequenceGapWaitMilliseconds > 0) {
+      initParts.Add($"SequenceGapWaitMilliseconds = {info.SequenceGapWaitMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+    }
     if (info.DefaultRouting is { } defaultRouting) {
       initParts.Add($"DefaultRouting = {defaultRouting}");
     }
@@ -587,6 +597,7 @@ internal sealed record MessageTypeCatalogEntryInfo(
     long? MaxPayloadBytes = null,
     string? SequenceIntegrity = null,
     int SequenceHoldMilliseconds = 0,
+    int SequenceGapWaitMilliseconds = 0,
     string? DefaultRouting = null,
     bool IsTerminal = false,
     string? StreamEndOfLife = null,

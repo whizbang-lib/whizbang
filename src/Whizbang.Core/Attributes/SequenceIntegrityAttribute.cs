@@ -29,4 +29,14 @@ public sealed class SequenceIntegrityAttribute(SequenceIntegrity mode, int holdM
 
   /// <summary>The hold time for a bounded hold, in milliseconds; zero or less takes the configured hold time.</summary>
   public int HoldMilliseconds { get; } = holdMilliseconds;
+
+  /// <summary>
+  /// For <see cref="SequenceIntegrity.UntilStamped"/>, the longest a receiver holds an event of this type that arrived
+  /// before its stream's previous published event (of a type the receiver consumes), in milliseconds (#1627). Zero or
+  /// less (the default) takes the configured gap wait (<c>Whizbang:Core:SequenceGapWait</c>). Read by the receiver, from
+  /// its own catalog, so a type shared between services carries the same wait to each.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Attributes/SequenceIntegrityAttributeTests.cs:GapWait_IsZeroUnlessNamed_AndCarriesWhatItIsGivenAsync</tests>
+  public int GapWaitMilliseconds { get; set; }
 }

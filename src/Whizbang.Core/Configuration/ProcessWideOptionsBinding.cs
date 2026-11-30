@@ -363,6 +363,7 @@ internal sealed class CoreConfigurationSection {
   public TimeSpan? SequenceHoldTime { get; set; }
   public TimeSpan? SequenceHoldWarningAge { get; set; }
   public TimeSpan? SequenceHoldSampleInterval { get; set; }
+  public TimeSpan? SequenceGapWait { get; set; }
 
   public void ApplyTo(WhizbangCoreOptions options) {
     options.ShutdownDeregistrationTimeout = ShutdownDeregistrationTimeout ?? options.ShutdownDeregistrationTimeout;
@@ -376,6 +377,7 @@ internal sealed class CoreConfigurationSection {
     options.SequenceHoldTime = SequenceHoldTime ?? options.SequenceHoldTime;
     options.SequenceHoldWarningAge = SequenceHoldWarningAge ?? options.SequenceHoldWarningAge;
     options.SequenceHoldSampleInterval = SequenceHoldSampleInterval ?? options.SequenceHoldSampleInterval;
+    options.SequenceGapWait = SequenceGapWait ?? options.SequenceGapWait;
   }
 }
 

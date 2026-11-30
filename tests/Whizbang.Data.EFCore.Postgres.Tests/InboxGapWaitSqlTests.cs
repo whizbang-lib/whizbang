@@ -210,21 +210,19 @@ public class InboxGapWaitSqlTests : EFCoreTestBase {
   /// <summary>Stores the rows (a delivery), leases them with any rows already waiting to the instance, and runs the
   /// claim's copy into the event store at <paramref name="now"/>.</summary>
   private static async Task<Guid> _receiveAsync(
-      NpgsqlConnection conn, Guid stream, Guid origin, DateTimeOffset now, Received row, Guid instance = default) =>
+      NpgsqlConnection conn, Guid stream, Guid origin, DateTimeOffset now, Received row, Guid? instance = null) =>
     await _receiveAsync(conn, stream, origin, now, [row], instance);
 
   private static async Task<Guid> _receiveAsync(
       NpgsqlConnection conn, Guid stream, Guid origin, DateTimeOffset now, Received first, Received second) =>
-    await _receiveAsync(conn, stream, origin, now, [first, second], default);
+    await _receiveAsync(conn, stream, origin, now, [first, second], null);
 
   private static async Task<Guid> _receiveAsync(
-      NpgsqlConnection conn, Guid stream, Guid origin, DateTimeOffset now, Received[] rows, Guid instance) {
-    if (instance == Guid.Empty) {
-      instance = (Guid)TrackedGuid.New();
-    }
+      NpgsqlConnection conn, Guid stream, Guid origin, DateTimeOffset now, Received[] rows, Guid? instance) {
+    var owner = instance ?? (Guid)TrackedGuid.New();
     await _storeAsync(conn, stream, origin, now, rows);
-    await _emitAsync(conn, instance, now, [.. rows.Select(r => r.Id)]);
-    return instance;
+    await _emitAsync(conn, owner, now, [.. rows.Select(r => r.Id)]);
+    return owner;
   }
 
   private static async Task _emitAsync(NpgsqlConnection conn, Guid instance, DateTimeOffset now, Guid[] ids) {
@@ -249,7 +247,7 @@ public class InboxGapWaitSqlTests : EFCoreTestBase {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT version FROM wh_event_store WHERE event_id = @id";
     cmd.Parameters.AddWithValue("id", eventId);
-    return await cmd.ExecuteScalarAsync() is long version ? version : null;
+    return await cmd.ExecuteScalarAsync() is { } version and not DBNull ? Convert.ToInt64(version, CultureInfo.InvariantCulture) : null;
   }
 
   private static async Task<string> _recordedAsync(NpgsqlConnection conn, Guid messageId) {
@@ -305,7 +303,10 @@ public class InboxGapWaitSqlTests : EFCoreTestBase {
     cmd.Parameters.AddWithValue("s", stream);
     cmd.Parameters.AddWithValue("n", PERSPECTIVE);
     await using var reader = await cmd.ExecuteReaderAsync();
-    return await reader.ReadAsync() ? (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetGuid(1)) : (0, null);
+    if (!await reader.ReadAsync()) {
+      return (0, null);
+    }
+    return (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetGuid(1));
   }
 
   private static async Task<NpgsqlConnection> _openAsync(WorkCoordinationDbContext dbContext) {
