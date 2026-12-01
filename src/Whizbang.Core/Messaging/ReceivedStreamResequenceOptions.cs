@@ -50,14 +50,15 @@ public sealed class ReceivedStreamResequenceOptions {
     ArgumentNullException.ThrowIfNull(services);
     services.AddOptions<ReceivedStreamResequenceOptions>().ValidateOnStart();
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ReceivedStreamResequenceOptions>, ReceivedStreamResequenceOptionsValidator>());
-    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<ReceivedStreamResequenceOptions>, ReceivedStreamResequenceOptionsBinder>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<ReceivedStreamResequenceOptions>, ReceivedStreamResequenceOptionsBinder>(
+      sp => new ReceivedStreamResequenceOptionsBinder(sp.GetService<IConfiguration>())));
     return services;
   }
 }
 
 /// <summary>Binds <see cref="ReceivedStreamResequenceOptions"/> from configuration, when the host has any.</summary>
 /// <param name="configuration">The host's configuration, or null.</param>
-internal sealed class ReceivedStreamResequenceOptionsBinder(IConfiguration? configuration = null)
+internal sealed class ReceivedStreamResequenceOptionsBinder(IConfiguration? configuration)
     : IConfigureOptions<ReceivedStreamResequenceOptions> {
   /// <inheritdoc />
   public void Configure(ReceivedStreamResequenceOptions options) {
