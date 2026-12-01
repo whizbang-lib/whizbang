@@ -221,6 +221,7 @@ Whizbang:OperationalRetention:RecheckRuns
 Whizbang:OperationalRetention:RepairLedger
 Whizbang:OperationalRetention:Reports
 Whizbang:OperationalRetention:RewriteLog
+Whizbang:Operations:FinishedRetention
 Whizbang:OrderedStreamProcessor:ParallelizeStreams
 Whizbang:PerspectiveRowRetention:AutoAcknowledge
 Whizbang:PerspectiveRowRetention:Enabled

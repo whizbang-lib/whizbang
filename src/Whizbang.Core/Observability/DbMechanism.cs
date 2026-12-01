@@ -123,11 +123,17 @@ public sealed class DbMechanism {
   /// <summary>Startup work run by a hosted service: reports and checks read once as the instance starts.</summary>
   public static readonly DbMechanism Startup = new("startup");
 
+  /// <summary>
+  /// The background rebuild worker (#2724): rebuilds claimed from the operations ledger, the ledger's settle and reap,
+  /// and the statements of the rebuilds it runs.
+  /// </summary>
+  public static readonly DbMechanism Rebuild = new("rebuild");
+
   /// <summary>Every mechanism, <see cref="Untagged"/> included: the complete set of tag values.</summary>
   public static IReadOnlyList<DbMechanism> All { get; } = [
     Untagged, Claim, Heartbeat, Perspective, CompletionFlush, Lease, Inbox, Outbox, Maintenance, Coalesce,
     IntegrityCheckpoint, IntegrityAudit, IntegrityRepair, IntegrityRecheck, IntegrityDelivery, OriginReattribution,
     Subscription, TableStatistics, Schedule, Standby, TypeRegistry, NotifyStatistics, Role, Lifecycle, DeadLetter,
-    MultiStream, CommitOrder, Signals, Startup,
+    MultiStream, CommitOrder, Signals, Startup, Rebuild,
   ];
 }

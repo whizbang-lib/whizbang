@@ -139,6 +139,7 @@ Whizbang:OperationalRetention:BatchSize=1000
 Whizbang:OperationalRetention:Default=14.00:00:00
 Whizbang:OperationalRetention:Enabled=true
 Whizbang:OperationalRetention:MaxBatchesPerCycle=10
+Whizbang:Operations:FinishedRetention=7.00:00:00
 Whizbang:OrderedStreamProcessor:ParallelizeStreams=false
 Whizbang:PerspectiveRowRetention:AutoAcknowledge=true
 Whizbang:PerspectiveRowRetention:Enabled=true

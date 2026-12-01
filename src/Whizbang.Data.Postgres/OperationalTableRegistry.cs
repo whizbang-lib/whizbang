@@ -161,6 +161,8 @@ public static class OperationalTableRegistry {
     _state("wh_operating_state", "configuration: one row, the runtime operating-mode request in force (#2712)"),
     _state("wh_operating_state_history",
       "evidence: one row per runtime operating-mode request, release, isolating fence verdict and rebind; rare, kept as the audit (#2712)"),
+    _rolling("wh_operations", OperationalCategory.Queues,
+      "own retention: OperationLedgerOptions.FinishedRetention (7 days) for finished operations; an unfinished one stays until it finishes (#2724)"),
     _state("wh_origin_position_unknown",
       "received events held without a position that their origin cannot place: a row leaves with its event (#2544)"),
     _state("wh_origin_position_walk", "origins: one position-fill cursor each (#2544)"),

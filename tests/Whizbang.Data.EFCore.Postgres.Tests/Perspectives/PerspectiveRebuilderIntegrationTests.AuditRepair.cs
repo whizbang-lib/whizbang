@@ -37,6 +37,14 @@ public partial class PerspectiveRebuilderIntegrationTests {
       services.AddScoped<IDispatcher>(sp => new RecordingRebuildDispatcher(sp.GetRequiredService<PublishedEventLog>(), wireToServiceB));
       services.AddScoped<IWorkCoordinator>(sp => new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
         sp.GetRequiredService<WorkCoordinationDbContext>(), JsonContextRegistry.CreateCombinedOptions()));
+      // #2724: the rebuild handling records the repair in the service's operations ledger, on its own database
+      services.AddSingleton(new PostgresArchiveConnection(async ct => {
+        var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, null));
+      services.AddSingleton<Whizbang.Core.Observability.IServiceInstanceProvider>(
+        new Whizbang.Core.Observability.ServiceInstanceProvider(Guid.NewGuid(), "service-a", "test-host", 1));
       services.AddRebuildCommandHandling();
     });
 
@@ -64,6 +72,11 @@ public partial class PerspectiveRebuilderIntegrationTests {
                "perspective rebuild a stream it never found missing (#2344)");
     await Assert.That(wireToServiceB.Inbox.OfType<PerspectiveCoverageGapDetected>().Single().AutoRebuildRequested).IsTrue()
       .Because("the gap is still reported, and the report says a repair was made");
+    var repair = await serviceA.GetRequiredService<Whizbang.Core.Operations.IOperationLedger>()
+      .ReadLastStreamRebuildAsync(RebuildBalancePerspectiveName, gapStream, CancellationToken.None);
+    await Assert.That(repair).IsNotNull().Because("every rebuild the handling runs is recorded in the operations ledger (#2724)");
+    await Assert.That(repair!.Operation.RequestedBy).IsEqualTo(Whizbang.Core.Operations.OperationRequesters.INTEGRITY_AUDIT);
+    await Assert.That(repair.Operation.State).IsEqualTo(Whizbang.Core.Operations.OperationState.Succeeded);
   }
 
   /// <summary>Ages and sequences the stream's events past the settle window and associates their type with the perspective.</summary>
