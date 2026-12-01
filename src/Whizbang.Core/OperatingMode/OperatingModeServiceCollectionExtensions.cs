@@ -18,7 +18,7 @@ namespace Whizbang.Core.OperatingMode;
 /// DI wiring for the operating state (#2712). <c>AddWhizbang</c> and every transport registration call
 /// <see cref="AddWhizbangOperatingState"/>, so no host that can reach a broker runs without it.
 /// </summary>
-/// <docs>operations/operating-mode/index</docs>
+/// <docs>operations/operating-mode/operating-mode</docs>
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeServiceCollectionExtensionsTests.cs</tests>
 public static class OperatingModeServiceCollectionExtensions {
   /// <summary>How long the startup resolution waits between attempts.</summary>

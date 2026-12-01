@@ -33,8 +33,9 @@ public static class OperatingCapabilities {
   public const string COMMANDS_ACCEPT = "whizbang.commands.accept";
 
   /// <summary>
-  /// The umbrella for anything that leaves the system. A capability nobody declared takes this capability's outcome,
-  /// so an undeclared effect is suppressed wherever external effects are.
+  /// The umbrella for anything that leaves the system. A declared capability takes this capability's outcome in every
+  /// mode its declaration leaves out, so a new mode suppresses an effect wherever it suppresses external effects.
+  /// Checking a capability nobody declared throws (WHIZ708).
   /// </summary>
   public const string EXTERNAL = "whizbang.external";
 

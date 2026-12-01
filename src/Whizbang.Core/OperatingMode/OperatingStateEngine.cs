@@ -353,8 +353,12 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   }
 
   private async Task<OperatingStateSnapshot> _resolveAsync(CancellationToken cancellationToken) {
-    var result = _fence is null ? null : await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
     var fenceOptions = _inputs.Options.Fence;
+    var result = _fence is null
+      ? null
+      : await _fence.EvaluateAsync(
+        claimForRestoredCopy: fenceOptions.OnRestoreDetected != RestoreResponse.RefuseStart || fenceOptions.RebindEnvironment,
+        cancellationToken).ConfigureAwait(false);
     result = await _rebindByConfigurationAsync(result, fenceOptions.RebindEnvironment, cancellationToken).ConfigureAwait(false);
     if (result is { Isolates: true }) {
       LogFenceIsolates(_logger, OperatingModeDiagnostics.Describe(result));
@@ -376,7 +380,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       _signalSubscription = bus.Subscribe<OperatingStateChangedSignal>(_onChangedSignal);
     }
     _logSources(result);
-    LogResolved(_logger, Current.Mode, Current.Reason, result?.Verdict);
+    LogResolved(_logger, Current.Mode, Current.Reason, result is null ? "none (no fence runs)" : result.Verdict.ToString());
     return Current;
   }
 
@@ -609,8 +613,8 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   static partial void LogFenceIsolates(ILogger logger, string diagnostic);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Information,
-    Message = "Operating state resolved: mode {Mode} ({Reason}); environment fence verdict {Verdict} (empty when no fence runs)")]
-  static partial void LogResolved(ILogger logger, string mode, string reason, EnvironmentFenceVerdict? verdict);
+    Message = "Operating state resolved: mode {Mode} ({Reason}); environment fence verdict {Verdict}")]
+  static partial void LogResolved(ILogger logger, string mode, string reason, string verdict);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
     Message = "Operating state: a loosening to {Mode} from source {Source} was vetoed by a participant: {Reason}")]

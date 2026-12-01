@@ -61,7 +61,19 @@ public sealed class EnvironmentFence {
   /// <summary>Runs the decision table.</summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The verdict.</returns>
-  public async Task<EnvironmentFenceResult> EvaluateAsync(CancellationToken cancellationToken) {
+  public Task<EnvironmentFenceResult> EvaluateAsync(CancellationToken cancellationToken) =>
+    EvaluateAsync(claimForRestoredCopy: true, cancellationToken);
+
+  /// <summary>Runs the decision table.</summary>
+  /// <param name="claimForRestoredCopy">
+  /// Whether a restored copy on an unmarked broker records a provisional binding and claims that broker. False when
+  /// the start will be refused (<see cref="RestoreResponse.RefuseStart"/>): a service that does not start leaves
+  /// nothing behind, neither a provisional binding in the restored database nor a marker on a broker it never ran on.
+  /// </param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The verdict.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceTests.cs:Fence_OnRestoreDetected_RefuseStart_LeavesNoProvisionalBindingAndNoBrokerMarkerAsync</tests>
+  public async Task<EnvironmentFenceResult> EvaluateAsync(bool claimForRestoredCopy, CancellationToken cancellationToken) {
     var current = await _currentAsync(cancellationToken).ConfigureAwait(false);
     var recorded = await _store.ReadBindingAsync(cancellationToken).ConfigureAwait(false);
     var bound = false;
@@ -72,7 +84,7 @@ public sealed class EnvironmentFence {
     }
 
     if (!recorded.Identity.SameDatabaseAs(current)) {
-      return await _restoredCopyAsync(recorded, current, cancellationToken).ConfigureAwait(false);
+      return await _restoredCopyAsync(recorded, current, claimForRestoredCopy, cancellationToken).ConfigureAwait(false);
     }
 
     if (recorded.Identity.EnvironmentId is null && current.EnvironmentId is not null) {
@@ -118,13 +130,17 @@ public sealed class EnvironmentFence {
   /// the one the copy must not use; an unmarked broker becomes the copy's own under a provisional binding.
   /// </summary>
   private async Task<EnvironmentFenceResult> _restoredCopyAsync(
-      EnvironmentBinding recorded, EnvironmentIdentity current, CancellationToken cancellationToken) {
+      EnvironmentBinding recorded, EnvironmentIdentity current, bool claim, CancellationToken cancellationToken) {
     var source = await _checkBrokerAsync(recorded.BindingId, claim: false, cancellationToken).ConfigureAwait(false);
     if (source is not (BrokerMarkerCheck.Absent or BrokerMarkerCheck.Foreign)) {
       // Matches (the source's broker), Unverifiable, or no broker half: the broker is not the copy's.
       return new EnvironmentFenceResult(EnvironmentFenceVerdict.RestoredCopy, BrokerFenced: false, recorded, current, source);
     }
     var provisional = await _store.ReadProvisionalAsync(current, cancellationToken).ConfigureAwait(false);
+    if (source == BrokerMarkerCheck.Absent && !claim) {
+      // The start will be refused: report the unmarked broker without recording or claiming anything.
+      return new EnvironmentFenceResult(EnvironmentFenceVerdict.RestoredCopy, BrokerFenced: false, recorded, current, source, provisional);
+    }
     if (source == BrokerMarkerCheck.Absent) {
       provisional ??= await _store.RecordProvisionalAsync(
         new EnvironmentBinding(TrackedGuid.NewRandom(), current, _time.GetUtcNow(), _instance), cancellationToken).ConfigureAwait(false);

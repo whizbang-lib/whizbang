@@ -44,7 +44,7 @@ public class OperatingModeServiceCollectionExtensionsTests {
   }
 
   [Test]
-  public async Task ConfigOperatingMode_Isolated_ResolvesBeforeAnyTransportConnectAsync() {
+  public async Task ConfigOperatingMode_Isolated_HoldsMessagingFromTheMomentTheStateExistsAsync() {
     // The configured mode holds from the moment the state exists: nothing needs to run first.
     var (provider, _) = _build(values: new() { ["Whizbang:OperatingMode"] = "Isolated" });
     await using var disposeProvider = provider;

@@ -8,7 +8,7 @@ namespace Whizbang.Core.OperatingMode;
 
 /// <summary>What the environment fence does when it finds the database restored or moved, or the broker owned by another environment.</summary>
 /// <docs>operations/operating-mode/environment-fence#on-restore-detected</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceTests.cs:Fence_OnRestoreDetected_RefuseStart_FailsPreflightBeforeAnyTransportConnectAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceTests.cs:Fence_OnRestoreDetected_RefuseStart_FailsResolution_AndKeepsMessagingHeldAsync</tests>
 public enum RestoreResponse {
   /// <summary>The instance starts, forced to at least <see cref="OperatingModes.ISOLATED"/>, and says why. The default.</summary>
   Isolate = 0,

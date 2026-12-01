@@ -9,7 +9,7 @@ namespace Whizbang.Core.OperatingMode;
 /// The application's operating state, owned by Whizbang (#2712): read it to decide whether an effect may happen. Code
 /// checks a capability (<see cref="Can"/>, <see cref="Outcome"/>), never the mode name.
 /// </summary>
-/// <docs>operations/operating-mode/index</docs>
+/// <docs>operations/operating-mode/operating-mode</docs>
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateEngineTests.cs</tests>
 public interface IOperatingState {
   /// <summary>The current effective state.</summary>

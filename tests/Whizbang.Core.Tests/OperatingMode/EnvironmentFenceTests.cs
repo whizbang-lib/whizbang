@@ -287,7 +287,7 @@ public class EnvironmentFenceTests {
   }
 
   [Test]
-  public async Task Fence_OnRestoreDetected_RefuseStart_FailsPreflightBeforeAnyTransportConnectAsync() {
+  public async Task Fence_OnRestoreDetected_RefuseStart_FailsResolution_AndKeepsMessagingHeldAsync() {
     var store = new FakeBindingStore { Binding = _binding(_bound), Host = "db.restored" };
     var options = TestOptionsMonitor.Of(environmentId: "env-a");
     options.CurrentValue.Fence.OnRestoreDetected = RestoreResponse.RefuseStart;
@@ -300,6 +300,25 @@ public class EnvironmentFenceTests {
     // The state stays unresolved, so messaging stays held.
     await Assert.That(engine.Current.IsResolved).IsFalse();
     await Assert.That(engine.Can(OperatingCapabilities.MESSAGING_RELAY)).IsFalse();
+  }
+
+  [Test]
+  public async Task Fence_OnRestoreDetected_RefuseStart_LeavesNoProvisionalBindingAndNoBrokerMarkerAsync() {
+    // A service that refuses to start must leave nothing behind: no provisional binding in the restored database and
+    // no marker claiming a broker it never ran on.
+    var store = new FakeBindingStore { Binding = _binding(_bound), Host = "db.restored" };
+    var marker = new FakeBrokerMarker();
+    var options = TestOptionsMonitor.Of(environmentId: "env-a");
+    options.CurrentValue.Fence.OnRestoreDetected = RestoreResponse.RefuseStart;
+    var engine = Engines.Build(options, fence: Engines.Fence(store, marker));
+
+    var thrown = await Assert.That(async () => await engine.EnsureResolvedAsync()).Throws<EnvironmentFenceException>();
+
+    await Assert.That(thrown!.Result!.Verdict).IsEqualTo(EnvironmentFenceVerdict.RestoredCopy);
+    await Assert.That(store.Provisionals).IsEmpty();
+    await Assert.That(marker.Writes).IsEmpty();
+    await Assert.That(marker.Marker).IsNull();
+    await Assert.That(marker.Checks.Any(c => c.Claim)).IsFalse();
   }
 
   [Test]
