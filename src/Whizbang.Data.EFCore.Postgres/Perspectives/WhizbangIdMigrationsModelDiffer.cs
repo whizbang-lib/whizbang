@@ -35,9 +35,10 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// </para>
 /// <para>
 /// Only a strongly-typed id's column counts. In the live model its complex type is the id; in the compiled model
-/// snapshot <c>dotnet ef migrations add</c> diffs from, a complex type is a property bag named after its CLR type, so the
-/// id is known by that name and by holding <c>Value</c> alone. A value object of the application's own with a
-/// <c>Value</c> member, such as <c>Money { Value, Currency }</c>, is diffed as Entity Framework diffs it.
+/// snapshot <c>dotnet ef migrations add</c> diffs from, a complex type is a property bag named after a CLR type that may
+/// no longer exist, so the id is known by its shape: <c>Value</c> alone, stored as <c>uuid</c>. A value object of the
+/// application's own with a <c>Value</c> member, such as <c>Money { Value, Currency }</c> or a <c>{ string Value }</c>
+/// that shares an id's name, is diffed as Entity Framework diffs it.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/identity/whizbang-ids#strong-id-columns</docs>
@@ -47,6 +48,9 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_RenamingAValueObjectWithAValueMember_IsARenameOfItsColumnsAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_FromASnapshot_ANewIdOfAnExistingIdsType_IsAdded_AndTheExistingIdKeepsItsColumnAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_FromASnapshot_RefusesToMoveAnIdsValuesToAnotherIdAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_FromASnapshot_AnIdWhoseTypeWasDeleted_IsRefused_NotMovedToAnotherIdAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_FromASnapshot_IdsWhoseTypeWasRenamed_ArePairedByName_NeverSwappedAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdEntityColumnTests.cs:MigrationsAdd_FromASnapshot_AValueObjectNamedLikeAnId_IsRenamed_NotRefusedAsync</tests>
 [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
   Justification = "The model differ has no public base; only the column pairing is changed, and each pair is diffed by Entity Framework.")]
 internal sealed class WhizbangIdMigrationsModelDiffer(
@@ -66,15 +70,14 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
       IEnumerable<IColumn> source, IEnumerable<IColumn> target, DiffContext diffContext) {
     var sources = source.ToList();
     var targets = target.ToList();
-    var ids = new StrongIdTypes(targets);
-    var pairs = _pairsByName(sources, targets, ids);
+    var pairs = _pairsByName(sources, targets);
     foreach (var (was, becomes) in pairs) {
       sources.Remove(was);
       targets.Remove(becomes);
       diffContext.AddMapping(was, becomes);
     }
     var rest = base.Diff(sources, targets, diffContext).ToList();
-    _refuseAMoveToAnotherColumn(rest, sources, ids);
+    _refuseAMoveToAnotherColumn(rest, sources);
     return [.. pairs.SelectMany(pair => base.Diff(pair.Was, pair.Becomes, diffContext)), .. rest];
   }
 
@@ -82,12 +85,11 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   /// Each complex id's <c>&lt;column&gt;_Value</c> with the strongly-typed id column <c>&lt;column&gt;</c>, where the
   /// current model has no <c>&lt;column&gt;_Value</c> and the earlier one no <c>&lt;column&gt;</c>.
   /// </summary>
-  private static List<(IColumn Was, IColumn Becomes)> _pairsByName(
-      List<IColumn> sources, List<IColumn> targets, StrongIdTypes ids) {
+  private static List<(IColumn Was, IColumn Becomes)> _pairsByName(List<IColumn> sources, List<IColumn> targets) {
     var sourceNames = sources.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     var targetsByName = targets.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
     var pairs = new List<(IColumn, IColumn)>();
-    foreach (var was in sources.Where(c => ids.HeldTheValueOf(c) && !targetsByName.ContainsKey(c.Name))) {
+    foreach (var was in sources.Where(c => _heldTheValueOfAnId(c) && !targetsByName.ContainsKey(c.Name))) {
       var ownName = was.Name[..^VALUE_SUFFIX.Length];
       if (!sourceNames.Contains(ownName) && targetsByName.TryGetValue(ownName, out var becomes) && _isStrongId(becomes)) {
         pairs.Add((was, becomes));
@@ -101,8 +103,8 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   /// id's: a value object of the application's own with a <c>Value</c> member, such as <c>Money { Value, Currency }</c>,
   /// is renamed as Entity Framework pairs it.
   /// </summary>
-  private static void _refuseAMoveToAnotherColumn(List<MigrationOperation> rest, List<IColumn> unpaired, StrongIdTypes ids) {
-    var valueColumns = unpaired.Where(ids.HeldTheValueOf).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+  private static void _refuseAMoveToAnotherColumn(List<MigrationOperation> rest, List<IColumn> unpaired) {
+    var valueColumns = unpaired.Where(_heldTheValueOfAnId).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     var move = rest.OfType<RenameColumnOperation>().FirstOrDefault(r => valueColumns.Contains(r.Name));
     if (move is not null) {
       throw new InvalidOperationException(
@@ -114,41 +116,24 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   }
 
   /// <summary>
-  /// The strongly-typed id types a diff knows: those registered with <see cref="WhizbangIdProviderRegistry"/> and those
-  /// the current table's columns hold. A model snapshot maps a complex type as a property bag named
-  /// <c>&lt;owner&gt;.&lt;property&gt;#&lt;type&gt;</c>, so its id is known by the type's name alone.
+  /// A column named <c>&lt;column&gt;_Value</c> that held a strongly-typed id's <c>Value</c>. In the live model its complex
+  /// type is the id. In a model snapshot every complex type is a property bag known only by name, and the name may be one
+  /// no type has any more (an id type deleted or renamed since), so the id is known by its shape: a property bag whose
+  /// only member is <c>Value</c>, stored as <c>uuid</c>. A value object that shares an id's name but holds anything else,
+  /// such as a string <c>Value</c>, is not one.
   /// </summary>
-  private sealed class StrongIdTypes(List<IColumn> targets) {
-    private HashSet<string>? _names;
+  private static bool _heldTheValueOfAnId(IColumn column) =>
+    column.Name.Length > VALUE_SUFFIX.Length
+    && column.Name.EndsWith(VALUE_SUFFIX, StringComparison.OrdinalIgnoreCase)
+    && column.PropertyMappings.Any(m => m.Property.Name == "Value" && m.Property.DeclaringType is IComplexType type
+                                        && (typeof(IWhizbangId).IsAssignableFrom(type.ClrType) || _hasAnIdsShape(type, column)));
 
-    /// <summary>
-    /// A column named <c>&lt;column&gt;_Value</c> that held a strongly-typed id's <c>Value</c>: its complex type is an
-    /// id, or, in a snapshot, a property bag named after an id type that holds <c>Value</c> and nothing else.
-    /// </summary>
-    public bool HeldTheValueOf(IColumn column) =>
-      column.Name.Length > VALUE_SUFFIX.Length
-      && column.Name.EndsWith(VALUE_SUFFIX, StringComparison.OrdinalIgnoreCase)
-      && column.PropertyMappings.Any(m => m.Property.Name == "Value" && m.Property.DeclaringType is IComplexType type
-                                          && _isAnId(type));
-
-    private bool _isAnId(IComplexType type) {
-      if (typeof(IWhizbangId).IsAssignableFrom(type.ClrType)) {
-        return true;
-      }
-      if (!type.IsPropertyBag || type.GetProperties().Count() != 1 || type.GetComplexProperties().Any()) {
-        return false;
-      }
-      var hash = type.Name.LastIndexOf('#');
-      return hash >= 0 && _knownNames().Contains(type.Name[(hash + 1)..]);
-    }
-
-    [SuppressMessage("Naming", "WHIZ607:A type name is read outside the shared naming code",
-      Justification = "Matched against the name Entity Framework gives a complex type in a model snapshot, its CLR type's short name; no message type is named (#2518)")]
-    private HashSet<string> _knownNames() => _names ??= [.. WhizbangIdProviderRegistry.GetRegisteredIdTypes()
-      .Concat(targets.SelectMany(c => c.PropertyMappings).Select(m => Nullable.GetUnderlyingType(m.Property.ClrType) ?? m.Property.ClrType)
-        .Where(typeof(IWhizbangId).IsAssignableFrom))
-      .Select(t => t.Name)];
-  }
+  /// <summary>A snapshot's property bag holding <c>Value</c> alone, stored as <c>uuid</c>.</summary>
+  private static bool _hasAnIdsShape(IComplexType type, IColumn column) =>
+    type.IsPropertyBag
+    && type.GetProperties().Count() == 1
+    && !type.GetComplexProperties().Any()
+    && string.Equals(column.StoreType, "uuid", StringComparison.OrdinalIgnoreCase);
 
   /// <summary>A column that holds a strongly-typed id.</summary>
   private static bool _isStrongId(IColumn column) =>

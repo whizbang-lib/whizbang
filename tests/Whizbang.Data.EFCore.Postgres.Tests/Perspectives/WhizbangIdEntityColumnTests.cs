@@ -231,6 +231,25 @@ public class WhizbangIdEntityColumnTests {
       });
   }
 
+  /// <summary>A value object of the application's own holding a string <c>Value</c>.</summary>
+  public sealed class Code {
+    public string Value { get; set; } = string.Empty;
+  }
+
+  public sealed class LabelledItem {
+    public Guid Id { get; set; }
+    public Code Label { get; set; } = new();
+  }
+
+  /// <summary>The tagged table with <c>Tag</c> renamed to <c>Label</c>.</summary>
+  private sealed class LabelContext(DbContextOptions<LabelContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<LabelledItem>(e => {
+        e.ToTable("tagged");
+        e.ComplexProperty(x => x.Label);
+      });
+  }
+
   /// <summary>The model as an earlier release mapped it: each id a complex type, or a converter of the model's own.</summary>
   private sealed class EarlierContext(DbContextOptions<EarlierContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
@@ -602,5 +621,47 @@ public class WhizbangIdEntityColumnTests {
 
     await Assert.That(names(new EarlierTaSnapshot().Model)).IsEquivalentTo(names(ta.GetService<IDesignTimeModel>().Model));
     await Assert.That(names(new PriceSnapshot().Model)).IsEquivalentTo(names(price.GetService<IDesignTimeModel>().Model));
+  }
+
+  /// <summary>
+  /// Round 10: an id whose type was deleted after the snapshot is still an id. <c>Route_Tb_Value</c> has no
+  /// <c>Route_Tb</c> to go to, and Entity Framework would rename it to the new id's column, <c>Route_To</c>, moving
+  /// <c>Tb</c>'s values to <c>To</c>, so it is refused, as its live-model twin is.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_AnIdWhoseTypeWasDeleted_IsRefused_NotMovedToAnotherIdAsync() {
+    await using var current = _context<CurrentTaToContext>(whizbang: true);
+
+    var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAddFromSnapshot(new GoneIdTypeSnapshot(), current));
+
+    await Assert.That(refused.Message).Contains("Route_Tb_Value").And.Contains("Route_To").And.Contains("by hand");
+  }
+
+  /// <summary>
+  /// Round 10: ids whose type was renamed after the snapshot are paired by name, each with its own column, never swapped by
+  /// Entity Framework's shape match.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_IdsWhoseTypeWasRenamed_ArePairedByName_NeverSwappedAsync() {
+    await using var current = _context<CurrentLegContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new RenamedIdTypeSnapshot(), current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order().ToList())
+      .IsEquivalentTo(["Route_FromHub_Value->Route_FromHub", "Route_From_Value->Route_From"]);
+  }
+
+  /// <summary>
+  /// Round 10: a value object holding a string <c>Value</c> is not an id because its short name is an id's. Renaming it is
+  /// Entity Framework's rename of its column.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_AValueObjectNamedLikeAnId_IsRenamed_NotRefusedAsync() {
+    await using var current = _context<LabelContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new NamesakeValueObjectSnapshot(), current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").ToList())
+      .IsEquivalentTo(["Tag_Value->Label_Value"]);
   }
 }
