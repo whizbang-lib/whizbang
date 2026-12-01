@@ -17,7 +17,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// a completion watchdog, so a wrong "nothing waiting" wakes a saga early or doubles its chain, and a
 /// wrong "something waiting" leaves a stranded saga stranded.
 /// </summary>
-[NotInParallel(nameof(DapperStreamsWithPendingMessagesTests))]
 [Category("Integration")]
 public class DapperStreamsWithPendingMessagesTests : PostgresTestBase {
   private const string TICK_NAME = "Test.Sagas.WatchdogTick, Test.Sagas";

@@ -27,7 +27,7 @@ public class PostgresConnectionFactory : IDbConnectionFactory {
   /// <summary>
   /// Creates and opens a new PostgreSQL database connection asynchronously.
   /// </summary>
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PostgresTestBase.cs:_initializeDatabaseAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ChurnTableAutovacuumSqlTests.cs:ChurnTable_HasAggressiveAutovacuumSettingsAsync</tests>
   public async Task<IDbConnection> CreateConnectionAsync(CancellationToken cancellationToken = default) {
     var connection = new NpgsqlConnection(_connectionString);
     await connection.OpenAsync(cancellationToken);

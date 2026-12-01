@@ -25,7 +25,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.BranchCoverage.DapperDriver;
 /// null scope on the explicit-scope physical-field overloads, a per-event hook that clears the
 /// <c>updated_at</c> value, and collection values bound to a plain physical column.
 /// </summary>
-[NotInParallel("PostgreSQL")]
+[NotInParallel("PerEventApplyHooks.Registry")] // swaps the process-wide apply-hook registry, and a racing swapper's restore would leave the other's hook installed
 public class DapperPerspectiveStoreBranchCoverageTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_branch_coverage";
 
@@ -206,7 +206,6 @@ public class DapperPerspectiveStoreBranchCoverageTests : PostgresTestBase {
 /// a non-positive batch size, unserialized applies, an unbounded or disabled lock wait, and an
 /// apply-hook store column set to null.
 /// </summary>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
   private const string TABLE = "wh_per_collective_dapper_branch";
 

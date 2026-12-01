@@ -24,7 +24,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// the fields does.
 /// </remarks>
 /// <docs>fundamentals/perspectives/physical-fields#storage-moves</docs>
-[NotInParallel("PostgreSQL")]
 public class DapperPhysicalFieldMoveTests : PostgresTestBase {
   private const string PROMOTED = "wh_per_dapper_promoted";
   private const string SPLIT = "wh_per_dapper_split_moved";

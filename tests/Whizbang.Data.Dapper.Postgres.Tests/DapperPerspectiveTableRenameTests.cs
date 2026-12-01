@@ -19,7 +19,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/perspectives/table-naming#renaming-perspectives</docs>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
-[NotInParallel(nameof(PerspectiveRegistryPayloads))]
 public class DapperPerspectiveTableRenameTests {
   private const string OLD_TABLE = "wh_per_order_summary_perspective";
   private const string NEW_TABLE = "wh_per_order_summary";

@@ -19,6 +19,7 @@ public class PostgresConnectionRetryTests {
   #region WaitForConnectionAsync Tests
 
   [Test]
+  [NotInParallel] // asserts an unscaled one-second wall-clock budget, which the load of parallel tests on the container would decide
   public async Task WaitForConnectionAsync_WithValidConnection_ReturnsImmediatelyAsync() {
     // Arrange
     await SharedPostgresContainer.InitializeAsync();
@@ -99,15 +100,15 @@ public class PostgresConnectionRetryTests {
   #region WaitForSchemaReadyAsync Tests
 
   [Test]
+  [NotInParallel] // asserts an unscaled one-second wall-clock budget, which the load of parallel tests on the container would decide
   public async Task WaitForSchemaReadyAsync_WithSchemaReady_ReturnsImmediatelyAsync() {
     // Arrange - Use a fully initialized test database
     await SharedPostgresContainer.InitializeAsync();
 
     // Create a test database with full schema
-    var testDbName = $"test_{Guid.NewGuid():N}";
+    var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
     await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
     await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {testDbName}");
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -146,10 +147,9 @@ public class PostgresConnectionRetryTests {
     // Arrange - Database without schema
     await SharedPostgresContainer.InitializeAsync();
 
-    var testDbName = $"test_{Guid.NewGuid():N}";
+    var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
     await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
     await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {testDbName}");
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -189,10 +189,9 @@ public class PostgresConnectionRetryTests {
     // Arrange - Use a fully initialized test database
     await SharedPostgresContainer.InitializeAsync();
 
-    var testDbName = $"test_{Guid.NewGuid():N}";
+    var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
     await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
     await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {testDbName}");
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {

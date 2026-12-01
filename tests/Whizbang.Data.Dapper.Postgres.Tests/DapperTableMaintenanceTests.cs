@@ -36,7 +36,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperWorkCoordinator.TableMaintenance.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/TableMaintenanceSql.cs</code-under-test>
 [Category("Integration")]
-[NotInParallel("DapperTableMaintenance")]
 public class DapperTableMaintenanceTests : PostgresTestBase {
   private const string PKEY = "wh_active_streams_pkey";
   private static readonly string[] _workTables = ["wh_outbox", "wh_inbox", "wh_perspective_events", "wh_message_deduplication"];

@@ -23,7 +23,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// jsonb column refused.
 /// </summary>
 /// <remarks>Driven through the generated runner, so the load, the apply and the write are the ones an application runs.</remarks>
-[NotInParallel("PostgreSQL")]
 public class DapperJsonbColumnTests : PostgresTestBase {
   private const string EXTRACTED_TABLE = "wh_per_dapper_jsonb_extracted";
   private const string SPLIT_TABLE = "wh_per_dapper_jsonb_split";

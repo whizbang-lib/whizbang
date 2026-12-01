@@ -15,7 +15,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// column an earlier release created as text still holds the member's name, and reads back from it.
 /// </summary>
 /// <tests>src/Whizbang.Data.Postgres/Perspectives/NpgsqlPhysicalColumnReader.cs</tests>
-[NotInParallel("PostgreSQL")]
 public class NpgsqlPhysicalColumnReaderTests : PostgresTestBase {
   public enum Tier { None, Gold }
 

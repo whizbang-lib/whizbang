@@ -34,11 +34,8 @@ public class ApplicationSchemaObjectsTests {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _databaseName = $"appobj_{Guid.NewGuid():N}";
+    _databaseName = (await PerTestDatabaseFactory.CreateAsync("dpappobjects")).Name;
 
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_databaseName}");
 
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _databaseName,

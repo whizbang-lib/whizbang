@@ -6,14 +6,32 @@ using TUnit.Core.Interfaces;
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
 /// <summary>
-/// Limits the number of concurrent Postgres tests to prevent resource exhaustion.
-/// Each test spins up its own PostgreSQL container, so limiting parallelism
-/// prevents overwhelming the system with too many containers.
+/// How many tests of this project run at once (#2725), applied to every test by the assembly attribute in
+/// <c>AssemblyInfo.cs</c>.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Every test shares one PostgreSQL container (<see cref="Whizbang.Testing.Containers.SharedPostgresContainer"/>) and
+/// owns a database on it, so what tests share is the container's capacity, and this is sized to it. The container allows
+/// <c>max_connections=500</c>, and every test process on a machine shares it: two build-server slots (a Dapper run beside
+/// an EF Core shard, say), or a CI leg alone on its runner.
+/// </para>
+/// <para>
+/// The budget is the EF Core project's (<c>EFCorePostgresParallelism</c>, measured there): 20 connections per running
+/// test, two processes sharing a container, and 100 left for the server and other setup, so 8 x 20 x 2 + 100 = 420 of
+/// 500. <c>TestIsolation/ParallelismPolicyGuardTests</c> checks that sum against the live container. Eight rather than
+/// more because the tests wait on PostgreSQL, which runs on the same machine; TUnit's own default is eight tests per
+/// processor.
+/// </para>
+/// <para>
+/// A test's setup is a copy of the migrated schema template (<see cref="DapperSchemaTemplate"/>), so it holds only the
+/// admin connection that creates its copy. The template build holds two more (the lock and the build), once per process.
+/// </para>
+/// </remarks>
 public sealed class PostgresContainerLimit : IParallelLimit {
-  /// <summary>
-  /// Maximum number of Postgres tests that can run concurrently.
-  /// Set to 15 to balance parallelism with container resource usage.
-  /// </summary>
-  public int Limit => 15;
+  /// <summary>The most tests of this project that run at the same time in one process.</summary>
+  public const int MAX_CONCURRENT_TESTS = 8;
+
+  /// <inheritdoc />
+  public int Limit => MAX_CONCURRENT_TESTS;
 }

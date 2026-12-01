@@ -16,7 +16,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Containers;
 /// Tests container initialization, connection management, and per-test database isolation.
 /// </summary>
 [Category("Integration")]
-[NotInParallel("PostgreSQL")]
 public class SharedPostgresContainerIntegrationTests {
   [Before(Test)]
   public async Task SetupAsync() {
@@ -26,19 +25,9 @@ public class SharedPostgresContainerIntegrationTests {
 
   [After(Test)]
   public async Task EnsureContainerInitializedAsync() {
-    // CRITICAL: Restore container state for downstream tests.
-    //
-    // Several tests in this class deliberately call SharedPostgresContainer.DisposeAsync()
-    // to verify lifecycle behavior, then call InitializeAsync() at the end of the test
-    // body to restore state. If a test fails mid-body (assertion failure, timeout, etc.)
-    // between DisposeAsync() and the restoring InitializeAsync(), the static state stays
-    // dirty: _connectionString=null, _initialized=false. The next test in the
-    // [NotInParallel("PostgreSQL")] queue (e.g., a PostgresTestBase consumer) then calls
-    // InitializeOrSkipAsync(), which initializes successfully, but if any window allowed
-    // a stale read of ConnectionString, throws "Shared PostgreSQL not initialized".
-    //
-    // This After hook unconditionally re-initializes so the queue always sees a healthy
-    // container at the start of the next test — regardless of which assertion failed.
+    // Restores the container's static state for the tests that follow, whichever assertion failed. No test here
+    // disposes the container any more (see the note below the pool-size test), so this is a safety net: a test that
+    // left the state uninitialized would fail every database test running beside it, not just the next one.
     if (!SharedPostgresContainer.IsInitialized) {
       await SharedPostgresContainer.InitializeAsync();
     }
@@ -144,10 +133,8 @@ public class SharedPostgresContainerIntegrationTests {
   // ConcurrentCalls_*, GetPerTestDatabaseConnectionString_BeforeInitialize_*, Connection
   // String_BeforeInitialize_*, InitializeAsync_AfterDisposeAndReconnect_*) were removed
   // here. They asserted internals of the static initialization machinery — but mutating
-  // global state mid-suite produced a race that consistently broke other [NotInParallel(
-  // "PostgreSQL")] tests on CI even though the constraint group should have serialized
-  // them (TUnit apparently doesn't strictly serialize cross-class within a constraint
-  // key, or [After(Test)] races with the next [Before(Test)]).
+  // global state mid-suite broke other database tests on CI, and every database test of the
+  // project now runs in parallel beside this class (#2725), so no test here may dispose it.
   //
   // The lifecycle behaviors they tested are still indirectly covered: every other test
   // in this class proves InitializeAsync works, IsInitialized reflects state, and

@@ -15,7 +15,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// <c>perspective_storage_manual_tables</c> is left alone until it is taken off the list.
 /// </summary>
 /// <docs>fundamentals/perspectives/physical-fields#removed-storage-settings</docs>
-[NotInParallel("PostgreSQL")]
 public class DapperTableStorageResetTests : PostgresTestBase {
   private const string TABLE = "wh_per_dapper_storage_reset";
 

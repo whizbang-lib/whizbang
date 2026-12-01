@@ -24,7 +24,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
 /// <tests>src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveSpecCompiler.cs</tests>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectivePhysicalColumnIntegrationTests : PostgresTestBase {
   private const string SPLIT_TABLE = "wh_per_dapper_physical_ticket";
   private const string EXTRACTED_TABLE = "wh_per_dapper_physical_order";

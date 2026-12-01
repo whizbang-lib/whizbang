@@ -20,7 +20,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/events/ephemeral-events#allowing-mixed-streams</docs>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperWorkCoordinator.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 public class DapperMixedStreamAllowanceTests : PostgresTestBase {
   private const int EPHEMERAL = 8;
