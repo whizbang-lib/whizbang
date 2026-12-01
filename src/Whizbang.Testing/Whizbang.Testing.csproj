@@ -17,9 +17,11 @@
     <ProjectReference Include="../Whizbang.Core/Whizbang.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The per-test-database retry policy is asserted from the Postgres test project, which is
-         where Npgsql and the fixtures that use it live. -->
+    <!-- The per-test-database retry policy is asserted from the Postgres test projects, which is
+         where Npgsql and the fixtures that use it live; each project's schema template retries its
+         own template contention (55006) through it. -->
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
