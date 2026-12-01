@@ -105,6 +105,11 @@ Describe 'Resolve-CiImage' {
       Should -Be 'mcr.microsoft.com/mssql/server:2022-latest'
   }
 
+  It 'never prefixes a digest-pinned image from another registry' {
+    $image = 'mcr.microsoft.com/mssql/azure-sql-db-server@sha256:8323f47dad34124f391413c3c3182ca89da5632888df6cfb5326574026599c57'
+    Resolve-CiImage -Image $image -Prefix $MirrorPrefix | Should -Be $image
+  }
+
   It 'reads the prefix from TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX by default' {
     $saved = $env:TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX
     try {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
+using Whizbang.Testing.Containers;
 
 namespace ECommerce.Integration.Tests.Fixtures;
 
@@ -74,9 +75,11 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     var containerName = $"whizbang-test-servicebus-{_port}";
 
     try {
-      // Check if emulator container is already running (reuse from previous run)
+      // Check if emulator container is already running (reuse from previous run). Reuse only when its SQL
+      // sidecar runs the current image: one left by an earlier run from another image is recreated.
       var existingState = await _getContainerStateAsync(containerName, cancellationToken);
-      if (existingState == "running") {
+      if (existingState == "running"
+          && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken))) {
         Console.WriteLine($"[DirectEmulator] Reusing existing container '{containerName}'");
         _isInitialized = true;
         return;
@@ -180,7 +183,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
 
         mssql:
           container_name: whizbang-test-mssql-{_port}
-          image: mcr.microsoft.com/mssql/server:2022-latest
+          image: {ServiceBusEmulatorImages.SQL_SERVER}
           ports:
             - "{_port + 10000}:1433"
           environment:
@@ -279,10 +282,14 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     return (process.ExitCode, await error);
   }
 
-  private static async Task<string?> _getContainerStateAsync(string containerName, CancellationToken ct) {
+  private static Task<string?> _getContainerStateAsync(string containerName, CancellationToken ct) =>
+    _inspectContainerAsync("{{.State.Status}}", containerName, ct);
+
+  /// <summary>Runs <c>docker inspect --format</c>; null when the container does not exist.</summary>
+  private static async Task<string?> _inspectContainerAsync(string format, string containerName, CancellationToken ct) {
     var psi = new ProcessStartInfo {
       FileName = "docker",
-      Arguments = $"inspect --format={{{{.State.Status}}}} {containerName}",
+      Arguments = $"inspect --format={format} {containerName}",
       RedirectStandardOutput = true,
       RedirectStandardError = true,
       UseShellExecute = false,
