@@ -37,7 +37,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   private readonly EnvironmentFence? _fence;
   private readonly IReadOnlyList<IOperatingModeParticipant> _participants;
   private readonly Func<IEnumerable<IOperatingModeGate>> _gates;
-  private readonly ISignalBus? _signalBus;
+  private readonly Func<ISignalBus?> _signalBus;
   private readonly WhizbangRunPermit? _permit;
   private readonly TimeProvider _time;
   private readonly ILogger _logger;
@@ -57,7 +57,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   /// <param name="fence">The environment fence; null when no database is registered.</param>
   /// <param name="participants">The application's participants.</param>
   /// <param name="gates">Whizbang's own gates, resolved at each transition (the workers that hold them resolve this engine).</param>
-  /// <param name="signalBus">Where another instance's runtime change is heard; null hears nothing.</param>
+  /// <param name="signalBus">
+  /// Resolves where another instance's runtime change is heard, once the state is resolved (resolving a bus can build
+  /// its whole transport, which constructing the state must not); null hears nothing.
+  /// </param>
   /// <param name="permit">The run permit the state reports beside the mode; null reports Running.</param>
   /// <param name="timeProvider">The clock.</param>
   /// <param name="logger">The logger.</param>
@@ -68,7 +71,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       EnvironmentFence? fence,
       IEnumerable<IOperatingModeParticipant> participants,
       Func<IEnumerable<IOperatingModeGate>>? gates,
-      ISignalBus? signalBus,
+      Func<ISignalBus?>? signalBus,
       WhizbangRunPermit? permit,
       TimeProvider? timeProvider,
       ILogger<OperatingStateEngine>? logger,
@@ -81,7 +84,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     _fence = fence;
     _participants = [.. participants];
     _gates = gates ?? (static () => []);
-    _signalBus = signalBus is { IsConfigured: true } ? signalBus : null;
+    _signalBus = signalBus ?? (static () => null);
     _permit = permit;
     _time = timeProvider ?? TimeProvider.System;
     _logger = logger ?? NullLogger<OperatingStateEngine>.Instance;
@@ -369,8 +372,8 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
         OperatingStateSource.Fence, before, Current.Mode, OperatingModeDiagnostics.Describe(result), "environment-fence", ct),
         cancellationToken).ConfigureAwait(false);
     }
-    if (_signalBus is not null && _signalSubscription is null) {
-      _signalSubscription = _signalBus.Subscribe<OperatingStateChangedSignal>(_onChangedSignal);
+    if (_signalSubscription is null && _signalBus() is { IsConfigured: true } bus) {
+      _signalSubscription = bus.Subscribe<OperatingStateChangedSignal>(_onChangedSignal);
     }
     _logSources(result);
     LogResolved(_logger, Current.Mode, Current.Reason, result?.Verdict);

@@ -49,7 +49,7 @@ public static class OperatingModeServiceCollectionExtensions {
       sp.GetRequiredService<EnvironmentFenceHolder>().Fence,
       sp.GetServices<IOperatingModeParticipant>(),
       () => sp.GetServices<IOperatingModeGate>(),
-      sp.GetService<ISignalBus>(),
+      () => sp.GetService<ISignalBus>(),
       sp.GetService<WhizbangRunPermit>(),
       sp.GetService<TimeProvider>(),
       sp.GetLoggerOrNullLogger<OperatingStateEngine>(),

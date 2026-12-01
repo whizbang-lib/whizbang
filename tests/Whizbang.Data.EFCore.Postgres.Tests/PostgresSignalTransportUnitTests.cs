@@ -366,8 +366,10 @@ public class PostgresSignalTransportUnitTests {
     await transport.StartAsync(new CountingSink());
 
     string[] legacy = ["wh_committed", "wh_role_released", "wh_partition_assignment", "wh_multi_stream_work"];
-    await Assert.That(PgSignalWire.Bindings.Select(b => b.Channel)).IsEquivalentTo(legacy);
-    foreach (var channel in legacy) {
+    // #2712: the operating state's channel is new (no older release listens on it), carried by the same wire.
+    string[] channels = [.. legacy, "wh_operating_state"];
+    await Assert.That(PgSignalWire.Bindings.Select(b => b.Channel)).IsEquivalentTo(channels);
+    foreach (var channel in channels) {
       await Assert.That(shared.All.Count(s => s.ChannelName == channel)).IsEqualTo(1).Because($"{channel} is listened once");
     }
   }

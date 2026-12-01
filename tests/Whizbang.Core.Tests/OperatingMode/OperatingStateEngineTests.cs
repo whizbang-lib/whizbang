@@ -260,6 +260,15 @@ public class OperatingStateEngineTests {
   }
 
   [Test]
+  public async Task AnUnconfiguredSignalBus_IsNotSubscribedAsync() {
+    var engine = Engines.Build(store: new FakeOperatingStateStore(), signalBus: NullSignalBus.Instance);
+
+    var state = await engine.EnsureResolvedAsync();
+
+    await Assert.That(state.IsResolved).IsTrue();
+  }
+
+  [Test]
   public async Task Refresh_BeforeResolutionOrWithoutAStore_ChangesNothingAsync() {
     var withoutStore = Engines.Build();
     await Assert.That((await withoutStore.RefreshAsync()).Mode).IsEqualTo(NORMAL);

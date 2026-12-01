@@ -188,7 +188,7 @@ internal static class Engines {
       TimeProvider? time = null,
       Microsoft.Extensions.Logging.ILogger<OperatingStateEngine>? logger = null) =>
     new(options ?? TestOptionsMonitor.Of(), declarations ?? [], store, fence, participants ?? [],
-      gates is null ? null : () => gates, signalBus, permit, time, logger);
+      gates is null ? null : () => gates, signalBus is null ? null : () => signalBus, permit, time, logger);
 
   public static PersistedOperatingState Row(string mode, long sequence, Guid? bindingId, string reason = "runtime request", string actor = "operator") =>
     new(mode, reason, actor, sequence, DateTimeOffset.UnixEpoch, bindingId, Guid.Parse("44444444-4444-4444-8444-444444444444"));

@@ -16,7 +16,7 @@ namespace Whizbang.Core.OperatingMode;
 /// </summary>
 /// <docs>operations/operating-mode/environment-fence</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingStateResolutionServiceTests.cs</tests>
-public sealed partial class OperatingStateResolutionService : BackgroundService {
+public sealed partial class OperatingStateResolutionService : BackgroundService, Whizbang.Core.Observability.IDbMechanismOwner {
   private readonly IOperatingState _state;
   private readonly IWhizbangInstanceExit? _exit;
   private readonly TimeProvider _time;
@@ -39,6 +39,9 @@ public sealed partial class OperatingStateResolutionService : BackgroundService 
     _retryDelay = retryDelay;
     _logger = logger ?? NullLogger<OperatingStateResolutionService>.Instance;
   }
+
+  /// <summary>Its statements (the fence and the persisted state) are startup work.</summary>
+  public Whizbang.Core.Observability.DbMechanism DbMechanism => Whizbang.Core.Observability.DbMechanism.Startup;
 
   /// <summary>Raised after each failed attempt, before the retry delay: the signal a test waits on.</summary>
   public event Action<Exception>? AttemptFailed;

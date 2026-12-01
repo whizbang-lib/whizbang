@@ -24,15 +24,41 @@ namespace Whizbang.Data.Postgres.OperatingMode;
 /// </remarks>
 /// <docs>operations/operating-mode/environment-fence</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingStateSqlTests.cs</tests>
-public sealed class PgOperatingStateStore(
-    IOptions<WhizbangNotificationOptions> options,
-    IConfiguration configuration,
-    INotificationConnectionStringFallback? connectionStringFallback = null,
-    INotificationDataSource? notificationDataSource = null) : IOperatingStateStore, IEnvironmentBindingStore {
+public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBindingStore {
   private const string BINDING_COLUMNS = "binding_id, db_host, db_name, broker_namespace, environment_id, bound_at, bound_by";
 
-  private readonly WhizbangNotificationOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
-  private readonly IConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+  private readonly WhizbangNotificationOptions _options;
+  private readonly IConfiguration _configuration;
+  private readonly Func<INotificationConnectionStringFallback?> _connectionStringFallback;
+  private readonly Func<INotificationDataSource?> _notificationDataSource;
+
+  /// <summary>Creates the store over the given connection sources.</summary>
+  /// <param name="options">The notification options (connection string, search path).</param>
+  /// <param name="configuration">The host's configuration.</param>
+  /// <param name="connectionStringFallback">A driver's connection string, when there is no notification one.</param>
+  /// <param name="notificationDataSource">The registered notification data source, preferred when present.</param>
+  public PgOperatingStateStore(
+      IOptions<WhizbangNotificationOptions> options,
+      IConfiguration configuration,
+      INotificationConnectionStringFallback? connectionStringFallback = null,
+      INotificationDataSource? notificationDataSource = null)
+    : this(options, configuration, () => connectionStringFallback, () => notificationDataSource) {
+  }
+
+  /// <summary>
+  /// Creates the store with its connection sources resolved when it first opens a connection: resolving a data source
+  /// can build a DbContext model, which registering the operating state must not do.
+  /// </summary>
+  internal PgOperatingStateStore(
+      IOptions<WhizbangNotificationOptions> options,
+      IConfiguration configuration,
+      Func<INotificationConnectionStringFallback?> connectionStringFallback,
+      Func<INotificationDataSource?> notificationDataSource) {
+    _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
+    _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+    _connectionStringFallback = connectionStringFallback;
+    _notificationDataSource = notificationDataSource;
+  }
 
   /// <inheritdoc />
   public async Task<PersistedOperatingState?> ReadAsync(CancellationToken cancellationToken) {
@@ -169,8 +195,8 @@ public sealed class PgOperatingStateStore(
   }
 
   private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
-    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, connectionStringFallback).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(notificationDataSource, resolution);
+    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback()).WithAppliedSearchPath();
+    var plan = NotificationConnectionPlan.Create(_notificationDataSource(), resolution);
     if (!plan.IsAvailable) {
       throw new InvalidOperationException(
         "No database connection is available for the operating state; the state stays unresolved and messaging stays held.");

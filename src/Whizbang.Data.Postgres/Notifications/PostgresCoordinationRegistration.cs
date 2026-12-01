@@ -41,8 +41,8 @@ internal static class PostgresCoordinationRegistration {
     services.TryAddSingleton(static sp => new Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore(
       sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WhizbangNotificationOptions>>(),
       sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>() ?? new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
-      sp.GetService<INotificationConnectionStringFallback>(),
-      sp.GetService<INotificationDataSource>()));
+      () => sp.GetService<INotificationConnectionStringFallback>(),
+      () => sp.GetService<INotificationDataSource>()));
     services.TryAddSingleton<Whizbang.Core.OperatingMode.IOperatingStateStore>(
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
     services.TryAddSingleton<Whizbang.Core.OperatingMode.IEnvironmentBindingStore>(
