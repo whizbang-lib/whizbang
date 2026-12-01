@@ -5595,12 +5595,23 @@ public class EFCoreWorkCoordinator<TDbContext>(
     TimeSpan settleWindow,
     int maxGaps,
     CancellationToken cancellationToken = default) =>
+    GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after: null, cancellationToken);
+
+  /// <inheritdoc />
+  public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<PerspectiveCoverageGap>>(async (cmd, schema) => {
       // A gap = settled non-ephemeral events + a registered perspective association + NO cursor for
       // that (stream, perspective) + no pending work item — the pipeline is not on it, and never was.
       cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, Math.Max(1, maxGaps)));
+      // The empty uuid and the empty name order before every pair: a walk from the beginning.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", after?.StreamId ?? Guid.Empty));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", after?.PerspectiveName ?? string.Empty));
 
       var results = new List<PerspectiveCoverageGap>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);

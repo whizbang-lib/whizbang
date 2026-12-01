@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -11,12 +12,15 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// </summary>
 /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_LeaveOutAStreamPurgedForThePerspective_ByItsOwnMarkerOrOneForEveryPerspectiveAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_ResumeAfterTheLastGapOfThePreviousPage_AndCoverEveryGapOnceAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FanOutRoutingSqlTests.cs:AddingAFanOut_ToADeployedService_ReportsNoCoverageGap_ForHistoryStoredBeforeItAsync</tests>
 /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-rebuild-on-add</docs>
 internal static class PerspectiveCoverageGapSql {
   /// <summary>
-  /// The query text for one schema. It takes <c>@p_settle</c> (an interval) and <c>@p_max</c> (the report cap)
-  /// and returns <c>(stream_id, target_name, event_count)</c> ordered by stream and perspective.
+  /// The query text for one schema. It takes <c>@p_settle</c> (an interval), <c>@p_max</c> (the report cap) and the
+  /// pair to resume after, <c>@p_after_stream</c> and <c>@p_after_perspective</c> (the empty uuid and the empty string
+  /// start from the beginning), and returns <c>(stream_id, target_name, event_count)</c> ordered by stream and perspective.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -38,12 +42,25 @@ internal static class PerspectiveCoverageGapSql {
   /// runner and no rows of its own. Adding a fan-out rebuilds nothing (#2623): a rebuild or rewind of the targeted
   /// perspective folds that history.
   /// </para>
+  /// <para>
+  /// A pair is owed a row only while the stream is not purged for the perspective (<see cref="PurgeMarkerSql"/>, the same
+  /// test the purge marker store answers the runner and the rebuild with). A stream whose fold ends purged has no row and,
+  /// once maintenance removes the purged row's cursor, no cursor either; its rebuild ends "purged, nothing to write", so
+  /// reporting it asked for the same rebuild on every audit (#2719).
+  /// </para>
+  /// <para>
+  /// The walk resumes after the previous page's last pair (#2719): it starts at that stream, and on it takes only the
+  /// perspectives ordered after the last one. A cap that filled on the same leading gaps every audit never named a gap
+  /// further on. The resume bound is a plain range on the stream id, so the walk's first step is still an index seek.
+  /// </para>
   /// </remarks>
   /// <param name="schema">The schema-qualified prefix the coordinator resolved for its tables.</param>
   /// <returns>The SQL text.</returns>
   internal static string Build(string schema) => $"""
     WITH RECURSIVE walk(stream_id) AS (
-      (SELECT es.stream_id FROM {schema}.wh_event_store es ORDER BY es.stream_id LIMIT 1)
+      (SELECT es.stream_id FROM {schema}.wh_event_store es
+       WHERE es.stream_id >= @p_after_stream
+       ORDER BY es.stream_id LIMIT 1)
       UNION ALL
       SELECT (SELECT es.stream_id FROM {schema}.wh_event_store es
               WHERE es.stream_id > w.stream_id
@@ -75,6 +92,10 @@ internal static class PerspectiveCoverageGapSql {
         -- the collective sink is no perspective: a fan-out routes its type to it, and history stored before the fan-out
         -- was added was never routed there, which is no gap (#2623)
         WHERE ma.target_name <> '{CollectiveRouting.SINK_PERSPECTIVE_NAME}'
+          -- resumed after the previous page's last (stream, perspective) pair (#2719)
+          AND (w.stream_id > @p_after_stream OR ma.target_name > @p_after_perspective)
+          -- a stream purged for the perspective owes it no row: the rebuild ends "purged, nothing to write" (#2719)
+          AND NOT {PurgeMarkerSql.Covers(schema + ".", "w.stream_id", "ma.target_name")}
           AND NOT EXISTS (
           SELECT 1 FROM {schema}.wh_perspective_cursors c
           WHERE c.stream_id = w.stream_id AND c.perspective_name = ma.target_name)

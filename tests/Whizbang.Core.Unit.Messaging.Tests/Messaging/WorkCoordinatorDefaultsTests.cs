@@ -5,6 +5,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -256,6 +257,24 @@ public class WorkCoordinatorDefaultsTests {
     var result = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.Zero, 0);
 
     await Assert.That(result).IsEmpty();
+  }
+
+  [Test]
+  public async Task GetPerspectiveCoverageGapsAsync_ResumedWithoutProviderSupport_AsksFromTheStartAsync() {
+    var first = new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "P", EventCount = 1 };
+    IWorkCoordinator coordinator = new GapsFromTheStartCoordinator(first);
+
+    var result = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.Zero, 5, first);
+
+    await Assert.That(result).IsEquivalentTo([first])
+      .Because("a provider that cannot resume answers from the start rather than not at all (#2719)");
+  }
+
+  /// <summary>A provider that implements only the unresumed coverage-gap query.</summary>
+  private sealed class GapsFromTheStartCoordinator(PerspectiveCoverageGap gap) : MinimalWorkCoordinator, IWorkCoordinator {
+    Task<IReadOnlyList<PerspectiveCoverageGap>> IWorkCoordinator.GetPerspectiveCoverageGapsAsync(
+      TimeSpan settleWindow, int maxGaps, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([gap]);
   }
 
   [Test]
