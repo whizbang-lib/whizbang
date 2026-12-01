@@ -197,7 +197,7 @@ public sealed partial class IntegrityAuditWorker(
   private async Task _auditCoverageAsync(
       IServiceProvider services, IWorkCoordinator coordinator, IDispatcher dispatcher,
       Observability.StreamIntegrityMetrics? metrics, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
-    // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit — a
+    // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit: a
     // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
     // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
     // next cycle resumes after this page, so the gaps past the cap are reached too.

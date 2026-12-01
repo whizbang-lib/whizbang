@@ -36,7 +36,7 @@ public partial class IntegrityManifestReceptorTests {
         BulkBackfillThresholdEvents = 1000,
         MaxRepairAttemptsPerBucket = 5,
       }, tracker: tracker);
-    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UtcNow, "origin.requests");
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
 
     await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 1083)], ManifestLevel.Types) with {
@@ -63,7 +63,7 @@ public partial class IntegrityManifestReceptorTests {
     var sp = _provider(coordinator, transport,
       new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
       tracker: tracker);
-    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UtcNow, "origin.requests");
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
 
     await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.SmallType", 41, 42, 10)], ManifestLevel.Types) with {
@@ -84,7 +84,7 @@ public partial class IntegrityManifestReceptorTests {
     var sp = _provider(coordinator, transport,
       new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
       tracker: tracker, ledger: ledger);
-    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UtcNow, "origin.requests");
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     await _seedTypeLaneAsync(ledger, coordinator.OriginId, "Contracts.Healed");
     await _seedTypeLaneAsync(ledger, coordinator.OriginId, "Contracts.StillShort");
