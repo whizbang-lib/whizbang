@@ -34,6 +34,13 @@ namespace Whizbang.Core.Workers;
 /// exactly as the audit removes it), but a re-check never asks for a repair. When no row is that old, a tick claims
 /// nothing and sends nothing.
 /// </para>
+/// <para>
+/// #2723: the same tick also claims, once per <see cref="StreamIntegrityOptions.LedgerRecheckAfterMinutes"/>, the type
+/// lanes repair gave up on (unhealable, exhausted, or at <see cref="StreamIntegrityOptions.MaxRepairAttemptsPerBucket"/>)
+/// and asks each origin, once for all its claimed types, for each type's roll-up over its whole history. A (tenant, type)
+/// whose roll-up matches heals its type lane, whatever the seal and the other types, so a gap that has since closed stops
+/// holding the seal.
+/// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#idle-ledger-recheck</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs</tests>
@@ -140,10 +147,15 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       return;
     }
 
+    var threshold = now - TimeSpan.FromMinutes(_options.LedgerRecheckAfterMinutes);
     var claimed = await coordinator.IntegrityClaimLedgerRecheckAsync(
-      [.. origins.Select(o => o.OriginServiceId)], now - TimeSpan.FromMinutes(_options.LedgerRecheckAfterMinutes), now,
+      [.. origins.Select(o => o.OriginServiceId)], threshold, now, _options.LedgerRecheckRowsPerTick, cancellationToken)
+      .ConfigureAwait(false);
+    // #2723: and the type lanes repair gave up on, once per interval: their heal is a proof over the type's whole history.
+    var typeLanes = await coordinator.IntegrityClaimTypeLaneRecheckAsync(
+      [.. origins.Select(o => o.OriginServiceId)], threshold, _options.MaxRepairAttemptsPerBucket, now,
       _options.LedgerRecheckRowsPerTick, cancellationToken).ConfigureAwait(false);
-    if (claimed.Count == 0) {
+    if (claimed.Count == 0 && typeLanes.Count == 0) {
       return;   // no row is older than the threshold: the re-check has caught up.
     }
 
@@ -204,6 +216,75 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       metrics?.LedgerRowsRechecked.Add(count, new KeyValuePair<string, object?>("origin", originName));
       LogRechecked(_logger, count, group.Key.EventType, originName);
     }
+
+    await _recheckTypeLanesAsync(
+      coordinator, new RecheckAsker(services, transport, serializer, instanceProvider, requester, replyTopic, now), typeLanes,
+      byOrigin, knownGenerations, metrics, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Where a tick's asks go from: the scope's services, the transport and serializer, and this service's name,
+  /// return address and clock.</summary>
+  private sealed record RecheckAsker(
+    IServiceProvider Services, ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider? InstanceProvider,
+    string Requester, string ReplyTopic, DateTimeOffset Now);
+
+  /// <summary>
+  /// #2723: asks each origin of the claimed type lanes, once for all its claimed types, for each type's roll-up over its
+  /// whole history (<see cref="_askTypeLanesAsync"/>), naming the origin generation recorded for it (read once per origin
+  /// per tick, shared with the stream-level asks), and counts each claimed type lane as a re-checked row.
+  /// </summary>
+  private async Task _recheckTypeLanesAsync(
+      IWorkCoordinator coordinator, RecheckAsker asker, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeLanes,
+      Dictionary<Guid, (string OriginServiceName, string RequestTopic)> byOrigin, Dictionary<Guid, long?> knownGenerations,
+      StreamIntegrityMetrics? metrics, CancellationToken cancellationToken) {
+    foreach (var lanes in typeLanes.GroupBy(k => k.OriginServiceId)) {
+      var (originName, requestTopic) = byOrigin[lanes.Key];
+      if (!knownGenerations.TryGetValue(lanes.Key, out var knownGeneration)) {
+        knownGeneration = await coordinator.GetIntegritySealGenerationAsync(lanes.Key, cancellationToken).ConfigureAwait(false);
+        knownGenerations[lanes.Key] = knownGeneration;
+      }
+      await _askTypeLanesAsync(asker,
+        new TypeLaneAsk(originName, requestTopic, knownGeneration, [.. lanes.Select(k => k.EventType).Distinct(StringComparer.Ordinal)]),
+        cancellationToken).ConfigureAwait(false);
+      var count = lanes.Count();
+      metrics?.LedgerRowsRechecked.Add(count, new KeyValuePair<string, object?>("origin", originName));
+      LogTypeLanesRechecked(_logger, count, originName);
+    }
+  }
+
+  /// <summary>One origin's type-lane re-check: where it goes, the generation recorded for it, and the types it asks for.</summary>
+  private readonly record struct TypeLaneAsk(string OriginName, string RequestTopic, long? KnownGeneration, IReadOnlyList<string> EventTypes);
+
+  /// <summary>
+  /// #2723: asks an origin for the roll-up of each type over its whole history, as a re-check: a type-level answer from
+  /// the origin's stored digests, not windowed, so a match proves the type's gap closed whatever the seal and the other
+  /// types, and heals its type lanes (#2207). The answer is a compare, never a drill-down or a repair.
+  /// </summary>
+  private async Task _askTypeLanesAsync(RecheckAsker asker, TypeLaneAsk ask, CancellationToken cancellationToken) {
+    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
+      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
+      MessageId = new MessageId(TrackedGuid.New()),
+      Payload = new RequestIntegrityManifest {
+        RequesterService = asker.Requester,
+        Topic = asker.ReplyTopic,
+        EventTypes = ask.EventTypes,
+        Level = ManifestLevel.Types,
+        Windowed = false,
+        UseRecompute = false,
+        Recheck = true,
+        KnownOriginGeneration = ask.KnownGeneration,
+        RuleFingerprint = IntegrityPairGuard.Resolve(asker.Services).Stamp(ask.EventTypes),
+        RequestId = TrackedGuid.New(),
+        TraceParent = IntegrityTracing.CurrentTraceParent,
+      },
+      Hops = [ControlPlaneHop.Create(typeof(RequestIntegrityManifest), asker.InstanceProvider, asker.Now)],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      Target = ask.OriginName,
+    };
+    var serialized = asker.Serializer.SerializeEnvelope(envelope);
+    await asker.Transport.PublishAsync(serialized.JsonEnvelope,
+      IntegrityControlDestination.For(ask.RequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), _options),
+      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
   }
 
   [LoggerMessage(Level = LogLevel.Warning,
@@ -213,4 +294,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
   [LoggerMessage(Level = LogLevel.Debug,
     Message = "Idle ledger re-check asked '{OriginServiceName}' to answer {Count} stale row(s) of {EventType} again")]
   private static partial void LogRechecked(ILogger logger, int count, string eventType, string originServiceName);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Idle ledger re-check asked '{OriginServiceName}' for the whole-history roll-up of {Count} type lane(s) repair gave up on (#2723)")]
+  private static partial void LogTypeLanesRechecked(ILogger logger, int count, string originServiceName);
 }

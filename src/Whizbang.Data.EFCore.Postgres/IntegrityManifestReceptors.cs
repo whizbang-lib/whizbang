@@ -1442,6 +1442,11 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
     await _healProvenTypeLanesAsync(services, coordinator, message, matched, cancellationToken).ConfigureAwait(false);
+    if (message.Recheck) {
+      // #2723: a re-check of type lanes repair gave up on is a compare over the type's whole history: the heal above is all
+      // it does. It never seals, drills down or asks for a repair; the audit and the drain do those.
+      return true;
+    }
     if (mismatched.Count == 0 && undecided) {
       return true;   // #2588: nothing to repair, and nothing proven either: the window is not sealed.
     }
@@ -1513,6 +1518,15 @@ public sealed partial class IntegrityManifestReceptor(
           keys[i], origin.DigestLo, origin.DigestHi, mine?.DigestLo ?? 0, mine?.DigestHi ?? 0, IsDeficit: true, deficit);
       }
       _ = await ledger.TryBeginReportBatchAsync(observations, now, cooldown, cancellationToken).ConfigureAwait(false);
+      // #2723: a type lane holds one window. One repair gave up on for another window is re-armed for this one before the
+      // grant below, so the gap here is asked for though it is smaller than the deficit the row recorded. Bulk candidates
+      // come only from a windowed comparison, so the window has an end.
+      var rearmed = await coordinator.IntegrityRearmTypeLanesForWindowAsync(
+        message.OriginServiceId, keys, message.SinceSequence, message.ComputedThrough!.Value, options.MaxRepairAttemptsPerBucket,
+        now, cancellationToken).ConfigureAwait(false);
+      if (rearmed > 0) {
+        LogTypeLanesRearmed(logger, rearmed, message.OriginServiceName, message.ComputedThrough.Value);
+      }
       // #2658: granted only once it can leave. A grant whose send was then skipped spent an attempt and recorded neither a
       // wait nor a window, which left the type lane where nothing would ask again. Directed or not at all: without the
       // origin's carried address the ask waits for a checkpoint to teach it.
@@ -2063,6 +2077,9 @@ public sealed partial class IntegrityManifestReceptor(
               "vs origin '{OriginServiceName}' in the audited window; ONE state-only range-bounded redelivery replaces the per-stream drip")]
   static partial void LogBulkBackfillRequested(ILogger logger, string eventType, string? tenantScope, long deficit, string originServiceName);
 
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Re-armed {Count} type lane(s) of '{OriginServiceName}' that repair gave up on for another window, for the window through {ComputedThrough} this comparison found short (#2723)")]
+  private static partial void LogTypeLanesRearmed(ILogger logger, int count, string originServiceName, long computedThrough);
 
   [LoggerMessage(EventId = 68, Level = LogLevel.Information,
     Message = "AUDIT {Count} windowed stream bucket(s) from '{OriginServiceName}' left undecided: this service holds some " +
