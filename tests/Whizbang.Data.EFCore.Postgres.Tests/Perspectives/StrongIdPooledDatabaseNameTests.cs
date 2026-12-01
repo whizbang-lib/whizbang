@@ -28,8 +28,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard2")]
 public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
-  /// <summary>The pinned pooler image, listed in <c>.github/ci-images.txt</c>.</summary>
-  private const string PGBOUNCER_IMAGE = "edoburu/pgbouncer:v1.26.1-p0";
+  /// <summary>
+  /// The pooler image by tag and digest, as <c>.github/ci-images.txt</c> pins it, so the test pulls the image CI approved
+  /// and no other (round 10).
+  /// </summary>
+  private const string PGBOUNCER_IMAGE =
+    "edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624";
 
   private const int PGBOUNCER_PORT = 6432;
 
@@ -80,6 +84,16 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync("SELECT metadata::text FROM wh_service_instances WHERE instance_id = @row", instance))
       .Contains("\"strong_id_document_form\": \"uuid-string\"")
       .Because("the heartbeat says what this process writes, so the stored-form rewrite can start");
+  }
+
+  /// <summary>The image the fixture pulls is the one CI pins, digest and all.</summary>
+  [Test]
+  public async Task ThePoolerImage_IsTheOneCiPins_ByDigestAsync() {
+    var pinned = await File.ReadAllLinesAsync(Path.GetFullPath(Path.Combine(
+      AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".github", "ci-images.txt")));
+
+    await Assert.That(PGBOUNCER_IMAGE).Contains("@sha256:");
+    await Assert.That(pinned.Select(l => l.Trim())).Contains(PGBOUNCER_IMAGE);
   }
 
   /// <summary>A pooler that misses its deadline fails at once, saying what it was waiting for, rather than hanging.</summary>
