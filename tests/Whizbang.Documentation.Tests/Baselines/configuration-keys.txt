@@ -362,6 +362,7 @@ Whizbang:Storage:AzureBlob:Offloads:ServiceUri
 Whizbang:Storage:AzureBlob:ServiceUri
 Whizbang:StreamIdOrderingViolationSeverity
 Whizbang:StreamIntegrity:ArchivedPositionIndex:BatchSize
+Whizbang:StreamIntegrity:ArchivedPositionIndex:MaxCycleDuration
 Whizbang:StreamIntegrity:AuditEnabled
 Whizbang:StreamIntegrity:AuditIntervalMinutes
 Whizbang:StreamIntegrity:AuditOnStartup

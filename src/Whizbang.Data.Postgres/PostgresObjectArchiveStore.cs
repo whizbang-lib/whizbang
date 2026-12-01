@@ -635,12 +635,17 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AnUnreadableObject_IsCounted_NotMarkedIndexed_DoesNotHoldBackTheRest_AndIsReadAgainNextLapAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AFailedReadUnderShutdown_IsNotCounted_AndStopsTheCycleAsync</tests>
-  public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) {
+  public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) =>
+    (await IndexArchivedPositionsBatchAsync(maxObjects, cancellationToken).ConfigureAwait(false)).Indexed;
+
+  // One read of the walk: how many objects it indexed, and whether it reached the end of the pass (the walk starts over on
+  // the next read). The maintenance step reads batches until a pass ends or its time budget is spent (#2708).
+  internal async Task<(int Indexed, bool PassEnded)> IndexArchivedPositionsBatchAsync(int maxObjects, CancellationToken cancellationToken) {
     ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
     var due = new List<(Guid Stream, ManifestRow Row)>();
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
-        return 0;
+        return (0, true);
       }
       var after = _indexAfter;
       await using var command = new NpgsqlCommand(
@@ -661,7 +666,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       }
     }
     // The walk's next start: past the last object listed, or the beginning once the listing reached the end.
-    _indexAfter = due.Count < maxObjects ? null : new IndexCursor(due[^1].Stream, due[^1].Row.FirstVersion);
+    var passEnded = due.Count < maxObjects;
+    _indexAfter = passEnded ? null : new IndexCursor(due[^1].Stream, due[^1].Row.FirstVersion);
     var indexed = 0;
     foreach (var (stream, row) in due) {
       IReadOnlyList<ArchiveChunkLine> lines;
@@ -688,7 +694,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
         indexed++;
       }
     }
-    return indexed;
+    return (indexed, passEnded);
   }
 
 

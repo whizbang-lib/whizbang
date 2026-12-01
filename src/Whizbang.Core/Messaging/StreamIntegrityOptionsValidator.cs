@@ -93,6 +93,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how long an unknown answer stands before the event is asked again, and an empty wait re-asks it every lap (#2701)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
+    _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,
+      "it is the time one maintenance cycle spends reading archived objects back, and an empty budget reads none (#2708)");
     _atLeastOne(failures, "Exclusions:BatchSize", options.Exclusions.BatchSize,
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,
