@@ -786,6 +786,9 @@ public static class ServiceCollectionExtensions {
   /// <see cref="Npgsql.NpgsqlConnection"/> per <c>MoveAsync</c> call.
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ServiceCollectionExtensions_DeadLetterRegistrationTests.cs:AddDeadLetterStore_RegistersDeadLetterStoreAsSingletonAsync</tests>
+  internal static void _addClaimedEmissionStore(IServiceCollection services, string connectionString) =>
+    throw new NotImplementedException($"{services.Count} {connectionString}");
+
   internal static void _addDeadLetterStore(IServiceCollection services, string connectionString) {
     services.TryAddSingletonOverNullDefault<IDeadLetterStore>(sp =>
       new DapperDeadLetterStore(

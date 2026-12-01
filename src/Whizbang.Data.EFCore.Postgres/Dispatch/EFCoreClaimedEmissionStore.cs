@@ -105,6 +105,9 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
   }
 
   /// <inheritdoc />
+  public Task<Guid?> GetClaimedByAsync(string claimKey, CancellationToken cancellationToken) => Task.FromResult<Guid?>(null);
+
+  /// <inheritdoc />
   public async Task<bool> ReleaseAsync(string claimKey, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
 
