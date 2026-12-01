@@ -114,8 +114,9 @@ public class RequiresCapabilityTests {
   }
 
   [Test]
-  public async Task RequiresCapability_Hold_LeavesTheMessageInTheInbox_UntilTheCapabilityReturnsAsync() {
-    // Throw: the inbox fails the attempt and the message stays to be retried; nothing is completed or dead-lettered.
+  public async Task RequiresCapability_Hold_NamesTheHeldCapability_SoTheInboxCanParkItAsync() {
+    // The held capability is named so the inbox parks the message on its lock; Throw is what any path that cannot park
+    // does (the attempt fails and is retried). Deny names none, so it is never parked.
     var (held, heldLedger) = _build(CapabilityOutcome.Hold);
     var (denied, _) = _build(CapabilityOutcome.Deny);
 
@@ -124,6 +125,8 @@ public class RequiresCapabilityTests {
 
     await Assert.That(holding.OnDenied).IsEqualTo(DeniedAction.Throw);
     await Assert.That(holding.Reason).Contains("Hold");
+    await Assert.That(holding.HeldCapability).IsEqualTo("billing.email");
+    await Assert.That(denying.HeldCapability).IsNull();
     await Assert.That(denying.OnDenied).IsEqualTo(DeniedAction.Throw);
     await Assert.That(denying.Reason).Contains("denied");
     await Assert.That(heldLedger.Entries).IsEmpty();

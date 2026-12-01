@@ -13,7 +13,10 @@ namespace Whizbang.Core.OperatingMode;
 /// source generator records it (no reflection), and every receptor invocation path applies the capability's outcome
 /// before the receptor runs: Allow runs it; Suppress (and an Allowlist, which an attribute cannot judge without a
 /// target) skips it, completing the message with a dry-run ledger row; Substitute runs the capability's substitute
-/// instead; Hold and Deny fail the attempt, so the message is retried under the retry policy.
+/// instead; Hold parks an inbox message on the capability's lock (no attempt spent, no dead letter) until the
+/// capability stops resolving to Hold, and later messages of its stream park behind it; Deny (and a Hold where nothing
+/// can park, such as a direct dispatch or a host with no database driver) fails the attempt, so the message is retried
+/// under the retry policy.
 /// </summary>
 /// <param name="capability">The capability the receptor's effect needs.</param>
 /// <docs>operations/operating-mode/app-hooks#requires-capability</docs>
@@ -41,6 +44,9 @@ public static class RequiredCapabilities {
     ArgumentException.ThrowIfNullOrWhiteSpace(capability);
     _byReceptor[receptorType] = capability;
   }
+
+  /// <summary>Every capability a recorded receptor needs (#2714): what the operating mode's locks are kept for.</summary>
+  public static IReadOnlyCollection<string> All => [.. _byReceptor.Values.Distinct(StringComparer.OrdinalIgnoreCase)];
 
   /// <summary>The capability <paramref name="receptorType"/> needs, or null when it declares none.</summary>
   /// <param name="receptorType">The receptor.</param>
@@ -75,7 +81,8 @@ public sealed class RequiresCapabilityInterceptor(ExternalEffectGate gate, IEnum
     try {
       decision = _gate.Decide(capability, string.Empty);
     } catch (CapabilityHeldException held) {
-      return ValueTask.FromResult(InterceptorResult.Deny(DeniedAction.Throw, held.Message));
+      // Inbox delivery parks the message on the capability's lock until it returns; any other path fails its attempt.
+      return ValueTask.FromResult(InterceptorResult.Deny(DeniedAction.Throw, held.Message) with { HeldCapability = capability });
     } catch (CapabilityDeniedException denied) {
       return ValueTask.FromResult(InterceptorResult.Deny(DeniedAction.Throw, denied.Message));
     }

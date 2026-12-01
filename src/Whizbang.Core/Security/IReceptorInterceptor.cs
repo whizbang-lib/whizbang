@@ -76,6 +76,15 @@ public sealed record InterceptorResult(
     bool Allow,
     DeniedAction OnDenied = DeniedAction.DeadLetter,
     string? Reason = null) {
+  /// <summary>
+  /// The operating-mode capability whose Hold denied the receptor (#2714), or null. Inbox delivery parks such a message
+  /// on the capability's lock instead of failing its attempt; every other path treats the denial as
+  /// <see cref="DeniedAction.Throw"/>.
+  /// </summary>
+  /// <docs>operations/operating-mode/app-hooks#requires-capability</docs>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/RequiresCapabilityTests.cs:RequiresCapability_Hold_LeavesTheMessageInTheInbox_UntilTheCapabilityReturnsAsync</tests>
+  public string? HeldCapability { get; init; }
+
   /// <summary>Convenience: a permissive result.</summary>
   public static InterceptorResult Allowed { get; } = new(Allow: true);
 

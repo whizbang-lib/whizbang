@@ -1,11 +1,26 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.sql (#2713, #2714): the fleet request's
--- function, the fleet-state view and the dry-run ledger go, and wh_request_operating_mode returns to 860's. Lossy: the
+-- The reverse of 861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.sql (#2713, #2714): the lock tables (their
+-- parked inbox messages returned to the inbox first), the fleet request's function, the fleet-state view and the dry-run ledger go, and wh_request_operating_mode returns to 860's. Lossy: the
 -- view, the ledger and the fleet sequence are gone, so a fleet request after the reversal is applied above none.
 
 SELECT __SCHEMA__.drop_all_overloads('wh_request_fleet_operating_mode');
+SELECT __SCHEMA__.drop_all_overloads('wh_lock_hold_acquire');
+SELECT __SCHEMA__.drop_all_overloads('wh_lock_release_token');
+SELECT __SCHEMA__.drop_all_overloads('wh_lock_park_inbox_message');
+SELECT __SCHEMA__.drop_all_overloads('wh_lock_redispatch_parked');
+SELECT __SCHEMA__.drop_all_overloads('wh_lock_status');
+-- A parked inbox message returns to the inbox as it was before the tables go, so reversing never loses one.
+INSERT INTO __SCHEMA__.wh_inbox SELECT (jsonb_populate_record(NULL::__SCHEMA__.wh_inbox, w.parked_message -> 'inbox_row')).*
+FROM __SCHEMA__.wh_lock_waiters w WHERE w.parked_message ? 'inbox_row' ORDER BY w.request_seq ON CONFLICT DO NOTHING;
+INSERT INTO __SCHEMA__.wh_inbox_state SELECT (jsonb_populate_record(NULL::__SCHEMA__.wh_inbox_state, w.parked_message -> 'inbox_state')).*
+FROM __SCHEMA__.wh_lock_waiters w WHERE w.parked_message ? 'inbox_state' ORDER BY w.request_seq ON CONFLICT DO NOTHING;
+DROP TABLE IF EXISTS __SCHEMA__.wh_lock_history;
+DROP TABLE IF EXISTS __SCHEMA__.wh_lock_waiters;
+DROP TABLE IF EXISTS __SCHEMA__.wh_lock_holdings;
+DROP TABLE IF EXISTS __SCHEMA__.wh_locks;
+DROP SEQUENCE IF EXISTS __SCHEMA__.wh_lock_tokens;
 DROP TABLE IF EXISTS __SCHEMA__.wh_operating_dry_run_ledger;
 DROP TABLE IF EXISTS __SCHEMA__.wh_operating_fleet_answers;
 DROP TABLE IF EXISTS __SCHEMA__.wh_operating_fleet_requests;

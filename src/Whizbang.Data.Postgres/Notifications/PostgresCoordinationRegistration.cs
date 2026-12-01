@@ -51,6 +51,27 @@ internal static class PostgresCoordinationRegistration {
     // registration ran first.
     services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.Fleet.IOperatingFleetStore>(
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>()));
+    // #2714: the lock tables, and the operating mode's locks over them: a capability on Hold is a holding, a message that
+    // needs it is parked on it (as are its stream's later messages), and it returns when the capability does. The
+    // inbox worker finds the locks in its scope; they are also a gate, a health source and a hosted service.
+    services.TryAddSingleton<Whizbang.Core.Locks.ILockStore>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
+    services.TryAddSingleton<Whizbang.Core.Locks.ILockAdmin>(static sp => sp.GetRequiredService<Whizbang.Core.Locks.ILockStore>());
+    services.TryAddSingleton(static sp => new Whizbang.Core.OperatingMode.OperatingModeLocks(
+      sp.GetRequiredService<Whizbang.Core.Locks.ILockStore>(),
+      sp.GetRequiredService<Whizbang.Core.OperatingMode.IOperatingState>(),
+      () => sp.GetService<Whizbang.Core.Observability.IServiceInstanceProvider>()?.InstanceId ?? Guid.Empty,
+      () => sp.GetService<ISignalBus>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System,
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Core.OperatingMode.OperatingModeLocks>>()
+        ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Core.OperatingMode.OperatingModeLocks>.Instance,
+      sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IOperatingModeGate, Whizbang.Core.OperatingMode.OperatingModeLocks>(
+      static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>()));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Health.IWhizbangHealthSource, Whizbang.Core.OperatingMode.OperatingModeLocks>(
+      static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>()));
+    Whizbang.Core.Startup.StartupStageGatedServiceCollectionExtensions.AddHostedServiceAtStage(services, Whizbang.Core.Startup.StartupStage.Coordinate,
+      static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>());
     // #2714: the dry-run ledger, in this database, in place of the logged one.
     services.TryAddSingleton(static sp => new Whizbang.Data.Postgres.OperatingMode.PgDryRunLedger(
       sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>(),
