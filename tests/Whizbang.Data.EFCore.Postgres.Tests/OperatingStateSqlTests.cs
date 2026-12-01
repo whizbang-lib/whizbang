@@ -3,6 +3,7 @@
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -175,12 +176,13 @@ public class OperatingStateSqlTests : EFCoreTestBase {
   [Test]
   public async Task Fence_OverTheRealStore_BindsThenMatches_AndARestoredCopyIsDetectedAsync(CancellationToken cancellationToken) {
     var store = _store();
-    var fence = new EnvironmentFence(store, null, () => "env-a", TimeProvider.System, "instance-1");
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var fence = new EnvironmentFence(store, null, () => "env-a", time, "instance-1");
 
     var bound = await fence.EvaluateAsync(cancellationToken);
     var again = await fence.EvaluateAsync(cancellationToken);
     // The same database seen under another environment id is a copy that moved.
-    var moved = await new EnvironmentFence(store, null, () => "env-b", TimeProvider.System, "instance-1").EvaluateAsync(cancellationToken);
+    var moved = await new EnvironmentFence(store, null, () => "env-b", time, "instance-1").EvaluateAsync(cancellationToken);
 
     await Assert.That(bound.Verdict).IsEqualTo(EnvironmentFenceVerdict.Bound);
     await Assert.That(again.Verdict).IsEqualTo(EnvironmentFenceVerdict.Match);

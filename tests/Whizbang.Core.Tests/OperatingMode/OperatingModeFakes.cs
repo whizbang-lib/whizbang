@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Whizbang.Core.OperatingMode;
 
 namespace Whizbang.Core.Tests.OperatingMode;
@@ -194,5 +195,5 @@ internal static class Engines {
     new(mode, reason, actor, sequence, DateTimeOffset.UnixEpoch, bindingId, Guid.Parse("44444444-4444-4444-8444-444444444444"));
 
   public static EnvironmentFence Fence(FakeBindingStore store, FakeBrokerMarker? marker, string? environmentId = "env-a") =>
-    new(store, marker, () => environmentId, TimeProvider.System, "service/instance");
+    new(store, marker, () => environmentId, new FakeTimeProvider(DateTimeOffset.UnixEpoch), "service/instance");
 }
