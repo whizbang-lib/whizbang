@@ -82,6 +82,11 @@ public class AzureServiceBusOperatingModeTests {
     var (other, otherAdmin) = _marker();
     otherAdmin.Throw = new ServiceBusException("gone", ServiceBusFailureReason.MessagingEntityNotFound);
     await Assert.That(async () => await other.CheckAsync(_bound, true, CancellationToken.None)).Throws<ServiceBusException>();
+
+    // Any other failure is not a missing right or a broken link: it propagates rather than reading as unverifiable.
+    var (failing, failingAdmin) = _marker();
+    failingAdmin.Throw = new InvalidOperationException("the admin client is disposed");
+    await Assert.That(async () => await failing.CheckAsync(_bound, true, CancellationToken.None)).Throws<InvalidOperationException>();
   }
 
   [Test]
@@ -107,6 +112,40 @@ public class AzureServiceBusOperatingModeTests {
     await Assert.That(ServiceCollectionExtensions.NamespaceOf(
       "Endpoint=sb://Prod-Bus.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=a2V5")).IsEqualTo("prod-bus.servicebus.windows.net");
     await Assert.That(ServiceCollectionExtensions.NamespaceOf("not a connection string")).IsNull();
+    // A connection string without an endpoint names no namespace.
+    await Assert.That(ServiceCollectionExtensions.NamespaceOf("SharedAccessKeyName=k;SharedAccessKey=a2V5")).IsNull();
+  }
+
+  [Test]
+  public async Task RegisteredMarker_IsNamedForTheService_AndChecksThroughTheContainersAdminClientAsync() {
+    var admin = new MarkerAdminClient();
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddSingleton<IServiceBusAdminClient>(admin);
+    services.AddSingleton<Whizbang.Core.Observability.IServiceInstanceProvider>(new Whizbang.Core.Observability.ServiceInstanceProvider(
+      new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:ServiceName"] = "Orders" }).Build()));
+    services.AddAzureServiceBusTransport("Endpoint=sb://Orders-Bus.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=a2V5");
+    await using var provider = services.BuildServiceProvider();
+
+    var marker = (AzureServiceBusBindingMarker)provider.GetRequiredService<IEnvironmentBrokerMarker>();
+
+    await Assert.That(marker.TopicName).IsEqualTo("whizbang-environment.orders");
+    await Assert.That(marker.BrokerNamespace).IsEqualTo("orders-bus.servicebus.windows.net");
+    await Assert.That(await marker.CheckAsync(_bound, claimIfAbsent: true, CancellationToken.None)).IsEqualTo(BrokerMarkerCheck.Claimed);
+    await Assert.That(admin.Metadata[marker.TopicName]).IsEqualTo(AzureServiceBusBindingMarker.METADATA_PREFIX + _bound);
+  }
+
+  [Test]
+  public async Task RegisteredMarker_ForAConnectionStringWithoutANamespace_IsUnknownAsync() {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddAzureServiceBusTransport("SharedAccessKeyName=k;SharedAccessKey=a2V5");
+    await using var provider = services.BuildServiceProvider();
+
+    var marker = provider.GetRequiredService<IEnvironmentBrokerMarker>();
+
+    await Assert.That(marker.BrokerNamespace).IsEqualTo("unknown");
+    await Assert.That(((AzureServiceBusBindingMarker)marker).TopicName).IsEqualTo("whizbang-environment.service");
   }
 
   [Test]

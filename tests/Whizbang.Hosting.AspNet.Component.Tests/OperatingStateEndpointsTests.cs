@@ -56,6 +56,33 @@ public class OperatingStateEndpointsTests {
   }
 
   [Test]
+  public async Task OperatingStateEndpoint_IsServedOnItsOwnRoute_WithoutAnAvailabilityGateRegisteredAsync() {
+    // A host that maps the endpoint without the availability gate has no exemptions to add the route to.
+    using var host = new HostBuilder()
+      .ConfigureWebHost(web => {
+        web.UseTestServer();
+        web.ConfigureServices(s => {
+          s.AddRouting();
+          s.AddSingleton<IConfiguration>(new ConfigurationManager { ["Whizbang:OperatingMode"] = "ReadOnly" });
+          s.AddWhizbangOperatingState();
+        });
+        web.Configure(app => {
+          app.UseRouting();
+          app.UseEndpoints(e => e.MapWhizbangOperatingState("/ops/state"));
+        });
+      })
+      .Build();
+    await host.StartAsync();
+
+    var body = await host.GetTestClient().GetStringAsync("/ops/state");
+    using var json = JsonDocument.Parse(body);
+
+    await Assert.That(json.RootElement.GetProperty("mode").GetString()).IsEqualTo("ReadOnly");
+    await Assert.That(host.Services.GetService<WhizbangAvailabilityExemptions>()).IsNull();
+    await host.StopAsync();
+  }
+
+  [Test]
   public async Task MapWhizbangOperatingState_RequiresARouteBuilderAndAPatternAsync() {
     await Assert.That(() => OperatingStateEndpoints.MapWhizbangOperatingState(null!)).Throws<ArgumentNullException>();
   }

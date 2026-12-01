@@ -39,8 +39,7 @@ public sealed class RabbitMqBindingMarker : IEnvironmentBrokerMarker {
 
   /// <inheritdoc />
   public async Task<BrokerMarkerCheck> CheckAsync(Guid bindingId, bool claimIfAbsent, CancellationToken cancellationToken) {
-    var marked = await _readAsync(cancellationToken).ConfigureAwait(false);
-    if (marked is null) {
+    if (await _readAsync(cancellationToken).ConfigureAwait(false) is not { } marked) {
       if (!claimIfAbsent) {
         return BrokerMarkerCheck.Absent;
       }
