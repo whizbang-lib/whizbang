@@ -673,6 +673,9 @@ public static class ServiceCollectionExtensions {
         ct => OpenConnectionAsync(connectionString, ct),
         schema: null,
         logger: sp.GetService<ILogger<PostgresReceivedStreamResequencer>>()));
+    // The same repair on a schedule (#1627), a singleton maintenance step that keeps its lap's position.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.ReceivedStreamResequenceStep>(
+      global::Whizbang.Core.Workers.ReceivedStreamResequenceStep.FromServices));
   }
 
   /// <summary>

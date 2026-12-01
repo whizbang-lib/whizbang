@@ -35,6 +35,8 @@ public class DapperStreamPurgeTests : PostgresTestBase {
       await Assert.That(provider.GetRequiredService<IStreamPurger>()).IsTypeOf<PostgresStreamPurger>();
       await Assert.That(provider.GetRequiredService<IFanoutChildRefiler>()).IsTypeOf<PostgresFanoutChildRefiler>();
       await Assert.That(provider.GetRequiredService<IReceivedStreamResequencer>()).IsTypeOf<PostgresReceivedStreamResequencer>();
+      await Assert.That(provider.GetServices<Whizbang.Core.Workers.IMaintenanceStep>().OfType<Whizbang.Core.Workers.ReceivedStreamResequenceStep>().Count())
+        .IsEqualTo(1).Because("the re-sequence runs on a schedule by default (#1627)");
     }
   }
 

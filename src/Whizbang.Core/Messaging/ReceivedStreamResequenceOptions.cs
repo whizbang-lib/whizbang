@@ -1,0 +1,95 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+
+namespace Whizbang.Core.Messaging;
+
+/// <summary>
+/// The scheduled re-sequence of received streams stored out of their origins' order (#1627), bound from
+/// <c>Whizbang:ReceivedStreamResequence</c>. A late event of a received stream is stored after the events that arrived
+/// before it and the read model is rewound, so a replay folds the origin's order; the scheduled repair then stores the
+/// stream in that order too (<see cref="IReceivedStreamResequencer"/>), so a read by version agrees with the replay.
+/// </summary>
+/// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs</tests>
+public sealed class ReceivedStreamResequenceOptions {
+  /// <summary>The configuration section the options are bound from.</summary>
+  public const string SECTION = "Whizbang:ReceivedStreamResequence";
+
+  /// <summary>Run the repair in the maintenance cycle (<c>...:Enabled</c>, default true).</summary>
+  public bool Enabled { get; set; } = true;
+
+  /// <summary>
+  /// The pause after a lap has walked the whole store before the next lap starts (<c>...:Interval</c>, default 1 hour).
+  /// A lap that stops at <see cref="MaxStreamsPerCycle"/> continues on the next maintenance cycle without waiting.
+  /// Must be positive.
+  /// </summary>
+  public TimeSpan Interval { get; set; } = TimeSpan.FromHours(1);
+
+  /// <summary>
+  /// The streams one batch (one transaction) examines (<c>...:BatchSize</c>, default
+  /// <see cref="ReceivedStreamResequenceRequest.DEFAULT_BATCH_SIZE"/>). At least 1.
+  /// </summary>
+  public int BatchSize { get; set; } = ReceivedStreamResequenceRequest.DEFAULT_BATCH_SIZE;
+
+  /// <summary>The most streams one maintenance cycle examines (<c>...:MaxStreamsPerCycle</c>, default 1000). At least 1.</summary>
+  public int MaxStreamsPerCycle { get; set; } = 1000;
+
+  /// <summary>
+  /// Registers the options, bound from <see cref="SECTION"/> when the host has configuration, and their validator,
+  /// checked at host start. Safe to call more than once.
+  /// </summary>
+  /// <param name="services">The host's services.</param>
+  /// <returns>The same services.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs:TheTurnkeyPipeline_BindsTheOptionsFromConfiguration_AndValidatesThemAsync</tests>
+  public static IServiceCollection AddTo(IServiceCollection services) {
+    ArgumentNullException.ThrowIfNull(services);
+    services.AddOptions<ReceivedStreamResequenceOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ReceivedStreamResequenceOptions>, ReceivedStreamResequenceOptionsValidator>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<ReceivedStreamResequenceOptions>, ReceivedStreamResequenceOptionsBinder>(
+      sp => new ReceivedStreamResequenceOptionsBinder(sp.GetService<IConfiguration>())));
+    return services;
+  }
+}
+
+/// <summary>Binds <see cref="ReceivedStreamResequenceOptions"/> from configuration, when the host has any.</summary>
+/// <param name="configuration">The host's configuration, or null.</param>
+internal sealed class ReceivedStreamResequenceOptionsBinder(IConfiguration? configuration)
+    : IConfigureOptions<ReceivedStreamResequenceOptions> {
+  /// <inheritdoc />
+  public void Configure(ReceivedStreamResequenceOptions options) {
+    if (configuration is not null) {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+      configuration.GetSection(ReceivedStreamResequenceOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+    }
+  }
+}
+
+/// <summary>Refuses <see cref="ReceivedStreamResequenceOptions"/> whose bounds would walk nothing or spin.</summary>
+/// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs:TheValidator_RefusesBoundsThatWouldWalkNothingOrSpinAsync</tests>
+public sealed class ReceivedStreamResequenceOptionsValidator : IValidateOptions<ReceivedStreamResequenceOptions> {
+  /// <inheritdoc />
+  public ValidateOptionsResult Validate(string? name, ReceivedStreamResequenceOptions options) {
+    ArgumentNullException.ThrowIfNull(options);
+    List<string> failures = [];
+    if (options.Interval <= TimeSpan.Zero) {
+      failures.Add($"{ReceivedStreamResequenceOptions.SECTION}:Interval must be positive (was {options.Interval}); "
+        + "it is the pause between laps, and a pause of zero walks the store again on every cycle.");
+    }
+    if (options.BatchSize < 1) {
+      failures.Add($"{ReceivedStreamResequenceOptions.SECTION}:BatchSize must be at least 1 (was {options.BatchSize}); "
+        + "a batch below one examines no stream.");
+    }
+    if (options.MaxStreamsPerCycle < 1) {
+      failures.Add($"{ReceivedStreamResequenceOptions.SECTION}:MaxStreamsPerCycle must be at least 1 (was {options.MaxStreamsPerCycle}); "
+        + "a bound below one examines no stream.");
+    }
+    return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
+  }
+}

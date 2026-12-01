@@ -1422,7 +1422,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       ReceivedInboxMessageBuilder.Classify(scopeServiceProvider, envelope, messageTypeName),
       "TransportConsumer.Inbox", _eventMarkerResolver, _ephemeralModeResolver,
       scopeServiceProvider.GetService<ReceivedOriginStampMonitor>(),
-      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>());
+      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>(),
+      scopeServiceProvider.GetService<SequenceGapWaitPolicy>());
   }
 
   /// <summary>

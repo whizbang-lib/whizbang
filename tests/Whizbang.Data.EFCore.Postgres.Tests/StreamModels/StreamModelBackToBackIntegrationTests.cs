@@ -28,6 +28,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.StreamModels;
 public class StreamModelBackToBackIntegrationTests : EFCoreTestBase {
   [Test]
   public async Task RemoveRowThenAddRow_SentBackToBackAtTheLimit_BothSucceedAsync() {
+    // The stream model applies the caller's scope (#2674), so the commands are sent as one tenant's caller.
+    using var caller = StreamModelHost.AsTenant("tenant-a");
     await using var provider = _compose();
     var dispatcher = provider.GetRequiredService<IDispatcher>();
     var listId = TrackedGuid.New().Value;
@@ -47,6 +49,8 @@ public class StreamModelBackToBackIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task AnAddPastTheLimit_SentRightAfterTheAddsThatReachedIt_IsRefusedAsync() {
+    // The stream model applies the caller's scope (#2674), so the commands are sent as one tenant's caller.
+    using var caller = StreamModelHost.AsTenant("tenant-a");
     await using var provider = _compose();
     var dispatcher = provider.GetRequiredService<IDispatcher>();
     var listId = TrackedGuid.New().Value;
@@ -61,6 +65,8 @@ public class StreamModelBackToBackIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task AnUpdateOfARowAddedRightBefore_SeesTheRowAsync() {
+    // The stream model applies the caller's scope (#2674), so the commands are sent as one tenant's caller.
+    using var caller = StreamModelHost.AsTenant("tenant-a");
     await using var provider = _compose();
     var dispatcher = provider.GetRequiredService<IDispatcher>();
     var listId = TrackedGuid.New().Value;

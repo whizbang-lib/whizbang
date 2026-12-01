@@ -805,6 +805,17 @@ public sealed class EFCoreEventStore<TDbContext>(
       }, cancellationToken);
   }
 
+  /// <inheritdoc/>
+  /// <remarks>Reads <c>wh_stream_head</c>, the head the append's check reads (#2659).</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AStreamOnlyItsLedgerRowRecords_ReadThroughTheEventStore_ThenAppended_IsStoredAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:GetStreamHead_OfAStreamArchivedWhole_IsTheVersionItsLedgerRowRecordsAsync</tests>
+  public Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    _queryHistoryAsync(Whizbang.Data.Postgres.StreamHeadSql.Head, streamId, beforeEventId: null,
+      async reader => {
+        _ = await reader.ReadAsync(cancellationToken);
+        return reader.GetInt64(0);
+      }, cancellationToken);
+
   /// <summary>
   /// Restores scope from the dedicated scope column into the first hop's ScopeDelta.
   /// Returns the (possibly modified) hops list.

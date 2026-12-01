@@ -1195,11 +1195,16 @@ public static class JsonContextRegistry {
       _createProperty<long, MessageEnvelope<TBase>>(_options, "SourceCommitSequence", obj => obj.SourceCommitSequence, null),
       _createProperty<Guid?, MessageEnvelope<TBase>>(_options, "CausedByServiceId", obj => obj.CausedByServiceId, null),
       _createProperty<long?, MessageEnvelope<TBase>>(_options, "CausedByCommitSequence", obj => obj.CausedByCommitSequence, null),
+      // #1627: an order-critical event's predecessor, omitted when null like the attribute-honoring shape.
+      _createProperty<long?, MessageEnvelope<TBase>>(_options, "PredecessorCommitSequence", obj => obj.PredecessorCommitSequence, null),
+      _createProperty<string?, MessageEnvelope<TBase>>(_options, "PredecessorType", obj => obj.PredecessorType, null),
     };
     properties[3].ShouldSerialize = static (_, value) => value is int priority && priority != 0;
     properties[4].ShouldSerialize = static (_, value) => value is not null;
     properties[5].ShouldSerialize = static (_, value) => value is true;
     properties[6].ShouldSerialize = static (_, value) => value is true;
+    properties[13].ShouldSerialize = static (_, value) => value is not null;
+    properties[14].ShouldSerialize = static (_, value) => value is not null;
 
     // Constructor parameters for deserialization. Version and DispatchContext bind through the constructor
     // (which supplies the v1 dispatch context when absent); the origin and causality pairs are init-only
@@ -1214,6 +1219,8 @@ public static class JsonContextRegistry {
       _ctorParam("SourceCommitSequence", typeof(long), 6),
       _ctorParam("CausedByServiceId", typeof(Guid?), 7),
       _ctorParam("CausedByCommitSequence", typeof(long?), 8),
+      _ctorParam("PredecessorCommitSequence", typeof(long?), 9),
+      _ctorParam("PredecessorType", typeof(string), 10),
     };
 
     var objectInfo = new JsonObjectInfoValues<MessageEnvelope<TBase>> {
@@ -1228,6 +1235,8 @@ public static class JsonContextRegistry {
         SourceCommitSequence = (long)args[6],
         CausedByServiceId = (Guid?)args[7],
         CausedByCommitSequence = (long?)args[8],
+        PredecessorCommitSequence = (long?)args[9],
+        PredecessorType = (string?)args[10],
       },
       ConstructorParameterMetadataInitializer = () => ctorParams,
       PropertyMetadataInitializer = _ => properties

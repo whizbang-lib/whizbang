@@ -242,4 +242,7 @@ internal sealed class TestInventoryStreamModel : IStreamModel<InventoryLevelDto>
     _inventory.TryGetValue(streamId, out var inventory);
     return Task.FromResult(inventory);
   }
+
+  public Task<InventoryLevelDto?> GetUnscopedAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    GetAsync(streamId, cancellationToken);
 }

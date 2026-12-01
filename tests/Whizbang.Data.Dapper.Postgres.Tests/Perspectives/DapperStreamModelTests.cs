@@ -15,6 +15,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Policies;
+using Whizbang.Core.Security;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Dapper.Custom;
@@ -71,7 +72,7 @@ public class DapperStreamModelTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task GetAsync_FoldsTheEventsAfterTheStoredRowsPosition_OntoTheRowAsync() {
+  public async Task GetUnscopedAsync_FoldsTheEventsAfterTheStoredRowsPosition_OntoTheRowAsync() {
     await using var provider = _compose();
     var listId = TrackedGuid.New().Value;
     var events = provider.GetRequiredService<IEventStore>();
@@ -84,7 +85,7 @@ public class DapperStreamModelTests : PostgresTestBase {
       new PerspectiveMetadata { EventId = first.ToString(), EventType = "DapperRowAdded" });
 
     await using var scope = provider.CreateAsyncScope();
-    var model = await scope.ServiceProvider.GetRequiredService<IStreamModel<DapperRowList>>().GetAsync(listId);
+    var model = await scope.ServiceProvider.GetRequiredService<IStreamModel<DapperRowList>>().GetUnscopedAsync(listId);
 
     await Assert.That(model!.Rows).IsEquivalentTo(["a", "b", "c"]);
     await Assert.That((await rows.GetByStreamIdAsync(listId))!.Rows).IsEquivalentTo(["a"])
@@ -92,7 +93,7 @@ public class DapperStreamModelTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task GetAsync_OfAStreamWithNoRow_FoldsTheWholeStreamAsync() {
+  public async Task GetUnscopedAsync_OfAStreamWithNoRow_FoldsTheWholeStreamAsync() {
     await using var provider = _compose();
     var listId = TrackedGuid.New().Value;
     var events = provider.GetRequiredService<IEventStore>();
@@ -100,9 +101,44 @@ public class DapperStreamModelTests : PostgresTestBase {
     _ = await _appendAsync(events, listId, "b");
 
     await using var scope = provider.CreateAsyncScope();
-    var model = await scope.ServiceProvider.GetRequiredService<IStreamModel<DapperRowList>>().GetAsync(listId);
+    var model = await scope.ServiceProvider.GetRequiredService<IStreamModel<DapperRowList>>().GetUnscopedAsync(listId);
 
     await Assert.That(model!.Rows).IsEquivalentTo(["a", "b"]);
+  }
+
+  [Test]
+  public async Task GetAsync_ARowOfAnotherTenant_IsNone_AndItsTenantAndGetUnscopedAsyncReadItAsync() {
+    await using var provider = _compose();
+    var listId = TrackedGuid.New().Value;
+    var only = await _appendAsync(provider.GetRequiredService<IEventStore>(), listId, "a");
+    await provider.GetRequiredService<IPerspectiveStore<DapperRowList>>().UpsertAsync(
+      listId, new DapperRowList { ListId = listId, Rows = ["stored"] }, new PerspectiveScope { TenantId = "tenant-a" }, false,
+      new PerspectiveMetadata { EventId = only.ToString(), EventType = "DapperRowAdded" });
+
+    var asOther = await _readAsync(provider, "tenant-b", listId, unscoped: false);
+    var unscoped = await _readAsync(provider, "tenant-b", listId, unscoped: true);
+    var asOwner = await _readAsync(provider, "tenant-a", listId, unscoped: false);
+
+    await Assert.That(asOther).IsNull().Because("the Dapper store reads the row's scope with its version, and it is not the caller's");
+    await Assert.That(unscoped!.Rows).IsEquivalentTo(["stored"]);
+    await Assert.That(asOwner!.Rows).IsEquivalentTo(["stored"]);
+  }
+
+  private static async Task<DapperRowList?> _readAsync(ServiceProvider provider, string tenant, Guid listId, bool unscoped) {
+    ScopeContextAccessor.CurrentContext = new ScopeContext {
+      Scope = new PerspectiveScope { TenantId = tenant },
+      Roles = new HashSet<string>(),
+      Permissions = new HashSet<Permission>(),
+      SecurityPrincipals = new HashSet<SecurityPrincipalId>(),
+      Claims = new Dictionary<string, string>(),
+    };
+    try {
+      await using var scope = provider.CreateAsyncScope();
+      var lists = scope.ServiceProvider.GetRequiredService<IStreamModel<DapperRowList>>();
+      return unscoped ? await lists.GetUnscopedAsync(listId) : await lists.GetAsync(listId);
+    } finally {
+      ScopeContextAccessor.CurrentContext = null;
+    }
   }
 
   private static async Task<Guid> _appendAsync(IEventStore events, Guid listId, string row) {
@@ -131,6 +167,7 @@ public class DapperStreamModelTests : PostgresTestBase {
       NullLogger<DapperPostgresEventStore>.Instance));
     services.AddSingleton<IPerspectiveStore<DapperRowList>>(
       new DapperPostgresPerspectiveStore<DapperRowList>(ConnectionString, TABLE_NAME, JsonContextRegistry.CreateCombinedOptions()));
+    services.AddSingleton<IScopeContextAccessor, ScopeContextAccessor>();
     services.AddPerspectiveRunners();
     return services.BuildServiceProvider();
   }

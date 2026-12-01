@@ -5108,6 +5108,22 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MixedStreamGuardSqlTests.cs:Store_DirectCommitOfASourcedEventOnAnEphemeralStream_ThrowsMixedStreamEventExceptionAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamSealingSqlTests.cs:StoreOutboxMessages_AnAwaitedWriteToASealedStream_ThrowsStreamSealedException_AndStoresNothingAsync</tests>
   public bool RaiseOnMixedStream { get; init; }
+
+  /// <summary>
+  /// The version of this event's stream its unit of work read, when the event is the unit's first on that stream (#2659):
+  /// the store appends it only if the stream is still at that version, and otherwise refuses the write with
+  /// <see cref="StreamVersionConflictException"/>. Stamped by the unit of work when it reads the stream through
+  /// <see cref="Perspectives.IStreamModel{TModel}"/> (or names a version through <see cref="StreamVersionExpectation"/>),
+  /// never set by hand. Null (the default) appends as before.
+  /// </summary>
+  /// <remarks>
+  /// Checked only on a write its caller awaits (<see cref="RaiseOnMixedStream"/>): a background write carries many
+  /// callers' messages, and one caller's conflict must not roll back the others. Never stored: it rides the call that
+  /// stores the batch.
+  /// </remarks>
+  /// <docs>fundamentals/event-store/optimistic-concurrency</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingAnOlderVersion_RaisesAndStoresNothingAsync</tests>
+  public long? ExpectedStreamVersion { get; init; }
 }
 /// <summary>
 /// Per-group view over coalesce-pending outbox rows, returned by
@@ -5229,6 +5245,24 @@ public record InboxMessage : Whizbang.Core.Priority.IPrioritized {
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   public long SourceCommitSequence { get; init; }
+
+  /// <summary>
+  /// #1627: for a received order-critical event whose producer named its stream's previous published event, of a type
+  /// this service consumes, that event's commit sequence at <see cref="SourceServiceId"/>; null otherwise. The copy into
+  /// the event store holds the row until an event of that origin at that position is stored, or
+  /// <see cref="PredecessorWaitMilliseconds"/> passes. Persisted into <c>wh_inbox.source_predecessor_sequence</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderGapWaitTests.cs</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>
+  /// #1627: the longest the event waits for <see cref="PredecessorCommitSequence"/>, in milliseconds from its arrival;
+  /// null when it waits for nothing. Persisted into <c>wh_inbox.predecessor_wait_ms</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderGapWaitTests.cs</tests>
+  public int? PredecessorWaitMilliseconds { get; init; }
 
   /// <summary>
   /// The dead letter this message re-enters the inbox from, set only by dead-letter recovery. A message that
@@ -6041,6 +6075,19 @@ public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   public long? OriginCommitSequence { get; init; }
+
+  /// <summary>
+  /// #1627: for an order-critical event (held until stamped) written here, the commit sequence of its stream's previous
+  /// published event, as the stamper recorded it; null for every other row. The drain puts it on the envelope.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>#1627: the type of the event <see cref="PredecessorCommitSequence"/> names; null when it names none.</summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public string? PredecessorEventType { get; init; }
 
   /// <summary>
   /// Slice 1 of release/v0.648.0-alpha.1 — the row's existing <c>wh_outbox.error</c>

@@ -523,6 +523,12 @@ public static class PostgresDriverExtensions {
             sp.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync,
             schema: defaultSchema(sp),
             logger: sp.GetService<ILogger<PostgresReceivedStreamResequencer>>()));
+        // TURNKEY: the same repair on a schedule (#1627): a singleton maintenance step, so the lap's position and the time
+        // the next lap is due last as long as the host. Bounded per cycle, idle-gated, off with
+        // Whizbang:ReceivedStreamResequence:Enabled=false.
+        // <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.ReceivedStreamResequenceStep>(
+          global::Whizbang.Core.Workers.ReceivedStreamResequenceStep.FromServices));
 
         // TURNKEY: managed-resource health for the event-store DB. AlwaysRequired — a DB fault is a
         // real fault even during a migration (the migration needs it), so this replaces a consumer's

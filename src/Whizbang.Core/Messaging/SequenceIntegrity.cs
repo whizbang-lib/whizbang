@@ -25,6 +25,10 @@ public enum SequenceIntegrity {
   /// </summary>
   Bounded = 1,
 
-  /// <summary>Hold the event until it is stamped, however long that takes.</summary>
+  /// <summary>
+  /// Hold the event until it is stamped, however long that takes. The event also carries its stream's previous published
+  /// event, so a receiver that consumes that event's type holds it, for a bounded gap wait, until the predecessor has
+  /// arrived when the transport delivers the two out of order (#1627).
+  /// </summary>
   UntilStamped = 2,
 }

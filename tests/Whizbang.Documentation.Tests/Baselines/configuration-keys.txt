@@ -74,6 +74,7 @@ Whizbang:Core:EmptyStreamIdPolicy
 Whizbang:Core:EnableTagProcessing
 Whizbang:Core:MaxMessagePayloadBytes
 Whizbang:Core:MessagePayloadWarningRatio
+Whizbang:Core:SequenceGapWait
 Whizbang:Core:SequenceHoldSampleInterval
 Whizbang:Core:SequenceHoldTime
 Whizbang:Core:SequenceHoldWarningAge
@@ -252,6 +253,10 @@ Whizbang:Postgres:InitialRetryDelay
 Whizbang:Postgres:MaxInFlightCommands
 Whizbang:Postgres:MaxRetryDelay
 Whizbang:Postgres:RetryIndefinitely
+Whizbang:ReceivedStreamResequence:BatchSize
+Whizbang:ReceivedStreamResequence:Enabled
+Whizbang:ReceivedStreamResequence:Interval
+Whizbang:ReceivedStreamResequence:MaxStreamsPerCycle
 Whizbang:Redelivery:MaxBytesPerComposite
 Whizbang:Redelivery:MaxEventsPerRequest
 Whizbang:Redelivery:MaxInnerEventsPerComposite

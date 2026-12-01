@@ -357,8 +357,8 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       }
     }
 
-    // Default column name is snake_case of property name
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     return new PhysicalFieldInfo(
         PropertyName: propertyName,
@@ -428,8 +428,8 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       }
     }
 
-    // Default column name is snake_case of property name
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     // If not indexed, set index type to None
     if (!isIndexed) {

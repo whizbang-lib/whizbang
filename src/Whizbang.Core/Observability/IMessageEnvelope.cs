@@ -120,6 +120,21 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   long? CausedByCommitSequence => null;
 
   /// <summary>
+  /// #1627: for an order-critical event, the commit sequence of its stream's previous published event at the
+  /// producer; null by default and for every other event.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs:AnEnvelopeThatIsNotAMessageEnvelope_NamesNoPredecessorAsync</tests>
+  [JsonPropertyName("pseq")]
+  long? PredecessorCommitSequence => null;
+
+  /// <summary>#1627: the type of the event <see cref="PredecessorCommitSequence"/> names; null by default.</summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs:AnEnvelopeThatIsNotAMessageEnvelope_NamesNoPredecessorAsync</tests>
+  [JsonPropertyName("ptyp")]
+  string? PredecessorType => null;
+
+  /// <summary>
   /// Returns the <see cref="ReceptorInvocations"/> list, creating and assigning it on the
   /// envelope if it was null. Default implementation throws: an envelope type must opt in
   /// to tracking by overriding this member. Callers (notably

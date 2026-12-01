@@ -142,11 +142,11 @@ public static class CollectivePhysicalColumns {
   public static string JsonbKeySetSql(string sourceSql, string pathSql, string valueSql) =>
     "jsonb_set(NULLIF(" + sourceSql + ", 'null'::jsonb), " + pathSql + ", " + valueSql + ")";
 
-  /// <summary>A column name as a quoted Postgres identifier.</summary>
-  public static string Quote(string column) {
-    ArgumentNullException.ThrowIfNull(column);
-    return "\"" + column.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-  }
+  /// <summary>
+  /// A column name as the quoted identifier PostgreSQL stores for it written bare: ASCII letters folded to lower case,
+  /// so a mixed-case <c>ColumnName</c> names the column the schema created (#2686).
+  /// </summary>
+  public static string Quote(string column) => PgIdentifier.QuoteFolded(column);
 
   /// <summary>
   /// A computed setter's comparison of a column against a parameter, null-safe so it agrees with the C# comparison

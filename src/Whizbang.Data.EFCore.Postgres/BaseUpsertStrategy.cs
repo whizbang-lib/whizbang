@@ -1031,7 +1031,7 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       }
 
       var key = PerspectiveDocumentSerialization.StoredName(typeof(TModel), field.PropertyName).Replace("'", "''");
-      var column = "\"" + field.ColumnName.Replace("\"", "\"\"") + "\"";
+      var column = Whizbang.Data.Postgres.PgIdentifier.QuoteFolded(field.ColumnName);
       document = $"CASE WHEN {column} IS NULL THEN ({document}) - '{key}' "
         + $"ELSE jsonb_set({document}, ARRAY['{key}'], {column}) END";
     }

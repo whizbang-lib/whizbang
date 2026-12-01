@@ -29,7 +29,7 @@ public class StreamModelTests {
   public async Task GetAsync_ReturnsTheFoldsModelAsync() {
     var model = new RbModel { Id = _stream, Marks = "folded" };
     var fold = new FakeFold { Result = model };
-    var streamModel = new StreamModel<RbModel>(fold, new ServiceCollection().BuildServiceProvider());
+    var streamModel = new StreamModel<RbModel>(fold, _servicesWith(new FakeDeserializer()));
 
     var read = await streamModel.GetAsync(_stream);
 
@@ -40,7 +40,7 @@ public class StreamModelTests {
   [Test]
   public async Task GetAsync_WithNoUnitOfWorkOpen_PassesNoPendingEventsAsync() {
     var fold = new FakeFold();
-    var streamModel = new StreamModel<RbModel>(fold, new ServiceCollection().BuildServiceProvider());
+    var streamModel = new StreamModel<RbModel>(fold, _servicesWith(new FakeDeserializer()));
 
     _ = await streamModel.GetAsync(_stream);
 
@@ -175,8 +175,14 @@ public class StreamModelTests {
     await Assert.That(() => new StreamModel<RbModel>(new FakeFold(), null!)).Throws<ArgumentNullException>();
   }
 
+  // These tests are about the fold the read asks for, not the caller's scope (StreamModelScopeTests), so they read under a
+  // Global default scope, which needs no scope context.
   private static ServiceProvider _servicesWith(FakeDeserializer deserializer) =>
-    new ServiceCollection().AddSingleton<ILifecycleMessageDeserializer>(deserializer).BuildServiceProvider();
+    new ServiceCollection()
+      .AddSingleton<ILifecycleMessageDeserializer>(deserializer)
+      .AddSingleton(Microsoft.Extensions.Options.Options.Create(
+        new Whizbang.Core.Configuration.WhizbangCoreOptions { DefaultQueryScope = Whizbang.Core.Lenses.QueryScope.Global }))
+      .BuildServiceProvider();
 
   /// <summary>An outbox message carrying <paramref name="payload"/> as the dispatcher builds one for an event.</summary>
   private static OutboxMessage _event(IEvent payload, FakeDeserializer deserializer) {
@@ -210,10 +216,14 @@ public class StreamModelTests {
     public List<IReadOnlyList<PendingStreamEvent>> Pending { get; } = [];
     public IReadOnlyList<Type> EventTypes { get; } = [typeof(RbMarked), typeof(RbOther)];
 
-    public Task<RbModel?> FoldAsync(Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, CancellationToken cancellationToken = default) {
+    public Task<RbModel?> FoldAsync(Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException("the stream model asks with options");
+
+    public Task<StreamFold<RbModel>> FoldAsync(Guid streamId, IReadOnlyList<PendingStreamEvent> pendingEvents, StreamFoldOptions options,
+        CancellationToken cancellationToken = default) {
       StreamIds.Add(streamId);
       Pending.Add(pendingEvents);
-      return Task.FromResult(Result);
+      return Task.FromResult(new StreamFold<RbModel>(Result));
     }
   }
 

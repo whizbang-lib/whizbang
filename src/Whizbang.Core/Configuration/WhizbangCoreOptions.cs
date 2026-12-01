@@ -292,6 +292,20 @@ public sealed class WhizbangCoreOptions {
   /// </summary>
   /// <docs>fundamentals/messaging/sequence-integrity#watching-held-messages</docs>
   public TimeSpan SequenceHoldSampleInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+  /// <summary>
+  /// The longest a received order-critical event (<see cref="Messaging.SequenceIntegrity.UntilStamped"/>) waits for its
+  /// stream's previous published event when the transport delivered the two out of order and this service consumes the
+  /// predecessor's type, unless the event's type names its own (<c>[SequenceIntegrity(GapWaitMilliseconds = ...)]</c>).
+  /// Default 30 seconds; zero or less turns the wait off. Bound from <c>Whizbang:Core:SequenceGapWait</c>.
+  /// </summary>
+  /// <remarks>
+  /// At the bound the event proceeds, and the read model is corrected by the rewind a late event triggers, so a lost,
+  /// at-most-once or filtered predecessor never stalls the stream (#1627).
+  /// </remarks>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/SequenceGapWaitPolicyTests.cs:OutOfTheBox_AnEventWaitsThirtySecondsForAConsumedPredecessorAsync</tests>
+  public TimeSpan SequenceGapWait { get; set; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>

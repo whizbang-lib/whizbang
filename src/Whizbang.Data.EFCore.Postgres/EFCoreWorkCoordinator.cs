@@ -5930,8 +5930,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
-    // StreamArchivedException.
-    await Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
+    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       var now = DateTime.UtcNow;
       // The store reports which rows it skipped because the same message id already existed. With
       // deterministic emission identity (EmissionIdentity) a skipped row is the republish a retry would
@@ -5955,7 +5955,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       if (cmd.Transaction is null) {
         await DoorbellRinger.RingAsync(connectionScope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
       }
-    }, logger: _logger, cancellationToken: cancellationToken))));
+    }, logger: _logger, cancellationToken: cancellationToken)))));
   }
 
   /// <inheritdoc />
@@ -6922,6 +6922,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Error = await _stringOrNullAsync(reader, 15, cancellationToken),
         Priority = reader.GetInt32(16),
         StreamPosition = reader.GetInt64(17),
+        // 851 (#1627): an order-critical event's published predecessor, appended after the position.
+        PredecessorCommitSequence = await _valueOrNullAsync(reader, 18, reader.GetInt64, cancellationToken),
+        PredecessorEventType = await _stringOrNullAsync(reader, 19, cancellationToken),
       };
 
   private static async Task<string?> _stringOrNullAsync(

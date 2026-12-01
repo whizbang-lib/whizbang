@@ -123,6 +123,29 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public long? CausedByCommitSequence { get; init; }
 
   /// <summary>
+  /// For an order-critical event (<see cref="Messaging.SequenceIntegrity.UntilStamped"/>), the commit sequence its
+  /// producer stamped on the previous event of its stream that went out carrying its own sequence; null for every
+  /// other event (#1627). A receiver that consumes <see cref="PredecessorType"/> holds this event, for a bounded time,
+  /// until an event of <see cref="SourceServiceId"/> at this position has arrived. Omitted from the wire when null, so
+  /// the normal flow carries nothing new, and a wire without it (an older producer) reads as the normal flow.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs</tests>
+  [JsonPropertyName("pseq")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>
+  /// The type of the event <see cref="PredecessorCommitSequence"/> names, in the assembly-qualified wire form; null when
+  /// it names none (#1627). Omitted from the wire when null.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs</tests>
+  [JsonPropertyName("ptyp")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? PredecessorType { get; init; }
+
+  /// <summary>
   /// The <c>wh_event_store.commit_sequence</c> value stamped by THIS database's stamper when
   /// the event was written locally. Distinct from <see cref="SourceCommitSequence"/>, which
   /// belongs to the originating service; <c>LocalCommitSequence</c> is the consuming database's
@@ -269,6 +292,8 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     SourceCommitSequence = source.SourceCommitSequence,
     CausedByServiceId = source.CausedByServiceId,
     CausedByCommitSequence = source.CausedByCommitSequence,
+    PredecessorCommitSequence = source.PredecessorCommitSequence,
+    PredecessorType = source.PredecessorType,
     LocalCommitSequence = source.LocalCommitSequence,
     LocalStreamVersion = source.LocalStreamVersion,
     Flags = source.Flags,

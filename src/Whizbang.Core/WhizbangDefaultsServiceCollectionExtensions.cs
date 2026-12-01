@@ -140,6 +140,8 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // The payload limit reads the options, the catalog and every registered hook once, at first use.
     services.TryAddSingleton(Messaging.MessagePayloadLimits.Create);
     services.TryAddSingleton(Messaging.SequenceIntegrityPolicy.Create);
+    // #1627: the receive path's gap-wait decision for an order-critical event, from the options, catalog and consumers.
+    services.TryAddSingleton(Messaging.SequenceGapWaitPolicy.Create);
     services.AddMetrics();
     services.TryAddEmptyConfiguration();
     // Named circuit breakers read Whizbang:CircuitBreakers:<name> over their code values (#1012).

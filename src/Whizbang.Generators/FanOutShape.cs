@@ -148,10 +148,14 @@ internal static class FanOutShape {
 
   internal static bool IsValidKey(IPropertySymbol key) => IsPhysicalField(key) && IsIndexed(key) && CanHoldStreamId(key);
 
-  /// <summary>The key's column: its <c>[PhysicalField(ColumnName)]</c>, else its snake_case name, as the schema names it.</summary>
+  /// <summary>
+  /// The key's column: its <c>[PhysicalField(ColumnName)]</c>, else its snake_case name, folded, as the schema names it
+  /// (#2686).
+  /// </summary>
   internal static string ColumnName(IPropertySymbol key) =>
-    _attribute(key, PHYSICAL_FIELD)!.NamedArguments.FirstOrDefault(static a => a.Key == "ColumnName").Value.Value as string
-      ?? NamingConventionUtilities.ToSnakeCase(key.Name);
+    PostgresIdentifiers.ColumnName(
+      _attribute(key, PHYSICAL_FIELD)!.NamedArguments.FirstOrDefault(static a => a.Key == "ColumnName").Value.Value as string,
+      key.Name);
 
   private static ExpressionSyntax? _returned(PropertyDeclarationSyntax property) {
     if (property.ExpressionBody is { } expressionBody) {

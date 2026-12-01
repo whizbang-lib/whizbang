@@ -239,8 +239,8 @@ public partial class DapperWorkCoordinator(
 
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
-    // StreamArchivedException.
-    await Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
+    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
@@ -255,7 +255,7 @@ public partial class DapperWorkCoordinator(
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
       // #720: ring the doorbells the store queued, after its commit.
       await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
-    }, logger: _logger, cancellationToken: cancellationToken))));
+    }, logger: _logger, cancellationToken: cancellationToken)))));
   }
 
   /// <inheritdoc />
@@ -779,6 +779,14 @@ public partial class DapperWorkCoordinator(
     Attempts = r.attempts,
     PartitionNumber = r.partition_number,
     IsEvent = r.is_event,
+    // #1627: the event-store columns the drain stamps the envelope's origin position from, and an order-critical
+    // event's published predecessor (851). The first three were never mapped, so every event this driver drained went
+    // out with no origin position.
+    CommitSequence = r.commit_sequence,
+    OriginServiceId = r.origin_service_id,
+    OriginCommitSequence = r.origin_commit_sequence,
+    PredecessorCommitSequence = r.predecessor_commit_sequence,
+    PredecessorEventType = r.predecessor_event_type,
     Error = r.error,
     Priority = r.priority,
     StreamPosition = r.stream_position,
@@ -803,6 +811,12 @@ public partial class DapperWorkCoordinator(
     public int priority { get; set; }
     // 579 (#2551): the row's emission position, its place in its stream.
     public long stream_position { get; set; }
+    public long? commit_sequence { get; set; }
+    public Guid? origin_service_id { get; set; }
+    public long? origin_commit_sequence { get; set; }
+    // 851 (#1627): an order-critical event's published predecessor.
+    public long? predecessor_commit_sequence { get; set; }
+    public string? predecessor_event_type { get; set; }
   }
 
   private sealed class InboxBatchRowDto {
