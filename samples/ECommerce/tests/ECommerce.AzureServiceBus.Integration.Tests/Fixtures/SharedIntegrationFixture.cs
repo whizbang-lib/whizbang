@@ -60,13 +60,12 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     // Create network for Service Bus emulator and SQL Server
     _network = new NetworkBuilder().Build();
 
-    // Create SQL Server container with increased memory for Service Bus emulator
-    // The Service Bus emulator requires SQL Server and can run out of memory on ARM64
-    // 6GB is required for SQL Server 2022 on ARM64 to handle the Service Bus emulator workload
-    _mssqlContainer = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04")
+    // SQL sidecar for the Service Bus emulator: the multi-arch Azure SQL Database image, so it runs natively
+    // on ARM64 hosts instead of under x86 emulation. 6GB keeps the emulator workload from running out of memory.
+    _mssqlContainer = new MsSqlBuilder(ServiceBusEmulatorImages.SQL_SERVER)
       .WithNetwork(_network)
       .WithNetworkAliases("database-container")  // Network alias for Service Bus emulator to find SQL Server
-      .WithCreateParameterModifier(x => x.HostConfig.Memory = 6L * 1024 * 1024 * 1024)  // 6GB memory limit for ARM64
+      .WithCreateParameterModifier(x => x.HostConfig.Memory = 6L * 1024 * 1024 * 1024)  // 6GB memory limit
       .Build();
 
     // Configure topics and subscriptions using ServiceBusBuilder's WithConfig API

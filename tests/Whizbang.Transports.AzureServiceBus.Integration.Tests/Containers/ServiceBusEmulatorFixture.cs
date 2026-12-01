@@ -101,7 +101,8 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       _step($"inspecting container {containerName}");
       var existingState = await _getContainerStateAsync(containerName, cancellationToken);
       if (existingState == "running") {
-        if (await _configMatchesRunningContainerAsync(containerName, cancellationToken)) {
+        if (await _configMatchesRunningContainerAsync(containerName, cancellationToken)
+            && await _sqlSidecarIsCurrentAsync(cancellationToken)) {
           Console.WriteLine($"[ServiceBusEmulator] Reusing existing container '{containerName}'");
           _client = new ServiceBusClient(ConnectionString);
 
@@ -114,7 +115,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
           return;
         }
 
-        Console.WriteLine($"[ServiceBusEmulator] Running container '{containerName}' was created from a DIFFERENT Config.json — recreating with the current topology...");
+        Console.WriteLine($"[ServiceBusEmulator] Running container '{containerName}' was created from a DIFFERENT Config.json or SQL sidecar image, recreating...");
       }
 
       // Container not running (or running with a stale topology) — start fresh
@@ -313,7 +314,7 @@ services:
 
   mssql:
     container_name: whizbang-test-mssql-{_port}
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: {ServiceBusEmulatorImages.SQL_SERVER}
     ports:
       - "{_port + 10000}:1433"
     environment:
@@ -445,6 +446,15 @@ services:
     } catch (System.Text.Json.JsonException) {
       return false; // unreadable labels: recreate (slow but correct)
     }
+  }
+
+  /// <summary>
+  /// True when the SQL sidecar was started from <see cref="ServiceBusEmulatorImages.SQL_SERVER"/>. A sidecar
+  /// left by an earlier run from another image (the old Intel-only one, or an older pin) means recreate.
+  /// </summary>
+  private async Task<bool> _sqlSidecarIsCurrentAsync(CancellationToken ct) {
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"inspect --format={{{{.Config.Image}}}} whizbang-test-mssql-{_port}", ct);
+    return result.ExitCode == 0 && ServiceBusEmulatorImages.IsCurrentSqlServer(result.StandardOutput);
   }
 
   /// <summary>
