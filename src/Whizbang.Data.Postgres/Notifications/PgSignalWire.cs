@@ -37,6 +37,9 @@ internal static class PgSignalWire {
   /// <summary>A recorded multi-stream run; the payload is the run id.</summary>
   internal const string MULTI_STREAM_WORK_CHANNEL = "wh_multi_stream_work";
 
+  /// <summary>The persisted runtime operating state changed (#2712); the payload is its new sequence.</summary>
+  internal const string OPERATING_STATE_CHANNEL = "wh_operating_state";
+
   /// <summary>One signal type's channel and its rebuild from a payload.</summary>
   /// <param name="SignalType">The signal type.</param>
   /// <param name="Channel">The channel it travels on.</param>
@@ -49,6 +52,7 @@ internal static class PgSignalWire {
     _payload<RoleReleasedSignal>(ROLE_RELEASED_CHANNEL),
     _payload<PartitionAssignmentPublishedSignal>(PARTITION_ASSIGNMENT_CHANNEL),
     _doorbell<MultiStreamWorkSignal>(MULTI_STREAM_WORK_CHANNEL),
+    _payload<Whizbang.Core.OperatingMode.OperatingStateChangedSignal>(OPERATING_STATE_CHANNEL),
   ];
 
   /// <summary>The binding for <paramref name="signalType"/>, or null when it travels on the bus's own channels.</summary>

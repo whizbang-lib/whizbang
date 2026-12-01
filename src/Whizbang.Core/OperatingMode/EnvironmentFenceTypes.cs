@@ -112,7 +112,7 @@ public interface IEnvironmentBindingStore {
   /// <summary>The recorded binding, or null when the database has none.</summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The binding, or null.</returns>
-  Task<EnvironmentBinding?> ReadAsync(CancellationToken cancellationToken);
+  Task<EnvironmentBinding?> ReadBindingAsync(CancellationToken cancellationToken);
 
   /// <summary>
   /// Records <paramref name="binding"/> when the database has none, and returns the binding the database holds

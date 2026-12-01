@@ -56,7 +56,7 @@ internal sealed class FakeBindingStore : IEnvironmentBindingStore {
   public Task<(string Host, string Database)> CurrentDatabaseAsync(CancellationToken cancellationToken) =>
     Task.FromResult((Host, Database));
 
-  public Task<EnvironmentBinding?> ReadAsync(CancellationToken cancellationToken) {
+  public Task<EnvironmentBinding?> ReadBindingAsync(CancellationToken cancellationToken) {
     if (AlwaysFail is { } always) {
       throw always;
     }

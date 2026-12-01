@@ -37,6 +37,17 @@ internal static class PostgresCoordinationRegistration {
     services.AddWhizbangInstanceAssignmentMonitor();
     // #2596: the fleet-wide cap on concurrent heavy starts, bound from configuration with a default.
     services.AddWhizbangStartupWorkCap();
+    // #2712: the operating state's runtime row and the environment fence's binding, in this database.
+    services.TryAddSingleton(static sp => new Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore(
+      sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WhizbangNotificationOptions>>(),
+      sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>() ?? new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+      sp.GetService<INotificationConnectionStringFallback>(),
+      sp.GetService<INotificationDataSource>()));
+    services.TryAddSingleton<Whizbang.Core.OperatingMode.IOperatingStateStore>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
+    services.TryAddSingleton<Whizbang.Core.OperatingMode.IEnvironmentBindingStore>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
+    Whizbang.Core.OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
     return services;
   }
 

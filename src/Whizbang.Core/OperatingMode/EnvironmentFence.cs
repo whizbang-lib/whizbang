@@ -63,7 +63,7 @@ public sealed class EnvironmentFence {
   /// <returns>The verdict.</returns>
   public async Task<EnvironmentFenceResult> EvaluateAsync(CancellationToken cancellationToken) {
     var current = await _currentAsync(cancellationToken).ConfigureAwait(false);
-    var recorded = await _store.ReadAsync(cancellationToken).ConfigureAwait(false);
+    var recorded = await _store.ReadBindingAsync(cancellationToken).ConfigureAwait(false);
     var bound = false;
     if (recorded is null) {
       var fresh = new EnvironmentBinding(TrackedGuid.NewRandom(), current, _time.GetUtcNow(), _instance);
