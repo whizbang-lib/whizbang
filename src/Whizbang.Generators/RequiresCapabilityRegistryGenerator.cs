@@ -34,8 +34,8 @@ public class RequiresCapabilityRegistryGenerator : IIncrementalGenerator {
 
   private static RequiredCapabilityInfo _receptorOf(GeneratorAttributeSyntaxContext ctx) {
     var type = (INamedTypeSymbol)ctx.TargetSymbol;
-    var capability = ctx.Attributes[0].ConstructorArguments.FirstOrDefault().Value as string ?? string.Empty;
-    var nameable = !type.IsUnboundGenericType && type.TypeParameters.Length == 0 && _accessible(type);
+    var capability = System.Convert.ToString(ctx.Attributes[0].ConstructorArguments[0].Value, System.Globalization.CultureInfo.InvariantCulture);
+    var nameable = type.TypeParameters.Length == 0 && _accessible(type);
     return new RequiredCapabilityInfo(
       TypeNameUtilities.FullyQualified(type), capability, nameable,
       nameable ? null : ctx.TargetNode.GetLocation());

@@ -288,6 +288,8 @@ public static class TransportRegistration {
       sp.GetRequiredService<Fleet.IOperatingFleetStore>(),
       sp.GetService<Messaging.IEnvelopeSerializer>() ?? new Messaging.EnvelopeSerializer(),
       _identityOf(sp),
+      // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
+      sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() ?? new Whizbang.Core.RunControl.WhizbangRunPermit(),
       sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicWorker>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IOperatingModeGate, Fleet.OperatingModeControlTopicWorker>(
       static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicWorker>()));

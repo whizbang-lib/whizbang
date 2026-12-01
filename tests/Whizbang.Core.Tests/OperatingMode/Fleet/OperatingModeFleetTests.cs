@@ -401,4 +401,51 @@ public class OperatingModeFleetTests {
     await Assert.That(changed.RequestId).IsEqualTo(request.RequestId);
     await Assert.That(peer.Current.Impositions.Any(i => i.Source == OperatingStateSource.Fleet)).IsTrue();
   }
+
+  private sealed class SilentRefusal : IOperatingModeChangeAuthorizer {
+    public ValueTask<OperatingModeAuthorization> AuthorizeAsync(OperatingModeChangeContext context, CancellationToken cancellationToken) =>
+      ValueTask.FromResult(default(OperatingModeAuthorization));
+  }
+
+  [Test]
+  public async Task ARefusalWithoutAReason_IsReportedAsNotAuthorizedAsync() {
+    var engine = Engines.Build(authorizer: new SilentRefusal());
+
+    var outcome = await engine.ApplyFleetRequestAsync(_request(ISOLATED, 10));
+
+    await Assert.That(outcome.Rejection).IsEqualTo(OperatingModeRejectionKind.Unauthorized);
+    await Assert.That(outcome.Reason).IsEqualTo("not authorized");
+  }
+
+  [Test]
+  public async Task OnARestoredCopy_AFleetRequestAsTightAsTheFence_IsAppliedAsync() {
+    var bindings = new FakeBindingStore {
+      Binding = new EnvironmentBinding(Guid.NewGuid(), new EnvironmentIdentity("db.example", "app", "bus.example", "env-a"), DateTimeOffset.UnixEpoch, "first"),
+      Host = "db.restored",
+    };
+    var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a"), new FakeOperatingStateStore(), Engines.Fence(bindings, new FakeBrokerMarker()));
+    _ = await engine.EnsureResolvedAsync();
+
+    var outcome = await engine.ApplyFleetRequestAsync(_request(ISOLATED, 10));
+
+    await Assert.That(outcome.Disposition).IsEqualTo(OperatingModeFleetDisposition.Applied);
+  }
+
+  [Test]
+  public async Task WithoutADatabase_AnExpiryReleasesTheRequest_AndDisposingDisarmsAPendingOneAsync() {
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var engine = Engines.Build(time: time);
+    _ = await engine.ApplyFleetRequestAsync(_request(ISOLATED, 10, expiresAt: time.GetUtcNow().AddMinutes(5)));
+    var released = engine.WhenAllowedAsync(OperatingCapabilities.EXTERNAL);
+
+    time.Advance(TimeSpan.FromMinutes(5));
+
+    await Assert.That((await released).Mode).IsEqualTo(NORMAL);
+
+    var pending = Engines.Build(time: time);
+    _ = await pending.ApplyFleetRequestAsync(_request(ISOLATED, 10, expiresAt: time.GetUtcNow().AddMinutes(5)));
+    pending.Dispose();
+    time.Advance(TimeSpan.FromMinutes(5));
+    await Assert.That(pending.Mode).IsEqualTo(ISOLATED);
+  }
 }

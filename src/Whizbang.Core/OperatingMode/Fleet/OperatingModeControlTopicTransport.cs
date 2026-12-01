@@ -29,7 +29,6 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
   private readonly ILogger _logger;
   private readonly Channel<IOperatingModeEvent> _events = Channel.CreateUnbounded<IOperatingModeEvent>(
     new UnboundedChannelOptions { SingleReader = true });
-  private readonly CancellationTokenSource _stopping = new();
   private readonly Lock _gate = new();
   private Task? _pump;
 
@@ -78,9 +77,9 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
   }
 
   /// <inheritdoc />
+  /// <remarks>Publishes what is still queued, then stops.</remarks>
   public async ValueTask DisposeAsync() {
     _events.Writer.TryComplete();
-    await _stopping.CancelAsync().ConfigureAwait(false);
     Task? pump;
     lock (_gate) {
       pump = _pump;
@@ -88,24 +87,19 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
     if (pump is not null) {
       await pump.ConfigureAwait(false);
     }
-    _stopping.Dispose();
   }
 
   private async Task _pumpAsync() {
-    try {
-      await foreach (var operatingModeEvent in _events.Reader.ReadAllAsync(_stopping.Token).ConfigureAwait(false)) {
-        Exception? failure = null;
-        try {
-          await _publishEventAsync(operatingModeEvent, _stopping.Token).ConfigureAwait(false);
-        } catch (Exception ex) when (ex is not OperationCanceledException) {
-          // An event is a report: one that cannot be published is logged with what it was, and the next is tried.
-          failure = ex;
-          LogEventNotPublished(_logger, ex, TypeNameFormatter.ForLog(operatingModeEvent.GetType()), operatingModeEvent.Service);
-        }
-        EventHandled?.Invoke(operatingModeEvent, failure);
+    await foreach (var operatingModeEvent in _events.Reader.ReadAllAsync().ConfigureAwait(false)) {
+      Exception? failure = null;
+      try {
+        await _publishEventAsync(operatingModeEvent, CancellationToken.None).ConfigureAwait(false);
+      } catch (Exception ex) {
+        // An event is a report: one that cannot be published is logged with what it was, and the next is tried.
+        failure = ex;
+        LogEventNotPublished(_logger, ex, TypeNameFormatter.ForLog(operatingModeEvent.GetType()), operatingModeEvent.Service);
       }
-    } catch (OperationCanceledException) {
-      // stopping: what is still queued was never published, and the next start reports its state again
+      EventHandled?.Invoke(operatingModeEvent, failure);
     }
   }
 
@@ -140,9 +134,9 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
 /// <summary>
 /// Receives the operating-mode control topic (#2713): every service subscribes with no application wiring, under one
 /// subscription per service. A fleet request is applied here (<see cref="OperatingStateEngine.ApplyFleetRequestAsync"/>);
-/// every event is recorded in the fleet-state view. The subscription is open while the control plane is allowed
-/// (<see cref="OperatingStateSnapshot.ControlPlaneAllowed"/>), which the messaging Hold does not close and a broker that
-/// belongs to another environment does.
+/// every event is recorded in the fleet-state view. The subscription receives while the run permit is open (#2045) and
+/// the control plane is allowed (<see cref="OperatingStateSnapshot.ControlPlaneAllowed"/>), which the messaging Hold does
+/// not close and a broker that belongs to another environment does.
 /// </summary>
 /// <docs>operations/operating-mode/system-commands-and-events#control-topic-exemption</docs>
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/Fleet/OperatingModeControlTopicWorkerTests.cs</tests>
@@ -154,6 +148,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   private readonly Func<OperatingModeIdentity> _identity;
   private readonly ILogger _logger;
   private readonly SemaphoreSlim _gate = new(1, 1);
+  private readonly IDisposable _obedience;
   private ISubscription? _subscription;
 
   /// <summary>Creates the worker.</summary>
@@ -162,23 +157,30 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   /// <param name="fleet">The fleet-state view's store.</param>
   /// <param name="serializer">Reads a payload carried as JSON.</param>
   /// <param name="identity">The service this subscription is for.</param>
+  /// <param name="runPermit">The instance's run permit: nothing is received while it is closed.</param>
   /// <param name="logger">The logger.</param>
   public OperatingModeControlTopicWorker(
       ITransport transport, OperatingStateEngine state, IOperatingFleetStore fleet, IEnvelopeSerializer serializer,
-      Func<OperatingModeIdentity> identity, ILogger<OperatingModeControlTopicWorker> logger) {
+      Func<OperatingModeIdentity> identity, Whizbang.Core.RunControl.WhizbangRunPermit runPermit, ILogger<OperatingModeControlTopicWorker> logger) {
     ArgumentNullException.ThrowIfNull(transport);
     ArgumentNullException.ThrowIfNull(state);
     ArgumentNullException.ThrowIfNull(fleet);
     ArgumentNullException.ThrowIfNull(serializer);
     ArgumentNullException.ThrowIfNull(identity);
+    ArgumentNullException.ThrowIfNull(runPermit);
     ArgumentNullException.ThrowIfNull(logger);
+    RunPermit = runPermit;
     _transport = transport;
     _state = state;
     _fleet = fleet;
     _serializer = serializer;
     _identity = identity;
     _logger = logger;
+    _obedience = RunPermit.Obey((_, ct) => ApplyAsync(_state.Current, ct));
   }
+
+  /// <summary>The run permit this worker obeys (#2045).</summary>
+  public Whizbang.Core.RunControl.WhizbangRunPermit RunPermit { get; }
 
   /// <summary>Whether the subscription is open and receiving.</summary>
   public bool IsReceiving => _subscription is { IsActive: true };
@@ -199,12 +201,16 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
     } finally {
       _gate.Release();
     }
+    // The permit may have closed while it waited: the subscription receives only while it is open.
+    await ApplyAsync(_state.Current, stoppingToken).ConfigureAwait(false);
     LogSubscribed(_logger, service);
     Subscribed?.Invoke();
   }
 
   /// <inheritdoc />
-  /// <remarks>A transition that closes the control plane pauses the subscription; one that opens it resumes it.</remarks>
+  /// <remarks>
+  /// A transition that closes the control plane, or a closed run permit, pauses the subscription; otherwise it resumes.
+  /// </remarks>
   public async Task ApplyAsync(OperatingStateSnapshot state, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(state);
     await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -212,7 +218,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
       if (_subscription is not { } subscription) {
         return;
       }
-      if (state.ControlPlaneAllowed) {
+      if (state.ControlPlaneAllowed && RunPermit.IsRunning) {
         await subscription.ResumeAsync().ConfigureAwait(false);
       } else {
         await subscription.PauseAsync().ConfigureAwait(false);
@@ -224,6 +230,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
 
   /// <inheritdoc />
   public override void Dispose() {
+    _obedience.Dispose();
     _subscription?.Dispose();
     _gate.Dispose();
     base.Dispose();
@@ -278,22 +285,26 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   }
 
   private async Task _whenAllowedAsync(CancellationToken cancellationToken) {
-    try {
-      _ = await _state.EnsureResolvedAsync(cancellationToken).ConfigureAwait(false);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
-      // The startup resolution retries it; the wait below ends on the transition that resolves it.
-      LogResolutionPending(_logger, ex);
-    }
-    if (_state.Current.ControlPlaneAllowed) {
-      return;
-    }
-    await foreach (var state in _state.WatchAsync(cancellationToken).ConfigureAwait(false)) {
+    var allowed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    void onChanged(OperatingStateSnapshot state) {
       if (state.ControlPlaneAllowed) {
-        return;
+        allowed.TrySetResult();
       }
     }
-    // The stream ends only when the token does.
-    cancellationToken.ThrowIfCancellationRequested();
+    _state.Changed += onChanged;
+    try {
+      try {
+        _ = await _state.EnsureResolvedAsync(cancellationToken).ConfigureAwait(false);
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        // The startup resolution retries it; the wait below ends on the transition that resolves it.
+        LogResolutionPending(_logger, ex);
+      }
+      if (!_state.Current.ControlPlaneAllowed) {
+        await allowed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+      }
+    } finally {
+      _state.Changed -= onChanged;
+    }
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,

@@ -1150,7 +1150,7 @@ public static class DiagnosticDescriptors {
   /// WHIZ181: Error - a class carries [RequiresCapability] but generated code cannot name it, so the operating state
   /// would not be applied to it (#2714).
   /// </summary>
-  /// <docs>operations/operating-mode/app-hooks#requires-capability</docs>
+  /// <docs>operations/diagnostics/whiz181</docs>
   /// <tests>tests/Whizbang.Generators.Tests/RequiresCapabilityRegistryGeneratorTests.cs:Generator_AnUnnameableReceptor_IsReportedNotRegisteredAsync</tests>
   public static readonly DiagnosticDescriptor RequiresCapabilityNotRegistrable = new(
       id: "WHIZ181",
@@ -1169,7 +1169,7 @@ public static class DiagnosticDescriptors {
   /// <summary>
   /// WHIZ182: Error - <c>AddExternalEffect&lt;T&gt;</c> names a type the generator cannot decorate (#2714).
   /// </summary>
-  /// <docs>operations/operating-mode/app-hooks#add-external-effect</docs>
+  /// <docs>operations/diagnostics/whiz182</docs>
   /// <tests>tests/Whizbang.Generators.Tests/ExternalEffectDecoratorGeneratorTests.cs:Generator_AnUndecoratableType_IsReportedAsync</tests>
   public static readonly DiagnosticDescriptor ExternalEffectNotDecoratable = new(
       id: "WHIZ182",
@@ -1178,7 +1178,7 @@ public static class DiagnosticDescriptors {
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
-      description: "AddExternalEffect<T> routes every call on T through the external-effect gate with a decorator generated at compile time. T must be an interface generated code can name, and every member must be a method without ref, out or in parameters and without type parameters, a property, or an event."
+      description: "AddExternalEffect<T> routes every call on T through the external-effect gate with a decorator generated at compile time. T must be an interface generated code can name, and every member must be a method without ref, out or in parameters or returns and without type parameters, a property, or an event."
   );
 
   // ==========================================================================

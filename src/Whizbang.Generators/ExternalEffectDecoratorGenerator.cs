@@ -16,8 +16,8 @@ namespace Whizbang.Generators;
 /// Writes the decorator every <c>services.AddExternalEffect&lt;T&gt;(capability)</c> call needs (#2714): a class that
 /// implements the interface <c>T</c> and sends each method call through the external-effect gate, registered from a
 /// <c>[ModuleInitializer]</c> so nothing is proxied at runtime. Properties and events pass straight through; a method
-/// with type parameters or a ref, out or in parameter, a static abstract member, or a <c>T</c> that is not an interface
-/// generated code can name, is reported (WHIZ182) rather than left ungated.
+/// with type parameters or a ref, out or in parameter or return, or a <c>T</c> that is not an interface generated code
+/// can name, is reported (WHIZ182) rather than left ungated.
 /// </summary>
 /// <docs>operations/operating-mode/app-hooks#add-external-effect</docs>
 /// <tests>tests/Whizbang.Generators.Tests/ExternalEffectDecoratorGeneratorTests.cs</tests>
@@ -41,8 +41,7 @@ public class ExternalEffectDecoratorGenerator : IIncrementalGenerator {
 
   private static DecoratorInfo? _decoratorOf(GeneratorSyntaxContext ctx, System.Threading.CancellationToken ct) {
     if (ctx.SemanticModel.GetSymbolInfo(ctx.Node, ct).Symbol is not IMethodSymbol method
-        || TypeNameUtilities.FullyQualified(method.ContainingType) != EXTENSIONS
-        || method.TypeArguments.Length != 1) {
+        || TypeNameUtilities.FullyQualified(method.ContainingType) != EXTENSIONS) {
       return null;
     }
     var service = method.TypeArguments[0];
@@ -79,7 +78,8 @@ public class ExternalEffectDecoratorGenerator : IIncrementalGenerator {
   private static string? _write(StringBuilder body, INamedTypeSymbol iface, ISymbol member) {
     var owner = TypeNameUtilities.FullyQualified(iface);
     if (member.IsStatic) {
-      return member.IsAbstract ? "its member " + member.Name + " is a static abstract member" : null;
+      // A static member is not called on an instance (an interface with static abstract members cannot be a type argument).
+      return null;
     }
     switch (member) {
       case IMethodSymbol { MethodKind: MethodKind.Ordinary } method:
@@ -142,7 +142,9 @@ public class ExternalEffectDecoratorGenerator : IIncrementalGenerator {
       body.Append(" get => ").Append(access).Append(';');
     }
     if (property.SetMethod is not null) {
-      body.Append(property.SetMethod.IsInitOnly ? " init => " : " set => ").Append(access).Append(" = value;");
+      body.Append(property.SetMethod.IsInitOnly
+        ? " init => throw new global::System.NotSupportedException(\"An init-only property is set when the instance is created, not through its decorator.\");"
+        : " set => " + access + " = value;");
     }
     body.Append(" }\n");
   }

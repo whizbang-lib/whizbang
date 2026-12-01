@@ -91,7 +91,8 @@ public class ExternalEffectDecoratorTests {
   [Test]
   public async Task AddExternalEffect_WrapsEveryMethod_AndSuppressedCallsReturnDefaultsAsync() {
     var inner = new RecordingMailClient();
-    await using var provider = _provider(ISOLATED, s => s.AddSingleton<IGatedMailClient>(inner));
+    // A keyed registration of the same interface is not the one decorated.
+    await using var provider = _provider(ISOLATED, s => s.AddSingleton<IGatedMailClient>(inner).AddKeyedSingleton<IGatedMailClient>("other", inner));
     var client = provider.GetRequiredService<IGatedMailClient>();
 
     await client.SendAsync("a@example.com", CancellationToken.None);
@@ -117,6 +118,7 @@ public class ExternalEffectDecoratorTests {
     client.Sent += handler;
     client.Sent -= handler;
     await Assert.That(provider.GetServices<ExternalEffectRegistration>().Single().ServiceType).IsEqualTo(typeof(IGatedMailClient));
+    await Assert.That(provider.GetRequiredKeyedService<IGatedMailClient>("other")).IsSameReferenceAs(inner);
   }
 
   [Test]

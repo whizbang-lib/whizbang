@@ -133,7 +133,7 @@ public sealed partial class ExternalEffectGate : IExternalEffectGate {
   public void RecordSuppressed(string capability, string target) {
     var state = _state.Current;
     var identity = _identity();
-    _ledger.Record(new DryRunEntry(capability, target, state.Outcome(capability), ScopeContextAccessor.CurrentContext?.Scope?.TenantId,
+    _ledger.Record(new DryRunEntry(capability, target, state.Outcome(capability), ScopeContextAccessor.CurrentContext?.Scope.TenantId,
       identity.Service, identity.Instance, state.Mode, _time.GetUtcNow()));
     _suppressed?.Add(1, new KeyValuePair<string, object?>("capability", capability));
     LogSuppressed(_logger, capability, target, state.Mode);

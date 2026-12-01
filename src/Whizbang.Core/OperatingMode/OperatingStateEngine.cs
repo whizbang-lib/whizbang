@@ -777,7 +777,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       differs = before.Differs(after) || before.IsResolved != after.IsResolved;
       if (!differs) {
         // A commit that kept the inputs it started from (a request found superseded) has nothing to report.
-        if (cause is { Report: true } && before.IsResolved && !ReferenceEquals(proposed, start)) {
+        if (cause is { Report: true } && !ReferenceEquals(proposed, start)) {
           await _emitChangedAsync(before, after, source, cause, cancellationToken).ConfigureAwait(false);
         }
         return (false, null);

@@ -143,4 +143,15 @@ public class OperatingModeEventTests {
     await Assert.That(OperatingModeEventStreams.For("billing")).IsNotEqualTo(OperatingModeEventStreams.For("orders"));
     await Assert.That(() => OperatingModeEventStreams.For(" ")).Throws<ArgumentException>();
   }
+
+  [Test]
+  public async Task ARebindBeforeTheStateIsResolved_ReportsNoBindingItCameFromAsync() {
+    var events = new CollectingSink();
+    var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a"), new FakeOperatingStateStore(),
+      Engines.Fence(_restored(), new FakeBrokerMarker { Marker = _bound }), sink: events);
+
+    _ = await engine.RebindEnvironmentAsync("promoted", "operator-1");
+
+    await Assert.That(events.Of<EnvironmentRebound>().Single().FromBinding).IsEqualTo(Guid.Empty);
+  }
 }

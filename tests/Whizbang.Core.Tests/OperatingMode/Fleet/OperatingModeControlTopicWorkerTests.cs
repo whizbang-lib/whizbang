@@ -7,6 +7,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.RunControl;
 using Whizbang.Core.OperatingMode;
 using Whizbang.Core.OperatingMode.Fleet;
 using Whizbang.Core.Transports;
@@ -72,7 +73,7 @@ public class OperatingModeControlTopicWorkerTests {
       _inner.ReadRequestAsync(requestId, cancellationToken);
   }
 
-  private static Service _build(ITransport bus, string name, OperatingStateEngine? given = null) {
+  private static Service _build(ITransport bus, string name, OperatingStateEngine? given = null, WhizbangRunPermit? permit = null) {
     var fleet = new SignalingFleetStore();
     var identity = () => new OperatingModeIdentity(name, Engines.InstanceOf(name));
     OperatingModeControlTopicChannel? channel = null;
@@ -80,7 +81,7 @@ public class OperatingModeControlTopicWorkerTests {
     var transport = new OperatingModeTransportGuard(bus, engine);
     channel = new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(), identity, null, TimeProvider.System,
       NullLogger<OperatingModeControlTopicChannel>.Instance);
-    var worker = new OperatingModeControlTopicWorker(transport, engine, fleet, new EnvelopeSerializer(), identity,
+    var worker = new OperatingModeControlTopicWorker(transport, engine, fleet, new EnvelopeSerializer(), identity, permit ?? new WhizbangRunPermit(),
       NullLogger<OperatingModeControlTopicWorker>.Instance);
     return new Service { Engine = engine, Channel = channel, Worker = worker, Fleet = fleet };
   }
@@ -210,5 +211,49 @@ public class OperatingModeControlTopicWorkerTests {
     await billing.Worker.ApplyAsync(engine.Current, CancellationToken.None);
     await Assert.That(billing.Worker.IsReceiving).IsTrue();
     await Assert.That(async () => await billing.Worker.ApplyAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task WhileTheStateCannotBeResolved_TheWorkerWaits_AndSubscribesOnceItIsAsync() {
+    var bindings = new FakeBindingStore { AlwaysFail = new InvalidOperationException("database down") };
+    var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a"), new FakeOperatingStateStore(), Engines.Fence(bindings, new FakeBrokerMarker()));
+    await using var billing = _build(new InProcessTransport(), "billing", engine);
+    var subscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    billing.Worker.Subscribed += () => subscribed.TrySetResult();
+    var failedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    bindings.OnRead = () => failedOnce.TrySetResult();
+
+    await billing.Worker.StartAsync(CancellationToken.None);
+    await failedOnce.Task;
+    await Assert.That(billing.Worker.IsReceiving).IsFalse();
+    bindings.AlwaysFail = null;
+    _ = await engine.EnsureResolvedAsync();
+    await subscribed.Task;
+
+    await Assert.That(billing.Worker.IsReceiving).IsTrue();
+  }
+
+  [Test]
+  public async Task AClosedRunPermit_PausesTheControlTopic_AndReopeningResumesItAsync() {
+    var permit = new WhizbangRunPermit();
+    await using var billing = _build(new InProcessTransport(), "billing", permit: permit);
+    await _startAsync(billing.Worker);
+    await Assert.That(billing.Worker.IsReceiving).IsTrue();
+
+    await permit.ChangeAsync(RunState.Paused, CancellationToken.None);
+    await Assert.That(billing.Worker.IsReceiving).IsFalse();
+    await permit.ChangeAsync(RunState.Running, CancellationToken.None);
+    await Assert.That(billing.Worker.IsReceiving).IsTrue();
+  }
+
+  [Test]
+  public async Task APermitClosedBeforeTheSubscriptionOpens_KeepsItPausedAsync() {
+    var permit = new WhizbangRunPermit();
+    await permit.ChangeAsync(RunState.Paused, CancellationToken.None);
+    await using var billing = _build(new InProcessTransport(), "billing", permit: permit);
+
+    await _startAsync(billing.Worker);
+
+    await Assert.That(billing.Worker.IsReceiving).IsFalse();
   }
 }

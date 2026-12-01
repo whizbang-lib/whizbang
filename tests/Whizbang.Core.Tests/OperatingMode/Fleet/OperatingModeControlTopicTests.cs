@@ -158,6 +158,20 @@ public class OperatingModeControlTopicTests {
     await Assert.That(inner.Calls).Count().IsEqualTo(1);
   }
 
+  [Test]
+  public async Task ControlTopic_OnAProtectedNamespace_IsClosedAsync() {
+    var bindings = new FakeBindingStore {
+      Binding = new EnvironmentBinding(_bound, new EnvironmentIdentity("db.example", "app", "bus.example", "env-a"), DateTimeOffset.UnixEpoch, "first"),
+    };
+    var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a", new ProtectedNamespace("bus.example", "production")),
+      new FakeOperatingStateStore(), Engines.Fence(bindings, new FakeBrokerMarker { Marker = _bound }));
+
+    var state = await engine.EnsureResolvedAsync();
+
+    await Assert.That(state.BrokerForeign).IsTrue();
+    await Assert.That(state.ControlPlaneAllowed).IsFalse();
+  }
+
   /// <summary>Records each call with its address; every call succeeds.</summary>
   internal sealed class RecordingTransport : ITransport {
     public List<string> Calls { get; } = [];

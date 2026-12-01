@@ -53,6 +53,7 @@ public class OperatingModeFleetRegistrationTests {
     await Assert.That(provider.GetRequiredService<IOperatingFleetState>()).IsSameReferenceAs(provider.GetRequiredService<OperatingFleetState>());
     await Assert.That(provider.GetRequiredService<IOperatingFleetStore>()).IsTypeOf<InMemoryOperatingFleetStore>();
     await Assert.That(provider.GetRequiredService<IOperatingModeChangeAuthorizer>()).IsTypeOf<DefaultOperatingModeChangeAuthorizer>();
+    await Assert.That(provider.GetServices<Whizbang.Core.Security.IReceptorInterceptor>().OfType<RequiresCapabilityInterceptor>()).Count().IsEqualTo(1);
 
     // The service subscribes under its own name, and a request it sends comes back to it on the topic.
     var subscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

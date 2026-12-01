@@ -189,6 +189,9 @@ public class ExternalEffectGateTests {
     // A synchronous effect cannot wait for a substitute: it is suppressed.
     await Assert.That(sync.WasSuppressed).IsTrue();
 
+    var (uncounted, _, _) = Build(CapabilityOutcome.Substitute, substitutes: [substitute]);
+    await Assert.That((await uncounted.RunAsync(EMAIL, "smtp", _ => Task.FromResult(1))).Value).IsEqualTo(7);
+
     var (withoutSubstitute, _, _) = Build(CapabilityOutcome.Substitute);
     var none = await withoutSubstitute.RunAsync(EMAIL, "smtp", _ => Task.FromResult(1));
     await Assert.That(none.WasSuppressed).IsTrue();
