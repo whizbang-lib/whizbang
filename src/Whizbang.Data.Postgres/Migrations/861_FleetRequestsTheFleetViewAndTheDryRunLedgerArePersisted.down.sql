@@ -11,11 +11,18 @@ SELECT __SCHEMA__.drop_all_overloads('wh_lock_release_token');
 SELECT __SCHEMA__.drop_all_overloads('wh_lock_park_inbox_message');
 SELECT __SCHEMA__.drop_all_overloads('wh_lock_redispatch_parked');
 SELECT __SCHEMA__.drop_all_overloads('wh_lock_status');
--- A parked inbox message returns to the inbox as it was before the tables go, so reversing never loses one.
-INSERT INTO __SCHEMA__.wh_inbox SELECT (jsonb_populate_record(NULL::__SCHEMA__.wh_inbox, w.parked_message -> 'inbox_row')).*
-FROM __SCHEMA__.wh_lock_waiters w WHERE w.parked_message ? 'inbox_row' ORDER BY w.request_seq ON CONFLICT DO NOTHING;
-INSERT INTO __SCHEMA__.wh_inbox_state SELECT (jsonb_populate_record(NULL::__SCHEMA__.wh_inbox_state, w.parked_message -> 'inbox_state')).*
-FROM __SCHEMA__.wh_lock_waiters w WHERE w.parked_message ? 'inbox_state' ORDER BY w.request_seq ON CONFLICT DO NOTHING;
+-- A parked inbox message returns to the inbox as it was before the tables go, so reversing never loses one. Guarded:
+-- on a database the lock tables never reached, there is nothing to return.
+DO $$
+BEGIN
+  IF to_regclass('__SCHEMA__.wh_lock_waiters') IS NOT NULL THEN
+    INSERT INTO __SCHEMA__.wh_inbox SELECT (jsonb_populate_record(NULL::__SCHEMA__.wh_inbox, w.parked_message -> 'inbox_row')).*
+    FROM __SCHEMA__.wh_lock_waiters w WHERE w.parked_message ? 'inbox_row' ORDER BY w.request_seq ON CONFLICT DO NOTHING;
+    INSERT INTO __SCHEMA__.wh_inbox_state SELECT (jsonb_populate_record(NULL::__SCHEMA__.wh_inbox_state, w.parked_message -> 'inbox_state')).*
+    FROM __SCHEMA__.wh_lock_waiters w WHERE w.parked_message ? 'inbox_state' ORDER BY w.request_seq ON CONFLICT DO NOTHING;
+  END IF;
+END
+$$;
 DROP TABLE IF EXISTS __SCHEMA__.wh_lock_history;
 DROP TABLE IF EXISTS __SCHEMA__.wh_lock_waiters;
 DROP TABLE IF EXISTS __SCHEMA__.wh_lock_holdings;

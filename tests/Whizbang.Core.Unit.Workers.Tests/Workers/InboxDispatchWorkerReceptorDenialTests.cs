@@ -215,6 +215,21 @@ public class InboxDispatchWorkerReceptorDenialTests {
   }
 
   [Test]
+  public async Task Dispatch_AStateOnlyDeliveryOfAParkedStream_IsNotParked_ItRunsNoReceptorAnywayAsync() {
+    var (locks, store) = _locks();
+    var h = new Harness(new AdmissionInvoker(InterceptorResult.Allowed), locks: locks);
+    var first = _work();
+    _ = await locks.ParkAsync(first.MessageId, "billing.email", first.StreamId, CancellationToken.None);
+    var backfill = _work() with { StreamId = first.StreamId };
+    ((MessageEnvelope<JsonElement>)backfill.Envelope).StateOnly = true;
+
+    await h.Worker.ProcessOneInnerAsync(backfill, CancellationToken.None);
+
+    await Assert.That(store.Parked.Select(p => p.MessageId)).DoesNotContain(backfill.MessageId);
+    await Assert.That(h.Commits.All).IsNotEmpty().Because("a state-only delivery stores its state as usual");
+  }
+
+  [Test]
   public async Task Dispatch_HeldCapability_ThatCannotPark_FailsTheAttemptAsBeforeAsync() {
     var held = InterceptorResult.Deny(DeniedAction.Throw, "held") with { HeldCapability = "billing.email" };
 

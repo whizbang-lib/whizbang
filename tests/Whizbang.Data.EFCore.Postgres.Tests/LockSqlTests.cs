@@ -325,5 +325,64 @@ public class LockSqlTests : EFCoreTestBase {
 
     await Assert.That(await _scalarAsync("SELECT waiter_instance_id FROM wh_lock_waiters WHERE parked_message_id = @id", first)).IsEqualTo(instance);
     await Assert.That(await _scalarAsync("SELECT waiter_instance_id FROM wh_lock_waiters WHERE parked_message_id = @id", second)).IsEqualTo(Guid.Empty);
+
+    // The host starts the locks at the Coordinate stage; started, they reconcile. Nothing declares cap.registered, so
+    // its holding is kept (an undeclared capability is never taken to have returned) and both messages stay parked.
+    var hosted = named.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+      .OfType<Whizbang.Core.Startup.StartupStageGatedService<OperatingModeLocks>>().Single();
+    await Assert.That(hosted.Inner).IsSameReferenceAs(locks);
+    await Assert.That(hosted.Stage).IsEqualTo(Whizbang.Core.Startup.StartupStage.Coordinate);
+    var reconciled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    locks.Reconciled += () => reconciled.TrySetResult();
+    await locks.StartAsync(CancellationToken.None);
+    await reconciled.Task;
+    await locks.StopAsync(CancellationToken.None);
+    await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_inbox WHERE message_id = @id", first)).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_lock_waiters WHERE lock_key = 'cap.registered'")).IsEqualTo(2L);
+  }
+
+  [Test]
+  public async Task TheReverse_ReturnsEveryParkedMessageToTheInbox_BeforeTheLockTablesGoAsync() {
+    var store = _store();
+    _ = await store.AcquireHoldAsync(LOCK, "", "cap.reverse", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
+    var messageId = await _claimedAsync((Guid)TrackedGuid.New(), attempts: 2);
+    _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.reverse", _instance, CancellationToken.None);
+    var down = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly.GetManifestResourceStream(
+      "Whizbang.Data.Postgres.MigrationReversals.861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.down.sql")
+      ?? throw new InvalidOperationException("861 ships its reverse");
+    using var reader = new StreamReader(down);
+    var sql = Whizbang.Data.Postgres.MigrationConstants.Apply(
+      (await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal));
+
+    await using (var conn = await _openAsync()) {
+      await using var cmd = new NpgsqlCommand(sql, conn);
+      _ = await cmd.ExecuteNonQueryAsync();
+    }
+
+    await Assert.That(await _trueAsync(
+      "SELECT s.attempts = 1 AND s.instance_id IS NULL FROM wh_inbox i JOIN wh_inbox_state s USING (message_id) WHERE i.message_id = @id",
+      messageId)).IsTrue();
+    await Assert.That(await _scalarAsync(
+      "SELECT count(*) FROM pg_class WHERE relname IN ('wh_locks', 'wh_lock_holdings', 'wh_lock_waiters', 'wh_lock_history', 'wh_lock_tokens')"))
+      .IsEqualTo(0L);
+    // Applied again (or where the tables never were), it changes nothing and does not fail.
+    await using (var conn = await _openAsync()) {
+      await using var again = new NpgsqlCommand(sql, conn);
+      _ = await again.ExecuteNonQueryAsync();
+    }
+    await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_inbox WHERE message_id = @id", messageId)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task Park_OfAnInboxRowWithNoWorkState_ParksNothing_AndKeepsTheRowAsync() {
+    var store = _store();
+    var messageId = await _claimedAsync(null);
+    _ = await _scalarAsync("DELETE FROM wh_inbox_state WHERE message_id = @id RETURNING 1", messageId);
+
+    var parked = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.stateless", _instance, CancellationToken.None);
+
+    await Assert.That(parked).IsFalse();
+    await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_inbox WHERE message_id = @id", messageId)).IsEqualTo(1L);
+    await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_lock_waiters")).IsEqualTo(0L);
   }
 }

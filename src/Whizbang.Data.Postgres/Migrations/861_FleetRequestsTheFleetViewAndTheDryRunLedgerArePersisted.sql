@@ -457,7 +457,14 @@ DECLARE
   v_seq BIGINT;
   v_granted BIGINT;
 BEGIN
-  SELECT s.stream_id INTO v_stream FROM __SCHEMA__.wh_inbox_state s WHERE s.message_id = p_message_id FOR UPDATE;
+  -- The work tables are locked in the order work moves through them: the inbox row here, its work state only by the
+  -- cascade of the inbox row's delete below. The state row is checked, not locked, so a message with no state parks
+  -- nothing (the delete would otherwise drop a row it could not keep).
+  SELECT i.stream_id INTO v_stream FROM __SCHEMA__.wh_inbox i WHERE i.message_id = p_message_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  PERFORM 1 FROM __SCHEMA__.wh_inbox_state s WHERE s.message_id = p_message_id;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
@@ -485,15 +492,16 @@ BEGIN
     THEN NULL ELSE nextval('__SCHEMA__.wh_lock_tokens') END
   INTO v_granted;
 
-  WITH state AS (
+  WITH moved AS (
+    -- Deleting the inbox row deletes its work state too (the cascade); both are kept in the waiter as they were.
+    DELETE FROM __SCHEMA__.wh_inbox i WHERE i.message_id = p_message_id
+    RETURNING i.stream_id, i.message_type, i.event_data, i.metadata, i.priority, i.arrival_position, to_jsonb(i.*) AS row
+  ),
+  state AS (
     -- The claim charged an attempt for this delivery; a park spends none, and the lease goes with it.
     SELECT to_jsonb(s.*) || jsonb_build_object(
              'attempts', GREATEST(s.attempts - 1, 0), 'instance_id', NULL, 'lease_expiry', NULL) AS row
     FROM __SCHEMA__.wh_inbox_state s WHERE s.message_id = p_message_id
-  ),
-  moved AS (
-    DELETE FROM __SCHEMA__.wh_inbox i WHERE i.message_id = p_message_id
-    RETURNING i.stream_id, i.message_type, i.event_data, i.metadata, i.priority, i.arrival_position, to_jsonb(i.*) AS row
   )
   INSERT INTO __SCHEMA__.wh_lock_waiters
     (request_seq, lock_name, scope_key, lock_key, mode, waiter_kind, waiter_instance_id, parked_message, priority, requested_at,

@@ -235,19 +235,50 @@ public class OperatingModeLocksTests {
     locks.Dispose();
   }
 
+  /// <summary>A state store whose read fails until it is told to stop failing.</summary>
+  private sealed class FailingStateStore : IOperatingStateStore {
+    private readonly FakeOperatingStateStore _inner = new();
+    public Exception? Fail { get; set; } = new InvalidOperationException("database down");
+    public TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<PersistedOperatingState?> ReadAsync(CancellationToken cancellationToken) {
+      if (Fail is { } failure) {
+        Failed.TrySetResult();
+        return Task.FromException<PersistedOperatingState?>(failure);
+      }
+      return _inner.ReadAsync(cancellationToken);
+    }
+
+    public Task<PersistedOperatingState> WriteAsync(string mode, Guid requestId, string reason, string actor, Guid? bindingId,
+        CancellationToken cancellationToken) => _inner.WriteAsync(mode, requestId, reason, actor, bindingId, cancellationToken);
+
+    public Task RecordAsync(OperatingStateSource source, string fromMode, string toMode, string reason, string actor,
+        CancellationToken cancellationToken) => _inner.RecordAsync(source, fromMode, toMode, reason, actor, cancellationToken);
+
+    public Task<PersistedOperatingState?> WriteFleetAsync(Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange request, string mode,
+        Guid? bindingId, CancellationToken cancellationToken) => _inner.WriteFleetAsync(request, mode, bindingId, cancellationToken);
+  }
+
   [Test]
   public async Task Start_WaitsForTheResolutionThatFailedAtFirst_AndWithoutABusHearsNothingAsync() {
-    var bindings = new FakeBindingStore { AlwaysFail = new InvalidOperationException("database down") };
-    var (locks, store, _, engine) = _build(stateStore: new FakeOperatingStateStore(), fence: Engines.Fence(bindings, new FakeBrokerMarker()));
+    var stateStore = new FailingStateStore();
+    var (locks, store, _, engine) = _build(stateStore: stateStore);
     var reconciled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     locks.Reconciled += () => reconciled.TrySetResult();
-    var failedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    bindings.OnRead = () => failedOnce.TrySetResult();
 
     await locks.StartAsync(CancellationToken.None);
-    await failedOnce.Task;
-    bindings.AlwaysFail = null;
-    _ = await engine.EnsureResolvedAsync();
+    await stateStore.Failed.Task;
+    // The resolution the start asked for failed; nothing is reconciled until another resolves the state.
+    await Assert.That(reconciled.Task.IsCompleted).IsFalse();
+    stateStore.Fail = null;
+    while (true) {
+      try {
+        _ = await engine.EnsureResolvedAsync();
+        break;
+      } catch (InvalidOperationException) {
+        // The failed resolution was still the shared one; the next call starts a fresh one.
+      }
+    }
     await reconciled.Task;
 
     await Assert.That(store.Calls).Contains("redispatch");
