@@ -105,16 +105,19 @@ public class IntegrityArchivedStreamRepairSqlTests : EFCoreTestBase {
   public async Task StoredDigestsMatch_AnswersPerBucket_ByTheStoredWholeStreamDigestAsync() {
     var (coordinator, _, conn) = await _arrangeAsync();
     var origin = (Guid)TrackedGuid.New();
-    Guid matching = TrackedGuid.New(), differing = TrackedGuid.New(), absent = TrackedGuid.New();
+    Guid matching = TrackedGuid.New(), differing = TrackedGuid.New(), absent = TrackedGuid.New(), unscoped = TrackedGuid.New();
     await _storedDigestRowAsync(conn, origin, "tenant-a", "Contracts.TypeX", matching, 7, 9);
     await _storedDigestRowAsync(conn, origin, "tenant-a", "Contracts.TypeX", differing, 7, 9);
+    await _storedDigestRowAsync(conn, origin, "", "Contracts.TypeX", unscoped, 3, 4);
 
     var flags = await ((IWorkCoordinator)coordinator).IntegrityStoredDigestsMatchAsync(origin, [
       _digest(matching, 7, 9), _digest(differing, 7, 8), _digest(absent, 7, 9), _digest(matching, 0, 0),
+      _digest(unscoped, 3, 4) with { TenantScope = null }, _digest(Guid.Empty, 7, 9),
     ]);
 
-    await Assert.That(flags).IsEquivalentTo([true, false, false, false], TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("equal digests match; a different, an absent and an empty origin digest prove nothing");
+    await Assert.That(flags).IsEquivalentTo([true, false, false, false, true, false], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("equal digests match, an unscoped stream as the empty scope; a different, an absent and an empty origin "
+             + "digest prove nothing, and a type lane is no stream bucket");
   }
 
   [Test]

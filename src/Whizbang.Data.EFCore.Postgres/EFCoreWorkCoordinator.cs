@@ -1759,6 +1759,48 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_stored_digests_match</c> (migration 810), which reads <c>wh_stream_digests</c>
+  /// by primary key. Null on any failure (logged): nothing is proven, and the rows stay for the next re-check.</remarks>
+  public async Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+      Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originDigests);
+    if (originDigests.Count == 0) {
+      return [];
+    }
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<bool>?>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_stored_digests_match")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_origin_los,@p_origin_his)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = originDigests.Select(d => d.TenantScope ?? string.Empty).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = originDigests.Select(d => d.EventType).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream_ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = originDigests.Select(d => d.StreamId).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = originDigests.Select(d => d.DigestLo).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = originDigests.Select(d => d.DigestHi).ToArray()
+        });
+        return (bool[])(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the rows stay for the next re-check.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_stored_digests_match failed for origin {OriginServiceId}; nothing is proven by the stored digests, and the rows stay for the next re-check.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
   /// <summary>
   /// Reads a counted heal's (age_seconds, was_open) rows: each removed row's age, with the rows that were still open
   /// recorded as closed by a heal (#2256: a row a mark had already closed is not closed again).
@@ -2194,7 +2236,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// #2311), and, for a bundle that names its answer, only once every bundle of the answer has committed, and only for an
   /// answer to a whole-type request (530, #2340, #2341). A row compared over the whole history whose local fold already
   /// equals the origin's is removed as healed instead of marked (798, #2699): returned in
-  /// <see cref="IntegrityBundleAnswer.Healed"/>, and each one still open counted as a close.</remarks>
+  /// <see cref="IntegrityBundleAnswer.Healed"/>, and each one still open counted as a close. A per-stream row of a bucket
+  /// whose redelivered event the receive refused because the stream is archived here is removed as healed when this
+  /// service's stored digest of the whole stream equals the origin digest the row recorded, window or not (810, #2722).</remarks>
   public async Task<IntegrityBundleAnswer?> IntegrityRecordBundleAnswerAsync(
       Guid originServiceId, IReadOnlyList<Guid> eventIds, IReadOnlyList<long?> commitSequences,
       RedeliveryAnswerWindow? answeredWindow, DateTimeOffset now, CancellationToken cancellationToken = default) {
@@ -2206,7 +2250,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     try {
       using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
-      var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_with_heals");
+      var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_healing_archived");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
@@ -2241,7 +2285,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } catch (Exception ex) {
 #pragma warning disable CA1848 // Rare error path; the reconcile judges the bundle as before.
       _log.LogWarning(ex,
-        "Integrity ledger wh_integrity_record_bundle_answer_with_heals failed for origin {OriginServiceId}; the reconcile judges the bundle without the commit's view.",
+        "Integrity ledger wh_integrity_record_bundle_answer_healing_archived failed for origin {OriginServiceId}; the reconcile judges the bundle without the commit's view.",
         originServiceId);
 #pragma warning restore CA1848
       return null;
