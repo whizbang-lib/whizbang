@@ -332,6 +332,9 @@ public class LockSqlTests : EFCoreTestBase {
       .OfType<Whizbang.Core.Startup.StartupStageGatedService<OperatingModeLocks>>().Single();
     await Assert.That(hosted.Inner).IsSameReferenceAs(locks);
     await Assert.That(hosted.Stage).IsEqualTo(Whizbang.Core.Startup.StartupStage.Coordinate);
+    // Resolved first (which reconciles through the gate), so the reconcile awaited below is the started service's own,
+    // after it has subscribed to the lock signals.
+    _ = await named.GetRequiredService<IOperatingState>().EnsureResolvedAsync();
     var reconciled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     locks.Reconciled += () => reconciled.TrySetResult();
     await locks.StartAsync(CancellationToken.None);
