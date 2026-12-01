@@ -147,8 +147,12 @@ public class DispatcherDefaultInterfaceMethodTests {
     public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData, DispatchOptions options)
         => throw new NotImplementedException();
 
-    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default)
-        => throw new NotImplementedException();
+    public List<string> PublishedOnce { get; } = [];
+
+    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default) {
+      PublishedOnce.Add(claimKey);
+      return Task.FromResult(true);
+    }
 
     public Task CascadeMessageAsync(
         IMessage message,
@@ -183,6 +187,21 @@ public class DispatcherDefaultInterfaceMethodTests {
   // The three timeout-based overloads below are [Obsolete]; CS0618 is escalated to
   // an error repo-wide, so calling them from a test needs an explicit suppression.
 #pragma warning disable CS0618
+
+  /// <summary>
+  /// A dispatcher written before claim holders existed still publishes once when asked with a holder:
+  /// the default forwards to the overload it implements, and the holder goes unrecorded.
+  /// </summary>
+  [Test]
+  public async Task PublishOnceAsync_WithAHolder_Default_PublishesOnceWithoutTheHolderAsync() {
+    var minimal = new MinimalDispatcher();
+    IDispatcher dispatcher = minimal;
+
+    var won = await dispatcher.PublishOnceAsync("k", new TestMessage(Guid.NewGuid()), Guid.CreateVersion7());
+
+    await Assert.That(won).IsTrue();
+    await Assert.That(minimal.PublishedOnce).IsEquivalentTo(["k"]);
+  }
 
   [Test]
   public async Task BatchOverloadsWithOptions_ByDefault_DelegateToTheOverloadsWithoutAsync() {

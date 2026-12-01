@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -940,6 +941,156 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     await Assert.That(emitter.Published.OfType<TestCompletedEvent>()).IsEmpty();
   }
 
+  // ── Closure is read before progress (#2690) ────────────────────────────
+
+  /// <summary>
+  /// A closed run whose item progress was reclaimed ends its chain on the closure read alone: the
+  /// projection's counts, the item repository and the item streams are never consulted, so a missing
+  /// terminal event can never read as "not terminal" and strand the tick.
+  /// </summary>
+  [Test]
+  public async Task ClosedRun_ItemProgressReclaimed_TickEndsTheChainWithoutReadingAnItemStreamAsync() {
+    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(SAGA_NAME, _sagaId), Guid.CreateVersion7(), CancellationToken.None);
+    var svc = new TestSagaService(emitter,
+      new ThrowingItemRepository(),
+      new ThrowingTerminalReader(),
+      new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = _entityId, TotalItems = 3 });
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(0, 0), CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
+    await Assert.That(emitter.Published).IsEmpty().Because("a closed run gets no next tick, no stall and no completion");
+  }
+
+  /// <summary>A projection that records the closure ends the chain before any claim is read.</summary>
+  [Test]
+  public async Task ClosedRun_ProjectionRecordsClosure_TickEndsTheChainWithoutReadingClaimsAsync() {
+    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    var svc = new TestSagaService(emitter, new ThrowingItemRepository(), new ThrowingTerminalReader(),
+      new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = _entityId, TotalItems = 3, ClosedAt = DateTimeOffset.UnixEpoch });
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(0, 0), CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
+    await Assert.That(emitter.ClaimReads).IsEmpty();
+    await Assert.That(emitter.Published).IsEmpty();
+  }
+
+  /// <summary>
+  /// A run whose ending was decided but whose winner died before its follow-ups (final, not closed) is
+  /// finished by the next tick: it reads the finality claim's holder, runs that ending's follow-ups and
+  /// closes the run, without deciding a second time.
+  /// </summary>
+  [Test]
+  public async Task FinalUnclosedRun_TickReadsTheHolderAndFinishesThatDecisionAsync() {
+    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(SAGA_NAME, _sagaId),
+      SagaFinalityGuard.HolderId(SAGA_NAME, _sagaId, SagaStatus.CompletedWithFailures), CancellationToken.None);
+    var svc = new TestSagaService(emitter,
+      new FakeItemRepository(new SagaItemAggregate(Total: 3, Completed: 2, Failed: 1, InProgress: 0), items: []),
+      new ThrowingTerminalReader(),
+      new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = _entityId, TotalItems = 3 });
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(2, 1), CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
+    await Assert.That(emitter.Published.OfType<TestCompletedEvent>()).IsEmpty().Because("the ending was decided once already");
+    var closed = emitter.Published.OfType<SagaClosedEvent>().Single();
+    await Assert.That(closed.FinalStatus).IsEqualTo(SagaStatus.CompletedWithFailures);
+    await Assert.That((closed.TotalItems, closed.CompletedItems, closed.FailedItems)).IsEqualTo((3, 2, 1));
+    await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>()).IsEmpty();
+  }
+
+  /// <summary>
+  /// A final, unclosed run whose holder the store cannot read is left for an operator: the tick logs it
+  /// and ends the chain rather than guess between commit and rollback.
+  /// </summary>
+  [Test]
+  public async Task FinalUnclosedRun_StoreCannotReadHolders_TickLogsAndLeavesItAsync() {
+    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System)) { CannotReadHolders = true };
+    await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(SAGA_NAME, _sagaId),
+      SagaFinalityGuard.HolderId(SAGA_NAME, _sagaId, SagaStatus.Completed), CancellationToken.None);
+    var logger = new CapturingLogger();
+    var svc = new TestSagaService(emitter, new ThrowingItemRepository(), new ThrowingTerminalReader(),
+      projection: null, options: null, logger: logger) { NoProjectionLoader = true };
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(0, 0), CancellationToken.None);
+    var recovered = await svc.TryRecoverViaWatchdogAsync(new SagaContext(_sagaId, _entityId), CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AwaitingOperator);
+    await Assert.That(recovered).IsFalse();
+    await Assert.That(emitter.Published).IsEmpty();
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains(_sagaId.ToString(), StringComparison.Ordinal))).IsTrue()
+      .Because("a run left for an operator is one the operator has to be told about");
+  }
+
+  /// <summary>
+  /// Mixed fleet: a run an instance of the previous release completed (its finality claim held under no
+  /// holder this release can name) is closed by the next tick a newer instance handles, from the ending
+  /// its projection recorded.
+  /// </summary>
+  [Test]
+  public async Task CompletedByAnOlderInstance_TickClosesItFromTheProjectionAsync() {
+    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(SAGA_NAME, _sagaId), Guid.CreateVersion7(), CancellationToken.None);
+    var svc = new TestSagaService(emitter,
+      new FakeItemRepository(new SagaItemAggregate(Total: 2, Completed: 2, Failed: 0, InProgress: 0), items: []),
+      new ThrowingTerminalReader(),
+      new BaseSagaModel {
+        Id = _sagaId,
+        SagaName = SAGA_NAME,
+        EntityId = _entityId,
+        TotalItems = 2,
+        CompletedItems = 2,
+        Status = SagaStatus.Completed,
+        CompletionEventDispatched = true,
+        CreatedAt = DateTimeOffset.UnixEpoch,
+        CompletedAt = DateTimeOffset.UnixEpoch.AddMinutes(9),
+      });
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(2, 0), CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
+    var closed = emitter.Published.OfType<SagaClosedEvent>().Single();
+    await Assert.That(closed.FinalStatus).IsEqualTo(SagaStatus.Completed);
+    await Assert.That((closed.TotalItems, closed.CompletedItems, closed.FailedItems)).IsEqualTo((2, 2, 0));
+    await Assert.That(closed.InitiatedAt).IsEqualTo((DateTimeOffset?)DateTimeOffset.UnixEpoch);
+    await Assert.That(closed.FinalAt).IsEqualTo(DateTimeOffset.UnixEpoch.AddMinutes(9))
+      .Because("the ending was decided when the projection recorded the completion, not when the tick closed it");
+  }
+
+  private sealed class ThrowingItemRepository : ISagaItemRepository {
+    public Task<SagaItemAggregate> GetAggregateForSagaAsync(Guid sagaId, CancellationToken cancellationToken)
+      => throw new InvalidOperationException("a closed run's item rows are never read");
+    public Task<IReadOnlyList<SagaItemModel>> GetItemsAsync(Guid sagaId, CancellationToken cancellationToken)
+      => throw new InvalidOperationException("a closed run's item rows are never read");
+  }
+
+  private sealed class ThrowingTerminalReader : ISagaItemTerminalReader {
+    public Task<SagaItemTerminalOutcome> CheckAsync(Guid perItemStreamId, CancellationToken cancellationToken)
+      => throw new InvalidOperationException("a closed or final run's item streams are never read");
+  }
+
+  private sealed class CapturingLogger : ILogger {
+    private readonly Lock _lock = new();
+    private readonly List<(LogLevel Level, string Message)> _entries = [];
+    public IReadOnlyList<(LogLevel Level, string Message)> Entries {
+      get {
+        lock (_lock) {
+          return [.. _entries];
+        }
+      }
+    }
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      lock (_lock) {
+        _entries.Add((logLevel, formatter(state, exception)));
+      }
+    }
+  }
+
   // ── Builder + test doubles ─────────────────────────────────────────────
 
   /// <summary>
@@ -1087,10 +1238,11 @@ public class TryRecoverViaWatchdogTickAsyncTests {
       ISagaItemRepository itemRepository,
       ISagaItemTerminalReader terminalReader,
       BaseSagaModel? projection,
-      SagaOptions? options = null)
+      SagaOptions? options = null,
+      ILogger? logger = null)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, itemRepository, terminalReader, options, NullLogger<TestSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository, terminalReader, options, logger ?? NullLogger<TestSagaService>.Instance) {
 
     private readonly BaseSagaModel? _projection = projection;
 

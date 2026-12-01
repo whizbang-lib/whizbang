@@ -48,6 +48,14 @@ public class ClaimedEmissionStoreDefaultsTests {
     await Assert.That(await store.PruneExpiredAsync(DateTimeOffset.UtcNow, [], 100, CancellationToken.None)).IsEqualTo(0);
   }
 
+  [Test]
+  public async Task GetClaimedBy_Default_CannotTellAsync() {
+    IClaimedEmissionStore store = new ClaimOnlyStore();
+
+    await Assert.That(await store.GetClaimedByAsync("k", CancellationToken.None)).IsNull()
+      .Because("a store written before holders could be read back cannot name one, and says so rather than inventing one");
+  }
+
   private sealed class ClaimOnlyStore : IClaimedEmissionStore {
     public Task<bool> TryClaimAsync(string claimKey, Guid claimedByEventId, CancellationToken cancellationToken)
       => Task.FromResult(true);

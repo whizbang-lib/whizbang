@@ -42,6 +42,9 @@ public static class SagasJsonContextInitializer {
     // rollback nobody receives.
     _registerEventRoutes<SagaCommittedEvent>("Whizbang.Sagas.SagaCommittedEvent");
     _registerEventRoutes<SagaRolledBackEvent>("Whizbang.Sagas.SagaRolledBackEvent");
+    // The closing event crosses the same boundaries; a closing event that does not resolve on arrival is a
+    // run whose books no projection records.
+    _registerEventRoutes<SagaClosedEvent>("Whizbang.Sagas.SagaClosedEvent");
   }
 
   /// <summary>

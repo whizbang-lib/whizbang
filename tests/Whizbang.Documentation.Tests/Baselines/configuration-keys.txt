@@ -294,6 +294,7 @@ Whizbang:Routing:PoisonMessages:MaxDurableObservations
 Whizbang:Routing:RetireSharedInbox
 Whizbang:Routing:RouteAllCommandNamespacesToInbox
 Whizbang:Sagas:ClaimRetention
+Whizbang:Sagas:ClosingSummaryFailureLimit
 Whizbang:Sagas:MaxConsecutiveStalls
 Whizbang:Sagas:MaxWatchdogDelay
 Whizbang:Sagas:MinWatchdogDelay

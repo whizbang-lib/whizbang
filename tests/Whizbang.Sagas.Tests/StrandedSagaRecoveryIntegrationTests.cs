@@ -166,7 +166,7 @@ public class StrandedSagaRecoveryIntegrationTests {
 
     // Watchdog drives completion from the projection.
     await svc.TryRecoverViaWatchdogAsync(ctx, CancellationToken.None);
-    var firstEmissionCount = emitter.PublishedOnce.Count;
+    var firstEmissionCount = emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent);
     await Assert.That(firstEmissionCount).IsEqualTo(1);
 
     // "c" finally arrives on this pod after watchdog already won. Fast path tries to auto-emit.
@@ -175,7 +175,7 @@ public class StrandedSagaRecoveryIntegrationTests {
     // No additional PublishOnce — the framework's DispatchedCompletion flag in the in-memory
     // tracker remembers "we already won the claim" and short-circuits the second attempt. Even
     // if it didn't, IDispatcher.PublishOnceAsync's claim key dedups at the dispatcher layer.
-    await Assert.That(emitter.PublishedOnce.Count)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent))
       .IsEqualTo(firstEmissionCount)
       .Because("Exactly-once across racing wake-ups: the fast-path tracker remembers DispatchedCompletion=true after a " +
                "successful PublishOnceAsync win, so a late-arriving per-item terminal can't drive a duplicate emission. " +
