@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.Metrics;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -9,6 +10,8 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Archival;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
@@ -33,7 +36,29 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
     return connection;
   }, Schema: null);
 
-  private PostgresObjectArchiveStore _coordinator(InMemoryArchiveObjectStore objects) => new(_database(), objects, logger: null);
+  private PostgresObjectArchiveStore _coordinator(InMemoryArchiveObjectStore objects, ArchiveSweepMetrics? metrics = null) =>
+    new(_database(), objects, logger: null, timeProvider: null, metrics);
+
+  // The coordinator's metrics, and what the unreadable-object counter has counted, read through a listener.
+  private sealed class UnreadableCount {
+    public ArchiveSweepMetrics Metrics { get; } = new(new WhizbangMetrics(
+      new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
+
+    public long Read() {
+      long count = -1;
+      using var listener = new MeterListener {
+        InstrumentPublished = (instrument, l) => {
+          if (instrument == Metrics.PositionIndexObjectsUnreadable.Instrument) {
+            l.EnableMeasurementEvents(instrument);
+          }
+        },
+      };
+      listener.SetMeasurementEventCallback<long>((_, value, _, _) => count = value);
+      listener.Start();
+      listener.RecordObservableInstruments();
+      return count;
+    }
+  }
 
   private static InMemoryArchiveObjectStore _objects(string container = "archive") =>
     new(new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)),
@@ -277,5 +302,140 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
 
     await Assert.That(step).IsNotNull();
     await Assert.That(() => ArchivedPositionIndexStep.FromServices(null!)).Throws<ArgumentNullException>();
+  }
+
+  // #2708: the object holding a stream's first versions, as the coordinator named it.
+  private static string _firstObject(InMemoryArchiveObjectStore objects, Guid stream) =>
+    objects.Paths.First(p => p.StartsWith($"{stream:D}/", StringComparison.Ordinal));
+
+  private async Task<long> _unindexedAsync(Guid stream) {
+    await using var connection = await _openAsync();
+    return await connection.ExecuteScalarAsync<long>(
+      "SELECT count(*) FROM wh_archive_manifest WHERE stream_id = @stream AND NOT positions_indexed", new { stream });
+  }
+
+  [Test]
+  public async Task Index_AnUnreadableObject_IsCounted_NotMarkedIndexed_DoesNotHoldBackTheRest_AndIsReadAgainNextLapAsync() {
+    var (stream, ids) = await _seedAsync(3);
+    var objects = _objects();
+    var unreadable = new UnreadableCount();
+    var coordinator = _coordinator(objects, unreadable.Metrics);
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    var first = _firstObject(objects, stream);
+    var original = await objects.GetAsync(first);
+    objects.Corrupt(first, [1, 2, 3]);
+    await Assert.That(unreadable.Read()).IsEqualTo(0L).Because("the counter exists at zero before anything failed");
+
+    var cycle1 = await coordinator.IndexArchivedPositionsAsync(maxObjects: 1);
+    var cycle2 = await coordinator.IndexArchivedPositionsAsync(maxObjects: 1);
+
+    await Assert.That(cycle1).IsEqualTo(0).Because("an object that cannot be read records nothing");
+    await Assert.That(unreadable.Read()).IsEqualTo(1L).Because("an object that cannot be read is counted");
+    await Assert.That(cycle2).IsEqualTo(1)
+      .Because("the next cycle reads past the unreadable object, so one bad object never holds back the rest (#2708)");
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(1L).Because("the unreadable object is never marked indexed");
+
+    var lapEnd = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+    var retried = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+
+    await Assert.That(lapEnd).IsEqualTo(0).Because("nothing is left after the cursor, so the lap ends");
+    await Assert.That(retried).IsEqualTo(0);
+    await Assert.That(unreadable.Read()).IsEqualTo(2L).Because("the next lap reads the unreadable object again");
+
+    objects.Corrupt(first, original);
+    var healed = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+
+    await Assert.That(healed).IsEqualTo(1).Because("an object readable again is indexed on a later lap");
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(0L);
+    await Assert.That((await _askAsync(ids)).Select(l => l.State)).IsEquivalentTo(["archived", "archived", "archived"]);
+    await Assert.That(unreadable.Read()).IsEqualTo(2L);
+  }
+
+  [Test]
+  public async Task Index_AnUnreadableObject_OnAHostWithoutMetrics_IsStillPassedAsync() {
+    var (stream, _) = await _seedAsync(1);
+    var objects = _objects();
+    var coordinator = _coordinator(objects);
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    objects.Corrupt(_firstObject(objects, stream), [1, 2, 3]);
+
+    var indexed = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+
+    await Assert.That(indexed).IsEqualTo(0).Because("a host that registers no metrics still logs the object and moves on");
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task Index_AFailedReadUnderShutdown_IsNotCounted_AndStopsTheCycleAsync() {
+    var (stream, _) = await _seedAsync(1);
+    var objects = _objects();
+    var unreadable = new UnreadableCount();
+    var coordinator = _coordinator(objects, unreadable.Metrics);
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    using var shutdown = new CancellationTokenSource();
+    objects.Faults = (operation, _) => {
+      if (operation != "get") {
+        return InMemoryArchiveObjectStore.Fault.None;
+      }
+      shutdown.Cancel();
+      return InMemoryArchiveObjectStore.Fault.Before;
+    };
+
+    await Assert.That(() => coordinator.IndexArchivedPositionsAsync(maxObjects: 10, shutdown.Token)).Throws<ArchiveObjectStoreException>()
+      .Because("a read that failed because the host is stopping is not an unreadable object");
+    await Assert.That(unreadable.Read()).IsEqualTo(0L);
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task Step_ReadsAtMostTheConfiguredBatchPerCycle_AndOnceCaughtUpTheOriginPlacesEveryEventAsync() {
+    var (stream, ids) = await _seedAsync(5);
+    var objects = _objects();
+    _ = await _coordinator(objects).WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    var services = new ServiceCollection().AddLogging();
+    services.AddWhizbangArchiveObjectStore(_ => new ArchiveObjectStoreSelection(objects, "code"));
+    services.AddWhizbangPostgres(ConnectionString, JsonContextRegistry.CreateCombinedOptions(), initializeSchema: false, _noEntries, configureOptions: null);
+    services.AddWhizbangWorkers();
+    services.Configure<StreamIntegrityOptions>(o => o.ArchivedPositionIndex.BatchSize = 1);
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<ArchivedPositionIndexStep>().Single();
+    await Assert.That((await _askAsync(ids)).Select(l => l.State).Distinct()).IsEquivalentTo(["unknown"])
+      .Because("the precondition: five events in three objects archived before the index, none placed");
+
+    var reads = new List<int>();
+    var unindexed = new List<long>();
+    for (var cycle = 0; cycle < 3; cycle++) {
+      var before = objects.Requests.Count(r => r.StartsWith("get", StringComparison.Ordinal));
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+      reads.Add(objects.Requests.Count(r => r.StartsWith("get", StringComparison.Ordinal)) - before);
+      unindexed.Add(await _unindexedAsync(stream));
+    }
+
+    await Assert.That(reads).IsEquivalentTo([1, 1, 1]).Because("each cycle reads at most the configured batch of objects");
+    await Assert.That(unindexed).IsEquivalentTo([2L, 1L, 0L]);
+    var answer = await _askAsync(ids);
+    await Assert.That(answer.Select(l => l.State).Distinct()).IsEquivalentTo(["archived"])
+      .Because("after the step caught up, the origin answers a position request for every event it archived (#2708)");
+  }
+
+  [Test]
+  public async Task Step_WithoutOptionsRegistered_ReadsTheDefaultBatchAsync() {
+    var (stream, _) = await _seedAsync(2);
+    var objects = _objects();
+    var coordinator = _coordinator(objects);
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    await using var services = new ServiceCollection().AddSingleton<IArchiveStore>(coordinator).BuildServiceProvider();
+
+    await ArchivedPositionIndexStep.FromServices(services).RunAsync(services, CancellationToken.None);
+
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(0L);
+    await Assert.That(new StreamIntegrityOptions().ArchivedPositionIndex.BatchSize).IsEqualTo(ArchivedPositionIndexStep.BATCH_SIZE)
+      .Because("the step's documented default and the option's default are one number");
   }
 }
