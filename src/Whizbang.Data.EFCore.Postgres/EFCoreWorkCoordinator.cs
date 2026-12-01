@@ -66,6 +66,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_EVENT_IDS = "p_event_ids";
   private const string P_IDS = "p_ids";
   private const string P_KEY = "p_key";
+  private const string P_TENANT_SCOPES = "p_tenant_scopes";
   private const string P_FLOOR_KEY = "p_floor_key";
   private const string P_FLOOR = "p_floor";
   private const string P_LIMIT = "p_limit";
@@ -860,7 +861,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       Npgsql.NpgsqlCommand cmd, Guid originServiceId,
       IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys) {
     cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
       Value = keys.Select(k => k.TenantScope).ToArray()
     });
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -920,7 +921,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // Arguments bind in the order they are added.
     _integrityLedgerBoolArrayAsync("wh_integrity_report_divergences_counted", cmd => {
       cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
         Value = observations.Select(o => o.Key.TenantScope).ToArray()
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -1772,7 +1773,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<IReadOnlyList<bool>?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_stored_digests_match")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_origin_los,@p_origin_his)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = originDigests.Select(d => d.TenantScope ?? string.Empty).ToArray()
         });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -1816,7 +1817,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var (rearmed, reopened) = await _withCoordinatorCommandAsync(async (cmd, schema) => {
         cmd.CommandText = $"SELECT rearmed, reopened FROM {BuildSchemaQualifiedName(schema, "wh_integrity_rearm_type_lanes_for_window")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_window_from,@p_window_until,@p_max_attempts,@p_now)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = typeKeys.Select(k => k.TenantScope ?? string.Empty).ToArray()
         });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -1897,7 +1898,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_types_counted")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = typeKeys.Select(k => k.TenantScope).ToArray()
         });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {

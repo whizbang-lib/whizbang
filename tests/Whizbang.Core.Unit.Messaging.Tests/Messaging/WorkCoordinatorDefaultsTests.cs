@@ -1345,4 +1345,25 @@ public class WorkCoordinatorDefaultsTests {
     await Assert.That(cleared).IsEqualTo(0)
       .Because("#2363: an engine whose cuts carry no digest has no gate to write, no seal to record and no detail to clear");
   }
+
+  [Test]
+  public async Task IntegrityStoredDigestsMatchAsync_WithoutProviderSupport_ProvesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var matched = await coordinator.IntegrityStoredDigestsMatchAsync(Guid.Empty, []);
+
+    await Assert.That(matched).IsNull()
+      .Because("#2722: an engine with no stored digests proves no archived stream whole, so no repair record is healed");
+  }
+
+  [Test]
+  public async Task IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var at = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+
+    var claimed = await coordinator.IntegrityClaimTypeLaneRecheckAsync([Guid.Empty], at, 8, at, 10);
+
+    await Assert.That(claimed).IsEmpty()
+      .Because("#2723: an engine with no ledger has no type lane repair gave up on to recheck");
+  }
 }

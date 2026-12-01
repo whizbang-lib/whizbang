@@ -3648,6 +3648,7 @@ public interface IWorkCoordinator {
   /// <returns>One flag per bucket, or null when unsupported or failed.</returns>
   /// <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityArchivedStreamRepairSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityStoredDigestsMatchAsync_WithoutProviderSupport_ProvesNothingAsync</tests>
   Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
     Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<bool>?>(null);
@@ -3691,6 +3692,7 @@ public interface IWorkCoordinator {
   /// <returns>The claimed type lanes, each keyed with the empty stream.</returns>
   /// <docs>resilience/stream-integrity#a-type-lane-repair-gave-up-on-is-rechecked-over-the-whole-history</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync</tests>
   Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
     IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
     CancellationToken cancellationToken = default) =>
