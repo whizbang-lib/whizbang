@@ -184,6 +184,35 @@ public sealed class OperatingModeMatrix {
     return _outcome(OperatingModes.Canonicalize(mode), capability, isBuiltIn);
   }
 
+  /// <summary>
+  /// Whether <paramref name="mode"/>'s allowlist for <paramref name="capability"/> accepts <paramref name="target"/>:
+  /// the target itself is listed, or it is in a listed domain. A custom mode without a list of its own uses its base
+  /// mode's. No list accepts nothing.
+  /// </summary>
+  /// <param name="mode">A mode name.</param>
+  /// <param name="capability">A capability name.</param>
+  /// <param name="target">What the effect reaches.</param>
+  /// <returns>Whether it is accepted.</returns>
+  public bool AllowlistAccepts(string? mode, string capability, string target) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(capability);
+    ArgumentNullException.ThrowIfNull(target);
+    var canonical = OperatingModes.Canonicalize(mode);
+    while (true) {
+      if (_modes.TryGetValue(canonical, out var definition) && definition.Allowlists.TryGetValue(capability, out var list)) {
+        return list.Any(entry => _accepts(entry, target.Trim()));
+      }
+      if (OperatingModes.BuiltIn.Contains(canonical, StringComparer.Ordinal)) {
+        return false;
+      }
+      canonical = _baseOf(canonical);
+    }
+  }
+
+  private static bool _accepts(string entry, string target) =>
+    string.Equals(entry, target, StringComparison.OrdinalIgnoreCase)
+    || target.EndsWith("@" + entry, StringComparison.OrdinalIgnoreCase)
+    || target.EndsWith("." + entry, StringComparison.OrdinalIgnoreCase);
+
   private CapabilityOutcome _outcome(string mode, string capability, bool isBuiltIn) {
     if (_modes.TryGetValue(mode, out var definition) && definition.Capabilities.TryGetValue(capability, out var configured)) {
       return configured;

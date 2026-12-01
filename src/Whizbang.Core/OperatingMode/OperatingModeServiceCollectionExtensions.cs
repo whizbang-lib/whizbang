@@ -63,6 +63,9 @@ public static class OperatingModeServiceCollectionExtensions {
       ResolutionRetryDelay,
       sp.GetLoggerOrNullLogger<OperatingStateResolutionService>()));
     services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<OperatingStateResolutionService>());
+    // ReadOnly refuses new commands at the dispatcher: one dispatch-policy hook covers every dispatch path.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Dispatch.Policy.IDispatchPolicyHook, OperatingModeCommandAcceptanceHook>(
+      static sp => new OperatingModeCommandAcceptanceHook(sp.GetRequiredService<IOperatingState>())));
     // The effective mode on health: anything but Normal reports PausedByDesign, with the mode and the reason.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Health.IWhizbangHealthSource, OperatingModeHealthSource>(
       static sp => new OperatingModeHealthSource(sp.GetRequiredService<IOperatingState>())));

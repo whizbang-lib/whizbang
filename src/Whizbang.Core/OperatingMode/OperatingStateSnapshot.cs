@@ -143,6 +143,25 @@ public sealed class OperatingStateSnapshot {
     return outcome;
   }
 
+  /// <summary>
+  /// Whether an effect on <paramref name="target"/> may happen under <paramref name="capability"/>: true for Allow;
+  /// for Allowlist, true when every source whose mode allowlists the capability accepts the target; false otherwise.
+  /// </summary>
+  /// <param name="capability">A capability name.</param>
+  /// <param name="target">What the effect reaches: an address, a host, a domain.</param>
+  /// <returns>Whether it may happen.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeMatrixTests.cs:Allowlist_AcceptsListedTargetsAndDomains_InheritsFromTheBaseModeAsync</tests>
+  public bool Allows(string capability, string target) {
+    ArgumentNullException.ThrowIfNull(target);
+    return Outcome(capability) switch {
+      CapabilityOutcome.Allow => true,
+      CapabilityOutcome.Allowlist => Impositions
+        .Where(i => _matrix.Outcome(i.Mode, capability) == CapabilityOutcome.Allowlist)
+        .All(i => _matrix.AllowlistAccepts(i.Mode, capability, target)),
+      _ => false,
+    };
+  }
+
   /// <summary>True when <paramref name="capability"/>'s outcome is <see cref="CapabilityOutcome.Allow"/>.</summary>
   /// <param name="capability">A capability name.</param>
   /// <returns>Whether it is allowed.</returns>

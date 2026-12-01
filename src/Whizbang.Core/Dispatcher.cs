@@ -674,6 +674,11 @@ public abstract partial class Dispatcher(
       case DispatchRejection.NotAnEventCannotBeStoreOnly:
         throw new DispatchRejectedException(decision.Reject, messageType,
           $"{TypeNameFormatter.ForLog(messageType)} is not an event and is routed to the event store only; only events are stored. Route it Local, Outbox or Both.");
+      case DispatchRejection.CommandsNotAccepted:
+        throw new Whizbang.Core.OperatingMode.CapabilityDeniedException(
+          Whizbang.Core.OperatingMode.OperatingCapabilities.COMMANDS_ACCEPT,
+          $"{TypeNameFormatter.ForLog(messageType)} is a new command, and the operating state does not accept new commands now "
+          + "(whizbang.commands.accept is not allowed). Reads still serve, and messages already received are still processed.");
       case DispatchRejection.CannotScheduleInProcess:
         throw new DispatchRejectedException(decision.Reject, messageType,
           $"{TypeNameFormatter.ForLog(messageType)} is scheduled for later but never leaves this service, so nothing can deliver it later. Send it through the outbox or drop the schedule.");

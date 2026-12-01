@@ -40,8 +40,28 @@ public interface IOperatingState {
   /// <returns>The outcome.</returns>
   CapabilityOutcome Outcome(string capability) => Current.Outcome(capability);
 
+  /// <summary>Every source's restriction: what imposes the effective state.</summary>
+  IReadOnlyList<OperatingStateImposition> Sources => Current.Impositions;
+
+  /// <summary>
+  /// Whether an effect on <paramref name="target"/> may happen under <paramref name="capability"/>: true for Allow,
+  /// and for Allowlist when every restricting mode's allowlist accepts the target.
+  /// </summary>
+  /// <param name="capability">A capability name.</param>
+  /// <param name="target">What the effect reaches: an address, a host, a domain.</param>
+  /// <returns>Whether it may happen.</returns>
+  bool Allows(string capability, string target) => Current.Allows(capability, target);
+
   /// <summary>Raised after every transition, with the new state.</summary>
   event Action<OperatingStateSnapshot>? Changed;
+
+  /// <summary>
+  /// Streams the state on every transition that changes what a reader sees, until <paramref name="cancellationToken"/>
+  /// ends it. A transition that lands while the reader is busy is not lost: the next item is the state as it is then.
+  /// </summary>
+  /// <param name="cancellationToken">Ends the stream.</param>
+  /// <returns>The state after each transition.</returns>
+  IAsyncEnumerable<OperatingStateSnapshot> WatchAsync(CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Resolves the state once (reads the persisted runtime state and runs the environment fence), when anything needs

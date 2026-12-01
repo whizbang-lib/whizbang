@@ -33,6 +33,13 @@ public sealed class OperatingModeDefinition {
 
   /// <summary>The outcome per capability, overriding the base; capability names compare without regard to case.</summary>
   public IDictionary<string, CapabilityOutcome> Capabilities { get; } = new Dictionary<string, CapabilityOutcome>(StringComparer.OrdinalIgnoreCase);
+
+  /// <summary>
+  /// The targets an <see cref="CapabilityOutcome.Allowlist"/> capability may reach in this mode, per capability: an
+  /// exact target, or a domain that the target is in (<c>example.com</c> accepts <c>a@example.com</c> and
+  /// <c>mail.example.com</c>).
+  /// </summary>
+  public IDictionary<string, IList<string>> Allowlists { get; } = new Dictionary<string, IList<string>>(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>The environment fence's settings (<c>Whizbang:EnvironmentFence</c>).</summary>
@@ -139,6 +146,10 @@ public sealed class ConfigureOperatingModeOptions(IConfiguration? configuration)
         if (CapabilityOutcomes.Parse(capability.Value) is { } outcome) {
           definition.Capabilities[capability.Key] = outcome;
         }
+      }
+      foreach (var allowlist in modeSection.GetSection(nameof(OperatingModeDefinition.Allowlists)).GetChildren()) {
+        var targets = allowlist.GetChildren().Select(t => t.Value?.Trim()).Where(t => !string.IsNullOrEmpty(t)).Select(t => t!).ToList();
+        definition.Allowlists[allowlist.Key] = targets;
       }
     }
     _bindFence(configuration.GetSection(EnvironmentFenceOptions.SECTION), options.Fence);

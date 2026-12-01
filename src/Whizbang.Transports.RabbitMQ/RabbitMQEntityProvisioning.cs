@@ -152,6 +152,14 @@ internal static class RabbitMQEntityProvisioning {
       Dictionary<string, object?> queueArgs,
       ILogger? logger,
       CancellationToken cancellationToken) {
+    if (!options.RecreateAllowed()) {
+      // #2712: deleting and declaring a queue again is whizbang.provisioning.recreate, denied outside Normal. The queue
+      // keeps its earlier arguments and the work continues on a fresh channel, as before the upgrade.
+      if (logger is not null) {
+        _logRecreateDenied(logger, queueName, null);
+      }
+      return await openChannelAsync(cancellationToken);
+    }
     await _deleteIfEmptyAndUnconsumedAsync(openChannelAsync, queueName, cancellationToken);
 
     var channel = await openChannelAsync(cancellationToken);
@@ -187,6 +195,11 @@ internal static class RabbitMQEntityProvisioning {
       }
     }
   }
+
+  private static readonly Action<ILogger, string, Exception?> _logRecreateDenied =
+    LoggerMessage.Define<string>(LogLevel.Warning, new EventId(0, "QueueRecreateDenied"),
+      "Queue {QueueName} was declared by an earlier version with other arguments and would be deleted and declared again, "
+      + "but whizbang.provisioning.recreate is not allowed in the current operating mode; it is left as it is");
 
   private static readonly Action<ILogger, string, Exception?> _logQueueDeclaredAgain =
     LoggerMessage.Define<string>(

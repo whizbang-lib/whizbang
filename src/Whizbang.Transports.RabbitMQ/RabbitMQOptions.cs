@@ -192,4 +192,10 @@ public class RabbitMQOptions {
   public bool RetryIndefinitely { get; set; } = true;
 
   #endregion
+
+  /// <summary>
+  /// Whether a queue may be deleted and declared again now (#2712): <c>whizbang.provisioning.recreate</c>, which the
+  /// registration wires to the operating state. Allowed when nothing is wired.
+  /// </summary>
+  internal Func<bool> RecreateAllowed { get; set; } = static () => true;
 }

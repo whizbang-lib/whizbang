@@ -104,8 +104,34 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
           string.Equals(Current.Mode, OperatingModes.NORMAL, StringComparison.Ordinal) ? 0 : 1,
           new KeyValuePair<string, object?>("mode", Current.Mode)),
         description: "1 while the effective operating mode is not Normal.");
+      _denied = meter.CreateCounter<long>("whizbang.operating_mode.denied",
+        description: "Effects refused because their capability is not allowed, tagged capability.");
+      _ = meter.CreateObservableUpDownCounter("whizbang.operating_mode.held",
+        () => Current.Outcomes().Select(o => new System.Diagnostics.Metrics.Measurement<int>(
+          o.Value == CapabilityOutcome.Hold ? 1 : 0, new KeyValuePair<string, object?>("capability", o.Key))),
+        description: "1 for each capability held right now (its effects wait and run when it returns), tagged capability.");
     }
+    // Every Whizbang span carries the effective mode. The listener never asks for a span to be created (it samples
+    // nothing), so it costs nothing until something else records Whizbang's spans.
+    _spanTagger = new System.Diagnostics.ActivityListener {
+      ShouldListenTo = static source => source.Name.StartsWith("Whizbang", StringComparison.Ordinal),
+      Sample = static (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+        System.Diagnostics.ActivitySamplingResult.None,
+      ActivityStarted = activity => activity.SetTag(OperatingModeTelemetry.MODE_ATTRIBUTE, Current.Mode),
+    };
+    System.Diagnostics.ActivitySource.AddActivityListener(_spanTagger);
   }
+
+  private readonly System.Diagnostics.Metrics.Counter<long>? _denied;
+  private readonly System.Diagnostics.ActivityListener _spanTagger;
+
+  /// <summary>The environment id this instance runs as (<c>Whizbang:EnvironmentId</c>); null when not set.</summary>
+  public string? EnvironmentId => _inputs.Options.EnvironmentId;
+
+  /// <summary>Counts an effect refused because <paramref name="capability"/> is not allowed.</summary>
+  /// <param name="capability">The capability.</param>
+  internal void RecordDenied(string capability) =>
+    _denied?.Add(1, new KeyValuePair<string, object?>("capability", capability));
 
   /// <summary>The meter the operating state reports on.</summary>
   public const string METER_NAME = "Whizbang.OperatingMode";
@@ -147,6 +173,32 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
 
   /// <inheritdoc />
   public event Action<OperatingStateSnapshot>? Changed;
+
+  /// <inheritdoc />
+  public IReadOnlyList<OperatingStateImposition> Sources => Current.Impositions;
+
+  /// <inheritdoc />
+  public bool Allows(string capability, string target) => Current.Allows(capability, target);
+
+  /// <inheritdoc />
+  public async IAsyncEnumerable<OperatingStateSnapshot> WatchAsync(
+      [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default) {
+    var last = Current;
+    while (!cancellationToken.IsCancellationRequested) {
+      Task changed;
+      OperatingStateSnapshot current;
+      lock (_lock) {
+        changed = _changed.Task;
+        current = _current;
+      }
+      if (current.Differs(last) || current.IsResolved != last.IsResolved) {
+        last = current;
+        yield return current;
+        continue;
+      }
+      await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+  }
 
   /// <inheritdoc />
   public Task<OperatingStateSnapshot> EnsureResolvedAsync(CancellationToken cancellationToken = default) {
@@ -292,6 +344,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
 
   /// <inheritdoc />
   public void Dispose() {
+    _spanTagger.Dispose();
     _optionsSubscription?.Dispose();
     _signalSubscription?.Dispose();
     _serialize.Dispose();

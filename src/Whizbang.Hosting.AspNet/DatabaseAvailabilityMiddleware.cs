@@ -27,9 +27,25 @@ namespace Whizbang.Hosting.AspNet;
 /// mapping time (the startup status endpoint must not share a failure domain with what it reports on).
 /// </remarks>
 public class DatabaseAvailabilityMiddleware(
-    RequestDelegate next, ISchemaReadyGate schemaReadyGate, IReadOnlyList<string>? exemptPaths = null,
-    AvailabilityGateMode mode = AvailabilityGateMode.AllNonExempt,
-    WhizbangAvailabilityExemptions? dynamicExemptions = null) {
+    RequestDelegate next, ISchemaReadyGate schemaReadyGate, IReadOnlyList<string>? exemptPaths,
+    AvailabilityGateMode mode,
+    WhizbangAvailabilityExemptions? dynamicExemptions,
+    Whizbang.Core.OperatingMode.IOperatingState? operatingState) {
+  /// <summary>Creates the middleware without the operating state: it gates on the schema alone.</summary>
+  /// <param name="next">The next middleware.</param>
+  /// <param name="schemaReadyGate">The schema-ready gate.</param>
+  /// <param name="exemptPaths">Path prefixes that always pass through; null uses <see cref="DefaultExemptPaths"/>.</param>
+  /// <param name="mode">Whether every non-exempt request is gated or only mutating ones.</param>
+  /// <param name="dynamicExemptions">Exemptions surfaces register for themselves.</param>
+  public DatabaseAvailabilityMiddleware(
+      RequestDelegate next, ISchemaReadyGate schemaReadyGate, IReadOnlyList<string>? exemptPaths = null,
+      AvailabilityGateMode mode = AvailabilityGateMode.AllNonExempt,
+      WhizbangAvailabilityExemptions? dynamicExemptions = null)
+    : this(next, schemaReadyGate, exemptPaths, mode, dynamicExemptions, null) {
+  }
+
+  /// <summary>The header a refused mutation carries: the effective operating mode (#2712).</summary>
+  public const string OPERATING_MODE_HEADER = "X-Whizbang-Operating-Mode";
   /// <summary>
   /// Default exempt path prefixes: the standard liveness (<c>/alive</c>), readiness (<c>/health</c>)
   /// and version (<c>/version</c>) endpoints. A request whose path starts with one of these is never
@@ -45,6 +61,7 @@ public class DatabaseAvailabilityMiddleware(
   private readonly PathString[] _exemptPaths = [.. (exemptPaths ?? DefaultExemptPaths).Select(static p => new PathString(p))];
   private readonly WhizbangAvailabilityExemptions? _dynamicExemptions = dynamicExemptions;
   private readonly AvailabilityGateMode _mode = mode;
+  private readonly Whizbang.Core.OperatingMode.IOperatingState? _operatingState = operatingState;
 
   /// <summary>
   /// Returns 503 with a JSON error body and Retry-After header when the schema gate has not yet
@@ -60,12 +77,28 @@ public class DatabaseAvailabilityMiddleware(
       return;
     }
 
+    // #2712: while the operating state does not accept new commands (ReadOnly), a mutation is answered 503 with the
+    // mode; reads still serve, and exempt paths always pass.
+    if (_operatingState is { } state && !_isExempt(context.Request.Path) && _isMutation(context.Request.Method)
+        && !state.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.COMMANDS_ACCEPT)) {
+      context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+      context.Response.Headers[OPERATING_MODE_HEADER] = state.Mode;
+      context.Response.ContentType = "application/json";
+      await context.Response.Body.WriteAsync(_operatingModeBody, context.RequestAborted);
+      return;
+    }
+
     await _next(context);
   }
 
+  private static readonly byte[] _operatingModeBody = Encoding.UTF8.GetBytes(
+    """{"error":"Service not accepting changes","reason":"operating_mode"}""");
+
+  private static bool _isMutation(string method) =>
+    !(HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method));
+
   private bool _isGated(string method) => _mode switch {
-    AvailabilityGateMode.MutationsOnly =>
-      !(HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method)),
+    AvailabilityGateMode.MutationsOnly => _isMutation(method),
     _ => true
   };
 

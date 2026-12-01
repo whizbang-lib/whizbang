@@ -275,6 +275,10 @@ public static class ServiceCollectionExtensions {
     // #2712: registered behind the operating-mode guard, so every publish and subscribe obeys the operating state.
     Whizbang.Core.OperatingMode.TransportRegistration.AddWhizbangTransport(services, sp => {
       var options = sp.GetRequiredService<RabbitMQOptions>();
+      // #2712: deleting and declaring a queue again is denied outside Normal.
+      if (sp.GetService<Whizbang.Core.OperatingMode.IOperatingState>() is { } operatingState) {
+        options.RecreateAllowed = () => operatingState.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.PROVISIONING_RECREATE);
+      }
       var connection = sp.GetRequiredService<IConnection>();
       var pool = sp.GetRequiredService<RabbitMQChannelPool>();
       var logger = sp.GetService<ILogger<RabbitMQTransport>>();
