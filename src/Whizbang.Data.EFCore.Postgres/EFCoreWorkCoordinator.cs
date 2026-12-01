@@ -1760,7 +1760,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call to <c>wh_integrity_stored_digests_match</c> (migration 810), which reads <c>wh_stream_digests</c>
+  /// <remarks>One call to <c>wh_integrity_stored_digests_match</c> (migration 855), which reads <c>wh_stream_digests</c>
   /// by primary key. Null on any failure (logged): nothing is proven, and the rows stay for the next re-check.</remarks>
   public async Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
       Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) {
@@ -1802,7 +1802,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call to <c>wh_integrity_rearm_type_lanes_for_window</c> (migration 811); each lifted unhealable mark is
+  /// <remarks>One call to <c>wh_integrity_rearm_type_lanes_for_window</c> (migration 856); each lifted unhealable mark is
   /// counted as a reopened bucket. 0 on any failure (logged): the row keeps the window it held until the next comparison
   /// reports the other one again.</remarks>
   public async Task<int> IntegrityRearmTypeLanesForWindowAsync(
@@ -1845,7 +1845,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call to <c>wh_integrity_claim_type_lane_recheck</c> (migration 811). A failure propagates: the re-check
+  /// <remarks>One call to <c>wh_integrity_claim_type_lane_recheck</c> (migration 856). A failure propagates: the re-check
   /// worker logs it and retries next tick. The keys speak the caller's form, an absent tenant as null.</remarks>
   public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
       IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
@@ -2308,7 +2308,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// equals the origin's is removed as healed instead of marked (798, #2699): returned in
   /// <see cref="IntegrityBundleAnswer.Healed"/>, and each one still open counted as a close. A per-stream row of a bucket
   /// whose redelivered event the receive refused because the stream is archived here is removed as healed when this
-  /// service's stored digest of the whole stream equals the origin digest the row recorded, window or not (810, #2722).</remarks>
+  /// service's stored digest of the whole stream equals the origin digest the row recorded, window or not (855, #2722).</remarks>
   public async Task<IntegrityBundleAnswer?> IntegrityRecordBundleAnswerAsync(
       Guid originServiceId, IReadOnlyList<Guid> eventIds, IReadOnlyList<long?> commitSequences,
       RedeliveryAnswerWindow? answeredWindow, DateTimeOffset now, CancellationToken cancellationToken = default) {

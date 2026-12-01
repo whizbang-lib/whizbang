@@ -17,7 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// auto-repair would have rebuilt it, undoing retention. The eviction now leaves a record of how far the row had folded;
 /// the pair is covered while no event it would fold lies past that point, and owed again once one does.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/802_AnEvictedRowIsNoCoverageGap.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/854_AnEvictedRowIsNoCoverageGap.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/PerspectiveCoverageGapSql.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/PerspectiveRowRetentionSql.cs</code-under-test>
 [Category("Integration")]

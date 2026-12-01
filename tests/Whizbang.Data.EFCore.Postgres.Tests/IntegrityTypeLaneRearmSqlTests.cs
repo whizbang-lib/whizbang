@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// history is asked for though it is smaller than the deficit the row recorded. And a row repair gave up on is re-checked
 /// over the type's whole history, once per interval, so a gap that has since closed heals and stops pinning the seal.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/811_ATypeLaneIsAskedForTheWindowItIsShortIn.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/856_ATypeLaneIsAskedForTheWindowItIsShortIn.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
 /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
 [Category("Integration")]

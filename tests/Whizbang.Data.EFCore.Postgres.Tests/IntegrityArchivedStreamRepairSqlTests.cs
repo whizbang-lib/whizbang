@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// reason instead of dead-lettered, the answer is recorded, and a row whose stored whole-stream digest equals the origin
 /// digest it recorded is healed, window or not.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/810_ARepairAnArchivedStreamRefusesIsAnswered.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/855_ARepairAnArchivedStreamRefusesIsAnswered.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
 /// <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
 [Category("Integration")]

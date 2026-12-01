@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 802_AnEvictedRowIsNoCoverageGap.sql
+-- Migration: 854_AnEvictedRowIsNoCoverageGap.sql
 -- Date: 2026-12-01
 -- Description: A row that retention evicted is not a coverage gap (#2726).
 --
@@ -28,7 +28,7 @@
 --              The record is not removed when the cursor is written again: a pair with a cursor is never a gap, and a
 --              later eviction overwrites the position, so the claim and completion paths are unchanged.
 --
---              Number 802: the next free number after 801.
+--              Number 854: 853 is the highest on develop (840 and 850 to 853 landed after this was written as 802).
 --
 -- Reversal: lossy (the records go; an evicted row is reported as a coverage gap again, as before this file)
 -- Dependencies: 112 (wh_row_eviction_journal), 211 and 620 (_wh_evict_perspective_row_companions)
@@ -54,7 +54,7 @@ COMMENT ON TABLE __SCHEMA__.wh_perspective_evictions IS
 -- continue a row that no longer exists), and every snapshot but the latest goes (the latest is the floor
 -- the rebuild restores from). "Latest" is the one a rewind would restore: highest stream version, with a
 -- versionless snapshot (written before 209) last, because a rewind cannot place it in the stream. Other
--- perspectives' cursors and snapshots on the same streams are never touched. 802 (#2726): each removed cursor
+-- perspectives' cursors and snapshots on the same streams are never touched. 854 (#2726): each removed cursor
 -- leaves a record of the commit sequence its row had folded through, so the coverage audit does not read the
 -- eviction as a gap. Returns rows removed.
 -- <docs>fundamentals/perspectives/row-retention#what-an-eviction-removes</docs>
@@ -91,7 +91,7 @@ BEGIN
     RETURN 0;
   END IF;
 
-  -- 802 (#2726): the removed cursors' positions become the eviction record, in the same statement.
+  -- 854 (#2726): the removed cursors' positions become the eviction record, in the same statement.
   WITH removed AS (
     DELETE FROM __SCHEMA__.wh_perspective_cursors c
      WHERE c.stream_id = ANY(p_row_ids)
@@ -131,7 +131,7 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(TEXT, UUID[]) IS
   'Issue #1483: for rows just evicted from a perspective table, removes each folding perspective''s '
   'cursor and all but its latest snapshot for those streams. Called by every eviction path. 620 (#2463): the latest '
-  'floor and the latest tip snapshot are each kept. 802 (#2726): each removed cursor leaves an eviction record.';
+  'floor and the latest tip snapshot are each kept. 854 (#2726): each removed cursor leaves an eviction record.';
 
 -- ===========================================================================================
 -- _wh_record_journaled_evictions: the eviction record for journal rows a drain takes

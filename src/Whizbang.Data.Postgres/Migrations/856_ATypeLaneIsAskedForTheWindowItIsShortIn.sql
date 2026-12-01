@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 811_ATypeLaneIsAskedForTheWindowItIsShortIn.sql
+-- Migration: 856_ATypeLaneIsAskedForTheWindowItIsShortIn.sql
 -- Date: 2026-12-01
 -- Description: A type-lane repair record repair gave up on is asked again for a gap in another window, and is re-checked
 --              over its type's whole history so a gap that has since closed heals (#2723).
@@ -29,7 +29,7 @@
 --              claim reads the origin's type lanes (the ledger is capped, 090) once per re-check tick and writes only the
 --              rows it claims.
 --
---              Number 811: 810 is #2722's, on the same branch.
+--              Number 856: 855 is #2722's, on the same branch.
 --
 -- Reversal: reversible (both functions are dropped; rows already re-armed or healed stay so)
 -- Dependencies: 090 (wh_integrity_ledger), 097 (window_from, window_until), 249 (unhealable_at), 320 (exhausted_at,
@@ -113,7 +113,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_rearm_type_lanes_for_window(UUID, TEXT[], TEXT[], BIGINT, BIGINT, INTEGER, TIMESTAMPTZ) IS
-'811 (#2723): re-arms each named type lane (the empty stream) of the origin that repair gave up on (unhealable, exhausted, or at p_max_attempts) when its recorded window is not the one a comparison now finds its type short in ([COALESCE(p_window_from, 0), p_window_until]): the row takes that window and a fresh ladder (attempts, marks, pending and recorded answer, whole-history walk). Answers the rows re-armed and the unhealable marks lifted (reopened).';
+'856 (#2723): re-arms each named type lane (the empty stream) of the origin that repair gave up on (unhealable, exhausted, or at p_max_attempts) when its recorded window is not the one a comparison now finds its type short in ([COALESCE(p_window_from, 0), p_window_until]): the row takes that window and a fresh ladder (attempts, marks, pending and recorded answer, whole-history walk). Answers the rows re-armed and the unhealable marks lifted (reopened).';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- wh_integrity_claim_type_lane_recheck: the type lanes repair gave up on, for the idle re-check (#2723).
@@ -163,4 +163,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_claim_type_lane_recheck(UUID[], TIMESTAMPTZ, INTEGER, TIMESTAMPTZ, INTEGER) IS
-'811 (#2723): claims up to p_limit type lanes (the empty stream) of the origins that repair gave up on (unhealable, exhausted, or at p_max_attempts) and were not re-checked since p_rechecked_before, least recently re-checked first, stamping rechecked_at; the idle re-check asks each one''s origin for its type''s roll-up over the whole history.';
+'856 (#2723): claims up to p_limit type lanes (the empty stream) of the origins that repair gave up on (unhealable, exhausted, or at p_max_attempts) and were not re-checked since p_rechecked_before, least recently re-checked first, stamping rechecked_at; the idle re-check asks each one''s origin for its type''s roll-up over the whole history.';

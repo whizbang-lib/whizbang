@@ -1,9 +1,9 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 802_AnEvictedRowIsNoCoverageGap.sql (#2726): _wh_evict_perspective_row_companions goes back to its
+-- The reverse of 854_AnEvictedRowIsNoCoverageGap.sql (#2726): _wh_evict_perspective_row_companions goes back to its
 -- definition in 620, the journal recorder goes, and the eviction records go with their table, so an evicted row is
--- reported as a coverage gap again, as before 802.
+-- reported as a coverage gap again, as before 854.
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_record_journaled_evictions');
 

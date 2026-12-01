@@ -5,7 +5,7 @@ namespace Whizbang.Data.Postgres;
 
 /// <summary>
 /// The one test of whether retention's eviction of a (stream, perspective) row still covers the stream (#2726): a record
-/// in <c>wh_perspective_evictions</c> (migration 802) whose position is at or past every event the perspective would
+/// in <c>wh_perspective_evictions</c> (migration 854) whose position is at or past every event the perspective would
 /// fold. Every eviction path writes the record through the companion cleanup, and the coverage-gap query leaves out the
 /// pairs it covers, so an evicted row is not reported, nor rebuilt by auto-repair, until an event past the eviction is
 /// owed to the perspective.

@@ -1,14 +1,14 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration: 810_ARepairAnArchivedStreamRefusesIsAnswered.down.sql
--- Restores store_inbox_messages to its last word before 810 (576) and drops the two functions 810 added.
+-- Down migration: 855_ARepairAnArchivedStreamRefusesIsAnswered.down.sql
+-- Restores store_inbox_messages to its last word before 855 (852) and drops the two functions 855 added.
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_record_bundle_answer_healing_archived(UUID, UUID[], BIGINT[], TIMESTAMPTZ, BOOLEAN, BIGINT, BIGINT, UUID[], BOOLEAN, UUID, INTEGER, INTEGER, BOOLEAN);
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_stored_digests_match(UUID, TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[]);
 
--- store_inbox_messages: its last word before 810 (576).
+-- store_inbox_messages: its last word before 855 (852).
 -- <docs>resilience/stream-integrity#remembered-but-missing</docs>
 -- <docs>messaging/transports/transport-consumer#batch-handler</docs>
 -- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoreInboxMessagesTests.cs:SingleMessage_StoresInboxAndDedupAsync</tests>
@@ -32,6 +32,8 @@ DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_stored_digests_match(UUID, TEXT[
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapStoreSqlTests.cs:StoreInbox_InMapMode_RecordsTheStreamWithoutAnOwnerAsync</tests>
 -- <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FetchInboxBatchStreamOrderSqlTests.cs:Commands_AreFetchedInTheOrderTheyArrived_NotByIdAsync</tests>
+-- <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxGapWaitSqlTests.cs:Store_RecordsThePredecessorAndTheWait_AndNothingForTheNormalFlowAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.store_inbox_messages(
   p_messages JSONB,
   p_instance_id UUID,
@@ -97,6 +99,10 @@ BEGIN
       -- 146 (#727): a zero GUID is "unknown", not a producer; COALESCE below then falls back to this service.
       NULLIF((elem->>'SourceServiceId')::UUID, __EMPTY_UUID__::UUID) as source_service_id,
       (elem->>'SourceCommitSequence')::BIGINT as source_commit_sequence,
+      -- 852 (#1627): what an order-critical event waits for, as the consumer decided on receive: the producer's
+      -- predecessor and the longest wait. Absent (the normal flow, an older consumer build) reads as NULL: no wait.
+      NULLIF((elem->>'PredecessorCommitSequence')::BIGINT, 0) as source_predecessor_sequence,
+      NULLIF((elem->>'PredecessorWaitMilliseconds')::INTEGER, 0) as predecessor_wait_ms,
       -- 236 (#1664): set only by dead-letter recovery, naming the dead-letter row the message re-enters from.
       (elem->>'RecoveredFromDeadLetterId')::UUID as recovered_from,
       -- 242 (#1720): set by a consumer that skipped the message on receive, naming why.
@@ -273,7 +279,9 @@ BEGIN
       source_service_id,
       source_commit_sequence,
       priority,
-      arrival_position
+      arrival_position,
+      source_predecessor_sequence,
+      predecessor_wait_ms
     ) VALUES (
       v_msg.msg_id,
       v_msg.handler_name,
@@ -292,7 +300,10 @@ BEGIN
       COALESCE(v_msg.source_service_id, (SELECT service_id FROM __SCHEMA__.wh_service_config LIMIT 1)),
       COALESCE(v_msg.source_commit_sequence, 0),
       v_msg.priority,
-      v_arrivals[v_msg.arrival_ordinal]
+      v_arrivals[v_msg.arrival_ordinal],
+      -- 852 (#1627): a wait needs both halves; a row with only one waits for nothing.
+      CASE WHEN v_msg.predecessor_wait_ms > 0 THEN v_msg.source_predecessor_sequence END,
+      CASE WHEN v_msg.source_predecessor_sequence IS NOT NULL THEN v_msg.predecessor_wait_ms END
     )
     ON CONFLICT ON CONSTRAINT wh_inbox_pkey DO NOTHING;
     -- 236: a recovery that lost the race to a concurrent arrival of the same id hands its dead letter back,
@@ -365,4 +376,4 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.store_inbox_messages(JSONB, UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER) IS
-  'Stores received inbox messages with deduplication (121: every arrival counted), priority (149), the work-state row (162). 236 (#1664): a message recovered from a dead letter (RecoveredFromDeadLetterId) re-enters here as one more arrival: it claims its dead letter, is stored even though its id was seen, and its work-state row names the dead letter for the completion to settle. 242 (#1720): a message the consumer skipped on receive (DiscardedOnReceive) is stored settled: processed, Stored and Published, the reason in error, never claimed, copied or returned as new work. 368: and without its body (event_data and metadata stored empty), since nothing reads a settled row''s body and deduplication does not need it. 252 (#1843): a repair child (RestoreIfMissing) whose id was seen but which neither the event store nor the inbox holds is stored again as state only, or stored settled as refused when its stream had earlier history truncated. 460 (#2363): refuses a redelivered event of a purged stream, recording why in wh_inbox_state.error. 567 (#2555): with the service''s switch on, no stored owner is pinned or leased to; leased by partition (wh_i_own). 576 (#2551): records each message''s arrival (wh_inbox.arrival_position) in the order the delivery lists it.';
+  'Stores received inbox messages with deduplication (121: every arrival counted), priority (149), the work-state row (162). 236 (#1664): a message recovered from a dead letter (RecoveredFromDeadLetterId) re-enters here as one more arrival: it claims its dead letter, is stored even though its id was seen, and its work-state row names the dead letter for the completion to settle. 242 (#1720): a message the consumer skipped on receive (DiscardedOnReceive) is stored settled: processed, Stored and Published, the reason in error, never claimed, copied or returned as new work. 368: and without its body (event_data and metadata stored empty), since nothing reads a settled row''s body and deduplication does not need it. 252 (#1843): a repair child (RestoreIfMissing) whose id was seen but which neither the event store nor the inbox holds is stored again as state only, or stored settled as refused when its stream had earlier history truncated. 460 (#2363): refuses a redelivered event of a purged stream, recording why in wh_inbox_state.error. 567 (#2555): with the service''s switch on, no stored owner is pinned or leased to; leased by partition (wh_i_own). 576 (#2551): records each message''s arrival (wh_inbox.arrival_position) in the order the delivery lists it. 852 (#1627): records what an order-critical event waits for (PredecessorCommitSequence, PredecessorWaitMilliseconds) on wh_inbox.';

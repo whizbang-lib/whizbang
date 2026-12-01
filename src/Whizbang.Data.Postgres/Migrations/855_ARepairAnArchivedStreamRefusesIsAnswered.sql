@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 810_ARepairAnArchivedStreamRefusesIsAnswered.sql
+-- Migration: 855_ARepairAnArchivedStreamRefusesIsAnswered.sql
 -- Date: 2026-12-01
 -- Description: A repair of a stream this service archived is answered instead of dead-lettered, and heals when this
 --              service's stored digest of the whole stream equals the origin's (#2722).
@@ -14,7 +14,7 @@
 --              the answer counted it as an event the bundle would store, and the row spent its attempts and ended
 --              exhausted. Each attempt added dead letters.
 --
---              1. store_inbox_messages (576's, copied whole): a redelivered event repair asked for (RestoreIfMissing),
+--              1. store_inbox_messages (852's, copied whole): a redelivered event repair asked for (RestoreIfMissing),
 --                 which the store does not hold, on a stream archived here under a type whose AppendToArchived policy
 --                 refuses, is stored settled with __REPAIR_REFUSED_ARCHIVED__ in wh_inbox_state.error, as 460 refuses a
 --                 purged stream's. Nothing claims, copies or dead-letters a settled row. A type that restores on append
@@ -34,19 +34,19 @@
 --              The answer record adds one read of the bundle's inbox rows (by primary key), and a fold only for a bucket
 --              with such a refusal.
 --
---              Number 810: 801 is the highest on develop, and 840 to 860 are taken by changes in flight.
+--              Number 855: 853 is the highest on develop, and 854 is #2726's, on the same branch.
 --
--- Reversal: reversible (the down file restores 576's store_inbox_messages and drops the two new functions; a refused
+-- Reversal: reversible (the down file restores 852's store_inbox_messages and drops the two new functions; a refused
 --           child stays settled, and a healed row stays healed until a comparison reports it again)
 -- Dependencies: 087 (wh_stream_digests), 090 (wh_integrity_ledger), 271 (_wh_archived_stream_refusals, AppendToArchived),
---               460 (the refused-and-settled shape), 573 (last word of _wh_archived_stream_refusals), 576 (last word of
+--               460 (the refused-and-settled shape), 573 (last word of _wh_archived_stream_refusals), 852 (last word of
 --               store_inbox_messages), 798 (_wh_integrity_local_matches_origin, wh_integrity_record_bundle_answer_with_heals)
 -- Objects: store_inbox_messages, wh_integrity_record_bundle_answer_healing_archived, wh_integrity_stored_digests_match
 -- Constants: the double-underscore tokens in this file (for example __REPAIR_REFUSED_ARCHIVED__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
 -- ---------------------------------------------------------------------------------------------
--- store_inbox_messages: copied from its last word (576), refusing a repair of a stream archived here (810).
+-- store_inbox_messages: copied from its last word (852), refusing a repair of a stream archived here (855).
 -- ---------------------------------------------------------------------------------------------
 -- <docs>resilience/stream-integrity#remembered-but-missing</docs>
 -- <docs>messaging/transports/transport-consumer#batch-handler</docs>
@@ -71,6 +71,8 @@
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapStoreSqlTests.cs:StoreInbox_InMapMode_RecordsTheStreamWithoutAnOwnerAsync</tests>
 -- <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FetchInboxBatchStreamOrderSqlTests.cs:Commands_AreFetchedInTheOrderTheyArrived_NotByIdAsync</tests>
+-- <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxGapWaitSqlTests.cs:Store_RecordsThePredecessorAndTheWait_AndNothingForTheNormalFlowAsync</tests>
 -- <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveAppendPolicySqlTests.cs:InboxAppend_ARepairChildOfAStreamArchivedUnderRefuse_IsSettledAsRefused_NotDeadLetteredAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveAppendPolicySqlTests.cs:InboxAppend_ARepairChildOfAStreamArchivedUnderAutoRestore_StillQueuesTheRestoreAsync</tests>
@@ -139,6 +141,10 @@ BEGIN
       -- 146 (#727): a zero GUID is "unknown", not a producer; COALESCE below then falls back to this service.
       NULLIF((elem->>'SourceServiceId')::UUID, __EMPTY_UUID__::UUID) as source_service_id,
       (elem->>'SourceCommitSequence')::BIGINT as source_commit_sequence,
+      -- 852 (#1627): what an order-critical event waits for, as the consumer decided on receive: the producer's
+      -- predecessor and the longest wait. Absent (the normal flow, an older consumer build) reads as NULL: no wait.
+      NULLIF((elem->>'PredecessorCommitSequence')::BIGINT, 0) as source_predecessor_sequence,
+      NULLIF((elem->>'PredecessorWaitMilliseconds')::INTEGER, 0) as predecessor_wait_ms,
       -- 236 (#1664): set only by dead-letter recovery, naming the dead-letter row the message re-enters from.
       (elem->>'RecoveredFromDeadLetterId')::UUID as recovered_from,
       -- 242 (#1720): set by a consumer that skipped the message on receive, naming why.
@@ -218,7 +224,7 @@ BEGIN
          SELECT 1 FROM __SCHEMA__.wh_stream_purge_markers pm
          WHERE pm.stream_id = v_msg.stream_id AND pm.perspective_name = '*') THEN
       v_refusal := __REPAIR_REFUSED_PURGED__;
-    -- 810 (#2722): a stream archived here under a type that refuses an append (AppendToArchived Refuse) cannot take a
+    -- 855 (#2722): a stream archived here under a type that refuses an append (AppendToArchived Refuse) cannot take a
     -- redelivered event either. The emit chain refused it later and dead-lettered it with StreamArchived for an operator
     -- to review, and the repair's answer read as a bucket that still had something to bring, so the row spent its
     -- attempts and ended exhausted while each attempt added dead letters. A repair child of such a stream is refused here,
@@ -335,7 +341,9 @@ BEGIN
       source_service_id,
       source_commit_sequence,
       priority,
-      arrival_position
+      arrival_position,
+      source_predecessor_sequence,
+      predecessor_wait_ms
     ) VALUES (
       v_msg.msg_id,
       v_msg.handler_name,
@@ -354,7 +362,10 @@ BEGIN
       COALESCE(v_msg.source_service_id, (SELECT service_id FROM __SCHEMA__.wh_service_config LIMIT 1)),
       COALESCE(v_msg.source_commit_sequence, 0),
       v_msg.priority,
-      v_arrivals[v_msg.arrival_ordinal]
+      v_arrivals[v_msg.arrival_ordinal],
+      -- 852 (#1627): a wait needs both halves; a row with only one waits for nothing.
+      CASE WHEN v_msg.predecessor_wait_ms > 0 THEN v_msg.source_predecessor_sequence END,
+      CASE WHEN v_msg.source_predecessor_sequence IS NOT NULL THEN v_msg.predecessor_wait_ms END
     )
     ON CONFLICT ON CONSTRAINT wh_inbox_pkey DO NOTHING;
     -- 236: a recovery that lost the race to a concurrent arrival of the same id hands its dead letter back,
@@ -427,10 +438,10 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.store_inbox_messages(JSONB, UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER) IS
-  'Stores received inbox messages with deduplication (121: every arrival counted), priority (149), the work-state row (162). 236 (#1664): a message recovered from a dead letter (RecoveredFromDeadLetterId) re-enters here as one more arrival: it claims its dead letter, is stored even though its id was seen, and its work-state row names the dead letter for the completion to settle. 242 (#1720): a message the consumer skipped on receive (DiscardedOnReceive) is stored settled: processed, Stored and Published, the reason in error, never claimed, copied or returned as new work. 368: and without its body (event_data and metadata stored empty), since nothing reads a settled row''s body and deduplication does not need it. 252 (#1843): a repair child (RestoreIfMissing) whose id was seen but which neither the event store nor the inbox holds is stored again as state only, or stored settled as refused when its stream had earlier history truncated. 460 (#2363): refuses a redelivered event of a purged stream, recording why in wh_inbox_state.error. 567 (#2555): with the service''s switch on, no stored owner is pinned or leased to; leased by partition (wh_i_own). 576 (#2551): records each message''s arrival (wh_inbox.arrival_position) in the order the delivery lists it. 810 (#2722): refuses a redelivered event repair asked for on a stream archived here under a type whose AppendToArchived policy refuses, settled with the reason in wh_inbox_state.error instead of dead-lettered by the emit chain.';
+  'Stores received inbox messages with deduplication (121: every arrival counted), priority (149), the work-state row (162). 236 (#1664): a message recovered from a dead letter (RecoveredFromDeadLetterId) re-enters here as one more arrival: it claims its dead letter, is stored even though its id was seen, and its work-state row names the dead letter for the completion to settle. 242 (#1720): a message the consumer skipped on receive (DiscardedOnReceive) is stored settled: processed, Stored and Published, the reason in error, never claimed, copied or returned as new work. 368: and without its body (event_data and metadata stored empty), since nothing reads a settled row''s body and deduplication does not need it. 252 (#1843): a repair child (RestoreIfMissing) whose id was seen but which neither the event store nor the inbox holds is stored again as state only, or stored settled as refused when its stream had earlier history truncated. 460 (#2363): refuses a redelivered event of a purged stream, recording why in wh_inbox_state.error. 567 (#2555): with the service''s switch on, no stored owner is pinned or leased to; leased by partition (wh_i_own). 576 (#2551): records each message''s arrival (wh_inbox.arrival_position) in the order the delivery lists it. 852 (#1627): records what an order-critical event waits for (PredecessorCommitSequence, PredecessorWaitMilliseconds) on wh_inbox. 855 (#2722): refuses a redelivered event repair asked for on a stream archived here under a type whose AppendToArchived policy refuses, settled with the reason in wh_inbox_state.error instead of dead-lettered by the emit chain.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- wh_integrity_record_bundle_answer_healing_archived: 798's answer record, then the heal of an archived stream (810).
+-- wh_integrity_record_bundle_answer_healing_archived: 798's answer record, then the heal of an archived stream (855).
 -- Exactly one overload per framework function (OverloadGuardsCoverEveryDefinitionSiteTests).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_bundle_answer_healing_archived');
 
@@ -546,10 +557,10 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_bundle_answer_healing_archived(UUID, UUID[], BIGINT[], TIMESTAMPTZ, BOOLEAN, BIGINT, BIGINT, UUID[], BOOLEAN, UUID, INTEGER, INTEGER, BOOLEAN) IS
-'810 (#2722): records a redelivery bundle''s answer as wh_integrity_record_bundle_answer_with_heals (798) does, same arguments and result; then removes as healed each per-stream row of a bucket whose child the receive refused because the stream is archived here (the archived-stream refusal reason in wh_inbox_state.error) when this service''s stored digest of the whole stream equals the origin digest the row recorded, window or not (healed: true when the row was still open, false when a mark had already closed it).';
+'855 (#2722): records a redelivery bundle''s answer as wh_integrity_record_bundle_answer_with_heals (798) does, same arguments and result; then removes as healed each per-stream row of a bucket whose child the receive refused because the stream is archived here (the archived-stream refusal reason in wh_inbox_state.error) when this service''s stored digest of the whole stream equals the origin digest the row recorded, window or not (healed: true when the row was still open, false when a mark had already closed it).';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- wh_integrity_stored_digests_match: the stored whole-stream equality, for a re-check (810).
+-- wh_integrity_stored_digests_match: the stored whole-stream equality, for a re-check (855).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stored_digests_match');
 
 -- One flag per given origin digest, in order: whether this service's stored digest of that stream bucket, over the
@@ -578,4 +589,4 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_stored_digests_match(UUID, TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[]) IS
-'810 (#2722): one flag per origin digest, in order: whether this service''s stored digest of the stream bucket over its whole history equals it. A type lane (the empty stream) and an origin digest of zero answer false. Reads only.';
+'855 (#2722): one flag per origin digest, in order: whether this service''s stored digest of the stream bucket over its whole history equals it. A type lane (the empty stream) and an origin digest of zero answer false. Reads only.';

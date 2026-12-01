@@ -88,6 +88,6 @@ __REPAIR_SATISFIED_SUPERSEDED__ = 'repair satisfied: a newer copy of its superse
 __REPAIR_REFUSED_PURGED__ = 'repair refused: stream purged'
 
 # Why a redelivered event repair asked for was refused instead of stored: its stream is archived here under a type whose
-# AppendToArchived policy refuses an append (810, #2722). store_inbox_messages writes it to wh_inbox_state.error, and the
+# AppendToArchived policy refuses an append (855, #2722). store_inbox_messages writes it to wh_inbox_state.error, and the
 # bundle's answer record reads it back. The refusal is the answer, never a dead letter.
 __REPAIR_REFUSED_ARCHIVED__ = 'repair refused: stream archived'
