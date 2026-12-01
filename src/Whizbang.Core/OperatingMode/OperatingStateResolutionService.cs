@@ -51,6 +51,10 @@ public sealed partial class OperatingStateResolutionService : BackgroundService,
     while (!stoppingToken.IsCancellationRequested) {
       try {
         _ = await _state.EnsureResolvedAsync(stoppingToken).ConfigureAwait(false);
+        // #2713: the resolved state is reported once, so a fleet that just started reports its state without being asked.
+        if (_state is OperatingStateEngine engine) {
+          await engine.AnnounceAsync(stoppingToken).ConfigureAwait(false);
+        }
         return;
       } catch (EnvironmentFenceException refused) {
         LogRefused(_logger, refused.Message);

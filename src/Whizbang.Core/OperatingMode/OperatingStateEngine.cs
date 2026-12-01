@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.OperatingMode.Fleet;
 using Whizbang.Core.RunControl;
 using Whizbang.Core.Signals;
 
@@ -121,6 +122,26 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   }
 
   private readonly System.Diagnostics.Metrics.Counter<long>? _denied;
+
+  /// <summary>
+  /// Decides whether a fleet request is applied (#2713); null, or one that resolves nothing, uses
+  /// <see cref="DefaultOperatingModeChangeAuthorizer"/>.
+  /// </summary>
+  public Func<IOperatingModeChangeAuthorizer?>? Authorizer { get; init; }
+
+  /// <summary>
+  /// Where a fleet request is sent (#2713): the control topic, when a transport is registered. Null, or one that resolves
+  /// nothing, applies a fleet request to this service alone.
+  /// </summary>
+  public Func<IOperatingModeControlChannel?>? ControlChannel { get; init; }
+
+  /// <summary>Where every operating-mode event this instance emits goes (#2713); null emits nothing.</summary>
+  public Func<IEnumerable<IOperatingModeEventSink>>? EventSinks { get; init; }
+
+  /// <summary>The service and instance the events name (#2713); null names an unnamed service.</summary>
+  public Func<OperatingModeIdentity>? Identity { get; init; }
+
+  private ITimer? _expiry;
 
   private void _onCurrentActivityChanged(object? sender, System.Diagnostics.ActivityChangedEventArgs e) {
     if (e.Current is { } activity && activity.Source.Name.StartsWith("Whizbang", StringComparison.Ordinal)) {
@@ -295,16 +316,24 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   private Task<(bool Changed, string? Veto)> _runtimeAsync(
       string mode, Guid requestId, string reason, string actor, bool release, CancellationToken cancellationToken) {
     var bindingId = Current.Fence?.ActiveBindingId;
+    // The last fleet request applied stays the fencing token whatever a local request writes over it.
     return _transitionAsync(
       inputs => inputs with {
-        Runtime = new PersistedOperatingState(mode, reason, actor, (inputs.Runtime?.Sequence ?? 0) + 1, _time.GetUtcNow(), bindingId, requestId),
+        Runtime = new PersistedOperatingState(mode, reason, actor, (inputs.Runtime?.Sequence ?? 0) + 1, _time.GetUtcNow(), bindingId, requestId) {
+          FleetSequence = inputs.Runtime?.FleetSequence ?? 0,
+          FleetRequestId = inputs.Runtime?.FleetRequestId,
+        },
       },
       OperatingStateSource.Runtime,
       _store is null ? null : async (inputs, ct) => inputs with {
-        Runtime = await _store.WriteAsync(mode, requestId, reason, actor, bindingId, ct).ConfigureAwait(false),
+        Runtime = await _store.WriteAsync(mode, requestId, reason, actor, bindingId, ct).ConfigureAwait(false) with {
+          FleetSequence = inputs.Runtime!.FleetSequence,
+          FleetRequestId = inputs.Runtime.FleetRequestId,
+        },
       },
       cancellationToken,
-      refuseLoosening: !release);
+      refuseLoosening: !release,
+      cause: new Cause(reason, actor, requestId, Report: false));
   }
 
   /// <inheritdoc />
@@ -315,13 +344,16 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       throw new InvalidOperationException("No environment fence is registered, so there is no binding to rebind.");
     }
     var before = Current.Mode;
-    _ = await _fence.RebindAsync(reason, actor, cancellationToken).ConfigureAwait(false);
+    var fromBinding = Current.Fence?.Recorded.BindingId ?? Guid.Empty;
+    var rebound = await _fence.RebindAsync(reason, actor, cancellationToken).ConfigureAwait(false);
     var result = await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
     var persisted = _store is null ? null : await _store.ReadAsync(cancellationToken).ConfigureAwait(false);
     _ = await _transitionAsync(
-      inputs => inputs with { Fence = result, Runtime = persisted, Resolved = true }, OperatingStateSource.Fence, null, cancellationToken)
+      inputs => inputs with { Fence = result, Runtime = persisted, Resolved = true }, OperatingStateSource.Fence, null, cancellationToken,
+      cause: new Cause("environment rebound: " + reason, actor, null, Report: false))
       .ConfigureAwait(false);
     LogRebound(_logger, actor, reason, result.Recorded.BindingId, Current.Mode);
+    await _emitReboundAsync(fromBinding, rebound.BindingId, actor, reason, cancellationToken).ConfigureAwait(false);
     if (_store is not null) {
       await _store.RecordAsync(OperatingStateSource.Fence, before, Current.Mode, "environment rebound: " + reason, actor, cancellationToken)
         .ConfigureAwait(false);
@@ -343,14 +375,257 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     if (persisted is null || persisted.Sequence <= (_inputs.Runtime?.Sequence ?? 0)) {
       return Current;
     }
-    _ = await _transitionAsync(inputs => inputs with { Runtime = persisted }, OperatingStateSource.Runtime, null, cancellationToken)
+    // A fleet request another instance applied is reported by this one too, even when its own mode stays the same.
+    _ = await _transitionAsync(inputs => inputs with { Runtime = persisted }, persisted.Source, null, cancellationToken,
+      cause: new Cause(persisted.Reason, persisted.Actor, persisted.RequestId, Report: persisted.Source == OperatingStateSource.Fleet))
       .ConfigureAwait(false);
     return Current;
   }
 
   /// <inheritdoc />
+  public Task<OperatingModeFleetRequestResult> RequestFleetAsync(
+      string mode, OperatingModeScope scope, string reason, string actor, CancellationToken cancellationToken = default) =>
+    RequestFleetAsync(mode, scope, reason, actor, null, cancellationToken);
+
+  /// <inheritdoc />
+  public async Task<OperatingModeFleetRequestResult> RequestFleetAsync(
+      string mode, OperatingModeScope scope, string reason, string actor, DateTimeOffset? expiresAt, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(mode);
+    ArgumentNullException.ThrowIfNull(scope);
+    ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+    ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+    var canonical = OperatingModes.Canonicalize(mode);
+    if (_inputs.Matrix.RefusalOf(canonical) is { } refusal) {
+      throw new ArgumentException(refusal, nameof(mode));
+    }
+    if (NeedsResolution) {
+      _ = await EnsureResolvedAsync(cancellationToken).ConfigureAwait(false);
+    }
+    var persisted = _store is null ? null : await _store.ReadAsync(cancellationToken).ConfigureAwait(false);
+    // A hybrid logical clock: past every request this service has seen, and never behind the wall clock, so a sender
+    // that has seen none (a new service, a restored copy) still issues a token newer than the fleet's last one.
+    var lastSeen = Math.Max(persisted?.FleetSequence ?? 0, _inputs.Runtime?.FleetSequence ?? 0);
+    var sequence = Math.Max(lastSeen + 1, _time.GetUtcNow().ToUnixTimeMilliseconds());
+    var request = new RequestOperatingModeChange(
+      canonical, scope, reason, actor, (Guid)Whizbang.Core.ValueObjects.TrackedGuid.NewRandom(), sequence, expiresAt);
+    if (ControlChannel?.Invoke() is { } channel) {
+      await channel.PublishAsync(request, cancellationToken).ConfigureAwait(false);
+      LogFleetRequestSent(_logger, request.RequestId, canonical, sequence, actor);
+      return new OperatingModeFleetRequestResult(request.RequestId, sequence, canonical, Published: true, Local: null);
+    }
+    var local = await ApplyFleetRequestAsync(request, cancellationToken).ConfigureAwait(false);
+    return new OperatingModeFleetRequestResult(request.RequestId, sequence, canonical, Published: false, local);
+  }
+
+  /// <summary>
+  /// Applies a fleet request this service received (#2713): skipped when the service is out of its scope, ignored when
+  /// it is a duplicate of the last request applied, refused when it is stale, names no mode here, would set a mode looser
+  /// than configuration or the fence, is not authorized, or a participant vetoes its loosening. Otherwise it is
+  /// persisted as the fleet source (shared with every instance) and reported. Emits
+  /// <see cref="OperatingModeChangeRequested"/>, then <see cref="OperatingModeChanged"/> or
+  /// <see cref="OperatingModeChangeRejected"/>.
+  /// </summary>
+  /// <param name="request">The request.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What happened to it, and the effective state after.</returns>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The fleet request's checks in the documented order (scope, duplicate, stale, mode, floor, authorization, veto); splitting them would scatter the order the docs describe.")]
+  public async Task<OperatingModeFleetOutcome> ApplyFleetRequestAsync(RequestOperatingModeChange request, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(request);
+    var identity = _identity();
+    if (!request.Scope.Includes(identity.Service)) {
+      return new OperatingModeFleetOutcome(OperatingModeFleetDisposition.NotInScope, null, null, Current);
+    }
+    if (NeedsResolution) {
+      _ = await EnsureResolvedAsync(cancellationToken).ConfigureAwait(false);
+    }
+    var last = _inputs.Runtime;
+    if (last?.FleetRequestId == request.RequestId) {
+      return new OperatingModeFleetOutcome(OperatingModeFleetDisposition.Duplicate, null, null, Current);
+    }
+    await _emitAsync(new OperatingModeChangeRequested {
+      StreamId = OperatingModeEventStreams.For(identity.Service),
+      Service = identity.Service,
+      Instance = identity.Instance,
+      OccurredAt = _time.GetUtcNow(),
+      RequestId = request.RequestId,
+      TargetMode = request.TargetMode,
+      Actor = request.Actor,
+      Reason = request.Reason,
+      FleetSequence = request.FleetSequence,
+      Services = request.Scope.Services,
+    }, cancellationToken).ConfigureAwait(false);
+    if (request.FleetSequence <= (last?.FleetSequence ?? 0)) {
+      return await _rejectFleetAsync(request, OperatingModeRejectionKind.Stale,
+        "fleet sequence " + request.FleetSequence + " is not higher than the last one applied here (" + last!.FleetSequence + ")",
+        cancellationToken).ConfigureAwait(false);
+    }
+    var mode = OperatingModes.Canonicalize(request.TargetMode);
+    var matrix = _inputs.Matrix;
+    if (matrix.RefusalOf(mode) is { } unknown) {
+      return await _rejectFleetAsync(request, OperatingModeRejectionKind.UnknownMode, unknown, cancellationToken).ConfigureAwait(false);
+    }
+    if (!string.Equals(mode, OperatingModes.NORMAL, StringComparison.Ordinal) && _floorLooserThan(mode) is { } floor) {
+      return await _rejectFleetAsync(request, OperatingModeRejectionKind.LoosensPastASourceItDoesNotOwn,
+        OperatingModeDiagnostics.LoosenRefused + ": " + mode + " is looser than " + floor
+        + ", which a fleet request does not own", cancellationToken).ConfigureAwait(false);
+    }
+    var bindingId = Current.Fence?.ActiveBindingId;
+    var row = _fleetRow(request, mode, last, bindingId);
+    var proposed = _compose(_inputs with { Runtime = row }, _time.GetUtcNow(), Current);
+    var authorizer = Authorizer?.Invoke() ?? _defaultAuthorizer;
+    var authorization = await authorizer.AuthorizeAsync(new OperatingModeChangeContext(request, Current, proposed), cancellationToken)
+      .ConfigureAwait(false);
+    if (!authorization.Allowed) {
+      return await _rejectFleetAsync(request, OperatingModeRejectionKind.Unauthorized, authorization.Reason ?? "not authorized",
+        cancellationToken).ConfigureAwait(false);
+    }
+    var stale = false;
+    var outcome = await _transitionAsync(
+      inputs => inputs with { Runtime = _fleetRow(request, mode, inputs.Runtime, bindingId) },
+      OperatingStateSource.Fleet,
+      async (inputs, ct) => {
+        PersistedOperatingState? written;
+        if (_store is not null) {
+          written = await _store.WriteFleetAsync(request, mode, bindingId, ct).ConfigureAwait(false);
+        } else {
+          // Without a database the instance itself decides, under the transition's lock.
+          written = request.FleetSequence > (_inputs.Runtime?.FleetSequence ?? 0) ? inputs.Runtime : null;
+        }
+        stale = written is null;
+        return stale ? _inputs : inputs with { Runtime = written };
+      },
+      cancellationToken,
+      cause: new Cause(request.Reason, request.Actor, request.RequestId, Report: true)).ConfigureAwait(false);
+    if (stale) {
+      return await _rejectFleetAsync(request, OperatingModeRejectionKind.Stale,
+        "a fleet request at least as new was applied first", cancellationToken).ConfigureAwait(false);
+    }
+    if (outcome.Veto is { } veto) {
+      return await _rejectFleetAsync(request, OperatingModeRejectionKind.Vetoed, veto, cancellationToken).ConfigureAwait(false);
+    }
+    LogFleetRequestApplied(_logger, request.RequestId, mode, request.FleetSequence, request.Actor, Current.Mode);
+    return new OperatingModeFleetOutcome(OperatingModeFleetDisposition.Applied, null, null, Current);
+  }
+
+  /// <summary>
+  /// Reports the resolved state once at start (#2713): an <see cref="OperatingModeChanged"/> with no
+  /// <see cref="OperatingModeChanged.From"/>, so a fleet that just started reports its state without being asked. The
+  /// startup resolution calls it once the state is resolved.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the event is emitted.</returns>
+  public Task AnnounceAsync(CancellationToken cancellationToken = default) {
+    var current = Current;
+    return _emitChangedAsync(null, current, current.ImposedBy, null, cancellationToken);
+  }
+
+  private static readonly DefaultOperatingModeChangeAuthorizer _defaultAuthorizer = new();
+
+  private PersistedOperatingState _fleetRow(RequestOperatingModeChange request, string mode, PersistedOperatingState? last, Guid? bindingId) =>
+    new(mode, request.Reason, request.Actor, (last?.Sequence ?? 0) + 1, _time.GetUtcNow(), bindingId, request.RequestId) {
+      Source = OperatingStateSource.Fleet,
+      FleetSequence = request.FleetSequence,
+      FleetRequestId = request.RequestId,
+      ExpiresAt = request.ExpiresAt,
+    };
+
+  /// <summary>The source a mode looser than <paramref name="mode"/> comes from (configuration, the fence), or null.</summary>
+  private string? _floorLooserThan(string mode) {
+    var matrix = _inputs.Matrix;
+    var configured = _inputs.Configuration.Mode;
+    if (matrix.Capabilities.Any(c => matrix.Outcome(mode, c) < matrix.Outcome(configured, c))) {
+      return "the configured mode (" + configured + ")";
+    }
+    return _inputs.Fence is { Isolates: true } && matrix.Capabilities.Any(c => matrix.Outcome(mode, c) < matrix.Outcome(OperatingModes.ISOLATED, c))
+      ? "the environment fence (" + OperatingModes.ISOLATED + ")"
+      : null;
+  }
+
+  private async Task<OperatingModeFleetOutcome> _rejectFleetAsync(
+      RequestOperatingModeChange request, OperatingModeRejectionKind kind, string reason, CancellationToken cancellationToken) {
+    var identity = _identity();
+    LogFleetRequestRejected(_logger, request.RequestId, request.TargetMode, kind, reason);
+    if (_store is not null) {
+      await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fleet, Current.Mode, Current.Mode,
+        "fleet request " + request.RequestId + " rejected (" + kind + "): " + reason, request.Actor, ct), cancellationToken).ConfigureAwait(false);
+    }
+    await _emitAsync(new OperatingModeChangeRejected {
+      StreamId = OperatingModeEventStreams.For(identity.Service),
+      Service = identity.Service,
+      Instance = identity.Instance,
+      OccurredAt = _time.GetUtcNow(),
+      RequestId = request.RequestId,
+      FleetSequence = request.FleetSequence,
+      Kind = kind,
+      Reason = reason,
+    }, cancellationToken).ConfigureAwait(false);
+    return new OperatingModeFleetOutcome(OperatingModeFleetDisposition.Rejected, kind, reason, Current);
+  }
+
+  private OperatingModeIdentity _identity() => Identity?.Invoke() ?? _unnamed;
+
+  private static readonly OperatingModeIdentity _unnamed = new("unnamed", Guid.Empty);
+
+  private Task _emitChangedAsync(
+      OperatingStateSnapshot? from, OperatingStateSnapshot to, OperatingStateSource source, Cause? cause, CancellationToken cancellationToken) {
+    var identity = _identity();
+    var imposer = to.Impositions.First(i => i.Source == to.ImposedBy);
+    return _emitAsync(new OperatingModeChanged {
+      StreamId = OperatingModeEventStreams.For(identity.Service),
+      Service = identity.Service,
+      Instance = identity.Instance,
+      OccurredAt = _time.GetUtcNow(),
+      From = from?.Mode,
+      To = to.Mode,
+      Source = source,
+      Reason = cause?.Reason ?? to.Reason,
+      Actor = cause?.Actor ?? imposer.Actor,
+      RequestId = cause?.RequestId,
+      FleetSequence = _inputs.Runtime?.FleetSequence ?? 0,
+      EffectiveCapabilities = [.. to.Outcomes().OrderBy(o => o.Key, StringComparer.Ordinal).Select(o => new EffectiveCapability(o.Key, o.Value))],
+    }, cancellationToken);
+  }
+
+  private Task _emitReboundAsync(Guid fromBinding, Guid toBinding, string actor, string reason, CancellationToken cancellationToken) {
+    var identity = _identity();
+    return _emitAsync(new EnvironmentRebound {
+      StreamId = OperatingModeEventStreams.For(identity.Service),
+      Service = identity.Service,
+      Instance = identity.Instance,
+      OccurredAt = _time.GetUtcNow(),
+      FromBinding = fromBinding,
+      ToBinding = toBinding,
+      Actor = actor,
+      Reason = reason,
+    }, cancellationToken);
+  }
+
+  private async Task _emitAsync(IOperatingModeEvent operatingModeEvent, CancellationToken cancellationToken) {
+    if (EventSinks?.Invoke() is not { } sinks) {
+      return;
+    }
+    foreach (var sink in sinks) {
+      await _bestEffortAsync(ct => sink.OnEventAsync(operatingModeEvent, ct).AsTask(), cancellationToken).ConfigureAwait(false);
+    }
+  }
+
+  private async Task _expireAsync(Guid requestId) {
+    var before = Current.Mode;
+    _ = await _transitionAsync(inputs => inputs, OperatingStateSource.Fleet, null, CancellationToken.None,
+      cause: new Cause("request " + requestId + " expired", "expiry", requestId, Report: false)).ConfigureAwait(false);
+    LogRequestExpired(_logger, requestId, Current.Mode);
+    if (_store is not null) {
+      await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fleet, before, Current.Mode,
+        "request " + requestId + " expired", "expiry", ct), CancellationToken.None).ConfigureAwait(false);
+    }
+  }
+
+  /// <inheritdoc />
   public void Dispose() {
     System.Diagnostics.Activity.CurrentChanged -= _onCurrentActivityChanged;
+    lock (_lock) {
+      _expiry?.Dispose();
+    }
     _optionsSubscription?.Dispose();
     _signalSubscription?.Dispose();
     _serialize.Dispose();
@@ -366,6 +641,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     result = await _rebindByConfigurationAsync(result, fenceOptions.RebindEnvironment, cancellationToken).ConfigureAwait(false);
     if (result is { Isolates: true }) {
       LogFenceIsolates(_logger, OperatingModeDiagnostics.Describe(result));
+      await _emitRestoreDetectedAsync(result, cancellationToken).ConfigureAwait(false);
       if (fenceOptions.OnRestoreDetected == RestoreResponse.RefuseStart) {
         throw new EnvironmentFenceException(result);
       }
@@ -404,12 +680,32 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     var rebound = await _fence.RebindAsync(EnvironmentFenceOptions.SECTION + ":RebindEnvironment", CONFIGURATION, cancellationToken)
       .ConfigureAwait(false);
     LogRebound(_logger, CONFIGURATION, EnvironmentFenceOptions.SECTION + ":RebindEnvironment", rebound.BindingId, _inputs.Configuration.Mode);
+    await _emitReboundAsync(result.Recorded.BindingId, rebound.BindingId, CONFIGURATION,
+      EnvironmentFenceOptions.SECTION + ":RebindEnvironment", cancellationToken).ConfigureAwait(false);
     if (_store is not null) {
       await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fence, OperatingModes.ISOLATED, _inputs.Configuration.Mode,
         "environment rebound by configuration", CONFIGURATION, ct), cancellationToken).ConfigureAwait(false);
     }
     return await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
   }
+
+  private Task _emitRestoreDetectedAsync(EnvironmentFenceResult result, CancellationToken cancellationToken) {
+    var identity = _identity();
+    return _emitAsync(new EnvironmentRestoreDetected {
+      StreamId = OperatingModeEventStreams.For(identity.Service),
+      Service = identity.Service,
+      Instance = identity.Instance,
+      OccurredAt = _time.GetUtcNow(),
+      RecordedBindingId = result.Recorded.BindingId,
+      Recorded = _place(result.Recorded.Identity),
+      Current = _place(result.Current),
+      Outcome = result.Verdict,
+    }, cancellationToken);
+  }
+
+  private static string _place(EnvironmentIdentity identity) =>
+    "database '" + identity.DatabaseName + "' on '" + identity.DatabaseHost + "', broker '" + identity.BrokerNamespace
+    + "', environment '" + identity.EnvironmentId + "'";
 
   /// <summary>One line per source, then the effective state: what the startup report shows.</summary>
   private void _logSources(EnvironmentFenceResult? result) {
@@ -445,11 +741,13 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       OperatingStateSource source,
       Func<Inputs, CancellationToken, Task<Inputs>>? commit,
       CancellationToken cancellationToken,
-      bool refuseLoosening = false) {
+      bool refuseLoosening = false,
+      Cause? cause = null) {
     await _serialize.WaitAsync(cancellationToken).ConfigureAwait(false);
     try {
       var before = Current;
-      var proposed = change(_inputs);
+      var start = _inputs;
+      var proposed = change(start);
       var after = _compose(proposed, _time.GetUtcNow(), before);
       var differs = before.Differs(after) || before.IsResolved != after.IsResolved;
       var transition = new OperatingStateTransition(before, after, source, before.IsLoosenedBy(after));
@@ -475,7 +773,13 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
         transition = transition with { To = after };
       }
       _publish(proposed, after);
+      // Judged again after the commit: a commit that found the change already superseded changes nothing.
+      differs = before.Differs(after) || before.IsResolved != after.IsResolved;
       if (!differs) {
+        // A commit that kept the inputs it started from (a request found superseded) has nothing to report.
+        if (cause is { Report: true } && before.IsResolved && !ReferenceEquals(proposed, start)) {
+          await _emitChangedAsync(before, after, source, cause, cancellationToken).ConfigureAwait(false);
+        }
         return (false, null);
       }
       LogTransitioned(_logger, before.Mode, after.Mode, source, after.Reason);
@@ -494,6 +798,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       foreach (var participant in _participants) {
         await _bestEffortAsync(ct => participant.OnTransitionedAsync(transition, ct).AsTask(), cancellationToken).ConfigureAwait(false);
       }
+      if (before.IsResolved) {
+        // The resolution at start is reported once, by AnnounceAsync, rather than as a transition from an unresolved state.
+        await _emitChangedAsync(before, after, source, cause, cancellationToken).ConfigureAwait(false);
+      }
       _raiseChanged(after);
       _raiseTransitioned(transition);
       return (true, null);
@@ -509,8 +817,32 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       _current = snapshot;
       changed = _changed;
       _changed = _newSignal();
+      _scheduleExpiry(inputs.Runtime);
     }
     changed.TrySetResult();
+  }
+
+  /// <summary>
+  /// Arms the timer that releases a request with an expiry (#2713) at that time; a request without one, or already past
+  /// it, disarms it. The composition already ignores an expired request, so the timer only makes the release a
+  /// transition that is reported.
+  /// </summary>
+  private void _scheduleExpiry(PersistedOperatingState? runtime) {
+    _expiry?.Dispose();
+    _expiry = null;
+    if (runtime?.ExpiresAt is not { } expiresAt) {
+      return;
+    }
+    var due = expiresAt - _time.GetUtcNow();
+    if (due <= TimeSpan.Zero) {
+      return;
+    }
+    var requestId = runtime.RequestId;
+    _expiry = _time.CreateTimer(_onExpiry, requestId, due, Timeout.InfiniteTimeSpan);
+  }
+
+  private void _onExpiry(object? requestId) {
+    _ = _bestEffortAsync(_ => _expireAsync((Guid)requestId!), CancellationToken.None);
   }
 
   private void _raiseTransitioned(OperatingStateTransition transition) {
@@ -558,9 +890,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     }
     if (inputs.Runtime is { } runtime
         && !string.Equals(runtime.Mode, OperatingModes.NORMAL, StringComparison.Ordinal)
+        && (runtime.ExpiresAt is not { } expiresAt || expiresAt > now)
         && _appliesHere(runtime, fence)) {
       impositions.Add(new OperatingStateImposition(
-        OperatingStateSource.Runtime, runtime.Mode, runtime.Reason, runtime.Actor, runtime.ChangedAt));
+        runtime.Source, runtime.Mode, runtime.Reason, runtime.Actor, runtime.ChangedAt));
     }
     var draft = new OperatingStateSnapshot(
       inputs.Matrix, impositions, inputs.Resolved, NeedsResolution, fence, _isProtected(inputs),
@@ -606,6 +939,9 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   }
 
   private static TaskCompletionSource _newSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+  /// <summary>What caused a transition, for the event that reports it; Report reports it even when nothing changed.</summary>
+  private sealed record Cause(string Reason, string Actor, Guid? RequestId, bool Report);
 
   private sealed record Inputs(
       OperatingStateImposition Configuration,
@@ -666,6 +1002,22 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
 
   [LoggerMessage(EventId = 15, Level = LogLevel.Information, Message = "Operating mode from {Source}: {Mode}")]
   static partial void LogSourceLine(ILogger logger, string source, string mode);
+
+  [LoggerMessage(EventId = 16, Level = LogLevel.Information,
+    Message = "Operating state: fleet request {RequestId} for {Mode} (fleet sequence {FleetSequence}) sent by {Actor}")]
+  static partial void LogFleetRequestSent(ILogger logger, Guid requestId, string mode, long fleetSequence, string actor);
+
+  [LoggerMessage(EventId = 17, Level = LogLevel.Information,
+    Message = "Operating state: fleet request {RequestId} for {Mode} (fleet sequence {FleetSequence}) by {Actor} applied; effective mode {Effective}")]
+  static partial void LogFleetRequestApplied(ILogger logger, Guid requestId, string mode, long fleetSequence, string actor, string effective);
+
+  [LoggerMessage(EventId = 18, Level = LogLevel.Warning,
+    Message = "Operating state: fleet request {RequestId} for {Mode} rejected ({Kind}): {Reason}")]
+  static partial void LogFleetRequestRejected(ILogger logger, Guid requestId, string mode, OperatingModeRejectionKind kind, string reason);
+
+  [LoggerMessage(EventId = 19, Level = LogLevel.Information,
+    Message = "Operating state: request {RequestId} expired; effective mode {Effective}")]
+  static partial void LogRequestExpired(ILogger logger, Guid requestId, string effective);
 
   [LoggerMessage(EventId = 14, Level = LogLevel.Information,
     Message = "Operating state: runtime request {RequestId} released by {Actor} ({Reason}): released {Released}; effective mode {Effective}")]

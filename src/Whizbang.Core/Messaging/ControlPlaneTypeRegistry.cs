@@ -61,6 +61,10 @@ public static class ControlPlaneTypeRegistry {
     Register(typeof(Whizbang.Core.Minting.AuditEventsComposite));
     Register(typeof(Whizbang.Core.Minting.CoalescedEventsComposite));
     Register(typeof(Whizbang.Core.Commands.System.RebuildPerspectiveCommand));
+    // #2713: the operating-mode control plane: the fleet request and the events every service emits.
+    foreach (var type in Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.MessageTypes) {
+      Register(type);
+    }
   }
 
   /// <summary>Registers a message type name as control-plane. Idempotent.</summary>

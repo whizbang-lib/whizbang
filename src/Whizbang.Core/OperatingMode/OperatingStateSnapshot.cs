@@ -19,7 +19,10 @@ public enum OperatingStateSource {
   /// <summary>The environment fence: a restored or moved database, or a broker another environment owns.</summary>
   Fence = 2,
 
-  /// <summary>Reserved: a fleet-wide request over the bus.</summary>
+  /// <summary>
+  /// A fleet-wide request over the bus (#2713), persisted and shared like a runtime request. It may tighten anything and
+  /// release only what a runtime or fleet request imposed.
+  /// </summary>
   Fleet = 3,
 }
 
@@ -121,6 +124,23 @@ public sealed class OperatingStateSnapshot {
 
   /// <summary>The persisted runtime state's sequence this snapshot reflects; 0 when none.</summary>
   public long Sequence { get; }
+
+  /// <summary>
+  /// Whether the broker belongs to another environment as far as this instance can tell (#2713): a protected namespace,
+  /// a broker carrying another environment's marker, or a restored copy on a broker that is not its own.
+  /// </summary>
+  public bool BrokerForeign =>
+    BrokerProtected
+    || Fence?.Verdict == EnvironmentFenceVerdict.ForeignBroker
+    || Fence is { Verdict: EnvironmentFenceVerdict.RestoredCopy, BrokerFenced: false };
+
+  /// <summary>
+  /// Whether the operating-mode control topic may be used (#2713): the state is resolved and the broker is not
+  /// <see cref="BrokerForeign"/>. The control topic is exempt from the messaging Hold, so an isolated fleet can still be
+  /// moved; on a broker another environment owns nothing is consumed, the control topic included, so a copy's state
+  /// comes only from its own environment.
+  /// </summary>
+  public bool ControlPlaneAllowed => (IsResolved || !_needsResolution) && !BrokerForeign;
 
   /// <summary>Whether the broker is fenced: bound to this environment by the fence and not protected.</summary>
   public bool BrokerFenced => Fence?.BrokerFenced == true && !BrokerProtected;

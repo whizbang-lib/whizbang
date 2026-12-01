@@ -150,14 +150,105 @@ internal sealed class FakeOperatingStateStore : IOperatingStateStore {
     if (FailRequest is { } failure) {
       throw failure;
     }
-    Row = new PersistedOperatingState(mode, reason, actor, (Row?.Sequence ?? 0) + 1, DateTimeOffset.UnixEpoch, bindingId, requestId);
+    // As the database function does: a runtime request keeps the fleet sequence and request, and clears an expiry.
+    Row = new PersistedOperatingState(mode, reason, actor, (Row?.Sequence ?? 0) + 1, DateTimeOffset.UnixEpoch, bindingId, requestId) {
+      FleetSequence = Row?.FleetSequence ?? 0,
+      FleetRequestId = Row?.FleetRequestId,
+    };
     History.Add($"Runtime:{mode}:{actor}");
     return Task.FromResult(Row);
   }
 
   public Task RecordAsync(OperatingStateSource source, string fromMode, string toMode, string reason, string actor, CancellationToken cancellationToken) {
-    History.Add($"{source}:{fromMode}->{toMode}:{actor}");
+    var row = $"{source}:{fromMode}->{toMode}:{actor}";
+    History.Add(row);
+    foreach (var (fragment, signal) in _waits.ToList()) {
+      if (row.Contains(fragment, StringComparison.Ordinal)) {
+        signal.TrySetResult();
+      }
+    }
     return Task.CompletedTask;
+  }
+
+  private readonly List<(string Fragment, TaskCompletionSource Signal)> _waits = [];
+
+  /// <summary>Completes when a history row containing <paramref name="fragment"/> is recorded.</summary>
+  public Task WhenHistory(string fragment) {
+    var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    _waits.Add((fragment, signal));
+    return signal.Task;
+  }
+
+  /// <summary>A fleet request at least as new that another instance applied between this instance's check and its write.</summary>
+  public long? RacedFleetSequence { get; set; }
+
+  public Task<PersistedOperatingState?> WriteFleetAsync(
+      Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange request, string mode, Guid? bindingId, CancellationToken cancellationToken) {
+    var last = RacedFleetSequence ?? Row?.FleetSequence ?? 0;
+    if (request.FleetSequence <= last) {
+      return Task.FromResult<PersistedOperatingState?>(null);
+    }
+    Row = new PersistedOperatingState(mode, request.Reason, request.Actor, (Row?.Sequence ?? 0) + 1, DateTimeOffset.UnixEpoch, bindingId, request.RequestId) {
+      Source = OperatingStateSource.Fleet,
+      FleetSequence = request.FleetSequence,
+      FleetRequestId = request.RequestId,
+      ExpiresAt = request.ExpiresAt,
+    };
+    History.Add($"Fleet:{mode}:{request.Actor}");
+    return Task.FromResult<PersistedOperatingState?>(Row);
+  }
+}
+
+/// <summary>Collects every operating-mode event an engine emits.</summary>
+internal sealed class CollectingSink : Whizbang.Core.OperatingMode.Fleet.IOperatingModeEventSink {
+  public List<Whizbang.Core.OperatingMode.Fleet.IOperatingModeEvent> Events { get; } = [];
+  public Exception? Failure { get; set; }
+
+  private readonly List<(Func<List<Whizbang.Core.OperatingMode.Fleet.IOperatingModeEvent>, bool> Until, TaskCompletionSource Signal)> _waits = [];
+
+  /// <summary>Completes once the events collected satisfy <paramref name="until"/>.</summary>
+  public Task WhenAsync(Func<List<Whizbang.Core.OperatingMode.Fleet.IOperatingModeEvent>, bool> until) {
+    var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    lock (Events) {
+      if (until(Events)) {
+        return Task.CompletedTask;
+      }
+      _waits.Add((until, signal));
+    }
+    return signal.Task;
+  }
+
+  public ValueTask OnEventAsync(Whizbang.Core.OperatingMode.Fleet.IOperatingModeEvent operatingModeEvent, CancellationToken cancellationToken) {
+    lock (Events) {
+      Events.Add(operatingModeEvent);
+      foreach (var wait in _waits.Where(w => w.Until(Events)).ToList()) {
+        _waits.Remove(wait);
+        wait.Signal.TrySetResult();
+      }
+    }
+    return Failure is null ? ValueTask.CompletedTask : ValueTask.FromException(Failure);
+  }
+
+  public List<T> Of<T>() {
+    lock (Events) {
+      return [.. Events.OfType<T>()];
+    }
+  }
+}
+
+/// <summary>
+/// A broker-less fleet: every request a member sends is delivered to every member, in the order sent, as the control
+/// topic would deliver it.
+/// </summary>
+internal sealed class FakeFleet : Whizbang.Core.OperatingMode.Fleet.IOperatingModeControlChannel {
+  public List<OperatingStateEngine> Members { get; } = [];
+  public List<Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange> Sent { get; } = [];
+
+  public async Task PublishAsync(Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange request, CancellationToken cancellationToken) {
+    Sent.Add(request);
+    foreach (var member in Members) {
+      _ = await member.ApplyFleetRequestAsync(request, cancellationToken);
+    }
   }
 }
 
@@ -220,9 +311,22 @@ internal static class Engines {
       Whizbang.Core.Signals.ISignalBus? signalBus = null,
       Whizbang.Core.RunControl.WhizbangRunPermit? permit = null,
       TimeProvider? time = null,
-      Microsoft.Extensions.Logging.ILogger<OperatingStateEngine>? logger = null) =>
+      Microsoft.Extensions.Logging.ILogger<OperatingStateEngine>? logger = null,
+      Whizbang.Core.OperatingMode.Fleet.IOperatingModeEventSink? sink = null,
+      string service = "billing",
+      Whizbang.Core.OperatingMode.Fleet.IOperatingModeControlChannel? channel = null,
+      Whizbang.Core.OperatingMode.Fleet.IOperatingModeChangeAuthorizer? authorizer = null) =>
     new(options ?? TestOptionsMonitor.Of(), declarations ?? [], store, fence, participants ?? [],
-      gates is null ? null : () => gates, signalBus is null ? null : () => signalBus, permit, time, logger, null);
+      gates is null ? null : () => gates, signalBus is null ? null : () => signalBus, permit, time, logger, null) {
+      EventSinks = sink is null ? null : () => [sink],
+      Identity = () => new Whizbang.Core.OperatingMode.Fleet.OperatingModeIdentity(service, InstanceOf(service)),
+      ControlChannel = channel is null ? null : () => channel,
+      Authorizer = authorizer is null ? null : () => authorizer,
+    };
+
+  /// <summary>A fixed instance id per service name, so a test can name the instance it expects.</summary>
+  public static Guid InstanceOf(string service) =>
+    Whizbang.Core.ValueObjects.NameBasedGuid.V5(Guid.Parse("0b4a6f2e-1c37-4d58-9e60-7a8b9c0d1e2f"), service);
 
   public static PersistedOperatingState Row(string mode, long sequence, Guid? bindingId, string reason = "runtime request", string actor = "operator") =>
     new(mode, reason, actor, sequence, DateTimeOffset.UnixEpoch, bindingId, Guid.Parse("44444444-4444-4444-8444-444444444444"));

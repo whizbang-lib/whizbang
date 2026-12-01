@@ -47,6 +47,17 @@ internal static class PostgresCoordinationRegistration {
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
     services.TryAddSingleton<Whizbang.Core.OperatingMode.IEnvironmentBindingStore>(
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
+    // #2713: the fleet-state view, shared by every instance of the service; it replaces the in-process view whichever
+    // registration ran first.
+    services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.Fleet.IOperatingFleetStore>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>()));
+    // #2714: the dry-run ledger, in this database, in place of the logged one.
+    services.TryAddSingleton(static sp => new Whizbang.Data.Postgres.OperatingMode.PgDryRunLedger(
+      sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>(),
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.OperatingMode.PgDryRunLedger>>()
+        ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Data.Postgres.OperatingMode.PgDryRunLedger>.Instance));
+    services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IDryRunLedger>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgDryRunLedger>()));
     Whizbang.Core.OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
     return services;
   }
