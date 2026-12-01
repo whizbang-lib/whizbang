@@ -35,6 +35,12 @@ public sealed partial class MaintenanceWorker(
   private readonly MaintenanceWorkerOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
   private readonly ILogger<MaintenanceWorker> _logger = ArgumentGuard.NotNull(logger);
 
+  /// <summary>
+  /// The most journal batches (each <see cref="MaintenanceWorkerOptions.RowCascadeDrainLimit"/> rows) one cycle drains
+  /// when no stream group is registered (#2726): a backlog drains across cycles, so a cycle never stalls on it.
+  /// </summary>
+  internal const int UNCASCADED_DRAIN_BATCHES_PER_CYCLE = 20;
+
   // Optional by design: a host that constructs this worker directly keeps prior behavior rather
   // than failing to start. A missing collaborator must never silently switch maintenance OFF.
   private readonly HousekeepingCoordinator? _housekeeping = housekeeping;
@@ -918,6 +924,26 @@ public sealed partial class MaintenanceWorker(
     return releasedByGuard;
   }
 
+  /// <summary>
+  /// Drains the eviction journal when no stream group is registered (#2726), in batches of
+  /// <see cref="MaintenanceWorkerOptions.RowCascadeDrainLimit"/> until one comes back short, and at most
+  /// <see cref="UNCASCADED_DRAIN_BATCHES_PER_CYCLE"/> of them, so a backlog drains across cycles.
+  /// </summary>
+  private async Task _drainUncascadedEvictionsAsync(IWorkCoordinator coordinator, CancellationToken ct) {
+    var limit = Math.Max(1, _options.RowCascadeDrainLimit);
+    var drained = 0;
+    for (var batch = 0; batch < UNCASCADED_DRAIN_BATCHES_PER_CYCLE; batch++) {
+      var rows = await coordinator.DrainRowEvictionJournalAsync(limit, ct).ConfigureAwait(false);
+      drained += rows.Count;
+      if (rows.Count < limit) {
+        break;
+      }
+    }
+    if (drained > 0) {
+      LogUncascadedEvictionsDrained(_logger, drained);
+    }
+  }
+
   // The stream-group cascade (proposal consumer 2): drain the origin-eviction journal, map entries
   // to registered group members, compute the Announce/Follow/Bridge closure, offer cascaded rows of
   // GUARDED perspectives to their guards (holds honored), then execute the hold-aware cascade
@@ -930,6 +956,9 @@ public sealed partial class MaintenanceWorker(
     try {
       var models = Whizbang.Core.Perspectives.PerspectiveStreamGroupRegistry.RegisteredModels();
       if (models.Count == 0) {
+        // #2726: the sweeps journal every eviction whether or not a group follows it; with no cascade to feed, the
+        // journal is drained here (each drained eviction recorded as covered) instead of growing for good.
+        await _drainUncascadedEvictionsAsync(coordinator, ct).ConfigureAwait(false);
         return released;
       }
 
@@ -1748,6 +1777,10 @@ public sealed partial class MaintenanceWorker(
   [LoggerMessage(EventId = 45, Level = LogLevel.Warning,
     Message = "Stream-group cascade failed; the journal retries next maintenance cycle")]
   private static partial void LogStreamGroupCascadeFailed(ILogger logger, Exception ex);
+
+  [LoggerMessage(EventId = 81, Level = LogLevel.Debug,
+    Message = "Row-eviction journal: drained {DrainedCount} eviction(s) with no stream group to cascade to; each is recorded as covered for the coverage audit")]
+  private static partial void LogUncascadedEvictionsDrained(ILogger logger, int drainedCount);
 
   [LoggerMessage(EventId = 46, Level = LogLevel.Information,
     Message = "Settled apply-path fold: {FoldedCount} idle stream(s) folded into the signature counts")]

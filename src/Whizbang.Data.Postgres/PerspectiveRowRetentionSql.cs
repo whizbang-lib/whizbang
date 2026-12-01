@@ -190,13 +190,20 @@ internal static class PerspectiveRowRetentionSql {
     return ScalarResult.LongOrZero(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
   }
 
-  /// <summary>Claims a batch of journaled evictions; DELETE ... RETURNING, so replicas never double-cascade.</summary>
+  /// <summary>
+  /// Claims a batch of journaled evictions; DELETE ... RETURNING, so replicas never double-cascade. The same statement
+  /// records each drained eviction as covered (<c>_wh_record_journaled_evictions</c>, #2726), so a drain that no cascade
+  /// follows still leaves the coverage audit a record of it.
+  /// </summary>
   internal static async Task<IReadOnlyList<PerspectiveRowRef>> DrainJournalAsync(
       DbCommand cmd, string prefix, int limit, CancellationToken cancellationToken) {
     var journal = prefix + JOURNAL_TABLE;
     cmd.CommandText =
-      $"DELETE FROM {journal} WHERE ctid IN (SELECT ctid FROM {journal} ORDER BY evicted_at LIMIT @n) " +
-      "RETURNING table_name, row_id";
+      $"WITH drained AS (DELETE FROM {journal} WHERE ctid IN (SELECT ctid FROM {journal} ORDER BY evicted_at LIMIT @n) " +
+      "RETURNING table_name, row_id, evicted_at), " +
+      $"recorded AS (SELECT {prefix}_wh_record_journaled_evictions(" +
+      "array_agg(table_name), array_agg(row_id), array_agg(evicted_at)) AS n FROM drained) " +
+      "SELECT d.table_name, d.row_id FROM drained d CROSS JOIN recorded";
     cmd.Parameters.Add(new NpgsqlParameter("n", limit));
     var drained = new List<PerspectiveRowRef>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

@@ -1515,6 +1515,27 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([]);
 
   /// <summary>
+  /// <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, CancellationToken)"/> resumed after a gap an earlier call
+  /// returned (#2719): the walk starts at the first (stream, perspective) pair ordered after <paramref name="after"/>, so
+  /// an audit whose report cap fills on the same leading gaps every cycle moves on through the store instead of naming
+  /// them forever. Null starts from the beginning. The default ignores <paramref name="after"/> and asks from the start.
+  /// </summary>
+  /// <param name="settleWindow">Only events older than this count (in-flight work is not a gap).</param>
+  /// <param name="maxGaps">Hard bound on returned gaps.</param>
+  /// <param name="after">The last gap of the previous page (its stream and perspective), or null to start over.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Distinct (stream, perspective) gaps after <paramref name="after"/>, ordered by stream then perspective, at
+  /// most <paramref name="maxGaps"/> rows.</returns>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_ResumeAfterTheLastGapOfThePreviousPage_AndCoverEveryGapOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetPerspectiveCoverageGapsAsync_ResumedWithoutProviderSupport_AsksFromTheStartAsync</tests>
+  Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, cancellationToken);
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance
@@ -3612,6 +3633,70 @@ public interface IWorkCoordinator {
     Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
+  /// #2722: whether this service's STORED digest of each stream bucket, over the stream's whole history, equals the origin
+  /// digest given: one flag per element of <paramref name="originDigests"/>, in order. The stored digest keeps what an
+  /// archive or a cut carried, so a stream whose events this service archived still folds whole here, though a fold of a
+  /// window over its stored events reads short. A stored digest equal to the origin's digest of a window means this service
+  /// holds exactly that window's events, so the window has nothing missing, whatever window the comparison asked for. An
+  /// origin digest of zero matches nothing. Reads only. Default null (no stored digests): nothing is proven.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose lane the buckets are in.</param>
+  /// <param name="originDigests">The origin's digests, one per stream bucket.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One flag per bucket, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityArchivedStreamRepairSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityStoredDigestsMatchAsync_WithoutProviderSupport_ProvesNothingAsync</tests>
+  Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<bool>?>(null);
+
+  /// <summary>
+  /// #2723: re-arms each type-lane row (the empty stream) of <paramref name="typeKeys"/> that repair gave up on (marked
+  /// unhealable, exhausted, or at <paramref name="maxRepairAttempts"/>) when a comparison now reports its type short in
+  /// a different window than the one the row holds: the row takes the reported window and a fresh attempt budget, so a
+  /// real gap elsewhere in the type's history is asked for, though it is smaller than the deficit the row recorded. A row
+  /// whose window is the reported one, a row still being repaired and a per-stream row are left as they are. A lifted
+  /// unhealable mark counts as a reopened bucket. Returns the rows re-armed. Default 0 (no ledger).
+  /// </summary>
+  /// <param name="originServiceId">The origin the comparison was against.</param>
+  /// <param name="typeKeys">The type lanes the comparison found short (stream ids are ignored).</param>
+  /// <param name="windowFrom">The reported window's start (null: from the start, 0).</param>
+  /// <param name="windowUntil">The reported window's end.</param>
+  /// <param name="maxRepairAttempts">A row at this many repair attempts counts as exhausted.</param>
+  /// <param name="now">The comparison's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows re-armed.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  Task<int> IntegrityRearmTypeLanesForWindowAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
+    int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #2723: claims up to <paramref name="limit"/> type-lane rows (the empty stream) of <paramref name="originIds"/> that
+  /// repair gave up on (marked unhealable, exhausted, or at <paramref name="maxRepairAttempts"/>) and that were not
+  /// re-checked since <paramref name="recheckedBefore"/>, least recently re-checked first, stamping each as re-checked at
+  /// <paramref name="now"/>. The idle re-check asks each one's origin for its type's roll-up over the whole history; a
+  /// roll-up that matches heals the row, whatever the seal and the other types. Default none (no ledger).
+  /// </summary>
+  /// <param name="originIds">The origins whose request topic is known.</param>
+  /// <param name="recheckedBefore">A row re-checked at or after this is not claimed.</param>
+  /// <param name="maxRepairAttempts">A row at this many repair attempts counts as exhausted.</param>
+  /// <param name="now">The tick's clock, stamped on each claimed row.</param>
+  /// <param name="limit">The most rows claimed.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The claimed type lanes, each keyed with the empty stream.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-repair-gave-up-on-is-rechecked-over-the-whole-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
+    IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
 
   /// <summary>
   /// #2349: whether the audit asks an origin this cycle. <see cref="IntegrityAskDecision.Skip"/> when a full match is

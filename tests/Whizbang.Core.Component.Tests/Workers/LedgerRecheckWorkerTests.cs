@@ -61,6 +61,51 @@ public class LedgerRecheckWorkerTests {
       .IsFalse().Because("a re-check is a compare, never a repair request");
   }
 
+  // #2723: a type lane repair gave up on (one per origin, tenant and type) holds one window, and the heal it needs is a
+  // proof over the type's whole history, which nothing asked for while the same rows pinned the seal.
+  [Test]
+  public async Task RecheckTick_TypeLanesRepairGaveUpOn_AreAskedForTheirTypesRollUpOverTheWholeHistoryAsync() {
+    var origin = TrackedGuid.New().Value;
+    var options = new StreamIntegrityOptions { LedgerRecheckAfterMinutes = 90, MaxRepairAttemptsPerBucket = 6, LedgerRecheckRowsPerTick = 7 };
+    var (worker, coordinator, transport, metrics) = _build(options, origin);
+    coordinator.SealGeneration = 12;
+    coordinator.TypeLanes.AddRange([
+      new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", Guid.Empty),
+      new IntegrityRepairLedger.DivergenceKey(origin, "tenant-b", "Contracts.TypeA", Guid.Empty),
+      new IntegrityRepairLedger.DivergenceKey(origin, null, "Contracts.TypeB", Guid.Empty),
+    ]);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    var request = _deserializeManifestRequest(transport.Published.Single().Envelope);
+    await Assert.That(request.Level).IsEqualTo(ManifestLevel.Types);
+    await Assert.That(request.EventTypes).IsEquivalentTo(["Contracts.TypeA", "Contracts.TypeB"])
+      .Because("one ask per origin covers every tenant of each type: a type-level answer rolls each (tenant, type) up");
+    await Assert.That(request.Windowed).IsFalse().Because("only the type's whole history proves its gap closed, whatever the seal");
+    await Assert.That(request.UseRecompute).IsFalse().Because("the origin answers from its stored roll-up, as the audit's table compare does");
+    await Assert.That(request.Recheck).IsTrue().Because("a re-check is a compare, never a drill-down or a repair");
+    await Assert.That(request.KnownOriginGeneration).IsEqualTo(12L);
+    await Assert.That(transport.Published.Single().Envelope.Target).IsEqualTo("origin-svc");
+    var (recheckedBefore, maxAttempts, _, limit) = coordinator.TypeLaneClaims.Single();
+    await Assert.That(recheckedBefore).IsEqualTo(_fixedNow.AddMinutes(-90));
+    await Assert.That(maxAttempts).IsEqualTo(6);
+    await Assert.That(limit).IsEqualTo(7);
+    await Assert.That(metrics.Rechecked).IsEqualTo(3L).Because("each claimed type lane is a re-checked row");
+  }
+
+  [Test]
+  public async Task RecheckTick_StaleRowsAndTypeLanes_AreEachAskedForAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin);
+    coordinator.Stale.Add(new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, 100, 500));
+    coordinator.TypeLanes.Add(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeB", Guid.Empty));
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    var levels = transport.Published.ConvertAll(p => _deserializeManifestRequest(p.Envelope).Level);
+    await Assert.That(levels).IsEquivalentTo([ManifestLevel.Streams, ManifestLevel.Types]);
+  }
+
   [Test]
   public async Task RecheckOnce_RunsOneTickAtTheWorkersClockAsync() {
     var origin = TrackedGuid.New().Value;
@@ -318,6 +363,18 @@ public class LedgerRecheckWorkerTests {
   }
 
   [Test]
+  public async Task RecheckTick_WithoutMetrics_StillAsksForTheTypeLanesAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin, withMetrics: false);
+    coordinator.TypeLanes.Add(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", Guid.Empty));
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    await Assert.That(_deserializeManifestRequest(transport.Published.Single().Envelope).Level).IsEqualTo(ManifestLevel.Types)
+      .Because("counting is optional; the type-lane re-check is not");
+  }
+
+  [Test]
   public async Task Constructor_RejectsMissingOptions_AndDefaultsTheClockAsync() {
     var scopeFactory = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
 
@@ -459,6 +516,18 @@ public class LedgerRecheckWorkerTests {
 
     public ValueTask<ServiceBacklog?> CountServiceBacklogAsync(CancellationToken cancellationToken = default) =>
       ValueTask.FromResult(Backlog);
+
+    /// <summary>#2723: the type lanes repair gave up on, and each claim of them.</summary>
+    public List<IntegrityRepairLedger.DivergenceKey> TypeLanes { get; } = [];
+    public List<(DateTimeOffset RecheckedBefore, int MaxAttempts, DateTimeOffset Now, int Limit)> TypeLaneClaims { get; } = [];
+
+    public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
+        IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+        CancellationToken cancellationToken = default) {
+      TypeLaneClaims.Add((recheckedBefore, maxRepairAttempts, now, limit));
+      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(
+        [.. TypeLanes.Where(k => originIds.Contains(k.OriginServiceId)).Take(limit)]);
+    }
 
     /// <summary>#2262: the origin generation recorded beside the seal.</summary>
     public long? SealGeneration { get; set; }

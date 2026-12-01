@@ -5,6 +5,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -256,6 +257,24 @@ public class WorkCoordinatorDefaultsTests {
     var result = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.Zero, 0);
 
     await Assert.That(result).IsEmpty();
+  }
+
+  [Test]
+  public async Task GetPerspectiveCoverageGapsAsync_ResumedWithoutProviderSupport_AsksFromTheStartAsync() {
+    var first = new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "P", EventCount = 1 };
+    IWorkCoordinator coordinator = new GapsFromTheStartCoordinator(first);
+
+    var result = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.Zero, 5, first);
+
+    await Assert.That(result).IsEquivalentTo([first])
+      .Because("a provider that cannot resume answers from the start rather than not at all (#2719)");
+  }
+
+  /// <summary>A provider that implements only the unresumed coverage-gap query.</summary>
+  private sealed class GapsFromTheStartCoordinator(PerspectiveCoverageGap gap) : MinimalWorkCoordinator, IWorkCoordinator {
+    Task<IReadOnlyList<PerspectiveCoverageGap>> IWorkCoordinator.GetPerspectiveCoverageGapsAsync(
+      TimeSpan settleWindow, int maxGaps, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([gap]);
   }
 
   [Test]
@@ -1325,5 +1344,26 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(cleared).IsEqualTo(0)
       .Because("#2363: an engine whose cuts carry no digest has no gate to write, no seal to record and no detail to clear");
+  }
+
+  [Test]
+  public async Task IntegrityStoredDigestsMatchAsync_WithoutProviderSupport_ProvesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var matched = await coordinator.IntegrityStoredDigestsMatchAsync(Guid.Empty, []);
+
+    await Assert.That(matched).IsNull()
+      .Because("#2722: an engine with no stored digests proves no archived stream whole, so no repair record is healed");
+  }
+
+  [Test]
+  public async Task IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var at = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+
+    var claimed = await coordinator.IntegrityClaimTypeLaneRecheckAsync([Guid.Empty], at, 8, at, 10);
+
+    await Assert.That(claimed).IsEmpty()
+      .Because("#2723: an engine with no ledger has no type lane repair gave up on to recheck");
   }
 }

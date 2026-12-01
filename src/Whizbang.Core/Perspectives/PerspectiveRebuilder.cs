@@ -493,21 +493,10 @@ public sealed partial class PerspectiveRebuilder(
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderTests.cs:RebuildStreamsAsync_AnAllowedMixedStream_RebuildsForADurableOnlyReadModel_AndStaysRefusedForTheOptedInOneAsync</tests>
   private async Task<List<Guid>> _withoutStateBasedStreamsAsync(
       IServiceProvider sp, IPerspectiveRunnerRegistry registry, string perspectiveName, List<Guid> streamIds, CancellationToken ct) {
-    var stateBasedGuard = sp.GetService<IWorkCoordinator>();
-    if (stateBasedGuard is null || streamIds.Count == 0) {
+    var stateBasedSet = await PerspectiveRebuildRefusals.StateBasedAmongAsync(sp, registry, perspectiveName, streamIds, ct);
+    if (stateBasedSet.Count == 0) {
       return streamIds;
     }
-    var catalog = sp.GetService<IMessageTypeCatalog>();
-    var perspective = registry.GetRegisteredPerspectives().FirstOrDefault(p => p.ClrTypeName == perspectiveName);
-    List<string> ignored = [.. MixedStreamAllowance.IgnoredByRebuild(perspective, MixedStreamAllowance.Allowed(registry))
-      .SelectMany(e => MixedStreamAllowance.StoredNames(e, catalog))];
-    var stateBased = ignored.Count == 0
-      ? await stateBasedGuard.GetStateBasedStreamIdsAsync(streamIds, ct)
-      : await stateBasedGuard.GetStateBasedStreamIdsAsync(streamIds, ignored, ct);
-    if (stateBased.Count == 0) {
-      return streamIds;
-    }
-    var stateBasedSet = stateBased as ISet<Guid> ?? new HashSet<Guid>(stateBased);
     var kept = new List<Guid>(streamIds.Count);
     foreach (var id in streamIds) {
       if (stateBasedSet.Contains(id)) {
