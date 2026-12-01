@@ -152,6 +152,11 @@ Whizbang:DebuggerAwareClock:Mode
 Whizbang:DebuggerAwareClock:SamplingInterval
 Whizbang:DetachedStages:ShutdownGracePeriod
 Whizbang:DisableGuidTracking
+Whizbang:EnvironmentFence:OnRestoreDetected
+Whizbang:EnvironmentFence:ProtectedNamespaces:*:Namespace
+Whizbang:EnvironmentFence:ProtectedNamespaces:*:Owner
+Whizbang:EnvironmentFence:RebindEnvironment
+Whizbang:EnvironmentId
 Whizbang:Ephemeral:BlockerReport:Enabled
 Whizbang:Ephemeral:PointerPrune:Enabled
 Whizbang:Ephemeral:PointerPrune:IntervalDays
@@ -199,6 +204,10 @@ Whizbang:Offloads:AzureBlob:*:ConnectionString
 Whizbang:Offloads:AzureBlob:*:ContainerName
 Whizbang:Offloads:AzureBlob:*:DefaultAccessTier
 Whizbang:Offloads:AzureBlob:*:MaxDownloadBytes
+Whizbang:OperatingMode
+Whizbang:OperatingModes:*:Allowlists:*:*
+Whizbang:OperatingModes:*:BasedOn
+Whizbang:OperatingModes:*:Capabilities:*
 Whizbang:OperationalRetention:BatchSize
 Whizbang:OperationalRetention:CarriedDetail
 Whizbang:OperationalRetention:Default

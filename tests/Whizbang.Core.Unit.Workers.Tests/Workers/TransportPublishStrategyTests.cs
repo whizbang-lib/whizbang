@@ -159,6 +159,33 @@ public class TransportPublishStrategyTests {
   }
 
   [Test]
+  public async Task OutboxRelay_Held_LeavesRowsPending_AndReleasesThemOnceOnLooseningAsync() {
+    // #2712: a held relay is "not ready", so the outbox keeps its rows pending, charges no attempt and sends nothing;
+    // once the relay returns, the same strategy is ready again.
+    var configuration = new Microsoft.Extensions.Configuration.ConfigurationManager { ["Whizbang:OperatingMode"] = "ReadOnly" };
+    var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+    Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(services, configuration);
+    var inner = new TestTransport();
+    Whizbang.Core.OperatingMode.TransportRegistration.AddWhizbangTransport(services, _ => inner);
+    await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+    var transport = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<ITransport>(provider);
+    var strategy = new TransportPublishStrategy(transport: transport, readinessCheck: new DefaultTransportReadinessCheck(), loggerFactory: NullLoggerFactory.Instance);
+    var state = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Whizbang.Core.OperatingMode.IOperatingState>(provider);
+
+    await Assert.That(await strategy.IsReadyAsync()).IsFalse();
+    await Assert.That(inner.LastPublishedEnvelope).IsNull();
+
+    var released = false;
+    state.Changed += _ => released = true;
+    configuration["Whizbang:OperatingMode"] = "Normal";
+    ((Microsoft.Extensions.Configuration.IConfigurationRoot)configuration).Reload();
+    // The reload is applied in the reload's own flow: nothing in it waits on I/O.
+    await Assert.That(released).IsTrue();
+
+    await Assert.That(await strategy.IsReadyAsync()).IsTrue();
+  }
+
+  [Test]
   public async Task PublishAsync_SuccessfulPublish_ShouldReturnSuccessResultAsync() {
     // Arrange
     var transport = new TestTransport();

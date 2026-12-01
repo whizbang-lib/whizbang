@@ -182,6 +182,13 @@ WHIZ612 | active | Whizbang.RepoAnalyzers | A wait is raced in Task.WhenAny by h
 WHIZ701 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Perspective Discovery
 WHIZ702 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Migration Files Discovery
 WHIZ703 | active | Whizbang.Data.EFCore.Postgres.Generators | No DbContext Found
+WHIZ704 | active | Whizbang.Core | Database restored or moved: the environment fence forced the instance to Isolated
+WHIZ705 | active | Whizbang.Core | Broker owned by another environment: the environment fence holds all messaging
+WHIZ706 | active | Whizbang.Core | Protected broker namespace: it belongs to another environment, so the transport does not connect
+WHIZ707 | active | Whizbang.Core | Unknown or reserved operating mode
+WHIZ708 | active | Whizbang.Core | Undeclared operating capability
+WHIZ709 | active | Whizbang.Core | Operating mode request refused: it would loosen past a source it does not own
+WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

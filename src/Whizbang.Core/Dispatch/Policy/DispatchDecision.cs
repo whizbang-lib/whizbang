@@ -45,6 +45,12 @@ public enum DispatchRejection : byte {
 
   /// <summary>A message that is not an event was routed to the event store only; only events are stored.</summary>
   NotAnEventCannotBeStoreOnly = 8,
+
+  /// <summary>
+  /// A new command while the operating state does not allow <c>whizbang.commands.accept</c> (ReadOnly, #2712). The
+  /// caller sees <see cref="Whizbang.Core.OperatingMode.CapabilityDeniedException"/>.
+  /// </summary>
+  CommandsNotAccepted = 9,
 }
 
 /// <summary>The rule that last shaped a decision, recorded for logs and traces.</summary>

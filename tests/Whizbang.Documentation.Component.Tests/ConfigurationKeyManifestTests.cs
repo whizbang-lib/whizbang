@@ -151,6 +151,14 @@ public class ConfigurationKeyManifestTests {
       new CapabilityId(ConfigurationKeyRecorder.PLACEHOLDER, ConfigurationKeyRecorder.PLACEHOLDER), new CapabilityOptions(), configuration),
       nameof(CapabilityAutoProvision));
 
+    // #2712: the operating-mode binder reads each capability's outcome under each configured mode: two levels of
+    // consumer-chosen names (the mode, the capability), one below the placeholder the recorder enumerates.
+    _tryResolve(() => configuration[Whizbang.Core.OperatingMode.OperatingModeOptions.MODES_SECTION + ":" + ConfigurationKeyRecorder.PLACEHOLDER
+      + ":Capabilities:" + ConfigurationKeyRecorder.PLACEHOLDER], "OperatingModeCapabilities");
+    // ...and each allowlist entry under each capability under each mode.
+    _tryResolve(() => configuration[Whizbang.Core.OperatingMode.OperatingModeOptions.MODES_SECTION + ":" + ConfigurationKeyRecorder.PLACEHOLDER
+      + ":Allowlists:" + ConfigurationKeyRecorder.PLACEHOLDER + ":" + ConfigurationKeyRecorder.PLACEHOLDER], "OperatingModeAllowlists");
+
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");
 

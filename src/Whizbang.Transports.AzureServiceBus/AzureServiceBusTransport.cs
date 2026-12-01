@@ -2815,6 +2815,18 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   /// <summary>
+  /// Whether a subscription may be deleted and recreated now (#2712): <c>whizbang.provisioning.recreate</c>, which the
+  /// registration wires to the operating state. Allowed when nothing is wired.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusProvisioningPathTests.cs:Isolated_DestructiveRecreate_IsDenied_AndLoggedAsync</tests>
+  internal Func<bool> RecreateAllowed { get; set; } = static () => true;
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Subscription {TopicName}/{SubscriptionName} does not require sessions and would be deleted and recreated, but "
+      + "whizbang.provisioning.recreate is not allowed in the current operating mode; it is left as it is")]
+  private static partial void LogRecreateDenied(ILogger logger, string topicName, string subscriptionName);
+
+  /// <summary>
   /// When EnableSessions is true and the existing subscription doesn't require sessions,
   /// delete and recreate it with RequiresSession=true. ASB does not allow toggling
   /// RequiresSession on an existing subscription, hence the delete + recreate dance. No-op
@@ -2841,6 +2853,10 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         await _adminClient.UpdateSubscriptionLockDurationAsync(
           topicName, subscriptionName, _options.SubscriptionLockDuration, cancellationToken);
       }
+      return;
+    }
+    if (!RecreateAllowed()) {
+      LogRecreateDenied(_logger, topicName, subscriptionName);
       return;
     }
     if (_logger.IsEnabled(LogLevel.Information)) {

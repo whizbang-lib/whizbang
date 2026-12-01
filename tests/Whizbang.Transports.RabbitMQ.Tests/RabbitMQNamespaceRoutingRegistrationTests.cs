@@ -101,7 +101,7 @@ public class RabbitMQNamespaceRoutingRegistrationTests {
 
     await using var provider = _offline(services).BuildServiceProvider();
 
-    await Assert.That(provider.GetRequiredService<ITransport>()).IsTypeOf<RabbitMQTransport>()
+    await Assert.That(Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>())).IsTypeOf<RabbitMQTransport>()
       .Because("a single-namespace host must be byte-identical to today — no routing wrapper at all");
   }
 
@@ -118,7 +118,7 @@ public class RabbitMQNamespaceRoutingRegistrationTests {
     });
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = await Assert.That(provider.GetRequiredService<ITransport>()).IsTypeOf<NamespaceRoutingTransport>();
+    var router = await Assert.That(Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>())).IsTypeOf<NamespaceRoutingTransport>();
 
     await Assert.That(router!.NamespaceKeys).IsEquivalentTo([TransportNamespaces.DefaultKey, "bulk"]);
   }
@@ -135,7 +135,7 @@ public class RabbitMQNamespaceRoutingRegistrationTests {
     var factory = new RecordingNamespaceConnectionFactory();
 
     await using var provider = _offline(services, factory).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(router.Transports.Count).IsEqualTo(2);
     await Assert.That(router.Transports.All(t => t is RabbitMQTransport)).IsTrue();
@@ -152,7 +152,7 @@ public class RabbitMQNamespaceRoutingRegistrationTests {
     });
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(router.Resolve("bulk")).IsNotSameReferenceAs(router.Resolve(TransportNamespaces.DefaultKey));
     await Assert.That(router.Resolve("never-configured"))
@@ -172,7 +172,7 @@ public class RabbitMQNamespaceRoutingRegistrationTests {
     var factory = new RecordingNamespaceConnectionFactory();
 
     await using var provider = _offline(services, factory).BuildServiceProvider();
-    _ = provider.GetRequiredService<ITransport>();
+    _ = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
     _ = provider.GetRequiredService<IInfrastructureProvisioner>();
 
     await Assert.That(factory.Requested.Count).IsEqualTo(1)
@@ -225,7 +225,7 @@ public class RabbitMQNamespaceRoutingRegistrationTests {
     services.AddRabbitMQTransport(DEFAULT_URI);
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(router.NamespaceKeys).IsEquivalentTo([TransportNamespaces.DefaultKey, "bulk"]);
   }

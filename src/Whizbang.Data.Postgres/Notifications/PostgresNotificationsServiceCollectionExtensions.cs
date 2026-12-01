@@ -202,6 +202,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     services.TryAddSingleton<Whizbang.Core.Temporal.TemporalMetrics>();
     // Hosted to start at Accept commands (#1636): firing a schedule publishes into the message tables.
     services.AddWhizbangWorker<Whizbang.Core.Temporal.ScheduleWorker>();
+    // #2712: the schedule worker is an operating-mode gate: a transition that allows schedules wakes it at once.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IOperatingModeGate, ScheduleWorkerGate>(
+      static sp => new ScheduleWorkerGate(sp)));
     // Temporal engine (F2): the schedule management API (create / pause / resume / cancel / trigger / update).
     services.TryAddSingleton<Whizbang.Core.Temporal.IScheduleManager, PgScheduleManager>();
     // Saga deadlines ride the same engine — a deadline is a keyed one-shot schedule.
@@ -582,3 +585,15 @@ internal sealed class ConfigureWhizbangNotificationOptionsFromConfiguration(ICon
 
 }
 
+/// <summary>
+/// The schedule worker as an operating-mode gate (#2712), resolved when a transition is applied, so registering the
+/// gate never builds the worker early.
+/// </summary>
+/// <param name="services">Where the worker is resolved.</param>
+/// <docs>operations/operating-mode/framework-behavior#schedules</docs>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeGateRegistrationTests.cs</tests>
+internal sealed class ScheduleWorkerGate(IServiceProvider services) : Whizbang.Core.OperatingMode.IOperatingModeGate {
+  /// <inheritdoc />
+  public Task ApplyAsync(Whizbang.Core.OperatingMode.OperatingStateSnapshot state, CancellationToken cancellationToken) =>
+    services.GetService<Whizbang.Core.Temporal.ScheduleWorker>() is { } worker ? worker.ApplyAsync(state, cancellationToken) : Task.CompletedTask;
+}

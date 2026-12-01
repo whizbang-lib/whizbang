@@ -383,7 +383,7 @@ public class AsbComponentBranchCoverageTests {
     // no receptor registry, which is the shape this test is named for.
     services.RemoveAll<Whizbang.Core.Messaging.IReceptorRegistryQuery>();
     await using var provider = services.BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
     await router.InitializeAsync();
 
     using var subscription = await router.SubscribeBatchAsync(

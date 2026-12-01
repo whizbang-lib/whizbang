@@ -74,7 +74,7 @@ public sealed class RunPermitAuditTests {
     "PgSharedNotifyConnection", "SignalBusHostedService", "HeartbeatWorker", "PgInstanceLifecycleMonitor", "StandbyWatcher",
     "PgDurableSignalRetentionWorker", "PgDurableSignalTailWorker", "WhizbangShutdownService",
     // Startup and its stages; host shutdown takes the run-control path from StartupStageHostLifecycle.
-    "WhizbangDatabaseInitializerService", "StartupPipelineWorker", "StartupStageHostLifecycle", "StartupReadyService",
+    "WhizbangDatabaseInitializerService", "StartupPipelineWorker", "OperatingStateResolutionService", "StartupStageHostLifecycle", "StartupReadyService",
     "LifecyclePhaseWorker", "ReadModelsReadyDriver", "TypeDefinitionReconcilerHostedService",
     // Measurement and in-process state.
     "TableStatisticsCollector", "EventTypeBytesSampler", "NotifyDebounceStatsCollector", "BacklogAgeWorker", "SequenceHoldWorker",

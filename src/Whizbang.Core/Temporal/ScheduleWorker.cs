@@ -19,7 +19,8 @@ namespace Whizbang.Core.Temporal;
 /// for this instance, so each tick is a hold of the instance's run permit (#2045): nothing fires while it is closed.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine</docs>
-public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.RunControl.IObeysRunPermit {
+public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.RunControl.IObeysRunPermit,
+    Whizbang.Core.OperatingMode.IOperatingModeGate {
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly TemporalOptions _options;
   private readonly ILogger<ScheduleWorker> _logger;
@@ -128,8 +129,14 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
   /// A no-op returning 0 when no claimer is registered (non-temporal host). Public test seam.
   /// </summary>
   public async Task<int> TickOnceAsync(CancellationToken cancellationToken = default) {
-    using var hold = await RunPermit.EnterAsync(cancellationToken).ConfigureAwait(false);
     using var scope = _scopeFactory.CreateScope();
+    // #2712: whizbang.schedules. Held (Isolated, ReadOnly), a tick claims nothing: overdue schedules stay overdue and
+    // fire under their misfire policy once it returns.
+    if (!await _schedulesAllowedAsync(scope.ServiceProvider.GetService<Whizbang.Core.OperatingMode.IOperatingState>(), cancellationToken)
+        .ConfigureAwait(false)) {
+      return 0;
+    }
+    using var hold = await RunPermit.EnterAsync(cancellationToken).ConfigureAwait(false);
     var claimer = scope.ServiceProvider.GetService<IScheduleClaimer>();
     if (claimer is null) {
       return 0;
@@ -143,6 +150,39 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
     } while (fired >= _options.ClaimBatchLimit && !cancellationToken.IsCancellationRequested);
     return total;
   }
+
+  /// <summary>Whether the operating state allows firing schedules now, resolving it first (#2712).</summary>
+  private async Task<bool> _schedulesAllowedAsync(
+      Whizbang.Core.OperatingMode.IOperatingState? operatingState, CancellationToken cancellationToken) {
+    if (operatingState is not { } state) {
+      return true;
+    }
+    var current = state.Current;
+    if (!current.IsResolved) {
+      try {
+        current = await state.EnsureResolvedAsync(cancellationToken).ConfigureAwait(false);
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        LogSchedulesHeld(_logger, state.Mode, "the operating state is not resolved yet: " + ex.Message);
+        return false;
+      }
+    }
+    if (current.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.SCHEDULES)) {
+      return true;
+    }
+    LogSchedulesHeld(_logger, current.Mode, current.Reason);
+    return false;
+  }
+
+  /// <inheritdoc />
+  /// <remarks>A transition wakes the drain, so schedules held until now fire as soon as they are allowed.</remarks>
+  public Task ApplyAsync(Whizbang.Core.OperatingMode.OperatingStateSnapshot state, CancellationToken cancellationToken) {
+    RequestImmediateRun();
+    return Task.CompletedTask;
+  }
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Schedules are held in operating mode {Mode} ({Reason}); no schedule fires until whizbang.schedules returns")]
+  static partial void LogSchedulesHeld(ILogger logger, string mode, string reason);
 
   /// <summary>
   /// Query the earliest owned fire time and arm the in-memory timer to it (replacing any prior arming),

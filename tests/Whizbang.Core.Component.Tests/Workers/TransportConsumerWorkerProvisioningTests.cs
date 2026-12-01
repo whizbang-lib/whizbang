@@ -219,13 +219,121 @@ public class TransportConsumerWorkerProvisioningTests {
   }
 
   // ========================================
+  // OPERATING MODE (#2712)
+  // ========================================
+
+  private static (Whizbang.Core.OperatingMode.IOperatingState State, IConfigurationRoot Configuration) _operatingState(string mode) {
+    var configuration = new ConfigurationBuilder()
+      .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:OperatingMode"] = mode }).Build();
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(configuration);
+    Whizbang.Core.OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
+    return (services.BuildServiceProvider().GetRequiredService<Whizbang.Core.OperatingMode.IOperatingState>(), configuration);
+  }
+
+  /// <summary>
+  /// Held, the consumer neither provisions nor subscribes: the transport sees no call until the capability returns. The
+  /// release is recorded in the same call order, so anything before it would show.
+  /// </summary>
+  [Test]
+  public async Task Consumer_UnderHold_NeitherProvisionsNorSubscribes_FakeTransportSeesZeroCallsAsync() {
+    var callOrder = new CallOrderRecorder();
+    var provisioner = new TrackingProvisioner(callOrder);
+    var transport = new TrackingTransport(callOrder);
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IInfrastructureProvisioner>(provisioner);
+    services.AddSingleton(Options.Create(new RoutingOptions().OwnDomains("myapp.users")));
+    var serviceProvider = services.BuildServiceProvider();
+    var options = new TransportConsumerOptions();
+    options.Destinations.Add(new TransportDestination("test-topic", "#"));
+    var (state, configuration) = _operatingState("Isolated");
+    var worker = _createWorker(transport, options, serviceProvider, state);
+
+    using var cts = new CancellationTokenSource();
+    try {
+      await worker.StartAsync(cts.Token);
+      // The release is recorded before it happens: a provision or subscribe recorded ahead of it was not held.
+      callOrder.Record("released");
+      configuration["Whizbang:OperatingMode"] = "Normal";
+      configuration.Reload();
+      await transport.FirstSubscribe.WaitAsync(TimeSpan.FromSeconds(10));
+    } finally {
+      await cts.CancelAsync();
+      await worker.StopAsync(CancellationToken.None);
+    }
+
+    await Assert.That(callOrder.IndexOf("released")).IsEqualTo(0);
+    await Assert.That(callOrder.IndexOf("provision")).IsGreaterThan(0);
+    await Assert.That(callOrder.IndexOf("subscribe")).IsGreaterThan(callOrder.IndexOf("provision"));
+  }
+
+  /// <summary>ReadOnly: consuming is allowed and provisioning is not, so the consumer subscribes to what exists.</summary>
+  [Test]
+  public async Task Consumer_ProvisioningNotAllowed_SubscribesWithoutProvisioningAsync() {
+    var provisioner = new TrackingProvisioner();
+    var transport = new TrackingTransport();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IInfrastructureProvisioner>(provisioner);
+    services.AddSingleton(Options.Create(new RoutingOptions().OwnDomains("myapp.users")));
+    var serviceProvider = services.BuildServiceProvider();
+    var options = new TransportConsumerOptions();
+    options.Destinations.Add(new TransportDestination("test-topic", "#"));
+    var (state, _) = _operatingState("ReadOnly");
+    var worker = _createWorker(transport, options, serviceProvider, state);
+
+    using var cts = new CancellationTokenSource();
+    try {
+      await worker.StartAsync(cts.Token);
+      await transport.FirstSubscribe.WaitAsync(TimeSpan.FromSeconds(10));
+    } finally {
+      await cts.CancelAsync();
+      await worker.StopAsync(CancellationToken.None);
+    }
+
+    await Assert.That(provisioner.ProvisionedDomains).IsNull();
+    await Assert.That(transport.SubscribeCallCount).IsEqualTo(1);
+  }
+
+  /// <summary>A tightening after the consumer subscribed pauses its subscriptions; the loosening resumes them.</summary>
+  [Test]
+  public async Task Consumer_ATighteningPausesTheSubscriptions_TheLooseningResumesThemAsync() {
+    var transport = new TrackingTransport();
+    var serviceProvider = new ServiceCollection().TryAddWhizbangDefaults().BuildServiceProvider();
+    var options = new TransportConsumerOptions();
+    options.Destinations.Add(new TransportDestination("test-topic", "#"));
+    var (state, _) = _operatingState("Normal");
+    var worker = _createWorker(transport, options, serviceProvider, state);
+    // Applied the way the engine applies it: through the consumer's registered gate.
+    var gate = new TransportConsumerWorkerGate(new ServiceCollection().AddSingleton(worker).BuildServiceProvider());
+
+    using var cts = new CancellationTokenSource();
+    try {
+      await worker.StartAsync(cts.Token);
+      await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(10));
+      var request = await ((Whizbang.Core.OperatingMode.IOperatingModeController)state).RequestAsync("Isolated", "drill", "operator-1");
+      await gate.ApplyAsync(state.Current, CancellationToken.None);
+      await Assert.That(transport.LastSubscription!.Paused).IsTrue();
+
+      _ = await ((Whizbang.Core.OperatingMode.IOperatingModeController)state).ReleaseAsync(request.RequestId, "over", "operator-1");
+      await gate.ApplyAsync(state.Current, CancellationToken.None);
+      await Assert.That(transport.LastSubscription.Paused).IsFalse();
+    } finally {
+      await cts.CancelAsync();
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  // ========================================
   // HELPER METHODS
   // ========================================
 
   private static TransportConsumerWorker _createWorker(
       ITransport transport,
       TransportConsumerOptions options,
-      IServiceProvider serviceProvider) {
+      IServiceProvider serviceProvider,
+      Whizbang.Core.OperatingMode.IOperatingState? operatingState = null) {
     var scopeFactory = serviceProvider.GetRequiredService<IServiceScopeFactory>();
 
     return new TransportConsumerWorker(
@@ -247,7 +355,9 @@ public class TransportConsumerWorkerProvisioningTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
-      controlClass: Options.Create(new ControlClassOptions()));
+      controlClass: Options.Create(new ControlClassOptions())) {
+      OperatingState = operatingState,
+    };
   }
 
   // ========================================
@@ -304,6 +414,8 @@ public class TransportConsumerWorkerProvisioningTests {
 
     public int SubscribeCallCount { get; private set; }
 
+    public NoOpSubscription? LastSubscription { get; private set; }
+
     /// <summary>Completes on the first subscription — the deterministic "worker reached its last
     /// startup step" signal the tests wait on instead of a fixed delay.</summary>
     public Task FirstSubscribe => _firstSubscribe.Task;
@@ -329,7 +441,8 @@ public class TransportConsumerWorkerProvisioningTests {
       SubscribeCallCount++;
       callOrder?.Record("subscribe");
       _firstSubscribe.TrySetResult();
-      return Task.FromResult<ISubscription>(new NoOpSubscription());
+      LastSubscription = new NoOpSubscription();
+      return Task.FromResult<ISubscription>(LastSubscription);
     }
 
     public Task<IMessageEnvelope> SendAsync<TRequest, TResponse>(
@@ -349,8 +462,17 @@ public class TransportConsumerWorkerProvisioningTests {
     public event EventHandler<SubscriptionDisconnectedEventArgs>? OnDisconnected;
 #pragma warning restore CS0067
 
-    public Task PauseAsync() => Task.CompletedTask;
-    public Task ResumeAsync() => Task.CompletedTask;
+    public bool Paused { get; private set; }
+
+    public Task PauseAsync() {
+      Paused = true;
+      return Task.CompletedTask;
+    }
+
+    public Task ResumeAsync() {
+      Paused = false;
+      return Task.CompletedTask;
+    }
     public void Dispose() { }
   }
 }

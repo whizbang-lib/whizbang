@@ -170,6 +170,10 @@ public static class ServiceCollectionExtensions {
     // #2251: once the service is running, every setting it reads is logged with its value and where it came from.
     services.AddWhizbangStartupSettingsReport();
 
+    // #2712: the application's operating state (Whizbang:OperatingMode; missing means Normal), which every transport
+    // registration and every Whizbang seam that reaches outside obeys.
+    OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
+
     // #2285: the service-wide defaults for streaming events into composites, with a byte limit derived from the transport
     // and the body-offload threshold.
     Whizbang.Core.Minting.CompositeBatchServiceCollectionExtensions.AddWhizbangCompositeBatches(services);

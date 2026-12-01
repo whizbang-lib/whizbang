@@ -39,6 +39,26 @@ public interface IServiceBusAdminClient {
   /// </summary>
   Task CreateTopicAsync(string topicName, CancellationToken cancellationToken = default);
 
+  /// <summary>
+  /// A topic's user metadata, or null when the topic does not exist: what the environment fence's broker marker reads
+  /// (#2712). An admin client that cannot read it throws <see cref="NotSupportedException"/>.
+  /// </summary>
+  /// <param name="topicName">The topic.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The metadata, or null.</returns>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusAdminClientWrapperTests.cs:GetTopicUserMetadataAsync_ReadsTheMetadata_NullWhenTheTopicIsMissingAsync</tests>
+  Task<string?> GetTopicUserMetadataAsync(string topicName, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("This admin client cannot read topic metadata.");
+
+  /// <summary>Creates a topic carrying <paramref name="userMetadata"/>, or sets it on the topic when it exists (#2712).</summary>
+  /// <param name="topicName">The topic.</param>
+  /// <param name="userMetadata">The metadata.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the metadata is written.</returns>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusAdminClientWrapperTests.cs:WriteTopicUserMetadataAsync_CreatesOrUpdatesTheTopicAsync</tests>
+  Task WriteTopicUserMetadataAsync(string topicName, string userMetadata, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("This admin client cannot write topic metadata.");
+
   #endregion
 
   #region Subscription Management
