@@ -260,4 +260,16 @@ public class OperatingModeMatrixTests {
     await Assert.That(OperatingCapabilities.WaitsForResolution(COMMANDS_ACCEPT)).IsFalse();
     await Assert.That(OperatingCapabilities.IsMessaging(EXTERNAL)).IsFalse();
   }
+
+  [Test]
+  public async Task CustomMode_BasedOnAModeItCannotStartFrom_IsRefused_AndReadsAsIsolatedAsync() {
+    // Based on another custom mode: refused at selection, and wherever it is still read (a stale row, a reload being
+    // refused) it ranks and behaves as Isolated, the safe base.
+    var matrix = new OperatingModeMatrix([], _modes(("Rehearsal", OperatingModes.ISOLATED, []), ("Drill", "Rehearsal", [])));
+
+    await Assert.That(matrix.RefusalOf("Drill")).Contains("based on 'Rehearsal'");
+    await Assert.That(matrix.RankOf("Drill")).IsEqualTo(OperatingModes.RankOf(OperatingModes.ISOLATED));
+    await Assert.That(matrix.Outcome("Drill", EXTERNAL)).IsEqualTo(Suppress);
+    await Assert.That(matrix.Outcome("Drill", SCHEDULES)).IsEqualTo(Hold);
+  }
 }

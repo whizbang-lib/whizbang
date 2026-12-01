@@ -159,6 +159,58 @@ public class EnvironmentFenceTests {
   }
 
   [Test]
+  public async Task Fence_RestoredCopyOnAnUnmarkedBroker_AnotherInstanceOfTheCopyClaimedItFirst_IsFencedAsync() {
+    // Two instances of the copy start together. The first recorded the provisional binding; the second read the broker
+    // while it was still unmarked, and by the time it claims, the first has marked it under the same provisional
+    // binding: the broker is the copy's own.
+    var store = new FakeBindingStore { Binding = _binding(_bound), Host = "db.restored" };
+    var provisional = new EnvironmentBinding(_other, new EnvironmentIdentity("db.restored", "app", "bus.example", "env-a"), DateTimeOffset.UnixEpoch, "first");
+    store.Provisionals.Add(provisional);
+    var marker = new FakeBrokerMarker { MarkedBeforeTheClaim = _other };
+
+    var result = await Engines.Fence(store, marker).EvaluateAsync(CancellationToken.None);
+
+    await Assert.That(result.Verdict).IsEqualTo(EnvironmentFenceVerdict.RestoredCopy);
+    await Assert.That(result.Broker).IsEqualTo(BrokerMarkerCheck.Matches);
+    await Assert.That(result.BrokerFenced).IsTrue();
+    await Assert.That(result.Provisional).IsEqualTo(provisional);
+    await Assert.That(store.Provisionals).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Fence_RestoredCopyOnAnUnmarkedBroker_AClaimLostToAnotherBinding_IsNotFencedAsync() {
+    // Another binding claims the unmarked broker between the copy's read and its claim: the copy keeps its provisional
+    // binding, but the broker is not its own, so messaging stays held.
+    var store = new FakeBindingStore { Binding = _binding(_bound), Host = "db.restored" };
+    var marker = new FakeBrokerMarker { ClaimRaceWinner = _other };
+
+    var result = await Engines.Fence(store, marker).EvaluateAsync(CancellationToken.None);
+
+    await Assert.That(result.Verdict).IsEqualTo(EnvironmentFenceVerdict.RestoredCopy);
+    await Assert.That(result.Broker).IsEqualTo(BrokerMarkerCheck.Foreign);
+    await Assert.That(result.BrokerFenced).IsFalse();
+    await Assert.That(result.Provisional).IsNotNull();
+    await Assert.That(marker.Marker).IsEqualTo(_other);
+  }
+
+  [Test]
+  public async Task Fence_RestoredCopyOnAnotherBindingsBroker_WithNoProvisionalBinding_IsNotFencedAsync() {
+    // The broker carries a marker that is neither the source's nor one of the copy's own: another environment's
+    // broker. The copy has no provisional binding to compare it with, so it is foreign without a second check.
+    var store = new FakeBindingStore { Binding = _binding(_bound), Host = "db.restored" };
+    var marker = new FakeBrokerMarker { Marker = _other };
+
+    var result = await Engines.Fence(store, marker).EvaluateAsync(CancellationToken.None);
+
+    await Assert.That(result.Verdict).IsEqualTo(EnvironmentFenceVerdict.RestoredCopy);
+    await Assert.That(result.Broker).IsEqualTo(BrokerMarkerCheck.Foreign);
+    await Assert.That(result.BrokerFenced).IsFalse();
+    await Assert.That(result.Provisional).IsNull();
+    await Assert.That(marker.Checks.Single()).IsEqualTo((_bound, false));
+    await Assert.That(store.Provisionals).IsEmpty();
+  }
+
+  [Test]
   public async Task Fence_RestoredCopyWithoutTheBrokerHalf_IsNotFencedAsync() {
     var store = new FakeBindingStore { Binding = _binding(_bound, env: null), Host = "db.restored" };
 

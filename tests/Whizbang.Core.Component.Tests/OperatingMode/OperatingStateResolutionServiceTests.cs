@@ -80,6 +80,21 @@ public class OperatingStateResolutionServiceTests {
   }
 
   [Test]
+  public async Task AFailedResolution_IsRetried_WithNobodyListeningForTheFailureAsync() {
+    // AttemptFailed is a test seam; a host never subscribes, and the retry must not depend on it. A zero delay retries
+    // at once, so the second attempt completing is the signal.
+    var state = new ScriptedState(new InvalidOperationException("relation does not exist"), null);
+    using var service = new OperatingStateResolutionService(state, null, null, TimeSpan.Zero, null);
+
+    await service.StartAsync(CancellationToken.None);
+    await state.Resolved;
+    await service.ExecuteTask!;
+    await service.StopAsync(CancellationToken.None);
+
+    await Assert.That(state.Attempts).IsEqualTo(2);
+  }
+
+  [Test]
   public async Task Fence_OnRestoreDetected_RefuseStart_TakesTheExitPathAsAStartupFailureAsync() {
     var refused = new EnvironmentFenceException("WHIZ704: restored copy");
     var exit = new RecordingExit();

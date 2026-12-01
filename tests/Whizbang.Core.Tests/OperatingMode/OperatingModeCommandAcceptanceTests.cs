@@ -42,6 +42,19 @@ public class OperatingModeCommandAcceptanceTests {
   }
 
   [Test]
+  public async Task AnApplicationsOwnOperatingState_IsObeyedTooAsync() {
+    // The hook reads the capability through IOperatingState, so a state that is not Whizbang's engine (one an
+    // application or a test supplies) refuses the same commands; only the engine counts the refusal on its meter.
+    var readOnly = Engines.Build(TestOptionsMonitor.Of(OperatingModes.READ_ONLY)).Current;
+    var hook = new OperatingModeCommandAcceptanceHook(new SnapshotOnlyState(readOnly));
+    var situation = _situation(MessageTraits.Command);
+
+    var decision = hook.Decide(DispatchPolicies.Send, in situation, in _sendOut);
+
+    await Assert.That(decision.Reject).IsEqualTo(DispatchRejection.CommandsNotAccepted);
+  }
+
+  [Test]
   public async Task ACascade_IsNotANewCommand_HeldWorkIsProcessedAsync() {
     var hook = new OperatingModeCommandAcceptanceHook(Engines.Build(TestOptionsMonitor.Of(OperatingModes.READ_ONLY)));
     var situation = _situation(MessageTraits.Command);
