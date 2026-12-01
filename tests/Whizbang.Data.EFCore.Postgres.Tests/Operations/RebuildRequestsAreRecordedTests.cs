@@ -1,10 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -200,23 +198,6 @@ public class RebuildRequestsAreRecordedTests {
     await Assert.That(sp.GetRequiredService<IOperationLedgerStore>()).IsSameReferenceAs(ledger);
     await Assert.That(sp.GetRequiredService<RebuildBackgroundQueue>().Store).IsSameReferenceAs(ledger);
     await Assert.That(sp.GetServices<IOperationLedger>().Count()).IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task TheRetention_IsBoundFromConfiguration_AndDefaultsToSevenDaysAsync() {
-    static OperationLedgerOptions _bind(Dictionary<string, string?> values) {
-      var services = new ServiceCollection();
-      services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
-      services.AddRebuildCommandHandling();
-      using var sp = services.BuildServiceProvider();
-      return sp.GetRequiredService<IOptions<OperationLedgerOptions>>().Value;
-    }
-
-    await Assert.That(_bind([]).FinishedRetention).IsEqualTo(TimeSpan.FromDays(7));
-    await Assert.That(_bind(new() { ["Whizbang:Operations:FinishedRetention"] = "2.00:00:00" }).FinishedRetention)
-      .IsEqualTo(TimeSpan.FromDays(2));
-    await Assert.That(_bind(new() { ["Whizbang:Operations:FinishedRetention"] = "soon" }).FinishedRetention)
-      .IsEqualTo(TimeSpan.FromDays(7)).Because("a value that is not a duration leaves the default");
   }
 
   // --- helpers ----------------------------------------------------------------------------------

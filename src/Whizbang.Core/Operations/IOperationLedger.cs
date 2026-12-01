@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Operations;
@@ -133,8 +135,9 @@ public sealed record OperationOutcome(int Rebuilt, int AlreadyCorrect, int Refus
   /// <returns>Its counts.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Operations/OperationLedgerTypesTests.cs:OperationOutcome_From_CarriesTheRebuildsCountsAsync</tests>
   public static OperationOutcome From(RebuildResult result) {
-    _ = result; // RED stub (#2724)
-    return new(0, 0, 0, 0, 0, 0, 0);
+    ArgumentNullException.ThrowIfNull(result);
+    return new(result.StreamsProcessed, result.StreamsAlreadyCorrect, result.StreamsRefused, result.StreamsPurged,
+      result.StreamsWriteRefused, result.StreamsSkipped, result.StreamsFailed);
   }
 
   /// <summary>
@@ -146,8 +149,13 @@ public sealed record OperationOutcome(int Rebuilt, int AlreadyCorrect, int Refus
   /// <returns>The final state.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Operations/OperationLedgerTypesTests.cs:OperationOutcome_StateOf_ReadsSuccessRefusalAndFailureAsync</tests>
   public static OperationState StateOf(RebuildResult result) {
-    _ = result; // RED stub (#2724)
-    return OperationState.Requested;
+    ArgumentNullException.ThrowIfNull(result);
+    if (result.Success) {
+      return OperationState.Succeeded;
+    }
+    return result.StreamsFailed == 0 && result.StreamsRefused + result.StreamsWriteRefused > 0
+      ? OperationState.Refused
+      : OperationState.Failed;
   }
 }
 
@@ -205,8 +213,12 @@ public static class OperationIds {
   /// <returns>The operation id.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Operations/OperationLedgerTypesTests.cs:OperationIds_ForRebuild_IsStablePerRequestAndPerspectiveAsync</tests>
   public static Guid ForRebuild(Guid requestId, string perspectiveName) {
-    _ = (requestId, perspectiveName); // RED stub (#2724)
-    return Guid.Empty;
+    ArgumentNullException.ThrowIfNull(perspectiveName);
+    var name = System.Text.Encoding.UTF8.GetBytes(perspectiveName);
+    var input = new byte[16 + name.Length];
+    requestId.TryWriteBytes(input);
+    name.CopyTo(input, 16);
+    return new Guid(System.Security.Cryptography.SHA256.HashData(input).AsSpan(0, 16));
   }
 }
 
@@ -223,6 +235,23 @@ public sealed class OperationLedgerOptions {
   /// <summary>Throws when a setting would stop the ledger keeping anything.</summary>
   /// <exception cref="InvalidOperationException"><see cref="FinishedRetention"/> is zero or negative.</exception>
   public void Validate() {
-    _ = FinishedRetention; // RED stub (#2724)
+    if (FinishedRetention <= TimeSpan.Zero) {
+      throw new InvalidOperationException($"{SECTION}:{nameof(FinishedRetention)} must be greater than zero.");
+    }
+  }
+}
+
+/// <summary>
+/// Binds <see cref="OperationLedgerOptions"/> from <c>Whizbang:Operations</c>. The section is named literally at the call
+/// so the configuration binder source generator compiles the bind to typed assignments. A host without the section keeps
+/// the code values.
+/// </summary>
+/// <docs>operations/configuration/configuration-reference#operation-ledger-options</docs>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Operations/OperationLedgerTypesTests.cs:TheRetention_IsBoundFromConfiguration_AndDefaultsToSevenDaysAsync</tests>
+internal sealed class ConfigureOperationLedgerOptions(IConfiguration configuration) : IConfigureOptions<OperationLedgerOptions> {
+  public void Configure(OperationLedgerOptions options) {
+#pragma warning disable IL2026, IL3050 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+    configuration.GetSection("Whizbang:Operations").Bind(options);
+#pragma warning restore IL2026, IL3050
   }
 }

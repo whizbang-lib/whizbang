@@ -1,6 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using TUnit.Core;
 using Whizbang.Core.Operations;
 using Whizbang.Core.Perspectives;
@@ -87,6 +90,30 @@ public class OperationLedgerTypesTests {
     var zero = new OperationLedgerOptions { FinishedRetention = TimeSpan.Zero };
     await Assert.That(zero.Validate).Throws<InvalidOperationException>()
       .WithMessageContaining("Whizbang:Operations:FinishedRetention");
+  }
+
+  [Test]
+  public async Task TheRetention_IsBoundFromConfiguration_AndDefaultsToSevenDaysAsync() {
+    static OperationLedgerOptions _bind(Dictionary<string, string?> values) {
+      var services = new ServiceCollection();
+      services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
+      services.TryAddWhizbangDefaults();
+      using var sp = services.BuildServiceProvider();
+      return sp.GetRequiredService<IOptions<OperationLedgerOptions>>().Value;
+    }
+
+    await Assert.That(_bind([]).FinishedRetention).IsEqualTo(TimeSpan.FromDays(7));
+    await Assert.That(_bind(new() { ["Whizbang:Operations:FinishedRetention"] = "2.00:00:00" }).FinishedRetention)
+      .IsEqualTo(TimeSpan.FromDays(2));
+  }
+
+  [Test]
+  public async Task TheDefaults_RegisterTheStandIn_WhichADataLayerReplacesAsync() {
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    await using var sp = services.BuildServiceProvider();
+
+    await Assert.That(sp.GetRequiredService<IOperationLedger>()).IsSameReferenceAs(NullOperationLedger.Instance);
   }
 
   private sealed class AnyLedger : IOperationLedger {

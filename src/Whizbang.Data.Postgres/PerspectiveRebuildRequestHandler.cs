@@ -8,7 +8,9 @@ using Whizbang.Core;
 using Whizbang.Core.Commands.System;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.MultiStream;
+using Whizbang.Core.Operations;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres.Operations;
 
 namespace Whizbang.Data.Postgres;
 
@@ -35,6 +37,13 @@ namespace Whizbang.Data.Postgres;
 /// handed to the background queue; otherwise it runs here (#1357, #1353).
 /// </para>
 /// <para>
+/// <strong>Recorded:</strong> every rebuild this handling accepts is recorded in the service's operations ledger (#2724),
+/// whichever way it runs, under <see cref="OperationIds.ForRebuild"/> of the caller's request id (a fresh id without one):
+/// queued for the background worker, running here and finished with its outcome, or routed to a multi-stream run that
+/// settles it. This handling is the only way a rebuild is requested, so every caller gets a row without opting in. A
+/// request whose operation is already recorded (a redelivered command) is not run again.
+/// </para>
+/// <para>
 /// <strong>Unsupported fields:</strong> <c>FromEventId</c> is logged as a warning and ignored:
 /// <see cref="IPerspectiveRebuilder"/> has no partial-range replay API.
 /// </para>
@@ -43,6 +52,8 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRebuilderIntegrationTests.AuditRepair.cs:TheAuditsRepair_RebuildsItsOwnGap_AndPutsNothingOnTheWireAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MultiStream/RebuildCommandRoutingTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRebuilderIntegrationTests.cs:RebuildPerspectiveCommand_WithIncludeStreamIds_UpdatesOnlyTargetedCursorsAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Operations/RebuildRequestsAreRecordedTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RebuildOnAHostWithoutPerspectivesTests.cs</tests>
 public sealed partial class PerspectiveRebuildRequestHandler(
     IServiceScopeFactory scopeFactory,
     ILogger logger) : IPerspectiveRebuildRequestHandler {
@@ -111,7 +122,7 @@ public sealed partial class PerspectiveRebuildRequestHandler(
     var routeToOwners = store is { IsConfigured: true };
     var queue = sp.GetService<RebuildBackgroundQueue>();
 
-    var routing = new RebuildRouting(routeToOwners ? store : null, queue, sp, origin, message.RequestId);
+    var routing = new RebuildRouting(routeToOwners ? store : null, queue, sp.GetService<IOperationLedgerStore>(), sp, origin, message.RequestId);
     foreach (var perspectiveName in perspectiveNames) {
       cancellationToken.ThrowIfCancellationRequested();
       var streamFilter = await selection.ForAsync(rebuilder, perspectiveName, cancellationToken);
@@ -123,54 +134,87 @@ public sealed partial class PerspectiveRebuildRequestHandler(
   private async Task _rebuildPerspectiveAsync(
       IPerspectiveRebuilder rebuilder, string perspectiveName, RebuildMode mode, IReadOnlyList<Guid>? streamFilter,
       RebuildRouting routing, CancellationToken cancellationToken) {
+    // One operation per (request, perspective), the same however often the command is delivered: a redelivered command
+    // finds its operation (and its run) already recorded instead of rebuilding again.
+    var operationId = routing.RequestId is { } requestId
+      ? OperationIds.ForRebuild(requestId, perspectiveName)
+      : (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New();
+    var request = new OperationRequest(operationId, perspectiveName, mode, streamFilter, routing.Origin);
     if (routing.Store is not null && (streamFilter is not null || mode == RebuildMode.InPlace)) {
       var streams = streamFilter ?? await rebuilder.ResolveStreamIdsAsync(perspectiveName, cancellationToken);
       if (streams is not null) {
-        await _recordRunAsync(routing.Store, routing.Services, perspectiveName, streams, routing.Origin, routing.RequestId, cancellationToken);
+        // A whole-perspective rebuild is recorded as every stream (null), not as the list its run resolved
+        await _recordRunAsync(routing, request, streams, cancellationToken);
         return;
       }
     }
     if (streamFilter is null && mode == RebuildMode.BlueGreen && routing.Queue is not null) {
-      routing.Queue.Enqueue(perspectiveName, routing.Origin);
-      LogRebuildQueued(logger, perspectiveName);
+      if (await routing.Queue.EnqueueAsync(request, cancellationToken)) {
+        LogRebuildQueued(logger, perspectiveName, operationId);
+      } else {
+        LogAlreadyRecorded(logger, perspectiveName, operationId);
+      }
       return;
     }
-    LogPerspectiveRebuildStarting(logger, perspectiveName, mode, streamFilter?.Count);
-    var result = await _dispatchRebuildAsync(rebuilder, perspectiveName, mode, streamFilter, routing.Origin, cancellationToken);
-    _logRebuildResult(perspectiveName, result);
-  }
-
-  /// <summary>What a rebuild can be routed to: the multi-stream store when it is configured, and the background queue.</summary>
-  private sealed record RebuildRouting(
-    IMultiStreamCommandStore? Store, RebuildBackgroundQueue? Queue, IServiceProvider Services, RebuildOrigin Origin, Guid? RequestId);
-
-  private async Task _recordRunAsync(
-      IMultiStreamCommandStore store, IServiceProvider sp, string perspectiveName, IReadOnlyList<Guid> streams,
-      RebuildOrigin origin, Guid? requestId, CancellationToken cancellationToken) {
-    if (streams.Count == 0) {
-      // Nothing to rebuild is nothing to do: an empty list is never read as every stream (#1356).
-      LogNothingToRoute(logger, perspectiveName);
-      return;
-    }
-    var runId = requestId is { } request ? _runIdFor(request, perspectiveName) : (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New();
-    var intake = new MultiStreamCommandIntake<RebuildPerspectiveStreamsCommand>(
-      store,
-      sp.GetService<ILogger<MultiStreamCommandIntake<RebuildPerspectiveStreamsCommand>>>()
-        ?? NullLogger<MultiStreamCommandIntake<RebuildPerspectiveStreamsCommand>>.Instance);
-    await intake.HandleAsync(new RebuildPerspectiveStreamsCommand(runId, streams, perspectiveName, origin), cancellationToken);
-    LogRebuildRouted(logger, perspectiveName, streams.Count, runId);
+    await _rebuildHereAsync(rebuilder, request, routing.Ledger, cancellationToken);
   }
 
   /// <summary>
-  /// One run per (request, perspective), the same however often the command is delivered: a redelivered rebuild command
-  /// finds its run already recorded instead of rebuilding every stream again.
+  /// Runs the rebuild here, recorded as running on this instance and finished with its outcome. A rebuild cut short by
+  /// the host stopping is handed back to the ledger, where the background worker runs it again; one that throws
+  /// otherwise is finished as failed and the error still reaches the caller.
   /// </summary>
-  private static Guid _runIdFor(Guid requestId, string perspectiveName) {
-    var name = System.Text.Encoding.UTF8.GetBytes(perspectiveName);
-    var input = new byte[16 + name.Length];
-    requestId.TryWriteBytes(input);
-    name.CopyTo(input, 16);
-    return new Guid(System.Security.Cryptography.SHA256.HashData(input).AsSpan(0, 16));
+  private async Task _rebuildHereAsync(
+      IPerspectiveRebuilder rebuilder, OperationRequest request, IOperationLedgerStore? ledger, CancellationToken cancellationToken) {
+    if (ledger is null) {
+      LogPerspectiveRebuildStarting(logger, request.PerspectiveName, request.Mode, request.StreamIds?.Count);
+      _logRebuildResult(request.PerspectiveName, await RebuildOperation.RunAsync(rebuilder, request, cancellationToken));
+      return;
+    }
+    if (!await ledger.RequestAsync(request, OperationStart.RunHere, cancellationToken)) {
+      LogAlreadyRecorded(logger, request.PerspectiveName, request.OperationId);
+      return;
+    }
+    LogPerspectiveRebuildStarting(logger, request.PerspectiveName, request.Mode, request.StreamIds?.Count);
+    RebuildResult result;
+    try {
+      result = await RebuildOperation.RunAsync(rebuilder, request, cancellationToken);
+    } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+      await ledger.ReleaseAsync(request.OperationId, CancellationToken.None);
+      throw;
+    } catch (Exception ex) {
+      await ledger.FinishAsync(request.OperationId, OperationState.Failed, null, RebuildOperation.ReasonOf(ex), null, CancellationToken.None);
+      throw;
+    }
+    await RebuildOperation.RecordAsync(ledger, request.OperationId, result);
+    _logRebuildResult(request.PerspectiveName, result);
+  }
+
+  /// <summary>What a rebuild can be routed to: the multi-stream store when it is configured, the background queue, and
+  /// the operations ledger it is recorded in.</summary>
+  private sealed record RebuildRouting(
+    IMultiStreamCommandStore? Store, RebuildBackgroundQueue? Queue, IOperationLedgerStore? Ledger, IServiceProvider Services,
+    RebuildOrigin Origin, Guid? RequestId);
+
+  private async Task _recordRunAsync(
+      RebuildRouting routing, OperationRequest request, IReadOnlyList<Guid> streams, CancellationToken cancellationToken) {
+    if (streams.Count == 0) {
+      // Nothing to rebuild is nothing to do: an empty list is never read as every stream (#1356).
+      LogNothingToRoute(logger, request.PerspectiveName);
+      return;
+    }
+    var intake = new MultiStreamCommandIntake<RebuildPerspectiveStreamsCommand>(
+      routing.Store!,
+      routing.Services.GetService<ILogger<MultiStreamCommandIntake<RebuildPerspectiveStreamsCommand>>>()
+        ?? NullLogger<MultiStreamCommandIntake<RebuildPerspectiveStreamsCommand>>.Instance);
+    await intake.HandleAsync(new RebuildPerspectiveStreamsCommand(request.OperationId, streams, request.PerspectiveName, request.Origin),
+      cancellationToken);
+    // Recorded after the run, so the ledger never holds a routed operation whose run is not there yet: the settle
+    // abandons one whose run is missing.
+    if (routing.Ledger is not null) {
+      _ = await routing.Ledger.RequestAsync(request, OperationStart.Routed, cancellationToken);
+    }
+    LogRebuildRouted(logger, request.PerspectiveName, streams.Count, request.OperationId);
   }
 
   /// <summary>IsEnabled-guarded "command received" log. Separated so the receptor's HandleAsync
@@ -214,31 +258,6 @@ public sealed partial class PerspectiveRebuildRequestHandler(
       LogPerspectivesSelected(logger, perspectiveNames.Length, string.Join(",", perspectiveNames));
     }
 #pragma warning restore CA1873
-  }
-
-  /// <summary>Selects the rebuild method based on filter presence and mode. When
-  /// <paramref name="streamFilter"/> is non-null the stream-filtered overload runs; otherwise
-  /// the mode picks InPlace vs BlueGreen.</summary>
-  /// <remarks>
-  /// <paramref name="mode"/> is never <see cref="RebuildMode.SelectedStreams"/> with a null
-  /// <paramref name="streamFilter"/>: the caller refuses that combination before dispatching, so
-  /// it cannot reach the BlueGreen fall-through below. It used to, and a selected-streams request
-  /// whose stream list came out empty rebuilt every stream of the perspective instead (#1356).
-  /// </remarks>
-  private static Task<RebuildResult> _dispatchRebuildAsync(
-      IPerspectiveRebuilder rebuilder,
-      string perspectiveName,
-      RebuildMode mode,
-      IReadOnlyList<Guid>? streamFilter,
-      RebuildOrigin origin,
-      CancellationToken cancellationToken) {
-    if (streamFilter is not null) {
-      return rebuilder.RebuildStreamsAsync(perspectiveName, streamFilter, origin, cancellationToken);
-    }
-    if (mode == RebuildMode.InPlace) {
-      return rebuilder.RebuildInPlaceAsync(perspectiveName, origin, cancellationToken);
-    }
-    return rebuilder.RebuildBlueGreenAsync(perspectiveName, origin, cancellationToken);
   }
 
   /// <summary>Paired success/failure log from the rebuild loop body.</summary>
@@ -360,10 +379,14 @@ public sealed partial class PerspectiveRebuildRequestHandler(
   static partial void LogRebuildRouted(ILogger logger, string perspectiveName, int streamCount, Guid runId);
 
   [LoggerMessage(EventId = 21, Level = LogLevel.Information,
-    Message = "Blue-green rebuild of {PerspectiveName} queued to the background rebuild worker.")]
-  static partial void LogRebuildQueued(ILogger logger, string perspectiveName);
+    Message = "Blue-green rebuild of {PerspectiveName} queued in the operations ledger for the background rebuild worker (operation {OperationId}).")]
+  static partial void LogRebuildQueued(ILogger logger, string perspectiveName, Guid operationId);
 
   [LoggerMessage(EventId = 22, Level = LogLevel.Warning,
     Message = "Rebuild of {PerspectiveName} names no streams; nothing is recorded (an empty list is never every stream).")]
   static partial void LogNothingToRoute(ILogger logger, string perspectiveName);
+
+  [LoggerMessage(EventId = 23, Level = LogLevel.Information,
+    Message = "Rebuild of {PerspectiveName} is already recorded as operation {OperationId}; a repeated request is not run again.")]
+  static partial void LogAlreadyRecorded(ILogger logger, string perspectiveName, Guid operationId);
 }

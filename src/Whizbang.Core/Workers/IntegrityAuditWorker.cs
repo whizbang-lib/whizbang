@@ -302,7 +302,9 @@ public sealed partial class IntegrityAuditWorker(
         metrics?.RebuildsRequested.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
         await rebuilds!.HandleAsync(new RebuildPerspectiveCommand(
           PerspectiveNames: [gap.PerspectiveName],
-          IncludeStreamIds: [gap.StreamId]), cancellationToken).ConfigureAwait(false);
+          IncludeStreamIds: [gap.StreamId],
+          // #2724: recorded in the operations ledger as the audit's own repair
+          RequestedBy: Operations.OperationRequesters.INTEGRITY_AUDIT), cancellationToken).ConfigureAwait(false);
       }
       await dispatcher.PublishAsync(new PerspectiveCoverageGapDetected {
         ReportStreamId = TrackedGuid.New().Value,

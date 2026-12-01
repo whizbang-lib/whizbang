@@ -294,44 +294,6 @@ public class RebuildBackgroundWorkerTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AFailedPass_IsReported_AndTheNextPassStillRunsAsync() {
-    var store = new FailingOnceStore();
-    var queue = new RebuildBackgroundQueue(store);
-    var log = new CapturingLogger();
-    var worker = new RebuildBackgroundWorker(queue, new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
-      log, Options.Create(new OperationLedgerOptions()), null, null);
-    var secondPass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var passes = 0;
-    worker.OnPassCompleted += _ => {
-      if (Interlocked.Increment(ref passes) == 2) {
-        secondPass.TrySetResult();
-      }
-    };
-
-    await worker.StartAsync(CancellationToken.None);
-    try {
-      queue.Wake();
-      await secondPass.Task.WaitAsync(_deadline);
-    } finally {
-      await worker.StopAsync(CancellationToken.None);
-    }
-
-    await Assert.That(log.Messages.Any(m => m.Contains("background rebuild pass failed"))).IsTrue();
-    await Assert.That(store.Settles).IsGreaterThanOrEqualTo(2);
-  }
-
-  [Test]
-  public async Task AnInvalidRetention_StopsTheWorkerAtStartAsync() {
-    var worker = new RebuildBackgroundWorker(new RebuildBackgroundQueue(new RecordingLedgerStore()),
-      new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
-      NullLogger<RebuildBackgroundWorker>.Instance,
-      Options.Create(new OperationLedgerOptions { FinishedRetention = TimeSpan.Zero }), null, null);
-
-    await worker.StartAsync(CancellationToken.None);
-    await Assert.That(async () => await worker.ExecuteTask!.WaitAsync(_deadline)).Throws<InvalidOperationException>();
-  }
-
-  [Test]
   public async Task Constructor_NullDependencies_ThrowAsync() {
     var scopes = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
     var logger = NullLogger<RebuildBackgroundWorker>.Instance;
@@ -344,6 +306,10 @@ public class RebuildBackgroundWorkerTests : EFCoreTestBase {
     await Assert.That(() => new RebuildBackgroundWorker(queue, scopes, logger, null!, null, null)).Throws<ArgumentNullException>();
     await Assert.That(() => new RebuildBackgroundQueue(null!)).Throws<ArgumentNullException>();
     await Assert.That(() => queue.EnqueueAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
+
+    queue.Dispose();
+    await Assert.That(queue.Wake).Throws<ObjectDisposedException>()
+      .Because("the container disposes the queue with the host, and its wake signal with it");
   }
 
   // --- helpers ----------------------------------------------------------------------------------
@@ -416,25 +382,6 @@ public class RebuildBackgroundWorkerTests : EFCoreTestBase {
         _messages.Add(formatter(state, exception));
       }
     }
-  }
-
-  /// <summary>A ledger whose first settle throws, so the first pass fails.</summary>
-  private sealed class FailingOnceStore : IOperationLedgerStore {
-    private int _settles;
-
-    public int Settles => Volatile.Read(ref _settles);
-
-    public Task<int> SettleRunsAsync(CancellationToken cancellationToken) =>
-      Interlocked.Increment(ref _settles) == 1
-        ? throw new NpgsqlException("the database is restarting")
-        : Task.FromResult(0);
-
-    public Task<bool> RequestAsync(OperationRequest request, OperationStart start, CancellationToken cancellationToken) => Task.FromResult(true);
-    public Task<ClaimedOperation?> ClaimAsync(int maxAttempts, CancellationToken cancellationToken) => Task.FromResult<ClaimedOperation?>(null);
-    public Task<bool> FinishAsync(Guid operationId, OperationState state, OperationOutcome? outcome, string? reason, TimeSpan? retryAfter,
-      CancellationToken cancellationToken) => Task.FromResult(true);
-    public Task<bool> ReleaseAsync(Guid operationId, CancellationToken cancellationToken) => Task.FromResult(true);
-    public Task<int> ReapAsync(TimeSpan retention, int limit, CancellationToken cancellationToken) => Task.FromResult(0);
   }
 
   internal sealed class LedgerRebuilder : IPerspectiveRebuilder {

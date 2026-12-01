@@ -5,10 +5,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Whizbang.Core;
 using Whizbang.Core.Commands.System;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Operations;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.RunControl;
+using Whizbang.Core.Startup;
+using Whizbang.Data.Postgres.Operations;
 
 namespace Whizbang.Data.Postgres;
 
@@ -66,11 +72,13 @@ internal sealed class RebuildCommandReceptorRegistrar(IServiceProvider services)
 /// The rebuild command's turnkey registration, shared by the Postgres data layers so the command is handled the same way
 /// whichever one a host runs (#1959): the registrar that runtime-registers
 /// <see cref="RebuildPerspectiveCommandReceptor"/>, and the background queue and worker a whole-perspective blue-green
-/// rebuild is handed to (#1353).
+/// rebuild is handed to (#1353), over the service's operations ledger (#2724), which also answers the operator query
+/// (<see cref="IOperationLedger"/>).
 /// </summary>
 /// <docs>fundamentals/perspectives/rebuild#on-every-data-layer</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StartupParity/StartupParityTests.cs:EachDriver_HandlesTheRebuildCommand_AndRunsItsBackgroundRebuildsAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperRebuildCommandTests.cs:AddWhizbangPostgres_RegistersTheRebuildCommandHandling_ThroughBothOverloadsAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Operations/RebuildRequestsAreRecordedTests.cs:TheRegistration_SharesOneLedger_BetweenTheHandlerTheQueueAndTheOperatorQueryAsync</tests>
 internal static class RebuildCommandRegistration {
   /// <summary>
   /// Registers the rebuild command's handler and its background rebuild worker. Idempotent: a second call adds nothing.
@@ -88,14 +96,23 @@ internal static class RebuildCommandRegistration {
     services.TryAddSingleton<IPerspectiveRebuildRequestHandler>(sp => sp.GetRequiredService<PerspectiveRebuildRequestHandler>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RebuildCommandReceptorRegistrar>(sp =>
       new RebuildCommandReceptorRegistrar(sp)));
-    // #1353: a whole-perspective blue-green rebuild runs on this worker, off the inbox handler's budget.
-    services.TryAddSingleton(sp => new RebuildBackgroundQueue(sp.GetRequiredService<Whizbang.Data.Postgres.Operations.IOperationLedgerStore>()));
-    services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RebuildBackgroundWorker>(sp =>
-      new RebuildBackgroundWorker(
-        sp.GetRequiredService<RebuildBackgroundQueue>(),
-        sp.GetRequiredService<IServiceScopeFactory>(),
-        sp.GetRequiredService<ILogger<RebuildBackgroundWorker>>(),
-        Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Operations.OperationLedgerOptions()), null, null)));
+    // #2724: the operations ledger every rebuild request is recorded in, on the service's own database. One instance is
+    // the handler's and the worker's store and the operator query, replacing the framework's stand-in in either order.
+    services.TryAddSingleton(sp => new PgOperationLedger(
+      sp.GetRequiredService<PostgresArchiveConnection>(), sp.GetRequiredService<IServiceInstanceProvider>()));
+    services.TryAddSingleton<IOperationLedgerStore>(sp => sp.GetRequiredService<PgOperationLedger>());
+    services.TryAddSingletonOverNullDefault<IOperationLedger>(sp => sp.GetRequiredService<PgOperationLedger>());
+    // #1353: a whole-perspective blue-green rebuild runs on this worker, off the inbox handler's budget. It claims from the
+    // ledger, so it starts with the other workers that take work, once the schema is in place.
+    services.TryAddSingleton(sp => new RebuildBackgroundQueue(sp.GetRequiredService<IOperationLedgerStore>()));
+    services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp => new RebuildBackgroundWorker(
+      sp.GetRequiredService<RebuildBackgroundQueue>(),
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      sp.GetRequiredService<ILogger<RebuildBackgroundWorker>>(),
+      sp.GetRequiredService<IOptions<OperationLedgerOptions>>(),
+      sp.GetService<TimeProvider>(),
+      sp.GetService<WhizbangRunPermit>()));
     return services;
   }
 }
+
