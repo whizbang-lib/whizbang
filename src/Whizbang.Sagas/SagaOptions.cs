@@ -129,6 +129,9 @@ public sealed class SagaOptions {
   /// <summary>The clock the stranded-saga sweep reads; replaced only by tests.</summary>
   internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
+  /// <summary>The most failed items a closing event names.</summary>
+  public int ClosingSummaryFailureLimit { get; set; }
+
   private TimeSpan _claimRetention = TimeSpan.FromDays(7);
 
   /// <summary>

@@ -44,6 +44,7 @@ public class SagaOptionsConfigurationBindingTests {
       ["Whizbang:Sagas:StrandedSagaIdleGuard"] = "00:10:00",
       ["Whizbang:Sagas:StrandedSagaRearmInterval"] = "00:20:00",
       ["Whizbang:Sagas:ClaimRetention"] = "3.00:00:00",
+      ["Whizbang:Sagas:ClosingSummaryFailureLimit"] = "25",
     });
 
     var options = provider.GetRequiredService<SagaOptions>();
@@ -56,6 +57,17 @@ public class SagaOptionsConfigurationBindingTests {
     await Assert.That(options.StrandedSagaIdleGuard).IsEqualTo(TimeSpan.FromMinutes(10));
     await Assert.That(options.StrandedSagaRearmInterval).IsEqualTo(TimeSpan.FromMinutes(20));
     await Assert.That(options.ClaimRetention).IsEqualTo(TimeSpan.FromDays(3));
+    await Assert.That(options.ClosingSummaryFailureLimit).IsEqualTo(25);
+  }
+
+  /// <summary>
+  /// The closing event names at most 1,000 failed items by default, and the limit cannot be set to zero or
+  /// below: the event always names the first failures it can.
+  /// </summary>
+  [Test]
+  public async Task ClosingSummaryFailureLimit_DefaultsTo1000_AndMustBePositiveAsync() {
+    await Assert.That(new SagaOptions().ClosingSummaryFailureLimit).IsEqualTo(1000);
+    await Assert.That(() => new SagaOptions { ClosingSummaryFailureLimit = 0 }).ThrowsExactly<ArgumentOutOfRangeException>();
   }
 
   [Test]

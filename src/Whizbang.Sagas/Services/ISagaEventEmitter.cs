@@ -43,6 +43,20 @@ public interface ISagaEventEmitter {
   /// </summary>
   Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent;
 
+  /// <summary>Publishes once under a named holder.</summary>
+  /// <param name="claimKey">The key.</param>
+  /// <param name="eventData">The event.</param>
+  /// <param name="holderId">The holder.</param>
+  /// <param name="cancellationToken">Cancels the publish.</param>
+  Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken) where TEvent : IEvent
+    => PublishOnceAsync(claimKey, eventData, cancellationToken);
+
+  /// <summary>Reads a claim's holder.</summary>
+  /// <param name="claimKey">The key.</param>
+  /// <param name="cancellationToken">Cancels the read.</param>
+  Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
+    => Task.FromResult<Guid?>(null);
+
   /// <summary>
   /// Publishes at most once per <paramref name="claimKey"/>, as the system acting in
   /// <paramref name="tenantId"/>.

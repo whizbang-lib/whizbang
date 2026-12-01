@@ -84,6 +84,9 @@ public class BaseSagaModel {
   /// <summary>Wall-clock when the saga reached a terminal status.</summary>
   public DateTimeOffset? CompletedAt { get; set; }
 
+  /// <summary>When the run's books closed.</summary>
+  public DateTimeOffset? ClosedAt { get; set; }
+
   // ── Hooks (lazy init for pre-Rule-17 row backward compat) ────────────
 
   private List<SagaHookExecution>? _hooks;

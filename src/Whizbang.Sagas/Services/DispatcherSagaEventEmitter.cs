@@ -50,6 +50,11 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   }
 
   /// <inheritdoc />
+  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken)
+      where TEvent : IEvent
+    => PublishOnceAsync(claimKey, eventData, cancellationToken);
+
+  /// <inheritdoc />
   /// <remarks>
   /// Published as the system through the dispatcher's explicit security context: for the saga's tenant
   /// when it has one, for all tenants when sagas are not tenant-scoped.
@@ -91,6 +96,9 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
     var held = _claims is null ? null : await _claims.FindClaimedAsync(claimKeys, cancellationToken).ConfigureAwait(false);
     return held ?? new HashSet<string>(StringComparer.Ordinal);
   }
+
+  /// <inheritdoc />
+  public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken) => Task.FromResult<Guid?>(null);
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:FindClaimedAndRelease_GoToTheClaimStoreAsync</tests>

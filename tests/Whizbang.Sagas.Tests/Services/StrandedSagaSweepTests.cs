@@ -251,6 +251,36 @@ public class StrandedSagaSweepTests {
       .Because("the claimed saga is out of the candidate set before any wake is looked up");
   }
 
+  /// <summary>
+  /// A closed run is not a stranded run: its closed claim, read in the same claim call as the stall claims,
+  /// keeps it out of the sweep, as does a projection that records the closure (#2690). The open run beside
+  /// them is armed.
+  /// </summary>
+  [Test]
+  public async Task Sweep_ClosedRun_IsNotArmedAndIsReadInTheSameClaimCallAsTheStallClaimAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero));
+    var options = new SagaOptions { TimeProvider = clock };
+    var idleSince = clock.GetUtcNow() - TimeSpan.FromHours(2);
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(SAGA_NAME, _id(60)), Guid.CreateVersion7(), CancellationToken.None);
+    await emitter.Claims.TryClaimAsync(SagaAbandonGuard.ClaimKey(SAGA_NAME, _id(61)), Guid.CreateVersion7(), CancellationToken.None);
+    var closedOnTheProjection = _saga(_id(63), idleSince);
+    closedOnTheProjection.ClosedAt = idleSince;
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(_saga(_id(60), idleSince), TENANT),
+      new IncompleteSaga(_saga(_id(61), idleSince), TENANT),
+      new IncompleteSaga(_saga(_id(62), idleSince), TENANT),
+      new IncompleteSaga(closedOnTheProjection, TENANT)], options: options);
+
+    var armed = await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
+
+    await Assert.That(armed).IsEqualTo(1);
+    await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Single().StreamId).IsEqualTo(_id(62));
+    await Assert.That(emitter.ClaimReads.Count).IsEqualTo(1).Because("one read answers both questions for every candidate");
+    await Assert.That(emitter.ClaimReads[0]).IsEquivalentTo(new[] { _id(60), _id(61), _id(62) }
+      .SelectMany(id => new[] { SagaAbandonGuard.ClaimKey(SAGA_NAME, id), SagaClosedGuard.ClaimKey(SAGA_NAME, id) }));
+  }
+
   /// <summary>An emitter that cannot read claims leaves the sweep as it was.</summary>
   /// <remarks>
   /// The emitter's default answers that no key is claimed. The sweep then arms as it did before the

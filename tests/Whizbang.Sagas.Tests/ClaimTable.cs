@@ -57,6 +57,12 @@ internal sealed class ClaimTable(TimeProvider clock) : IClaimedEmissionStore {
     }
   }
 
+  public Task<Guid?> GetClaimedByAsync(string claimKey, CancellationToken cancellationToken) {
+    lock (_lock) {
+      return Task.FromResult(_rows.TryGetValue(claimKey, out var row) ? row.ClaimedBy : (Guid?)null);
+    }
+  }
+
   public Task<bool> ReleaseAsync(string claimKey, CancellationToken cancellationToken) {
     lock (_lock) {
       return Task.FromResult(_rows.Remove(claimKey));

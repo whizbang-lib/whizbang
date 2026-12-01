@@ -151,6 +151,11 @@ public static class SagaApplyHelper {
     return saga.TryAbandon(timestamp);
   }
 
+  /// <summary>Records a closing event.</summary>
+  /// <param name="saga">The saga.</param>
+  /// <param name="closed">The closing event.</param>
+  public static bool TrackClosed(BaseSagaModel saga, SagaClosedEvent closed) => throw new NotImplementedException($"{saga}{closed}");
+
   /// <summary>
   /// Record the run's commit-or-rollback outcome, from the perspective that applies
   /// <c>SagaCommittedEvent</c> and <c>SagaRolledBackEvent</c>.

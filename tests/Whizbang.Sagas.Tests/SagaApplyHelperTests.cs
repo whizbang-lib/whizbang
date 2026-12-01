@@ -308,4 +308,72 @@ public class SagaApplyHelperTests {
       .Throws<ArgumentNullException>();
   }
 
+
+  // ── TrackClosed (#2690) ──────────────────────────────────────────────
+
+  /// <summary>
+  /// Reclaiming a closed run truncates its stream to the closing event, so a rebuild of its projection
+  /// folds that one event alone: it must reconstruct the same closed row the live chain of events built.
+  /// </summary>
+  [Test]
+  public async Task ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync() {
+    var entityId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+    var closing = new SagaClosedEvent {
+      SagaName = SAGA_NAME,
+      StreamId = _sagaId,
+      EntityId = entityId,
+      FinalStatus = SagaStatus.CompletedWithFailures,
+      Outcome = SagaOutcome.Rollback,
+      Reason = "The run reached the end with some items failed.",
+      InitiatedAt = _ts,
+      FinalAt = _ts.AddMinutes(4),
+      ClosedAt = _ts.AddMinutes(5),
+      TotalItems = 3,
+      CompletedItems = 2,
+      FailedItems = 1,
+    };
+    var live = new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = entityId, TotalItems = 3, CreatedAt = _ts, UpdatedAt = _ts };
+    var items = new List<SagaItemModel>();
+    live.MarkRunningIfPending(_ts.AddMinutes(1));
+    SagaApplyHelper.TrackCompleted(live, items, _sagaId, SAGA_NAME, "a", _ts.AddMinutes(2));
+    SagaApplyHelper.TrackFailed(live, items, _sagaId, SAGA_NAME, "b", "boom", _ts.AddMinutes(3));
+    SagaApplyHelper.TrackCompleted(live, items, _sagaId, SAGA_NAME, "c", _ts.AddMinutes(4));
+    live.CompletionEventDispatched = true;
+    SagaApplyHelper.TrackOutcome(live, SagaOutcome.Rollback, _ts.AddMinutes(4));
+    var liveClosed = SagaApplyHelper.TrackClosed(live, closing);
+
+    var rebuilt = new BaseSagaModel();
+    var rebuiltClosed = SagaApplyHelper.TrackClosed(rebuilt, closing);
+
+    await Assert.That(liveClosed).IsTrue();
+    await Assert.That(rebuiltClosed).IsTrue();
+    await Assert.That(_row(rebuilt)).IsEqualTo(_row(live));
+    await Assert.That(rebuilt.ClosedAt).IsEqualTo((DateTimeOffset?)_ts.AddMinutes(5));
+  }
+
+  /// <summary>A re-applied closing event changes nothing, so the apply is idempotent.</summary>
+  [Test]
+  public async Task TrackClosed_Twice_RecordsItOnceAsync() {
+    var saga = new BaseSagaModel();
+    SagaApplyHelper.TrackClosed(saga, new SagaClosedEvent { StreamId = _sagaId, ClosedAt = _ts, FinalStatus = SagaStatus.Completed });
+
+    var again = SagaApplyHelper.TrackClosed(saga, new SagaClosedEvent { StreamId = _sagaId, ClosedAt = _ts.AddDays(1), FinalStatus = SagaStatus.Failed });
+
+    await Assert.That(again).IsFalse();
+    await Assert.That(saga.ClosedAt).IsEqualTo((DateTimeOffset?)_ts);
+    await Assert.That(saga.Status).IsEqualTo(SagaStatus.Completed);
+  }
+
+  [Test]
+  public async Task TrackClosed_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
+    await Assert.That(() => SagaApplyHelper.TrackClosed(null!, new SagaClosedEvent())).Throws<ArgumentNullException>();
+    await Assert.That(() => SagaApplyHelper.TrackClosed(new BaseSagaModel(), null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>The run-level fields a closed row carries, the ones the closing event records.</summary>
+  private static object _row(BaseSagaModel s) => (
+    s.Id, s.SagaName, s.EntityId, s.Status,
+    (s.TotalItems, s.CompletedItems, s.FailedItems),
+    s.CompletionEventDispatched, s.Outcome,
+    (s.CreatedAt, s.CompletedAt, s.ClosedAt, s.UpdatedAt));
 }

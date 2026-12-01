@@ -1089,6 +1089,12 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     return value > max ? max : value;
   }
 
+  /// <summary>Where the run stands.</summary>
+  /// <param name="ctx">The run.</param>
+  /// <param name="cancellationToken">Cancels the read.</param>
+  public Task<SagaRunState> GetRunStateAsync(SagaContext ctx, CancellationToken cancellationToken) =>
+    throw new NotImplementedException(ctx.ToString());
+
   /// <summary>
   /// Emits the saga's terminal completion event exactly once — routes
   /// through <see cref="ISagaEventEmitter.PublishOnceAsync"/> with the

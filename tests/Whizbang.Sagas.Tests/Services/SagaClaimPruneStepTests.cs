@@ -187,7 +187,7 @@ public class SagaClaimPruneStepTests {
       .Where(d => d.ServiceType == typeof(RetainedClaimKeyPrefix))
       .Select(d => ((RetainedClaimKeyPrefix)d.ImplementationInstance!).KeyPrefix)
       .ToList();
-    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-abandoned:"]);
+    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-abandoned:", "saga-closed:"]);
     await Assert.That(SagaAbandonGuard.ClaimKey("S", Guid.Empty)).StartsWith(SagaClaimPruneStep.ABANDONED_CLAIM_PREFIX);
   }
 
@@ -237,6 +237,32 @@ public class SagaClaimPruneStepTests {
     await sagaPrune.RunAsync(provider, CancellationToken.None);
     await Assert.That(claims.IsHeld(outcomeKey)).IsFalse()
       .Because("once older than the claim retention it is spent and the saga prune removes it");
+  }
+
+  /// <summary>
+  /// The closed claim is the run's durable closed marker, what recovery reads first and what cleanup is
+  /// gated on (#2690): neither prune ever removes it, however old it is.
+  /// </summary>
+  [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
+  public async Task ClosedClaims_AreNeverPrunedAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var clock = new ManualClock(_now);
+    var claims = new ClaimTable(clock);
+    var services = new ServiceCollection();
+    services.AddWhizbangSagas();
+    services.AddSingleton<IClaimedEmissionStore>(claims);
+    await using var provider = services.BuildServiceProvider();
+    provider.GetRequiredService<SagaOptions>().TimeProvider = clock;
+    var closedKey = SagaClosedGuard.ClaimKey("S", Guid.CreateVersion7());
+    await claims.TryClaimAsync(closedKey, Guid.CreateVersion7(), CancellationToken.None);
+
+    clock.Advance(TimeSpan.FromDays(3650));
+    await new ClaimedEmissionPruneStep(NullLogger<ClaimedEmissionPruneStep>.Instance, clock).RunAsync(provider, CancellationToken.None);
+    await new SagaClaimPruneStep(NullLogger<SagaClaimPruneStep>.Instance).RunAsync(provider, CancellationToken.None);
+
+    await Assert.That(claims.IsHeld(closedKey)).IsTrue();
+    await Assert.That(SagaClaimPruneStep.SpentClaimPrefixes.Any(p => closedKey.StartsWith(p, StringComparison.Ordinal))).IsFalse();
   }
 
   [Test]

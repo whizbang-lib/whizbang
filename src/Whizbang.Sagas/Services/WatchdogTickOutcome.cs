@@ -44,4 +44,7 @@ public enum WatchdogTickOutcome {
   /// re-arming.
   /// </summary>
   SagaNotFound = 5,
+
+  /// <summary>Left for an operator.</summary>
+  AwaitingOperator = 6,
 }
