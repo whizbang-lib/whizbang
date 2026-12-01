@@ -83,9 +83,18 @@ public class OperatingFleetSqlTests : EFCoreTestBase {
   }
 
   private static OperatingModeChanged _changed(string service, Guid instance, string to, DateTimeOffset at, Guid? requestId = null, long sequence = 0) => new() {
-    StreamId = OperatingModeEventStreams.For(service), Service = service, Instance = instance, OccurredAt = at, From = OperatingModes.NORMAL,
-    To = to, Source = requestId is null ? OperatingStateSource.Configuration : OperatingStateSource.Fleet, Reason = "r", Actor = "a",
-    RequestId = requestId, FleetSequence = sequence, EffectiveCapabilities = [],
+    StreamId = OperatingModeEventStreams.For(service),
+    Service = service,
+    Instance = instance,
+    OccurredAt = at,
+    From = OperatingModes.NORMAL,
+    To = to,
+    Source = requestId is null ? OperatingStateSource.Configuration : OperatingStateSource.Fleet,
+    Reason = "r",
+    Actor = "a",
+    RequestId = requestId,
+    FleetSequence = sequence,
+    EffectiveCapabilities = [],
   };
 
   [Test]
@@ -100,8 +109,14 @@ public class OperatingFleetSqlTests : EFCoreTestBase {
 
     // An answer heard before its request.
     await store.RecordAsync(new OperatingModeChangeRejected {
-      StreamId = OperatingModeEventStreams.For("orders"), Service = "orders", Instance = orders, OccurredAt = t0, RequestId = requestId,
-      FleetSequence = 10, Kind = OperatingModeRejectionKind.Unauthorized, Reason = "no",
+      StreamId = OperatingModeEventStreams.For("orders"),
+      Service = "orders",
+      Instance = orders,
+      OccurredAt = t0,
+      RequestId = requestId,
+      FleetSequence = 10,
+      Kind = OperatingModeRejectionKind.Unauthorized,
+      Reason = "no",
     }, cancellationToken);
     var early = await store.ReadRequestAsync(requestId, cancellationToken);
     await Assert.That(early!.FleetSequence).IsEqualTo(long.MaxValue);
@@ -111,8 +126,16 @@ public class OperatingFleetSqlTests : EFCoreTestBase {
     await store.RecordAsync(_changed("billing", billing2, OperatingModes.NORMAL, t0), cancellationToken);
     await store.RecordAsync(_changed("orders", orders, OperatingModes.NORMAL, t0), cancellationToken);
     await store.RecordAsync(new OperatingModeChangeRequested {
-      StreamId = OperatingModeEventStreams.For("billing"), Service = "billing", Instance = billing1, OccurredAt = t0, RequestId = requestId,
-      TargetMode = OperatingModes.ISOLATED, Actor = "a", Reason = "r", FleetSequence = 10, Services = ["billing", "orders"],
+      StreamId = OperatingModeEventStreams.For("billing"),
+      Service = "billing",
+      Instance = billing1,
+      OccurredAt = t0,
+      RequestId = requestId,
+      TargetMode = OperatingModes.ISOLATED,
+      Actor = "a",
+      Reason = "r",
+      FleetSequence = 10,
+      Services = ["billing", "orders"],
     }, cancellationToken);
     await store.RecordAsync(_changed("billing", billing1, OperatingModes.ISOLATED, t0.AddMinutes(1), requestId, 10), cancellationToken);
     // An older report changes nothing.
@@ -120,8 +143,14 @@ public class OperatingFleetSqlTests : EFCoreTestBase {
     // A later report of the same mode keeps its since.
     await store.RecordAsync(_changed("billing", billing1, OperatingModes.ISOLATED, t0.AddMinutes(2), requestId, 10), cancellationToken);
     await store.RecordAsync(new EnvironmentRebound {
-      StreamId = Guid.Empty, Service = "billing", Instance = billing1, OccurredAt = t0, FromBinding = Guid.Empty, ToBinding = Guid.Empty,
-      Actor = "a", Reason = "r",
+      StreamId = Guid.Empty,
+      Service = "billing",
+      Instance = billing1,
+      OccurredAt = t0,
+      FromBinding = Guid.Empty,
+      ToBinding = Guid.Empty,
+      Actor = "a",
+      Reason = "r",
     }, cancellationToken);
 
     var instances = (await view.GetAsync(cancellationToken)).Instances;
@@ -142,8 +171,15 @@ public class OperatingFleetSqlTests : EFCoreTestBase {
     await Assert.That(request.Answers).Count().IsEqualTo(2);
     var unscoped = Guid.NewGuid();
     await store.RecordAsync(new OperatingModeChangeRequested {
-      StreamId = OperatingModeEventStreams.For("billing"), Service = "billing", Instance = billing1, OccurredAt = t0, RequestId = unscoped,
-      TargetMode = OperatingModes.READ_ONLY, Actor = "a", Reason = "r", FleetSequence = 11,
+      StreamId = OperatingModeEventStreams.For("billing"),
+      Service = "billing",
+      Instance = billing1,
+      OccurredAt = t0,
+      RequestId = unscoped,
+      TargetMode = OperatingModes.READ_ONLY,
+      Actor = "a",
+      Reason = "r",
+      FleetSequence = 11,
     }, cancellationToken);
     await Assert.That((await store.ReadRequestAsync(unscoped, cancellationToken))!.Services).IsNull();
     var stragglers = await view.StragglersAsync(requestId, cancellationToken);
