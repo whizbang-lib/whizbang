@@ -14,6 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_LeaveOutAStreamPurgedForThePerspective_ByItsOwnMarkerOrOneForEveryPerspectiveAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_ResumeAfterTheLastGapOfThePreviousPage_AndCoverEveryGapOnceAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EvictedRowCoverageSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FanOutRoutingSqlTests.cs:AddingAFanOut_ToADeployedService_ReportsNoCoverageGap_ForHistoryStoredBeforeItAsync</tests>
 /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-rebuild-on-add</docs>
 internal static class PerspectiveCoverageGapSql {
@@ -49,6 +50,12 @@ internal static class PerspectiveCoverageGapSql {
   /// reporting it asked for the same rebuild on every audit (#2719).
   /// </para>
   /// <para>
+  /// A pair is not owed a row either while retention's eviction of it still covers it (<see cref="PerspectiveEvictionSql"/>,
+  /// #2726): the eviction removed the row and its cursor and recorded how far the row had folded, so the pair is covered
+  /// until an event it would fold lies past that point. Reported as a gap, an evicted row was rebuilt by auto-repair,
+  /// undoing retention.
+  /// </para>
+  /// <para>
   /// The walk resumes after the previous page's last pair (#2719): it starts at that stream, and on it takes only the
   /// perspectives ordered after the last one. A cap that filled on the same leading gaps every audit never named a gap
   /// further on. The resume bound is a plain range on the stream id, so the walk's first step is still an index seek.
@@ -75,7 +82,7 @@ internal static class PerspectiveCoverageGapSql {
       CROSS JOIN LATERAL (
         SELECT ma.target_name, SUM(held.event_count)::int AS event_count
         FROM (
-          SELECT es.event_type, COUNT(*) AS event_count
+          SELECT es.event_type, COUNT(*) AS event_count, MAX(es.commit_sequence) AS folds_through
           FROM {schema}.wh_event_store es
           WHERE es.stream_id = w.stream_id
             AND es.commit_sequence IS NOT NULL
@@ -100,6 +107,8 @@ internal static class PerspectiveCoverageGapSql {
           SELECT 1 FROM {schema}.wh_perspective_cursors c
           WHERE c.stream_id = w.stream_id AND c.perspective_name = ma.target_name)
         GROUP BY ma.target_name
+        -- a row retention evicted after folding every one of these events owes the perspective nothing (#2726)
+        HAVING NOT {PerspectiveEvictionSql.Covers(schema + ".", "w.stream_id", "ma.target_name", "MAX(held.folds_through)")}
         ORDER BY ma.target_name
       ) gap
       WHERE w.stream_id IS NOT NULL

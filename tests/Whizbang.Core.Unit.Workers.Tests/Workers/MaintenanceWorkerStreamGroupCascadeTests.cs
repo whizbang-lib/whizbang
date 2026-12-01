@@ -87,11 +87,21 @@ public class MaintenanceWorkerStreamGroupCascadeTests {
       return Task.FromResult(1);
     }
 
+    public int DrainCalls;
+
+    /// <summary>Takes up to <paramref name="limit"/> of the oldest journal rows, as the DELETE ... RETURNING does.</summary>
     public Task<IReadOnlyList<PerspectiveRowRef>> DrainRowEvictionJournalAsync(
-        int limit = 1000, CancellationToken cancellationToken = default)
-      => DrainThrows is not null
-        ? Task.FromException<IReadOnlyList<PerspectiveRowRef>>(DrainThrows)
-        : Task.FromResult<IReadOnlyList<PerspectiveRowRef>>(Journal);
+        int limit = 1000, CancellationToken cancellationToken = default) {
+      Interlocked.Increment(ref DrainCalls);
+      if (DrainThrows is not null) {
+        return Task.FromException<IReadOnlyList<PerspectiveRowRef>>(DrainThrows);
+      }
+      lock (Journal) {
+        var taken = Journal.Take(limit).ToList();
+        Journal.RemoveRange(0, taken.Count);
+        return Task.FromResult<IReadOnlyList<PerspectiveRowRef>>(taken);
+      }
+    }
 
     public Task<IReadOnlyList<PerspectiveTableName>> GetPerspectiveTableNamesAsync(
         IReadOnlyCollection<string> clrTypeNames, CancellationToken cancellationToken = default)
@@ -153,7 +163,7 @@ public class MaintenanceWorkerStreamGroupCascadeTests {
     JsonElement.Parse("{}"), "cascade");
 
   private static (MaintenanceWorker Worker, CapturingLogger Logger) _build(
-      CascadeCoordinator coord, IPerspectiveRowDestructionGuard? guard = null) {
+      CascadeCoordinator coord, IPerspectiveRowDestructionGuard? guard = null, int drainLimit = 1000) {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coord);
     if (guard is not null) {
@@ -163,7 +173,7 @@ public class MaintenanceWorkerStreamGroupCascadeTests {
     var logger = new CapturingLogger();
     var worker = new MaintenanceWorker(
       sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1 }),
+      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1, RowCascadeDrainLimit = drainLimit }),
       logger);
     return (worker, logger);
   }
@@ -181,8 +191,9 @@ public class MaintenanceWorkerStreamGroupCascadeTests {
   ];
 
   [Test]
-  public async Task WithNoGroupsRegistered_NothingCascadesAsync() {
-    // No memberships means no closure to compute; the journal must not even be drained.
+  public async Task WithNoGroupsRegistered_NothingCascades_AndTheJournalIsStillDrainedAsync() {
+    // No memberships means no closure to compute. The sweeps journal every eviction all the same, so the journal is
+    // drained (each drained eviction is recorded as covered, #2726) instead of growing for good.
     var coord = new CascadeCoordinator {
       Journal = { new PerspectiveRowRef(ANNOUNCER_TABLE, Guid.CreateVersion7()) },
       Tables = _tables(),
@@ -192,6 +203,37 @@ public class MaintenanceWorkerStreamGroupCascadeTests {
     await worker.RunMaintenanceOnceAsync(CancellationToken.None);
 
     await Assert.That(coord.Deleted).IsEmpty();
+    await Assert.That(coord.Journal).IsEmpty();
+  }
+
+  [Test]
+  public async Task WithNoGroupsRegistered_JournalRowsDoNotAccumulateAcrossCyclesAsync() {
+    // #2726: a service whose tables belong to no stream group never drained its journal, which grew by every eviction.
+    var coord = new CascadeCoordinator { Tables = _tables() };
+    var (worker, logger) = _build(coord, drainLimit: 10);
+
+    for (var cycle = 0; cycle < 3; cycle++) {
+      lock (coord.Journal) {
+        coord.Journal.AddRange(Enumerable.Range(0, 25).Select(_ => new PerspectiveRowRef(ANNOUNCER_TABLE, Guid.CreateVersion7())));
+      }
+      await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+      await Assert.That(coord.Journal).IsEmpty()
+        .Because("each cycle drains what the sweeps journaled, in batches of the drain limit");
+    }
+    await Assert.That(logger.Snapshot().Any(e => e.Message.Contains("25", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task WithNoGroupsRegistered_ACycleDrainsABoundedNumberOfBatchesAsync() {
+    var coord = new CascadeCoordinator { Tables = _tables() };
+    var backlog = (MaintenanceWorker.UNCASCADED_DRAIN_BATCHES_PER_CYCLE + 5) * 10;
+    coord.Journal.AddRange(Enumerable.Range(0, backlog).Select(_ => new PerspectiveRowRef(ANNOUNCER_TABLE, Guid.CreateVersion7())));
+    var (worker, _) = _build(coord, drainLimit: 10);
+
+    await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coord.Journal.Count).IsEqualTo(50)
+      .Because("a backlog drains across cycles, so one cycle never stalls on a large journal");
   }
 
   [Test]
