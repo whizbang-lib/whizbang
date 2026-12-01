@@ -61,7 +61,7 @@ public class ScheduleWorkerOperatingModeTests {
     var state = provider.GetRequiredService<IOperatingState>();
     var worker = new ScheduleWorker(
       provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new TemporalOptions()), NullLogger<ScheduleWorker>.Instance,
-      NullLoggerFactory.Instance, NullSignalBus.Instance, operatingState: state);
+      NullLoggerFactory.Instance, NullSignalBus.Instance);
     return (worker, claimer, configuration, state);
   }
 
@@ -107,7 +107,7 @@ public class ScheduleWorkerOperatingModeTests {
     await using var provider = services.BuildServiceProvider();
     using var worker = new ScheduleWorker(
       provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new TemporalOptions()), NullLogger<ScheduleWorker>.Instance,
-      NullLoggerFactory.Instance, NullSignalBus.Instance, operatingState: provider.GetRequiredService<IOperatingState>());
+      NullLoggerFactory.Instance, NullSignalBus.Instance);
 
     _ = await worker.TickOnceAsync();
 

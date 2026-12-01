@@ -29,9 +29,6 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
   private readonly SemaphoreSlim _wake = new(0, 1);
   private readonly ScheduleTimer _timer;
   private readonly TemporalMetrics? _metrics;
-  // #2712: whizbang.schedules. Held (Isolated, ReadOnly), a tick claims nothing: overdue schedules stay overdue and
-  // fire under their misfire policy once it returns.
-  private readonly Whizbang.Core.OperatingMode.IOperatingState? _operatingState;
   // The last overdue set reported (#2575), so a warning marks a change instead of repeating every tick.
   private int _reportedOverdueCount;
   private Guid? _reportedOldestOverdue;
@@ -51,10 +48,8 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
     ISignalBus signalBus,
     TimeProvider? timeProvider = null,
     Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
-    TemporalMetrics? metrics = null,
-    Whizbang.Core.OperatingMode.IOperatingState? operatingState = null) {
+    TemporalMetrics? metrics = null) {
     ArgumentNullException.ThrowIfNull(scopeFactory);
-    _operatingState = operatingState;
     RunPermit = runPermit ?? new Whizbang.Core.RunControl.WhizbangRunPermit();
     _scopeFactory = scopeFactory;
     _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
@@ -134,11 +129,14 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
   /// A no-op returning 0 when no claimer is registered (non-temporal host). Public test seam.
   /// </summary>
   public async Task<int> TickOnceAsync(CancellationToken cancellationToken = default) {
-    if (!await _schedulesAllowedAsync(cancellationToken).ConfigureAwait(false)) {
+    using var scope = _scopeFactory.CreateScope();
+    // #2712: whizbang.schedules. Held (Isolated, ReadOnly), a tick claims nothing: overdue schedules stay overdue and
+    // fire under their misfire policy once it returns.
+    if (!await _schedulesAllowedAsync(scope.ServiceProvider.GetService<Whizbang.Core.OperatingMode.IOperatingState>(), cancellationToken)
+        .ConfigureAwait(false)) {
       return 0;
     }
     using var hold = await RunPermit.EnterAsync(cancellationToken).ConfigureAwait(false);
-    using var scope = _scopeFactory.CreateScope();
     var claimer = scope.ServiceProvider.GetService<IScheduleClaimer>();
     if (claimer is null) {
       return 0;
@@ -154,8 +152,9 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
   }
 
   /// <summary>Whether the operating state allows firing schedules now, resolving it first (#2712).</summary>
-  private async Task<bool> _schedulesAllowedAsync(CancellationToken cancellationToken) {
-    if (_operatingState is not { } state) {
+  private async Task<bool> _schedulesAllowedAsync(
+      Whizbang.Core.OperatingMode.IOperatingState? operatingState, CancellationToken cancellationToken) {
+    if (operatingState is not { } state) {
       return true;
     }
     var current = state.Current;

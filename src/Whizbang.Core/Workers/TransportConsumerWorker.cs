@@ -187,10 +187,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     DeadLetterLoggingOptions? deadLetterLogging = null,
     // #2045: the instance's run permit. A close pauses every subscription and a reopening resumes them; a consumer built
     // without one is under no run control.
-    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
-    // #2712: the operating state. The consumer neither provisions nor subscribes until whizbang.messaging.consume is
-    // allowed, and pauses its subscriptions when it is held; a consumer built without one is under no operating state.
-    Whizbang.Core.OperatingMode.IOperatingState? operatingState = null
+    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null
   ) {
 #pragma warning restore S107
     ArgumentNullException.ThrowIfNull(transport);
@@ -242,17 +239,22 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     RunPermit = runPermit ?? new Whizbang.Core.RunControl.WhizbangRunPermit();
     _obedience = RunPermit.Obey((_, _) => _obeyRunPermitAsync());
-    _operatingState = operatingState;
   }
 
-  private readonly Whizbang.Core.OperatingMode.IOperatingState? _operatingState;
+  /// <summary>
+  /// The operating state this consumer obeys (#2712): it neither provisions nor subscribes until
+  /// whizbang.messaging.consume is allowed, and pauses its subscriptions while it is held. The registration sets it; a
+  /// consumer built without one is under no operating state.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerProvisioningTests.cs:Consumer_UnderHold_NeitherProvisionsNorSubscribes_FakeTransportSeesZeroCallsAsync</tests>
+  public Whizbang.Core.OperatingMode.IOperatingState? OperatingState { get; init; }
 
   /// <summary>
   /// Whether this consumer may receive now: the run permit is open and the operating state allows consuming (#2045,
   /// #2712). One answer for both, so a pause and a held capability close the same gate.
   /// </summary>
   private bool _mayReceive =>
-    RunPermit.IsRunning && (_operatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME) ?? true);
+    RunPermit.IsRunning && (OperatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME) ?? true);
 
   /// <inheritdoc />
   /// <remarks>A transition of the operating state brings every subscription in line, as a run-permit change does.</remarks>
@@ -424,7 +426,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     // #2712: nothing is provisioned or subscribed before the operating state allows consuming. A consumer that subscribed
     // and then paused would receive in between, and on a shared broker a receive takes a message from someone else.
-    if (_operatingState is { } operatingState) {
+    if (OperatingState is { } operatingState) {
       LogWaitingForConsume(_logger, operatingState.Mode);
       _ = await operatingState.WhenAllowedAsync(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME, stoppingToken);
     }
@@ -450,8 +452,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
         var provisioner = scope.ServiceProvider.GetService<IInfrastructureProvisioner>();
         var routingOptions = scope.ServiceProvider.GetOptionsValue<RoutingOptions>();
         // #2712: provisioning is a capability of its own (denied in ReadOnly): without it the consumer subscribes to what exists.
-        if (provisioner != null && !(_operatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.PROVISIONING) ?? true)) {
-          LogProvisioningNotAllowed(_logger, _operatingState.Mode);
+        if (provisioner != null && !(OperatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.PROVISIONING) ?? true)) {
+          LogProvisioningNotAllowed(_logger, OperatingState.Mode);
           provisioner = null;
         }
         if (provisioner != null && routingOptions?.OwnedDomains.Count > 0) {

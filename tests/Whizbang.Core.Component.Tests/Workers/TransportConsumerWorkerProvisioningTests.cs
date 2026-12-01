@@ -355,8 +355,9 @@ public class TransportConsumerWorkerProvisioningTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
-      controlClass: Options.Create(new ControlClassOptions()),
-      operatingState: operatingState);
+      controlClass: Options.Create(new ControlClassOptions())) {
+      OperatingState = operatingState,
+    };
   }
 
   // ========================================

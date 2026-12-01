@@ -382,9 +382,10 @@ public static class TransportConsumerBuilderExtensions {
           sp.GetService<TimeProvider>(),
           sp.GetRequiredService<DeadLetterLoggingOptions>(),
           // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
-          sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>(),
-          // #2712: the operating state, which the transport registration always brings.
-          sp.GetService<Whizbang.Core.OperatingMode.IOperatingState>())));
+          sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>()) {
+        // #2712: the operating state, which the transport registration always brings.
+        OperatingState = sp.GetService<Whizbang.Core.OperatingMode.IOperatingState>(),
+      }));
     // #2712: the consumer is one of Whizbang's own operating-mode gates: a tightening pauses its subscriptions before
     // participants hear of it; a loosening resumes them last.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IOperatingModeGate, TransportConsumerWorkerGate>(

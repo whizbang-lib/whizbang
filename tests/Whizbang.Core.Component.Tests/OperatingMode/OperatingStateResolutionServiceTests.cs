@@ -121,14 +121,15 @@ public class OperatingStateResolutionServiceTests {
   public async Task Stopping_WhileResolving_EndsQuietlyAsync() {
     var state = new ScriptedState(new OperationCanceledException());
     using var service = new OperatingStateResolutionService(state, null, null, TimeSpan.FromSeconds(5), null);
-    Task? stopping = null;
-    // The host stops while the attempt is in flight: the stop token is canceled before the attempt's cancellation lands.
-    state.BeforeEachAttempt = () => stopping = service.StopAsync(CancellationToken.None);
+    using var hostStopping = new CancellationTokenSource();
+    // The host stops while the attempt is in flight: the service's stop token (linked to the start token) is canceled
+    // before the attempt's cancellation lands.
+    state.BeforeEachAttempt = hostStopping.Cancel;
 
-    await service.StartAsync(CancellationToken.None);
+    await service.StartAsync(hostStopping.Token);
     await service.ExecuteTask!;
-    await stopping!;
 
     await Assert.That(state.Attempts).IsEqualTo(1);
+    await Assert.That(service.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
   }
 }
