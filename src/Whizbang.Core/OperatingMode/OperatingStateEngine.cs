@@ -64,6 +64,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   /// <param name="permit">The run permit the state reports beside the mode; null reports Running.</param>
   /// <param name="timeProvider">The clock.</param>
   /// <param name="logger">The logger.</param>
+  /// <param name="meterFactory">Where the state's metrics are created (<see cref="METER_NAME"/>); null records none.</param>
   public OperatingStateEngine(
       IOptionsMonitor<OperatingModeOptions> options,
       IEnumerable<OperatingCapabilityDeclaration> declarations,
@@ -75,7 +76,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       WhizbangRunPermit? permit,
       TimeProvider? timeProvider,
       ILogger<OperatingStateEngine>? logger,
-      System.Diagnostics.Metrics.IMeterFactory? meterFactory = null) {
+      System.Diagnostics.Metrics.IMeterFactory? meterFactory) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(declarations);
     ArgumentNullException.ThrowIfNull(participants);
@@ -134,6 +135,9 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   /// <param name="capability">The capability.</param>
   internal void RecordDenied(string capability) =>
     _denied?.Add(1, new KeyValuePair<string, object?>("capability", capability));
+
+  /// <summary>Configuration as an actor (a rebind it requested) and as a source line in the startup report.</summary>
+  private const string CONFIGURATION = "configuration";
 
   /// <summary>The meter the operating state reports on.</summary>
   public const string METER_NAME = "Whizbang.OperatingMode";
@@ -397,19 +401,19 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       LogRebindLeftSet(_logger, OperatingModeDiagnostics.RebindLeftSet.ToString());
       return result;
     }
-    var rebound = await _fence.RebindAsync(EnvironmentFenceOptions.SECTION + ":RebindEnvironment", "configuration", cancellationToken)
+    var rebound = await _fence.RebindAsync(EnvironmentFenceOptions.SECTION + ":RebindEnvironment", CONFIGURATION, cancellationToken)
       .ConfigureAwait(false);
-    LogRebound(_logger, "configuration", EnvironmentFenceOptions.SECTION + ":RebindEnvironment", rebound.BindingId, _inputs.Configuration.Mode);
+    LogRebound(_logger, CONFIGURATION, EnvironmentFenceOptions.SECTION + ":RebindEnvironment", rebound.BindingId, _inputs.Configuration.Mode);
     if (_store is not null) {
       await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fence, OperatingModes.ISOLATED, _inputs.Configuration.Mode,
-        "environment rebound by configuration", "configuration", ct), cancellationToken).ConfigureAwait(false);
+        "environment rebound by configuration", CONFIGURATION, ct), cancellationToken).ConfigureAwait(false);
     }
     return await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>One line per source, then the effective state: what the startup report shows.</summary>
   private void _logSources(EnvironmentFenceResult? result) {
-    LogSourceLine(_logger, "configuration", _inputs.Configuration.Mode);
+    LogSourceLine(_logger, CONFIGURATION, _inputs.Configuration.Mode);
     if (result is not null) {
       LogSourceLine(_logger, "environment fence", result.Isolates ? OperatingModes.ISOLATED + " (" + result.Verdict + ")" : "nothing (" + result.Verdict + ")");
     }
@@ -573,15 +577,21 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   /// Whether a persisted runtime row applies to this database in its place: a row requested under another binding (a
   /// restored source's last decision, or one from before a rebind) is history, not a source.
   /// </summary>
+  /// <remarks>
+  /// In its place the active binding is the recorded one, which always has an id, so the comparison is against
+  /// <see cref="EnvironmentFenceResult.Recorded"/> directly; only a restored copy's active binding (its provisional one)
+  /// can be missing.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStatePrecedenceTests.cs:ARuntimeRow_AppliesOnlyUnderTheBindingActiveHere_AnythingElseIsHistoryAsync</tests>
   private static bool _appliesHere(PersistedOperatingState runtime, EnvironmentFenceResult? fence) =>
     fence is null
     || (fence.Verdict == EnvironmentFenceVerdict.RestoredCopy
       ? runtime.BindingId is { } id && id == fence.ActiveBindingId
-      : runtime.BindingId is null || runtime.BindingId == fence.ActiveBindingId);
+      : runtime.BindingId is not { } requestedUnder || requestedUnder == fence.Recorded.BindingId);
 
   private static OperatingStateImposition _configured(OperatingModeOptions options, DateTimeOffset now) =>
     new(OperatingStateSource.Configuration, OperatingModes.Canonicalize(options.Mode),
-      "configured (" + OperatingModeOptions.MODE_KEY + ")", "configuration", now);
+      "configured (" + OperatingModeOptions.MODE_KEY + ")", CONFIGURATION, now);
 
   private OperatingModeMatrix _matrixOf(OperatingModeOptions options) => new(_declarations, options.Modes);
 

@@ -305,6 +305,64 @@ public class OperatingStateEngineTests {
   }
 
   [Test]
+  [Arguments("NoSuchMode")]
+  [Arguments(STANDBY)]
+  public async Task ConfigReload_ToAModeThatCannotBeSelected_KeepsTheStateAndSaysWhyAsync(string mode) {
+    var options = TestOptionsMonitor.Of(ISOLATED);
+    var logger = new Microsoft.Extensions.Logging.Testing.FakeLogger<OperatingStateEngine>();
+    var engine = Engines.Build(options, logger: logger);
+    var changes = 0;
+    engine.Changed += _ => changes++;
+
+    options.Set(new OperatingModeOptions { Mode = mode });
+
+    await Assert.That(engine.Mode).IsEqualTo(ISOLATED);
+    await Assert.That(changes).IsEqualTo(0);
+    var refused = logger.Collector.GetSnapshot().Single(r => r.Message.Contains("configuration reload was not applied"));
+    await Assert.That(refused.Level).IsEqualTo(Microsoft.Extensions.Logging.LogLevel.Error);
+    await Assert.That(refused.Message).Contains(OperatingModeDiagnostics.UnknownMode.ToString()).And.Contains(mode);
+  }
+
+  [Test]
+  public async Task AVetoWithoutAReason_StillBlocksTheLoosening_AndSaysAParticipantVetoedItAsync() {
+    var log = new List<string>();
+    OperatingStateEngine? engine = null;
+    var logger = new Microsoft.Extensions.Logging.Testing.FakeLogger<OperatingStateEngine>();
+    var veto = new LoggingParticipant("app", log, () => engine!, new OperatingModeVote(Proceed: false, Reason: null));
+    engine = Engines.Build(participants: [veto], logger: logger);
+    var request = await engine.RequestAsync(ISOLATED, "drill", "operator-1");
+
+    var result = await engine.ReleaseAsync(request.RequestId, "drill over", "operator-1");
+
+    await Assert.That(result.Accepted).IsFalse();
+    await Assert.That(result.Rejection).IsEqualTo("a participant vetoed the loosening");
+    await Assert.That(engine.Mode).IsEqualTo(ISOLATED);
+    await Assert.That(logger.Collector.GetSnapshot().Any(r => r.Message.Contains("vetoed by a participant: no reason given"))).IsTrue();
+  }
+
+  [Test]
+  public async Task AnOptionsMonitorThatGivesNoSubscription_IsStillReadAndDisposesCleanlyAsync() {
+    var options = new NoSubscriptionOptionsMonitor(new OperatingModeOptions { Mode = READ_ONLY });
+    var built = new OperatingStateEngine(options, [], null, null, [], null, null, null, null, null, null);
+
+    await Assert.That(built.Mode).IsEqualTo(READ_ONLY);
+    await Assert.That(options.Subscribed).IsTrue();
+    await Assert.That(built.Dispose).ThrowsNothing();
+  }
+
+  /// <summary>An options monitor that never reloads, so <see cref="OnChange"/> hands back no subscription (the contract allows null).</summary>
+  private sealed class NoSubscriptionOptionsMonitor(OperatingModeOptions value) : Microsoft.Extensions.Options.IOptionsMonitor<OperatingModeOptions> {
+    public bool Subscribed { get; private set; }
+    public OperatingModeOptions CurrentValue { get; } = value;
+    public OperatingModeOptions Get(string? name) => CurrentValue;
+
+    public IDisposable? OnChange(Action<OperatingModeOptions, string?> listener) {
+      Subscribed = true;
+      return null;
+    }
+  }
+
+  [Test]
   public async Task Dispose_StopsListeningToConfigurationAsync() {
     var options = TestOptionsMonitor.Of(NORMAL);
     var engine = Engines.Build(options);
@@ -411,9 +469,9 @@ public class OperatingStateEngineTests {
 
   [Test]
   public async Task Constructor_RequiresItsDependenciesAsync() {
-    await Assert.That(() => new OperatingStateEngine(null!, [], null, null, [], null, null, null, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new OperatingStateEngine(TestOptionsMonitor.Of(), null!, null, null, [], null, null, null, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new OperatingStateEngine(TestOptionsMonitor.Of(), [], null, null, null!, null, null, null, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingStateEngine(null!, [], null, null, [], null, null, null, null, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingStateEngine(TestOptionsMonitor.Of(), null!, null, null, [], null, null, null, null, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingStateEngine(TestOptionsMonitor.Of(), [], null, null, null!, null, null, null, null, null, null)).Throws<ArgumentNullException>();
   }
 
   [Test]

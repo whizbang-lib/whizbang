@@ -198,6 +198,49 @@ public class OperatingStatePrecedenceTests {
   }
 
   [Test]
+  // restored, the binding the row was requested under, whether it applies
+  [Arguments(false, "none", true)]
+  [Arguments(false, "bound", true)]
+  [Arguments(false, "provisional", false)]
+  [Arguments(false, "other", false)]
+  [Arguments(true, "none", false)]
+  [Arguments(true, "bound", false)]
+  [Arguments(true, "provisional", true)]
+  [Arguments(true, "other", false)]
+  public async Task ARuntimeRow_AppliesOnlyUnderTheBindingActiveHere_AnythingElseIsHistoryAsync(
+      bool restored, string requestedUnder, bool applies) {
+    // In its place the active binding is the recorded one, and a row with no binding predates the fence. On a restored
+    // copy running on its own broker the active binding is the copy's provisional one: the source's rows, and rows
+    // with no binding, came back with the restore.
+    var provisional = Guid.Parse("66666666-6666-4666-8666-666666666666");
+    var bindings = new FakeBindingStore {
+      Binding = new EnvironmentBinding(_bound, new EnvironmentIdentity("db.example", "app", "bus.example", "env-a"), DateTimeOffset.UnixEpoch, "first"),
+      Host = restored ? "db.restored" : "db.example",
+    };
+    if (restored) {
+      bindings.Provisionals.Add(new EnvironmentBinding(
+        provisional, new EnvironmentIdentity("db.restored", "app", "bus.example", "env-a"), DateTimeOffset.UnixEpoch, "copy"));
+    }
+    Guid? rowBinding = requestedUnder switch {
+      "bound" => _bound,
+      "provisional" => provisional,
+      "other" => Guid.Parse("77777777-7777-4777-8777-777777777777"),
+      _ => null,
+    };
+    var store = new FakeOperatingStateStore { Row = Engines.Row(READ_ONLY, 4, rowBinding) };
+    var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a"), store,
+      Engines.Fence(bindings, new FakeBrokerMarker { Marker = restored ? provisional : _bound }));
+
+    var state = await engine.EnsureResolvedAsync();
+
+    await Assert.That(state.Fence!.Verdict).IsEqualTo(restored ? EnvironmentFenceVerdict.RestoredCopy : EnvironmentFenceVerdict.Match);
+    await Assert.That(state.Fence.ActiveBindingId).IsEqualTo(restored ? provisional : _bound);
+    await Assert.That(state.BrokerFenced).IsTrue();
+    await Assert.That(state.Impositions.Any(i => i.Source == OperatingStateSource.Runtime)).IsEqualTo(applies);
+    await Assert.That(state.Outcome(OperatingCapabilities.COMMANDS_ACCEPT)).IsEqualTo(applies ? Deny : Allow);
+  }
+
+  [Test]
   public async Task Isolated_OnAFencedBroker_RelaysAndConsumes_OnAnyOtherBroker_HoldsAsync() {
     var (fenced, _, _) = _build(ISOLATED, NONE, restored: false);
     var onFenced = await fenced.EnsureResolvedAsync();

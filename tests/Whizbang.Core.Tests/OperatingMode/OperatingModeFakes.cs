@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Whizbang.Core.OperatingMode;
+using Whizbang.Core.RunControl;
 
 namespace Whizbang.Core.Tests.OperatingMode;
 
@@ -102,19 +103,32 @@ internal sealed class FakeBrokerMarker(string ns = "bus.example") : IEnvironment
   public List<(Guid Id, bool Claim)> Checks { get; } = [];
   public List<Guid> Writes { get; } = [];
 
+  /// <summary>Another binding that claims an unmarked broker in the moment between this check's read and its write.</summary>
+  public Guid? ClaimRaceWinner { get; set; }
+
+  /// <summary>A marker another instance writes in the moment between this instance's read and its claim.</summary>
+  public Guid? MarkedBeforeTheClaim { get; set; }
+
   public Task<BrokerMarkerCheck> CheckAsync(Guid bindingId, bool claimIfAbsent, CancellationToken cancellationToken) {
+    if (claimIfAbsent && MarkedBeforeTheClaim is { } marked) {
+      Marker = marked;
+    }
+    return Task.FromResult(_check(bindingId, claimIfAbsent));
+  }
+
+  private BrokerMarkerCheck _check(Guid bindingId, bool claimIfAbsent) {
     Checks.Add((bindingId, claimIfAbsent));
     if (Unverifiable) {
-      return Task.FromResult(BrokerMarkerCheck.Unverifiable);
+      return BrokerMarkerCheck.Unverifiable;
     }
     if (Marker is null) {
       if (claimIfAbsent) {
-        Marker = bindingId;
-        return Task.FromResult(BrokerMarkerCheck.Claimed);
+        Marker = ClaimRaceWinner ?? bindingId;
+        return Marker == bindingId ? BrokerMarkerCheck.Claimed : BrokerMarkerCheck.Foreign;
       }
-      return Task.FromResult(BrokerMarkerCheck.Absent);
+      return BrokerMarkerCheck.Absent;
     }
-    return Task.FromResult(Marker == bindingId ? BrokerMarkerCheck.Matches : BrokerMarkerCheck.Foreign);
+    return Marker == bindingId ? BrokerMarkerCheck.Matches : BrokerMarkerCheck.Foreign;
   }
 
   public Task WriteAsync(Guid bindingId, CancellationToken cancellationToken) {
@@ -175,6 +189,25 @@ internal sealed class LoggingGate(List<string> log, Exception? failure = null) :
   }
 }
 
+/// <summary>An operating state that supplies only its snapshot; every reader member is the interface's default.</summary>
+internal sealed class SnapshotOnlyState(OperatingStateSnapshot current) : IOperatingState {
+  public OperatingStateSnapshot Current { get; } = current;
+  public RunState RunState => RunState.Running;
+
+  public event Action<OperatingStateSnapshot>? Changed {
+    add { /* a fixed snapshot never transitions */ }
+    remove { /* nothing was attached */ }
+  }
+
+  public IAsyncEnumerable<OperatingStateSnapshot> WatchAsync(CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException();
+
+  public Task<OperatingStateSnapshot> EnsureResolvedAsync(CancellationToken cancellationToken = default) => Task.FromResult(Current);
+
+  public Task<OperatingStateSnapshot> WhenAllowedAsync(string capability, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException();
+}
+
 /// <summary>Builds an engine over fakes.</summary>
 internal static class Engines {
   public static OperatingStateEngine Build(
@@ -189,7 +222,7 @@ internal static class Engines {
       TimeProvider? time = null,
       Microsoft.Extensions.Logging.ILogger<OperatingStateEngine>? logger = null) =>
     new(options ?? TestOptionsMonitor.Of(), declarations ?? [], store, fence, participants ?? [],
-      gates is null ? null : () => gates, signalBus is null ? null : () => signalBus, permit, time, logger);
+      gates is null ? null : () => gates, signalBus is null ? null : () => signalBus, permit, time, logger, null);
 
   public static PersistedOperatingState Row(string mode, long sequence, Guid? bindingId, string reason = "runtime request", string actor = "operator") =>
     new(mode, reason, actor, sequence, DateTimeOffset.UnixEpoch, bindingId, Guid.Parse("44444444-4444-4444-8444-444444444444"));
