@@ -68,6 +68,30 @@ public class ServiceBusAdminClientWrapperTests {
   // ===== Topic management =====
 
   [Test]
+  public async Task GetTopicUserMetadataAsync_ReadsTheMetadata_NullWhenTheTopicIsMissingAsync() {
+    var (wrapper, fake) = _createWrapper();
+    fake.TopicMetadata = "whizbang-binding:x";
+
+    await Assert.That(await wrapper.GetTopicUserMetadataAsync("marker")).IsNull();
+    fake.TopicExistsResult = true;
+    await Assert.That(await wrapper.GetTopicUserMetadataAsync("marker")).IsEqualTo("whizbang-binding:x");
+    await Assert.That(fake.LastTopicName).IsEqualTo("marker");
+  }
+
+  [Test]
+  public async Task WriteTopicUserMetadataAsync_CreatesOrUpdatesTheTopicAsync() {
+    var (wrapper, fake) = _createWrapper();
+
+    await wrapper.WriteTopicUserMetadataAsync("marker", "whizbang-binding:a");
+    await Assert.That(fake.LastCreateTopicOptions!.Name).IsEqualTo("marker");
+    await Assert.That(fake.LastCreateTopicOptions.UserMetadata).IsEqualTo("whizbang-binding:a");
+
+    fake.TopicExistsResult = true;
+    await wrapper.WriteTopicUserMetadataAsync("marker", "whizbang-binding:b");
+    await Assert.That(fake.LastUpdatedTopic!.UserMetadata).IsEqualTo("whizbang-binding:b");
+  }
+
+  [Test]
   public async Task TopicExistsAsync_TopicExists_ReturnsTrueAndPassesNameAsync() {
     var (wrapper, fake) = _createWrapper();
     fake.TopicExistsResult = true;
@@ -417,6 +441,27 @@ public class ServiceBusAdminClientWrapperTests {
         options.Name, 1024L, false, TimeSpan.FromDays(14), TimeSpan.FromDays(30),
         TimeSpan.FromMinutes(1), true, EntityStatus.Active, false);
       return Task.FromResult(Response.FromValue(created, _rawResponse));
+    }
+
+    public string? TopicMetadata { get; set; }
+    public TopicProperties? LastUpdatedTopic { get; private set; }
+
+    public override Task<Response<TopicProperties>> GetTopicAsync(string name, CancellationToken cancellationToken = default) {
+      _throwIfConfigured();
+      LastTopicName = name;
+      var topic = ServiceBusModelFactory.TopicProperties(
+        name, 1024L, false, TimeSpan.FromDays(14), TimeSpan.FromDays(30),
+        TimeSpan.FromMinutes(1), true, EntityStatus.Active, false);
+      if (TopicMetadata is not null) {
+        topic.UserMetadata = TopicMetadata;
+      }
+      return Task.FromResult(Response.FromValue(topic, _rawResponse));
+    }
+
+    public override Task<Response<TopicProperties>> UpdateTopicAsync(TopicProperties topic, CancellationToken cancellationToken = default) {
+      _throwIfConfigured();
+      LastUpdatedTopic = topic;
+      return Task.FromResult(Response.FromValue(topic, _rawResponse));
     }
 
     public override Task<Response<bool>> SubscriptionExistsAsync(

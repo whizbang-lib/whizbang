@@ -572,8 +572,8 @@ public class ServiceCollectionExtensionsTests {
     var provider = services.BuildServiceProvider();
 
     // Act
-    var transport1 = provider.GetRequiredService<ITransport>();
-    var transport2 = provider.GetRequiredService<ITransport>();
+    var transport1 = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
+    var transport2 = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     // Assert
     await Assert.That(transport1).IsTypeOf<AzureServiceBusTransport>();
@@ -593,7 +593,7 @@ public class ServiceCollectionExtensionsTests {
     var provider = services.BuildServiceProvider();
 
     // Act
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     // Assert
     await Assert.That(transport).IsTypeOf<AzureServiceBusTransport>();
@@ -747,7 +747,7 @@ public class ServiceCollectionExtensionsTests {
     var provider = services.BuildServiceProvider();
 
     // Act
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     // Assert
     await Assert.That(transport).IsTypeOf<NamespaceRoutingTransport>();

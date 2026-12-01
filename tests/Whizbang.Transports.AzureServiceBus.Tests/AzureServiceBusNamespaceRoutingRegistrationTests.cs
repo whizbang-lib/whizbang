@@ -122,7 +122,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
       o => o.AutoProvisionInfrastructure = false);
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(transport).IsTypeOf<AzureServiceBusTransport>()
       .Because("a single-namespace host must be byte-identical to today — no routing wrapper at all");
@@ -143,7 +143,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
       o => o.AutoProvisionInfrastructure = false);
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     var router = await Assert.That(transport).IsTypeOf<NamespaceRoutingTransport>();
     await Assert.That(router!.NamespaceKeys).IsEquivalentTo([TransportNamespaces.DefaultKey, "bulk"]);
@@ -164,7 +164,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
       o => o.AutoProvisionInfrastructure = false);
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(router.Transports.Count).IsEqualTo(3);
     await Assert.That(router.Transports.Distinct().Count()).IsEqualTo(3);
@@ -182,7 +182,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
       o => o.AutoProvisionInfrastructure = false);
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(router.Resolve("bulk")).IsNotSameReferenceAs(router.Resolve(TransportNamespaces.DefaultKey));
     await Assert.That(router.Resolve("never-configured"))
@@ -208,7 +208,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
         + "dead-letter drainer are untouched by adding traffic classes");
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
     var ambientClient = provider.GetRequiredService<ServiceBusClient>();
 
     await Assert.That(ambientClient.FullyQualifiedNamespace).IsEqualTo("localhost");
@@ -346,7 +346,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
       o => o.AutoProvisionInfrastructure = false);
 
     await using var provider = _offline(services).BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(router.NamespaceKeys).IsEquivalentTo([TransportNamespaces.DefaultKey, "bulk"])
       .Because("an operator can add a traffic-class namespace without a code change");
@@ -426,7 +426,7 @@ public class AzureServiceBusNamespaceRoutingRegistrationTests {
       });
 
     var provider = services.BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
     await router.InitializeAsync();
     return (provider, router, defaultClient, factory);
   }

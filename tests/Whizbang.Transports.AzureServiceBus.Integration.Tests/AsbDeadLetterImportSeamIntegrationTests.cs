@@ -159,7 +159,7 @@ public class AsbDeadLetterImportSeamIntegrationTests(ServiceBusEmulatorFixtureSo
     // The cast is the same one the registered drainer makes to reach ActiveSubscriptions: with a
     // single namespace the router short-circuits to the transport itself. If that ever stops
     // being true the drainer silently drains nothing, so failing loudly here is the point.
-    var transport = provider.GetRequiredService<ITransport>() as AzureServiceBusTransport
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>()) as AzureServiceBusTransport
       ?? throw new InvalidOperationException(
         "ITransport did not resolve to AzureServiceBusTransport — the fleet drainer's active "
         + "subscription snapshot depends on exactly this cast and would come back empty.");

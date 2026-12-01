@@ -112,7 +112,7 @@ public class ServiceCollectionExtensionsResolutionCoverageTests {
     services.AddSingleton<ILogger<RabbitMQTransport>>(logger);
 
     await using var provider = services.BuildServiceProvider();
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     await Assert.That(transport).IsTypeOf<NamespaceRoutingTransport>();
     await Assert.That(logger.Entries.Any(e =>
@@ -140,7 +140,7 @@ public class ServiceCollectionExtensionsResolutionCoverageTests {
     // No TransportNamespaceResolver registered, so the closure resolves null for it and the
     // projection must report nothing active rather than throwing on the missing optional service.
     await using var provider = services.BuildServiceProvider();
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     var subscription = await transport.SubscribeBatchAsync(
       (_, _) => Task.CompletedTask,

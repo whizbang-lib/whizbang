@@ -250,6 +250,25 @@ public class AzureServiceBusProvisioningPathTests {
   }
 
   /// <summary>
+  /// #2712: deleting and recreating a subscription drops every message in it, so outside Normal it is denied: the
+  /// subscription is left as it is, and the denial is logged.
+  /// </summary>
+  [Test]
+  public async Task Isolated_DestructiveRecreate_IsDenied_AndLoggedAsync() {
+    var adminClient = new RecordingAdminClient {
+      ExistingTopics = { "orders-topic" },
+      ExistingSubscriptions = { ("orders-topic", "unit-sub") }
+    };
+    var transport = _createTransport(new FakeServiceBusClient(CLOUD_NAMESPACE), adminClient, _sessionOptions());
+    transport.RecreateAllowed = () => false;
+
+    await transport.SubscribeAsync(_noopHandler, _destination("orders-topic"));
+
+    await Assert.That(adminClient.DeletedSubscriptions).IsEmpty();
+    await Assert.That(adminClient.CreatedSubscriptions).IsEmpty();
+  }
+
+  /// <summary>
   /// Sessions enabled + existing non-session subscription triggers the delete/recreate
   /// auto-migration (ASB cannot toggle RequiresSession in place).
   /// </summary>

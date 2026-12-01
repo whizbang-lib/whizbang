@@ -78,6 +78,15 @@ public class ServiceBusAdminClientDefaultsTests {
   }
 
   [Test]
+  public async Task TopicUserMetadata_Default_IsNotSupportedAsync() {
+    // #2712: an admin client that cannot read or write the marker says so; the fence then reads the broker as unverifiable.
+    IServiceBusAdminClient client = new MinimalAdminClient();
+
+    await Assert.That(async () => await client.GetTopicUserMetadataAsync("whizbang-environment.svc")).Throws<NotSupportedException>();
+    await Assert.That(async () => await client.WriteTopicUserMetadataAsync("whizbang-environment.svc", "m")).Throws<NotSupportedException>();
+  }
+
+  [Test]
   public async Task UpdateRuleAsync_Default_IsNotSupportedAsync() {
     IServiceBusAdminClient client = new MinimalAdminClient();
     var rule = ServiceBusModelFactory.RuleProperties("ExcludedEventTypes", new TrueRuleFilter());

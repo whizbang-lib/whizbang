@@ -116,7 +116,7 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
   }
 
   private static RabbitMQTransport _transport(IServiceProvider provider) =>
-    provider.GetRequiredService<ITransport>() as RabbitMQTransport
+    Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>()) as RabbitMQTransport
       ?? throw new InvalidOperationException("ITransport did not resolve to RabbitMQTransport.");
 
   private static TransportDestination _destination(string exchange, string subscriber) =>
