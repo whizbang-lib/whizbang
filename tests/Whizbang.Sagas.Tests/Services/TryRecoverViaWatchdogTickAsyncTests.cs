@@ -950,7 +950,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// </summary>
   [Test]
   public async Task ClosedRun_ItemProgressReclaimed_TickEndsTheChainWithoutReadingAnItemStreamAsync() {
-    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));
     await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(SAGA_NAME, _sagaId), Guid.CreateVersion7(), CancellationToken.None);
     var svc = new TestSagaService(emitter,
       new ThrowingItemRepository(),
@@ -966,7 +966,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// <summary>A projection that records the closure ends the chain before any claim is read.</summary>
   [Test]
   public async Task ClosedRun_ProjectionRecordsClosure_TickEndsTheChainWithoutReadingClaimsAsync() {
-    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));
     var svc = new TestSagaService(emitter, new ThrowingItemRepository(), new ThrowingTerminalReader(),
       new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = _entityId, TotalItems = 3, ClosedAt = DateTimeOffset.UnixEpoch });
 
@@ -984,7 +984,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// </summary>
   [Test]
   public async Task FinalUnclosedRun_TickReadsTheHolderAndFinishesThatDecisionAsync() {
-    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));
     await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(SAGA_NAME, _sagaId),
       SagaFinalityGuard.HolderId(SAGA_NAME, _sagaId, SagaStatus.CompletedWithFailures), CancellationToken.None);
     var svc = new TestSagaService(emitter,
@@ -1008,7 +1008,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// </summary>
   [Test]
   public async Task FinalUnclosedRun_StoreCannotReadHolders_TickLogsAndLeavesItAsync() {
-    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System)) { CannotReadHolders = true };
+    var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero)))) { CannotReadHolders = true };
     await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(SAGA_NAME, _sagaId),
       SagaFinalityGuard.HolderId(SAGA_NAME, _sagaId, SagaStatus.Completed), CancellationToken.None);
     var logger = new CapturingLogger();
@@ -1032,7 +1032,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// </summary>
   [Test]
   public async Task CompletedByAnOlderInstance_TickClosesItFromTheProjectionAsync() {
-    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));
     await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(SAGA_NAME, _sagaId), Guid.CreateVersion7(), CancellationToken.None);
     var svc = new TestSagaService(emitter,
       new FakeItemRepository(new SagaItemAggregate(Total: 2, Completed: 2, Failed: 0, InProgress: 0), items: []),

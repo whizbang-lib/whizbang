@@ -99,7 +99,7 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
     }
     await _executeAsync("UPDATE wh_unique_emission_claims SET claimed_at = NOW() - INTERVAL '30 days' WHERE claim_key = ANY(@keys)", [old, likeWildcard]);
 
-    var pruned = await store.PruneAsync(prefix, DateTimeOffset.UtcNow.AddDays(-7), CancellationToken.None);
+    var pruned = await store.PruneAsync(prefix, (await _databaseNowAsync()).AddDays(-7), CancellationToken.None);
 
     await Assert.That(pruned).IsEqualTo(1);
     await Assert.That(await store.FindClaimedAsync([old, recent, likeWildcard], CancellationToken.None)).IsEquivalentTo([recent, likeWildcard])
@@ -118,7 +118,7 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
     }
     await _executeAsync("UPDATE wh_unique_emission_claims SET expires_at = NOW() - INTERVAL '400 days' WHERE claim_key = ANY(@keys)", [expired, retained]);
 
-    var pruned = await store.PruneExpiredAsync(DateTimeOffset.UtcNow.AddDays(-300), [$"keep_{run}:"], 100, CancellationToken.None);
+    var pruned = await store.PruneExpiredAsync((await _databaseNowAsync()).AddDays(-300), [$"keep_{run}:"], 100, CancellationToken.None);
 
     await Assert.That(pruned).IsEqualTo(1);
     await Assert.That(await store.FindClaimedAsync([expired, live, retained], CancellationToken.None)).IsEquivalentTo([live, retained]);
@@ -132,9 +132,9 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
     await Assert.That(() => store.FindClaimedAsync(null!, CancellationToken.None)).ThrowsExactly<ArgumentNullException>();
     await Assert.That(() => store.ReleaseAsync(" ", CancellationToken.None)).ThrowsExactly<ArgumentException>();
     await Assert.That(() => store.GetClaimedByAsync(" ", CancellationToken.None)).ThrowsExactly<ArgumentException>();
-    await Assert.That(() => store.PruneAsync(" ", DateTimeOffset.UtcNow, CancellationToken.None)).ThrowsExactly<ArgumentException>();
-    await Assert.That(() => store.PruneExpiredAsync(DateTimeOffset.UtcNow, [], 0, CancellationToken.None)).ThrowsExactly<ArgumentOutOfRangeException>();
-    await Assert.That(() => store.PruneExpiredAsync(DateTimeOffset.UtcNow, null!, 1, CancellationToken.None)).ThrowsExactly<ArgumentNullException>();
+    await Assert.That(() => store.PruneAsync(" ", DateTimeOffset.UnixEpoch, CancellationToken.None)).ThrowsExactly<ArgumentException>();
+    await Assert.That(() => store.PruneExpiredAsync(DateTimeOffset.UnixEpoch, [], 0, CancellationToken.None)).ThrowsExactly<ArgumentOutOfRangeException>();
+    await Assert.That(() => store.PruneExpiredAsync(DateTimeOffset.UnixEpoch, null!, 1, CancellationToken.None)).ThrowsExactly<ArgumentNullException>();
   }
 
   /// <summary>A connection that cannot be opened fails the call and leaves no connection behind.</summary>
@@ -191,6 +191,12 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
 
     await Assert.That(scope.ServiceProvider.GetService<IClaimedEmissionStore>()).IsTypeOf<DapperClaimedEmissionStore>();
     await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<ClaimedEmissionPruneStep>().Count()).IsEqualTo(1);
+  }
+
+  // The claims are aged on the database clock, so the cutoff is read from it too: the host clock may disagree.
+  private async Task<DateTimeOffset> _databaseNowAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    return await connection.ExecuteScalarAsync<DateTimeOffset>("SELECT NOW()");
   }
 
   private async Task _executeAsync(string sql, string[] keys) {

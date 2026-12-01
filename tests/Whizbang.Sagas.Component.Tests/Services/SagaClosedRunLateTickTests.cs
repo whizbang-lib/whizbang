@@ -31,7 +31,7 @@ public class SagaClosedRunLateTickTests {
 
   [Test]
   public async Task ClosedRun_LateWatchdogTick_IsAbsorbedWithoutADeadLetterAsync() {
-    var emitter = new ClaimTableEmitter(new ClaimTable(TimeProvider.System));
+    var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));
     var sagaId = Guid.CreateVersion7();
     var entityId = Guid.CreateVersion7();
     await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(ProbeSaga.SagaName, sagaId), Guid.CreateVersion7(), CancellationToken.None);
