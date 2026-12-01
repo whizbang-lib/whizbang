@@ -99,12 +99,12 @@ public class RebuildRequestsAreRecordedTests {
     await Assert.That(start).IsEqualTo(OperationStart.RunHere);
     await Assert.That(request.Mode).IsEqualTo(RebuildMode.InPlace);
     await Assert.That(request.StreamIds).IsEquivalentTo([_a]);
-    var finish = host.Ledger.Finishes.Single();
-    await Assert.That(finish.OperationId).IsEqualTo(request.OperationId);
-    await Assert.That(finish.State).IsEqualTo(OperationState.Succeeded);
-    await Assert.That(finish.Outcome).IsEqualTo(new OperationOutcome(1, 0, 0, 0, 0, 0, 0));
-    await Assert.That(finish.Reason).IsNull();
-    await Assert.That(finish.RetryAfter).IsNull();
+    var (operationId, state, outcome, reason, retryAfter) = host.Ledger.Finishes.Single();
+    await Assert.That(operationId).IsEqualTo(request.OperationId);
+    await Assert.That(state).IsEqualTo(OperationState.Succeeded);
+    await Assert.That(outcome).IsEqualTo(new OperationOutcome(1, 0, 0, 0, 0, 0, 0));
+    await Assert.That(reason).IsNull();
+    await Assert.That(retryAfter).IsNull();
   }
 
   [Test]
@@ -113,10 +113,10 @@ public class RebuildRequestsAreRecordedTests {
 
     await host.Handler.HandleAsync(new RebuildPerspectiveCommand([PERSPECTIVE], RebuildMode.InPlace, IncludeStreamIds: [_a]));
 
-    var finish = host.Ledger.Finishes.Single();
-    await Assert.That(finish.State).IsEqualTo(OperationState.Refused);
-    await Assert.That(finish.Reason).IsEqualTo("state-based");
-    await Assert.That(finish.Outcome!.Refused).IsEqualTo(1);
+    var (_, state, outcome, reason, _) = host.Ledger.Finishes.Single();
+    await Assert.That(state).IsEqualTo(OperationState.Refused);
+    await Assert.That(reason).IsEqualTo("state-based");
+    await Assert.That(outcome!.Refused).IsEqualTo(1);
   }
 
   [Test]
@@ -139,10 +139,10 @@ public class RebuildRequestsAreRecordedTests {
         new RebuildPerspectiveCommand([PERSPECTIVE], RebuildMode.InPlace, IncludeStreamIds: [_a])))
       .Throws<InvalidOperationException>();
 
-    var finish = host.Ledger.Finishes.Single();
-    await Assert.That(finish.State).IsEqualTo(OperationState.Failed);
-    await Assert.That(finish.Reason!).Contains("the read model's table is missing");
-    await Assert.That(finish.Outcome).IsNull();
+    var (_, state, outcome, reason, _) = host.Ledger.Finishes.Single();
+    await Assert.That(state).IsEqualTo(OperationState.Failed);
+    await Assert.That(reason!).Contains("the read model's table is missing");
+    await Assert.That(outcome).IsNull();
   }
 
   [Test]
