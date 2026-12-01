@@ -116,4 +116,31 @@ public class OperatingModeOptionsTests {
     await Assert.That(fence.IsProtectedAgainst(ns, environmentId)).IsEqualTo(protectedAgainst);
     await Assert.That(fence.IsListed(ns)).IsEqualTo(listed);
   }
+
+  [Test]
+  public async Task ProtectedNamespace_AddedInCodeWithoutANamespaceOrOwner_NeverMatches_OrProtectsAgainstEveryInstanceAsync() {
+    // Configuration never binds a null, but code can add an entry from a caller without nullable annotations.
+    var fence = new EnvironmentFenceOptions();
+    fence.ProtectedNamespaces.Add(new ProtectedNamespace(null!, "production"));
+    fence.ProtectedNamespaces.Add(new ProtectedNamespace("ownerless-bus.example", null!));
+
+    // An entry without a namespace names no broker.
+    await Assert.That(fence.IsListed("production-bus.example")).IsFalse();
+    // An entry without an owner is owned by no environment, like an empty owner from configuration: every instance is
+    // kept off it, one without an environment id included.
+    await Assert.That(fence.IsListed("ownerless-bus.example")).IsTrue();
+    await Assert.That(fence.IsProtectedAgainst("ownerless-bus.example", "staging")).IsTrue();
+    await Assert.That(fence.IsProtectedAgainst("ownerless-bus.example", null)).IsTrue();
+  }
+
+  [Test]
+  public async Task AllowlistEntries_WithoutAValue_AreIgnoredAsync() {
+    var options = _bind(new() {
+      ["Whizbang:OperatingModes:Isolated:Allowlists:billing.email:0"] = "example.com",
+      ["Whizbang:OperatingModes:Isolated:Allowlists:billing.email:1"] = null,
+      ["Whizbang:OperatingModes:Isolated:Allowlists:billing.email:2:nested"] = "not a target",
+    });
+
+    await Assert.That(options.Modes[OperatingModes.ISOLATED].Allowlists["billing.email"]).IsEquivalentTo(["example.com"]);
+  }
 }

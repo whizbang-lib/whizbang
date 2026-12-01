@@ -68,8 +68,12 @@ public sealed class EnvironmentFenceOptions {
   /// <param name="brokerNamespace">A namespace host name; null is never protected.</param>
   /// <param name="environmentId">This instance's environment id.</param>
   /// <returns>Whether this instance must not connect to it.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeOptionsTests.cs:ProtectedNamespace_AddedInCodeWithoutANamespaceOrOwner_NeverMatches_OrProtectsAgainstEveryInstanceAsync</tests>
   public bool IsProtectedAgainst(string? brokerNamespace, string? environmentId) =>
-    _entry(brokerNamespace) is { } entry && !string.Equals(entry.Owner?.Trim(), environmentId?.Trim(), StringComparison.Ordinal);
+    _entry(brokerNamespace) is { } entry
+    // An entry without an owner is owned by no environment, the same as an empty owner from configuration: it protects
+    // against every instance, including one with no environment id.
+    && !string.Equals(entry.Owner?.Trim() ?? string.Empty, environmentId?.Trim(), StringComparison.Ordinal);
 
   /// <summary>Whether <paramref name="brokerNamespace"/> is listed at all, whoever owns it.</summary>
   /// <param name="brokerNamespace">A namespace host name; null is never listed.</param>
