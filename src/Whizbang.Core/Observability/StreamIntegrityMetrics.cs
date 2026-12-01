@@ -67,6 +67,25 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>LOCAL coverage gaps (settled history a registered perspective never folded). Tagged by perspective.</summary>
   public PassiveCounter<long> CoverageGapsDetected { get; }
 
+  /// <summary>
+  /// LOCAL coverage gaps the audit reported for an operator instead of auto-rebuilding them (#2719, #2720), so they spent
+  /// no rebuild budget. Tagged by perspective and reason (<see cref="COVERAGE_GAP_STATE_BASED"/>: the rebuilder refuses the
+  /// state-based stream; <see cref="COVERAGE_GAP_UNCHANGED_AFTER_REBUILD"/>: an earlier auto-rebuild left the gap as it
+  /// was, and the audit is backing off). Sustained non-zero means gaps no rebuild repairs.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs</tests>
+  public PassiveCounter<long> CoverageGapsNeedingOperator { get; }
+
+  /// <summary>The <c>reason</c> tag of <see cref="CoverageGapsNeedingOperator"/>.</summary>
+  public const string COVERAGE_GAP_REASON_TAG = "reason";
+
+  /// <summary><see cref="CoverageGapsNeedingOperator"/>: the stream is state-based, and a rebuild refuses it (#2720).</summary>
+  public const string COVERAGE_GAP_STATE_BASED = "state_based";
+
+  /// <summary><see cref="CoverageGapsNeedingOperator"/>: an earlier auto-rebuild left the gap unchanged (#2719).</summary>
+  public const string COVERAGE_GAP_UNCHANGED_AFTER_REBUILD = "unchanged_after_rebuild";
+
   /// <summary>Scoped re-delivery repair requests sent. Tagged by source (checkpoint | audit) + origin.</summary>
   public PassiveCounter<long> RepairsRequested { get; }
 
@@ -466,6 +485,9 @@ public sealed class StreamIntegrityMetrics {
     RepairsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.repairs_requested",
       description: "Scoped re-delivery repair requests sent; tagged by source (checkpoint | audit) + origin");
+    CoverageGapsNeedingOperator = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_gaps_needing_operator",
+      description: "LOCAL coverage gaps reported for an operator and not auto-rebuilt; tagged by perspective and reason (state_based | unchanged_after_rebuild)");
     RebuildsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.rebuilds_requested",
       description: "LOCAL rebuilds dispatched for coverage gaps; tagged by perspective");

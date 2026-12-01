@@ -226,6 +226,67 @@ public class StreamDigestTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task CoverageGaps_LeaveOutAStreamPurgedForThePerspective_ByItsOwnMarkerOrOneForEveryPerspectiveAsync() {
+    // #2719: a stream whose fold ends purged owes the perspective no row. The rebuild leaves it "purged, as its events
+    // say; nothing to write", maintenance removes the cursor of a purged row, and an audit that read the missing cursor
+    // as a gap asked for the same rebuild every cycle.
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    var coordinator = _coordinator(ctx);
+    const string OTHER_PERSPECTIVE = "CoveragePurgeOtherPerspective";
+    await _associateAsync(conn, "Contracts.TypeX", COVERAGE_PERSPECTIVE);
+    await _associateAsync(conn, "Contracts.TypeX", OTHER_PERSPECTIVE);
+
+    var purgedHere = TrackedGuid.New().Value;
+    var purgedEverywhere = TrackedGuid.New().Value;
+    var purgedElsewhere = TrackedGuid.New().Value;
+    foreach (var stream in new[] { purgedHere, purgedEverywhere, purgedElsewhere }) {
+      await _seedAsync(conn, stream, 1, TENANT_A, "Contracts.TypeX", TrackedGuid.New().Value, aged: true);
+    }
+    await _markPurgedAsync(conn, purgedHere, COVERAGE_PERSPECTIVE);
+    await _markPurgedAsync(conn, purgedEverywhere, Whizbang.Core.Perspectives.PerspectivePurgeMarkers.ALL_PERSPECTIVES);
+    await _markPurgedAsync(conn, purgedElsewhere, OTHER_PERSPECTIVE);
+
+    var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.FromMinutes(60), 100);
+
+    await Assert.That(gaps.Select(g => $"{g.PerspectiveName}:{g.StreamId}").ToList())
+      .IsEquivalentTo([$"{COVERAGE_PERSPECTIVE}:{purgedElsewhere}", $"{OTHER_PERSPECTIVE}:{purgedHere}"])
+      .Because("a purge marker for the perspective, or one for every perspective, says the row's absence is the " +
+               "correct result; a marker for another perspective says nothing about this one.");
+  }
+
+  [Test]
+  public async Task CoverageGaps_ResumeAfterTheLastGapOfThePreviousPage_AndCoverEveryGapOnceAsync() {
+    // #2719: the report cap filled on the same leading gaps every audit, so a gap past the cap was never named. Resumed
+    // after the previous page's last gap, the pages walk the whole store, a stream split across two pages included.
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    var coordinator = _coordinator(ctx);
+    const string OTHER_PERSPECTIVE = "CoverageResumeOtherPerspective";
+    await _associateAsync(conn, "Contracts.TypeX", COVERAGE_PERSPECTIVE);
+    await _associateAsync(conn, "Contracts.TypeX", OTHER_PERSPECTIVE);
+    await _seedUncoveredStreamsAsync(conn, 5);
+
+    var everyGap = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.FromMinutes(60), 100);
+    var paged = new List<PerspectiveCoverageGap>();
+    PerspectiveCoverageGap? after = null;
+    for (var page = 0; page < 10; page++) {
+      var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.FromMinutes(60), 3, after);
+      paged.AddRange(gaps);
+      if (gaps.Count < 3) {
+        break;
+      }
+      after = gaps[^1];
+    }
+
+    await Assert.That(everyGap.Count).IsEqualTo(10);
+    await Assert.That(paged.ConvertAll(g => $"{g.StreamId}:{g.PerspectiveName}"))
+      .IsEquivalentTo(everyGap.Select(g => $"{g.StreamId}:{g.PerspectiveName}").ToList(), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each page starts at the pair after the previous page's last one: every gap is named once, in the " +
+               "walk's order, the perspectives of a stream a page boundary split included.");
+  }
+
+  [Test]
   public async Task CoverageGaps_ReadWhatTheReportCapNeeds_NotTheWholeStoreAsync() {
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);
@@ -294,6 +355,16 @@ public class StreamDigestTests : EFCoreTestBase {
     await assoc.ExecuteNonQueryAsync();
   }
 
+  private static async Task _markPurgedAsync(NpgsqlConnection conn, Guid streamId, string perspective) {
+    await using var mark = conn.CreateCommand();
+    mark.CommandText = @"
+      INSERT INTO wh_stream_purge_markers (stream_id, perspective_name, purged_at, purge_event_id)
+      VALUES (@stream, @perspective, NOW(), NULL)";
+    mark.Parameters.AddWithValue("stream", streamId);
+    mark.Parameters.AddWithValue(nameof(perspective), perspective);
+    await mark.ExecuteNonQueryAsync();
+  }
+
   /// <summary>Seeds streams of two aged, stamped events each that the associated perspective never folded.</summary>
   private static async Task _seedUncoveredStreamsAsync(NpgsqlConnection conn, int streams) {
     await using var seed = conn.CreateCommand();
@@ -327,6 +398,8 @@ public class StreamDigestTests : EFCoreTestBase {
       query.CommandText = PerspectiveCoverageGapSql.Build("public");
       query.Parameters.AddWithValue("p_settle", "3600 seconds");
       query.Parameters.AddWithValue("p_max", cap);
+      query.Parameters.AddWithValue("p_after_stream", Guid.Empty);
+      query.Parameters.AddWithValue("p_after_perspective", string.Empty);
       await using var reader = await query.ExecuteReaderAsync();
       while (await reader.ReadAsync()) {
         gaps++;

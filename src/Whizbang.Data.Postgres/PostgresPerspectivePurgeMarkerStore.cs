@@ -20,17 +20,16 @@ public sealed class PostgresPerspectivePurgeMarkerStore(
   Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection,
   string? schema = null) : IPerspectivePurgeMarkerStore {
   private readonly string _prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
-  private string _table => _prefix + "wh_stream_purge_markers";
+  private string _table => _prefix + PurgeMarkerSql.TABLE;
 
   /// <inheritdoc />
   public async Task<bool> IsPurgedAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT EXISTS (SELECT 1 FROM {_table} WHERE stream_id = $1 AND perspective_name IN ($2, $3))",
+      $"SELECT {PurgeMarkerSql.Covers(_prefix, "$1", "$2")}",
       connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(perspectiveName);
-    command.Parameters.AddWithValue(PerspectivePurgeMarkers.ALL_PERSPECTIVES);
     return BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "purge marker");
   }
 
@@ -45,11 +44,10 @@ public sealed class PostgresPerspectivePurgeMarkerStore(
     }
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT DISTINCT stream_id FROM {_table} WHERE stream_id = ANY($1) AND perspective_name IN ($2, $3)",
+      $"SELECT DISTINCT stream_id FROM {_table} WHERE stream_id = ANY($1) AND {PurgeMarkerSql.MatchesPerspective(string.Empty, "$2")}",
       connection);
     command.Parameters.Add(new NpgsqlParameter { Value = streamIds.ToArray(), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid });
     command.Parameters.AddWithValue(perspectiveName);
-    command.Parameters.AddWithValue(PerspectivePurgeMarkers.ALL_PERSPECTIVES);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       purged.Add(reader.GetGuid(0));

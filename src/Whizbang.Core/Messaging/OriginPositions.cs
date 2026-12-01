@@ -119,3 +119,30 @@ public sealed class OriginPositionFillOptions {
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public TimeSpan UnknownRecheckAfter { get; set; } = TimeSpan.FromDays(1);
 }
+
+/// <summary>
+/// Recording the positions of events archived to an object store before the archive kept them
+/// (<c>Whizbang:StreamIntegrity:ArchivedPositionIndex</c>, #2708). The driver's maintenance step reads such objects back
+/// through the archive store in bounded batches, as many as a cycle's time budget allows, so the origin answers a position request for every event it
+/// archived.
+/// </summary>
+/// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedPositionIndexOptionsTests.cs</tests>
+public sealed class ArchivedPositionIndexOptions {
+  /// <summary>
+  /// The most archived objects one maintenance cycle reads (<c>...:ArchivedPositionIndex:BatchSize</c>, default 20). Each
+  /// object holds at most the archive's chunk size of events. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedPositionIndexOptionsTests.cs:ArchivedPositionIndex_ReadsTwentyObjectsPerCycle_ByDefaultAsync</tests>
+  public int BatchSize { get; set; } = 20;
+
+  /// <summary>
+  /// The time one maintenance cycle spends reading batches (<c>...:ArchivedPositionIndex:MaxCycleDuration</c>, default 10
+  /// seconds). A cycle keeps reading batches of <see cref="BatchSize"/> until nothing unindexed is left, the walk reached
+  /// the end of its pass, or this much time has passed; the next cycle continues where it stopped. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedPositionIndexOptionsTests.cs:ArchivedPositionIndex_SpendsAtMostTenSecondsPerCycle_ByDefaultAsync</tests>
+  public TimeSpan MaxCycleDuration { get; set; } = TimeSpan.FromSeconds(10);
+}

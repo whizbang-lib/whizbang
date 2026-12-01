@@ -892,6 +892,14 @@ public sealed class StreamIntegrityOptions {
   public OriginPositionFillOptions OriginPositionFill { get; set; } = new();
 
   /// <summary>
+  /// Recording the positions of events archived to an object store before the archive kept them
+  /// (<c>Whizbang:StreamIntegrity:ArchivedPositionIndex</c>, #2708).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedPositionIndexOptionsTests.cs</tests>
+  public ArchivedPositionIndexOptions ArchivedPositionIndex { get; set; } = new();
+
+  /// <summary>
   /// An operator's exclusion of received events from integrity checks (<c>Whizbang:StreamIntegrity:Exclusions</c>,
   /// #2588): how the maintenance step applies queued requests and how long the audit log is kept.
   /// </summary>

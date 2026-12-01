@@ -44,6 +44,7 @@ public sealed partial class IntegrityAuditWorker(
   private readonly StreamIntegrityOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
   private readonly ILogger<IntegrityAuditWorker> _logger = ArgumentGuard.NotNull(logger);
   private int _cycleCount;
+  private readonly PerspectiveGapRepairLedger _gapLedger = new();
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -184,6 +185,106 @@ public sealed partial class IntegrityAuditWorker(
   }
 
   /// <summary>
+  /// The local half of a cycle: one page of coverage gaps, resumed after the previous cycle's page (#2719), each reported,
+  /// and at <see cref="IntegrityRepairMode.AutoRepairCapped"/> a capped rebuild per gap the rebuilder can repair.
+  /// </summary>
+  /// <remarks>
+  /// A gap on a stream the rebuilder refuses as state-based (#2720), judged by the rule the rebuilder itself applies
+  /// (<see cref="Perspectives.PerspectiveRebuildRefusals"/>), and a gap an earlier rebuild left unchanged (#2719, backed
+  /// off by <see cref="PerspectiveGapRepairLedger"/>) spend no budget: each is counted and summarized per perspective for an
+  /// operator, and the budget goes to the next gap.
+  /// </remarks>
+  private async Task _auditCoverageAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, IDispatcher dispatcher,
+      Observability.StreamIntegrityMetrics? metrics, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
+    // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit: a
+    // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
+    // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
+    // next cycle resumes after this page, so the gaps past the cap are reached too.
+    var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, _gapLedger.ResumeAfter, cancellationToken)
+      .ConfigureAwait(false);
+    if (gaps.Count >= maxGapReports) {
+      LogCoverageGapsCapped(_logger, maxGapReports);
+    }
+    // #2344: the repair runs in this service, through the same rebuild handling the rebuild command's receptor runs
+    // (routing to the streams' owners and the background queue included), and puts nothing on the transport. The gap is
+    // in this service's own perspective; a command sent through the dispatcher is a system command, broadcast to every
+    // service, and each one hosting a perspective of that name would rebuild a stream it never found missing. An
+    // operator's command stays broadcast: it names a perspective without knowing which service hosts it.
+    var rebuilds = services.GetService<Perspectives.IPerspectiveRebuildRequestHandler>();
+    var autoRepair = _options.RepairMode == IntegrityRepairMode.AutoRepairCapped;
+    if (autoRepair && rebuilds is null && gaps.Count > 0) {
+      LogNoRebuildHandling(_logger, gaps.Count);
+    }
+    var repairing = autoRepair && rebuilds is not null;
+    var refused = repairing ? await _stateBasedGapsAsync(services, gaps, cancellationToken).ConfigureAwait(false) : _noRefusals;
+    var decisions = _gapLedger.Plan(gaps, maxGapReports, repairing ? _options.MaxAutoRebuildsPerAudit : 0,
+      gap => refused.Contains((gap.PerspectiveName, gap.StreamId)));
+    var withheld = new Dictionary<(string Perspective, CoverageGapDecision Decision), int>();
+    for (var i = 0; i < gaps.Count; i++) {
+      var gap = gaps[i];
+      var autoRebuild = decisions[i] == CoverageGapDecision.Rebuild;
+      metrics?.CoverageGapsDetected.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
+      if (autoRebuild) {
+        metrics?.RebuildsRequested.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
+        await rebuilds!.HandleAsync(new RebuildPerspectiveCommand(
+          PerspectiveNames: [gap.PerspectiveName],
+          IncludeStreamIds: [gap.StreamId]), cancellationToken).ConfigureAwait(false);
+      }
+      await dispatcher.PublishAsync(new PerspectiveCoverageGapDetected {
+        ReportStreamId = TrackedGuid.New().Value,
+        PerspectiveName = gap.PerspectiveName,
+        GapStreamId = gap.StreamId,
+        EventCount = gap.EventCount,
+        AutoRebuildRequested = autoRebuild,
+      }).ConfigureAwait(false);
+      if (decisions[i] is CoverageGapDecision.StateBased or CoverageGapDecision.UnchangedAfterRebuild) {
+        var key = (gap.PerspectiveName, decisions[i]);
+        withheld[key] = withheld.GetValueOrDefault(key) + 1;
+        var reason = _withheldReason(decisions[i]);
+        LogCoverageGapWithheld(_logger, gap.PerspectiveName, gap.StreamId, gap.EventCount, reason);
+      } else {
+        LogCoverageGap(_logger, gap.PerspectiveName, gap.StreamId, gap.EventCount, autoRebuild);
+      }
+    }
+    foreach (var ((perspective, decision), count) in withheld) {
+      metrics?.CoverageGapsNeedingOperator.Add(count,
+        new KeyValuePair<string, object?>("perspective", perspective),
+        new KeyValuePair<string, object?>(Observability.StreamIntegrityMetrics.COVERAGE_GAP_REASON_TAG, _withheldTag(decision)));
+      var reason = _withheldReason(decision);
+      LogCoverageGapsNeedOperator(_logger, count, perspective, reason);
+    }
+  }
+
+  private static readonly IReadOnlySet<(string Perspective, Guid Stream)> _noRefusals = new HashSet<(string, Guid)>();
+
+  /// <summary>The page's (perspective, stream) pairs the rebuilder would refuse as state-based (#2720), asked once per
+  /// perspective through the rule the rebuilder applies.</summary>
+  private static async Task<IReadOnlySet<(string Perspective, Guid Stream)>> _stateBasedGapsAsync(
+      IServiceProvider services, IReadOnlyList<PerspectiveCoverageGap> gaps, CancellationToken cancellationToken) {
+    var registry = services.GetService<Perspectives.IPerspectiveRunnerRegistry>();
+    var refused = new HashSet<(string, Guid)>();
+    foreach (var perspective in gaps.GroupBy(g => g.PerspectiveName, StringComparer.Ordinal)) {
+      var stateBased = await Perspectives.PerspectiveRebuildRefusals.StateBasedAmongAsync(
+        services, registry, perspective.Key, [.. perspective.Select(g => g.StreamId)], cancellationToken).ConfigureAwait(false);
+      foreach (var stream in stateBased) {
+        refused.Add((perspective.Key, stream));
+      }
+    }
+    return refused;
+  }
+
+  private static string _withheldTag(CoverageGapDecision decision) =>
+    decision == CoverageGapDecision.StateBased
+      ? Observability.StreamIntegrityMetrics.COVERAGE_GAP_STATE_BASED
+      : Observability.StreamIntegrityMetrics.COVERAGE_GAP_UNCHANGED_AFTER_REBUILD;
+
+  private static string _withheldReason(CoverageGapDecision decision) =>
+    decision == CoverageGapDecision.StateBased
+      ? "the stream is state-based (ephemeral or compacted), and a rebuild refuses it"
+      : "an earlier auto-rebuild left the gap unchanged, so the audit is backing off";
+
+  /// <summary>
   /// One audit cycle. Returns <see langword="true"/> when the cross-service half had origins it
   /// could reach but asked <em>none</em> of them — a cycle that audited nothing and should be
   /// retried on the startup window rather than the full interval. A deployment with no
@@ -279,40 +380,8 @@ public sealed partial class IntegrityAuditWorker(
     // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
     // remainder re-audits next cycle as repairs shrink it.
     var maxGapReports = Math.Max(1, _options.MaxCoverageGapReportsPerAudit);
-    var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, cancellationToken).ConfigureAwait(false);
-    if (gaps.Count >= maxGapReports) {
-      LogCoverageGapsCapped(_logger, maxGapReports);
-    }
-    // #2344: the repair runs in this service, through the same rebuild handling the rebuild command's receptor runs
-    // (routing to the streams' owners and the background queue included), and puts nothing on the transport. The gap is
-    // in this service's own perspective; a command sent through the dispatcher is a system command, broadcast to every
-    // service, and each one hosting a perspective of that name would rebuild a stream it never found missing. An
-    // operator's command stays broadcast: it names a perspective without knowing which service hosts it.
-    var rebuilds = services.GetService<Perspectives.IPerspectiveRebuildRequestHandler>();
-    var autoRepair = _options.RepairMode == IntegrityRepairMode.AutoRepairCapped;
-    if (autoRepair && rebuilds is null && gaps.Count > 0) {
-      LogNoRebuildHandling(_logger, gaps.Count);
-    }
-    var rebuildBudget = rebuilds is null ? 0 : _options.MaxAutoRebuildsPerAudit;
-    foreach (var gap in gaps) {
-      var autoRebuild = autoRepair && rebuildBudget > 0;
-      metrics?.CoverageGapsDetected.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
-      if (autoRebuild) {
-        rebuildBudget--;
-        metrics?.RebuildsRequested.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
-        await rebuilds!.HandleAsync(new RebuildPerspectiveCommand(
-          PerspectiveNames: [gap.PerspectiveName],
-          IncludeStreamIds: [gap.StreamId]), cancellationToken).ConfigureAwait(false);
-      }
-      await dispatcher.PublishAsync(new PerspectiveCoverageGapDetected {
-        ReportStreamId = TrackedGuid.New().Value,
-        PerspectiveName = gap.PerspectiveName,
-        GapStreamId = gap.StreamId,
-        EventCount = gap.EventCount,
-        AutoRebuildRequested = autoRebuild,
-      }).ConfigureAwait(false);
-      LogCoverageGap(_logger, gap.PerspectiveName, gap.StreamId, gap.EventCount, autoRebuild);
-    }
+    await _auditCoverageAsync(services, coordinator, dispatcher, metrics, settle, maxGapReports, cancellationToken)
+      .ConfigureAwait(false);
 
     // ── the integrity surface: what this service consumes (#2058) ────────
     // The events something here consumes, plus the namespaces it absorbs (stored though nothing consumes them): the
@@ -508,6 +577,14 @@ public sealed partial class IntegrityAuditWorker(
   [LoggerMessage(EventId = 93, Level = LogLevel.Warning,
     Message = "Integrity audit: {GapCount} coverage gap(s) found at AutoRepairCapped, but this host has no rebuild handling registered (a data layer registers it), so they are reported and not repaired. Nothing is sent to other services: each one audits its own perspectives.")]
   private static partial void LogNoRebuildHandling(ILogger logger, int gapCount);
+
+  [LoggerMessage(EventId = 94, Level = LogLevel.Debug,
+    Message = "LOCAL coverage gap: perspective '{PerspectiveName}' never folded {EventCount} settled event(s) on stream {GapStreamId}; not auto-rebuilt: {Reason}")]
+  private static partial void LogCoverageGapWithheld(ILogger logger, string perspectiveName, Guid gapStreamId, int eventCount, string reason);
+
+  [LoggerMessage(EventId = 95, Level = LogLevel.Warning,
+    Message = "Integrity audit: {GapCount} coverage gap(s) on perspective '{PerspectiveName}' were reported for an operator and not auto-rebuilt: {Reason}. The rebuild budget went to other gaps.")]
+  private static partial void LogCoverageGapsNeedOperator(ILogger logger, int gapCount, string perspectiveName, string reason);
 
   [LoggerMessage(EventId = 82, Level = LogLevel.Warning,
     Message = "LOCAL coverage gap: perspective '{PerspectiveName}' never folded {EventCount} settled event(s) on stream {GapStreamId} (autoRebuild={AutoRebuildRequested})")]

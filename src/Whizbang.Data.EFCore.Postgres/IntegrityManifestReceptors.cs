@@ -822,6 +822,9 @@ public sealed partial class IntegrityManifestReceptor(
     if (message.Recheck && divergent.Count > 0) {
       divergent = await _healWhatTheAnswerStoredAsync(coordinator, message, divergent, healedKeys, cancellationToken)
         .ConfigureAwait(false);
+      // #2722: and one whose stored whole-stream digest equals the origin's digest of the answered window.
+      divergent = await _healByStoredWholeStreamAsync(coordinator, message, divergent, healedKeys, cancellationToken)
+        .ConfigureAwait(false);
     }
 
     // #2115: the rows this comparison removed, which a re-check's answer counts (a ledger that cannot say what it removed
@@ -1073,6 +1076,41 @@ public sealed partial class IntegrityManifestReceptor(
         healedKeys.Add(new IntegrityRepairLedger.DivergenceKey(message.OriginServiceId, origin.TenantScope, origin.EventType, origin.StreamId));
       } else {
         still.Add(entry);
+      }
+    }
+    return still;
+  }
+
+  /// <summary>
+  /// #2722: moves each re-check divergence whose STORED whole-stream digest equals the origin's digest of the answered
+  /// window to <paramref name="healedKeys"/> (<see cref="IWorkCoordinator.IntegrityStoredDigestsMatchAsync"/>). A stream
+  /// this service archived keeps its digest but not its events, so the fold of a window over the stored events reads short
+  /// for good, and no repair can change it: the archived stream refuses every redelivered event. Equal digests mean this
+  /// service holds exactly the window's events, so the window has nothing missing, whatever window the row carries. An
+  /// engine that cannot read the stored digests, or an answer that does not line up with the buckets, proves nothing.
+  /// </summary>
+  /// <returns>The divergences still to record, in manifest order.</returns>
+  /// <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.ArchivedStreams.cs</tests>
+  private static async Task<List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>> _healByStoredWholeStreamAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)> divergent,
+      List<IntegrityRepairLedger.DivergenceKey> healedKeys, CancellationToken cancellationToken) {
+    if (divergent.Count == 0) {
+      return divergent;
+    }
+    var flags = await coordinator.IntegrityStoredDigestsMatchAsync(
+      message.OriginServiceId, divergent.ConvertAll(d => d.Origin), cancellationToken).ConfigureAwait(false);
+    if (flags is null || flags.Count != divergent.Count) {
+      return divergent;
+    }
+    var still = new List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>(divergent.Count);
+    for (var i = 0; i < divergent.Count; i++) {
+      var origin = divergent[i].Origin;
+      if (flags[i]) {
+        healedKeys.Add(new IntegrityRepairLedger.DivergenceKey(message.OriginServiceId, origin.TenantScope, origin.EventType, origin.StreamId));
+      } else {
+        still.Add(divergent[i]);
       }
     }
     return still;
@@ -1404,6 +1442,11 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
     await _healProvenTypeLanesAsync(services, coordinator, message, matched, cancellationToken).ConfigureAwait(false);
+    if (message.Recheck) {
+      // #2723: a re-check of type lanes repair gave up on is a compare over the type's whole history: the heal above is all
+      // it does. It never seals, drills down or asks for a repair; the audit and the drain do those.
+      return true;
+    }
     if (mismatched.Count == 0 && undecided) {
       return true;   // #2588: nothing to repair, and nothing proven either: the window is not sealed.
     }
@@ -1475,6 +1518,15 @@ public sealed partial class IntegrityManifestReceptor(
           keys[i], origin.DigestLo, origin.DigestHi, mine?.DigestLo ?? 0, mine?.DigestHi ?? 0, IsDeficit: true, deficit);
       }
       _ = await ledger.TryBeginReportBatchAsync(observations, now, cooldown, cancellationToken).ConfigureAwait(false);
+      // #2723: a type lane holds one window. One repair gave up on for another window is re-armed for this one before the
+      // grant below, so the gap here is asked for though it is smaller than the deficit the row recorded. Bulk candidates
+      // come only from a windowed comparison, so the window has an end.
+      var rearmed = await coordinator.IntegrityRearmTypeLanesForWindowAsync(
+        message.OriginServiceId, keys, message.SinceSequence, message.ComputedThrough!.Value, options.MaxRepairAttemptsPerBucket,
+        now, cancellationToken).ConfigureAwait(false);
+      if (rearmed > 0) {
+        LogTypeLanesRearmed(logger, rearmed, message.OriginServiceName, message.ComputedThrough.Value);
+      }
       // #2658: granted only once it can leave. A grant whose send was then skipped spent an attempt and recorded neither a
       // wait nor a window, which left the type lane where nothing would ask again. Directed or not at all: without the
       // origin's carried address the ask waits for a checkpoint to teach it.
@@ -2024,6 +2076,10 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "AUDIT bulk backfill requested: {EventType} (tenant {TenantScope}) — {Deficit} event(s) missing " +
               "vs origin '{OriginServiceName}' in the audited window; ONE state-only range-bounded redelivery replaces the per-stream drip")]
   static partial void LogBulkBackfillRequested(ILogger logger, string eventType, string? tenantScope, long deficit, string originServiceName);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Re-armed {Count} type lane(s) of '{OriginServiceName}' that repair gave up on for another window, for the window through {ComputedThrough} this comparison found short (#2723)")]
+  private static partial void LogTypeLanesRearmed(ILogger logger, int count, string originServiceName, long computedThrough);
 
   [LoggerMessage(EventId = 68, Level = LogLevel.Information,
     Message = "AUDIT {Count} windowed stream bucket(s) from '{OriginServiceName}' left undecided: this service holds some " +
