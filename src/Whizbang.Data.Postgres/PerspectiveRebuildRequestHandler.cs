@@ -65,9 +65,10 @@ public sealed partial class PerspectiveRebuildRequestHandler(
     await using var scope = scopeFactory.CreateAsyncScope();
     var sp = scope.ServiceProvider;
     var rebuilder = sp.GetRequiredService<IPerspectiveRebuilder>();
-    var runnerRegistry = sp.GetRequiredService<IPerspectiveRunnerRegistry>();
-
-    var registeredNames = runnerRegistry.GetRegisteredPerspectives().Select(p => p.ClrTypeName).ToArray();
+    // #2718: the registry is generated only for a host with at least one perspective, but this handler runs on every
+    // host and an operator's command is broadcast to all of them. No registry is no perspectives: nothing to rebuild here.
+    var registeredNames = sp.GetService<IPerspectiveRunnerRegistry>()?.GetRegisteredPerspectives().Select(p => p.ClrTypeName).ToArray()
+      ?? [];
     var perspectiveNames = _resolvePerspectiveNames(message.PerspectiveNames, registeredNames);
 
     _logPerspectiveSelectionDiagnostics(message, perspectiveNames, registeredNames);
