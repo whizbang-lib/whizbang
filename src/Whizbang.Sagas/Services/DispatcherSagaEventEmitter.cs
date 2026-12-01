@@ -50,9 +50,11 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   }
 
   /// <inheritdoc />
+  /// <remarks>Claims through the dispatcher's holder overload, so the holder lands in the claim store.</remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:PublishOnceWithAHolder_AndGetClaimHolder_GoThroughTheDispatcherAndTheStoreAsync</tests>
   public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken)
       where TEvent : IEvent
-    => PublishOnceAsync(claimKey, eventData, cancellationToken);
+    => _dispatcher.PublishOnceAsync(claimKey, eventData, holderId, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>
@@ -98,7 +100,10 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   }
 
   /// <inheritdoc />
-  public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken) => Task.FromResult<Guid?>(null);
+  /// <remarks>Reads the claim store; with no store there is no holder to read.</remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:PublishOnceWithAHolder_AndGetClaimHolder_GoThroughTheDispatcherAndTheStoreAsync</tests>
+  public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
+    => _claims is null ? Task.FromResult<Guid?>(null) : _claims.GetClaimedByAsync(claimKey, cancellationToken);
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:FindClaimedAndRelease_GoToTheClaimStoreAsync</tests>

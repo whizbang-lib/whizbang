@@ -24,7 +24,8 @@ namespace Whizbang.Sagas.Services;
 /// </para>
 /// <para>
 /// The abandonment claim is kept. It is the record that stops the sweep re-arming an abandoned saga,
-/// and it goes only when an operator re-drives the saga.
+/// and it goes only when an operator re-drives the saga. The closed claim is kept for good: it is the
+/// run's durable closed marker, which recovery reads first and cleanup is gated on (#2690).
 /// </para>
 /// <para>
 /// Where role assignment manages the maintainer duty, only its holder prunes, so the fleet issues one
@@ -47,10 +48,17 @@ public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logge
   internal const string ABANDONED_CLAIM_PREFIX = "saga-abandoned:";
 
   /// <summary>
-  /// Every prefix the saga framework owns: kept out of the general expiry prune, because this step prunes
-  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/> and the abandonment claims must never go.
+  /// The key prefix of <see cref="Helpers.SagaClosedGuard"/>'s closed claims, a run's durable closed marker,
+  /// which are never pruned (#2690).
   /// </summary>
-  internal static IEnumerable<string> OwnedClaimPrefixes => SpentClaimPrefixes.Append(ABANDONED_CLAIM_PREFIX);
+  internal const string CLOSED_CLAIM_PREFIX = "saga-closed:";
+
+  /// <summary>
+  /// Every prefix the saga framework owns: kept out of the general expiry prune, because this step prunes
+  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the abandonment and closed claims must
+  /// never go.
+  /// </summary>
+  internal static IEnumerable<string> OwnedClaimPrefixes => [.. SpentClaimPrefixes, ABANDONED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX];
 
   /// <inheritdoc />
   public string Name => "saga-claim-prune";

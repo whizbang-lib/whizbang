@@ -15,6 +15,7 @@ using Whizbang.Sagas.Helpers;
 using Whizbang.Sagas.Models;
 using Whizbang.Sagas.Services;
 using Whizbang.Sagas.Tests;
+using Whizbang.Sagas.Tests.Generators;
 
 namespace Whizbang.Sagas.Component.Tests.Services;
 
@@ -40,6 +41,10 @@ public class SagaClosedRunLateTickTests {
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<ISagaEventEmitter>(emitter);
+    // The [Saga]-declared sagas compiled into this assembly, whose generated tick receivers resolve them.
+    services.AddGeneratorTestDefaultSaga();
+    services.AddGeneratorTestCustomBaseSaga();
+    services.AddGeneratorTestChainedSaga();
     global::Whizbang.Sagas.Component.Tests.Generated.DispatcherRegistrations.AddReceptors(services);
     global::Whizbang.Sagas.Component.Tests.Generated.DispatcherRegistrations.AddWhizbangReceptorRegistry(services);
     services.AddWhizbangSagas();

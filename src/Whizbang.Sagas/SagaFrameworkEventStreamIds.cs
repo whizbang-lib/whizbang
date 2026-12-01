@@ -54,6 +54,7 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
     SagaContinuationRequestedEvent continuation => continuation.StreamId,
     SagaCommittedEvent committed => committed.StreamId,
     SagaRolledBackEvent rolledBack => rolledBack.StreamId,
+    SagaClosedEvent closed => closed.StreamId,
     ISagaStreamEvent sagaEvent => sagaEvent.SagaId,
     _ => null,
   };
@@ -75,6 +76,9 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
         return true;
       case SagaRolledBackEvent rolledBack:
         rolledBack.StreamId = streamId;
+        return true;
+      case SagaClosedEvent closed:
+        closed.StreamId = streamId;
         return true;
       case ISagaStreamEvent sagaEvent:
         sagaEvent.SagaId = streamId;

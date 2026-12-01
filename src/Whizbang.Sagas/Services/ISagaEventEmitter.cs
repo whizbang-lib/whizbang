@@ -43,17 +43,39 @@ public interface ISagaEventEmitter {
   /// </summary>
   Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent;
 
-  /// <summary>Publishes once under a named holder.</summary>
-  /// <param name="claimKey">The key.</param>
-  /// <param name="eventData">The event.</param>
-  /// <param name="holderId">The holder.</param>
+  /// <summary>
+  /// Publishes exactly once per <paramref name="claimKey"/>, recording <paramref name="holderId"/> as the
+  /// claim's holder.
+  /// </summary>
+  /// <remarks>
+  /// For the run's finality claim, which several endings compete for: each takes it under a holder naming
+  /// it (<see cref="Helpers.SagaFinalityGuard.HolderId"/>), and a caller that loses reads the winner back
+  /// through <see cref="GetClaimHolderAsync"/>. The default publishes through
+  /// <see cref="PublishOnceAsync{TEvent}(string, TEvent, CancellationToken)"/> without recording the holder,
+  /// for an emitter written before holders existed; the run's ending then reads as "cannot tell".
+  /// </remarks>
+  /// <typeparam name="TEvent">The event type.</typeparam>
+  /// <param name="claimKey">The claim key.</param>
+  /// <param name="eventData">The event to publish if the claim is won.</param>
+  /// <param name="holderId">The holder recorded with the claim.</param>
   /// <param name="cancellationToken">Cancels the publish.</param>
+  /// <returns><see langword="true"/> when this caller won the claim and published.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#one-claim-decides-how-a-run-ends</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:EmitterDefaults_HolderPublishDelegates_AndNoHolderIsReadAsync</tests>
   Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken) where TEvent : IEvent
     => PublishOnceAsync(claimKey, eventData, cancellationToken);
 
-  /// <summary>Reads a claim's holder.</summary>
-  /// <param name="claimKey">The key.</param>
+  /// <summary>The holder <paramref name="claimKey"/> was claimed under, from the claim store.</summary>
+  /// <remarks>
+  /// <see langword="null"/> when the key is not held or the store cannot say, and from the default, for an
+  /// emitter with no claim store to read. The watchdog reads <see langword="null"/> for a held finality
+  /// claim as "cannot tell" and leaves the run for an operator.
+  /// </remarks>
+  /// <param name="claimKey">The claim key.</param>
   /// <param name="cancellationToken">Cancels the read.</param>
+  /// <returns>The holder, or <see langword="null"/>.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#repairing-a-crashed-winner</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:EmitterDefaults_HolderPublishDelegates_AndNoHolderIsReadAsync</tests>
   Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
     => Task.FromResult<Guid?>(null);
 

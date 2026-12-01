@@ -151,10 +151,27 @@ public static class SagaApplyHelper {
     return saga.TryAbandon(timestamp);
   }
 
-  /// <summary>Records a closing event.</summary>
-  /// <param name="saga">The saga.</param>
-  /// <param name="closed">The closing event.</param>
-  public static bool TrackClosed(BaseSagaModel saga, SagaClosedEvent closed) => throw new NotImplementedException($"{saga}{closed}");
+  /// <summary>
+  /// Applies a run's <see cref="SagaClosedEvent"/> to its projection: the run's books, and
+  /// <see cref="BaseSagaModel.ClosedAt"/>. Call it from the perspective's <c>Apply</c> for the closing event.
+  /// </summary>
+  /// <remarks>
+  /// Idempotent: a re-applied closing event changes nothing. The closing event is the whole record of a
+  /// closed run, so a projection rebuilt from it alone, after the run's progress was reclaimed, equals the
+  /// live closed row.
+  /// </remarks>
+  /// <param name="saga">The run's projection.</param>
+  /// <param name="closed">The run's closing event.</param>
+  /// <returns><see langword="true"/> when this apply recorded the closure.</returns>
+  /// <exception cref="ArgumentNullException"><paramref name="saga"/> or <paramref name="closed"/> is null.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackClosed_Twice_RecordsItOnceAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackClosed_WithNoSagaOrEvent_SaysWhichArgumentAsync</tests>
+  public static bool TrackClosed(BaseSagaModel saga, SagaClosedEvent closed) {
+    ArgumentNullException.ThrowIfNull(saga);
+    return saga.TryClose(closed);
+  }
 
   /// <summary>
   /// Record the run's commit-or-rollback outcome, from the perspective that applies
