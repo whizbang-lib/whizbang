@@ -217,15 +217,16 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       LogRechecked(_logger, count, group.Key.EventType, originName);
     }
 
+    // The provider is set: the requester checked above is its service name.
     await _recheckTypeLanesAsync(
-      coordinator, new RecheckAsker(services, transport, serializer, instanceProvider, requester, replyTopic, now), typeLanes,
+      coordinator, new RecheckAsker(services, transport, serializer, instanceProvider!, requester, replyTopic, now), typeLanes,
       byOrigin, knownGenerations, metrics, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>Where a tick's asks go from: the scope's services, the transport and serializer, and this service's name,
   /// return address and clock.</summary>
   private sealed record RecheckAsker(
-    IServiceProvider Services, ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider? InstanceProvider,
+    IServiceProvider Services, ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider InstanceProvider,
     string Requester, string ReplyTopic, DateTimeOffset Now);
 
   /// <summary>
