@@ -14,11 +14,13 @@ namespace Whizbang.Sagas.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A saga takes claims as it runs: one per stranded-saga sweep tick, one for its completion and one per
-/// continuation it asks for. Nothing removed them, so the claim table grew by several rows per saga for
-/// good (#1006). A sweep claim is dead once its interval has passed, and a completion or continuation
-/// claim is taken only once the saga has completed, so each is pruned once older than
-/// <see cref="SagaOptions.ClaimRetention"/>.
+/// A saga takes claims as it runs: one per stranded-saga sweep tick, one for its completion, one for its
+/// outcome signal and one per continuation it asks for. Nothing removed them, so the claim table grew by
+/// several rows per saga for good (#1006). A sweep claim is dead once its interval has passed, and a
+/// completion, outcome or continuation claim is taken only once the run has ended, so each is pruned once
+/// older than <see cref="SagaOptions.ClaimRetention"/>. Being owned here keeps each of them out of the
+/// general expiry prune, which would otherwise delete the outcome claim about a day after it is taken and
+/// let a re-driven, rolled-back run publish a commit (#2688).
 /// </para>
 /// <para>
 /// The abandonment claim is kept. It is the record that stops the sweep re-arming an abandoned saga,
@@ -35,11 +37,11 @@ namespace Whizbang.Sagas.Services;
 public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logger) : IMaintenanceStep {
 
   /// <summary>
-  /// The key prefixes of the spent claims: the sweep's, and the completion and continuation keys of
-  /// <see cref="Helpers.SagaCompletionGuard"/> and <see cref="Helpers.SagaContinuationGuard"/>. Not the
-  /// abandonment key of <see cref="Helpers.SagaAbandonGuard"/>.
+  /// The key prefixes of the spent claims: the sweep's, and the completion, continuation and outcome keys of
+  /// <see cref="Helpers.SagaCompletionGuard"/>, <see cref="Helpers.SagaContinuationGuard"/> and
+  /// <see cref="Helpers.SagaOutcomeGuard"/>. Not the abandonment key of <see cref="Helpers.SagaAbandonGuard"/>.
   /// </summary>
-  internal static readonly string[] SpentClaimPrefixes = ["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:"];
+  internal static readonly string[] SpentClaimPrefixes = ["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:"];
 
   /// <summary>The key prefix of <see cref="Helpers.SagaAbandonGuard"/>'s abandonment claims, which are never pruned.</summary>
   internal const string ABANDONED_CLAIM_PREFIX = "saga-abandoned:";
