@@ -181,7 +181,7 @@ public class OperatingModeMatrixTests {
     await Assert.That(matrix.RankOf("DryRun")).IsEqualTo(20);
     await Assert.That(matrix.RankOf("RestrictedEgress")).IsEqualTo(0);
     await Assert.That(matrix.RefusalOf("DryRun")).IsNull();
-    await Assert.That(matrix.SelectableModes).IsEquivalentTo(new[] { "Normal", "Isolated", "ReadOnly", "DryRun", "NoBase", "RestrictedEgress" });
+    await Assert.That(matrix.SelectableModes).IsEquivalentTo(["Normal", "Isolated", "ReadOnly", "DryRun", "NoBase", "RestrictedEgress"]);
   }
 
   [Test]

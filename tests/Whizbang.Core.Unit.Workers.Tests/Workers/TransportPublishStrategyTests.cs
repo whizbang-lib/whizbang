@@ -175,11 +175,12 @@ public class TransportPublishStrategyTests {
     await Assert.That(await strategy.IsReadyAsync()).IsFalse();
     await Assert.That(inner.LastPublishedEnvelope).IsNull();
 
-    var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    state.Changed += _ => released.TrySetResult();
+    var released = false;
+    state.Changed += _ => released = true;
     configuration["Whizbang:OperatingMode"] = "Normal";
     ((Microsoft.Extensions.Configuration.IConfigurationRoot)configuration).Reload();
-    await released.Task;
+    // The reload is applied in the reload's own flow: nothing in it waits on I/O.
+    await Assert.That(released).IsTrue();
 
     await Assert.That(await strategy.IsReadyAsync()).IsTrue();
   }

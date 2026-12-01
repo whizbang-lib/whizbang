@@ -10,7 +10,7 @@ namespace Whizbang.Core.OperatingMode;
 /// for a framework seam that has no other way to answer) in the current operating state (#2712).
 /// </summary>
 /// <docs>operations/operating-mode/framework-behavior#commands</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeCommandAcceptanceTests.cs:ReadOnly_RefusesNewCommands_ReadsServe_HeldWorkIsKeptAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/OperatingModeCommandAcceptanceComponentTests.cs:ReadOnly_RefusesNewCommands_ReadsServe_HeldWorkIsKeptAsync</tests>
 public sealed class CapabilityDeniedException : InvalidOperationException {
   /// <summary>Creates the exception.</summary>
   public CapabilityDeniedException() : base("The operating state refused this effect.") { }

@@ -62,9 +62,9 @@ public class OperatingModeTransportGuardTests {
     _ = await guard.SubscribeToDeadLetterAsync((_, _) => Task.CompletedTask, _destination);
     guard.SetRecoveryHandler(_ => Task.CompletedTask);
 
-    await Assert.That(inner.Calls).IsEquivalentTo(new[] {
+    await Assert.That(inner.Calls).IsEquivalentTo([
       "init", "publish", "batch", "send", "subscribe", "dead-letter", "recovery",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(guard.IsInitialized).IsTrue();
     await Assert.That(guard.Capabilities).IsEqualTo(TransportCapabilities.PublishSubscribe);
     await Assert.That(guard.MaxMessageSizeBytes).IsEqualTo(1024);
@@ -79,7 +79,7 @@ public class OperatingModeTransportGuardTests {
     options.Set(new OperatingModeOptions());
     await guard.PublishAsync(null!, _destination);
 
-    await Assert.That(inner.Calls).IsEquivalentTo(new[] { "publish" });
+    await Assert.That(inner.Calls).IsEquivalentTo(["publish"]);
   }
 
   [Test]
@@ -88,7 +88,7 @@ public class OperatingModeTransportGuardTests {
     var resolving = Engines.Build(store: new FakeOperatingStateStore());
     var guard = new OperatingModeTransportGuard(inner, resolving);
     await guard.PublishAsync(null!, _destination);
-    await Assert.That(inner.Calls).IsEquivalentTo(new[] { "publish" });
+    await Assert.That(inner.Calls).IsEquivalentTo(["publish"]);
 
     var failing = Engines.Build(fence: Engines.Fence(new FakeBindingStore { AlwaysFail = new InvalidOperationException("db down") }, null));
     var heldGuard = new OperatingModeTransportGuard(new RecordingTransport(), failing);

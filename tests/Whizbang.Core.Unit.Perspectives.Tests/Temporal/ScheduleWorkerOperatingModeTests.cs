@@ -73,11 +73,12 @@ public class ScheduleWorkerOperatingModeTests {
     await Assert.That(await worker.TickOnceAsync()).IsEqualTo(0);
     await Assert.That(claimer.Claims).IsEqualTo(0);
 
-    var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    state.Changed += _ => changed.TrySetResult();
+    var changed = false;
+    state.Changed += _ => changed = true;
     configuration["Whizbang:OperatingMode"] = "Normal";
     configuration.Reload();
-    await changed.Task;
+    // The reload is applied in the reload's own flow: nothing in it waits on I/O.
+    await Assert.That(changed).IsTrue();
     await worker.ApplyAsync(state.Current, CancellationToken.None);
 
     _ = await worker.TickOnceAsync();

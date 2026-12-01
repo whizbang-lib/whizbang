@@ -97,10 +97,10 @@ public class OperatingModeObservabilityTests {
     using (var span = other.StartActivity("not-whizbang")) {
       await Assert.That(span!.GetTagItem(OperatingModeTelemetry.MODE_ATTRIBUTE)).IsNull().Because("only Whizbang's spans are tagged");
     }
-    await Assert.That(OperatingModeTelemetry.ResourceAttributes(engine)).IsEquivalentTo(new[] {
+    await Assert.That(OperatingModeTelemetry.ResourceAttributes(engine)).IsEquivalentTo([
       new KeyValuePair<string, object>("whizbang.operating_mode", "Isolated"),
       new KeyValuePair<string, object>("whizbang.environment_id", "env-a"),
-    });
+    ]);
     await Assert.That(OperatingModeTelemetry.LogScope(engine)[0]).IsEqualTo(new KeyValuePair<string, object?>("OperatingMode", "Isolated"));
 
     options.Set(new OperatingModeOptions());

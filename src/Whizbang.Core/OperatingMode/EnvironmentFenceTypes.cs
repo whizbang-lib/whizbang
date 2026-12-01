@@ -181,7 +181,7 @@ public interface IEnvironmentBrokerMarker {
 
 /// <summary>The fence refused the start (<see cref="RestoreResponse.RefuseStart"/>).</summary>
 /// <docs>operations/operating-mode/environment-fence</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceTests.cs:RefuseStart_ARestoredCopy_ThrowsAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceTests.cs:Fence_OnRestoreDetected_RefuseStart_FailsResolution_AndKeepsMessagingHeldAsync</tests>
 public sealed class EnvironmentFenceException : Exception {
   /// <summary>Creates the exception.</summary>
   public EnvironmentFenceException() : base("The environment fence refused the start.") { }

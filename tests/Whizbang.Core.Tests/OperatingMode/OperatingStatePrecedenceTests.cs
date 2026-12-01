@@ -112,7 +112,7 @@ public class OperatingStatePrecedenceTests {
     await Assert.That(released.Accepted).IsTrue();
     await Assert.That(released.Effective.Mode).IsEqualTo(NORMAL);
     await Assert.That(store.Row!.Mode).IsEqualTo(NORMAL);
-    await Assert.That(store.History).IsEquivalentTo(new[] { "Runtime:Isolated:operator-1", "Runtime:Normal:operator-1" });
+    await Assert.That(store.History).IsEquivalentTo(["Runtime:Isolated:operator-1", "Runtime:Normal:operator-1"]);
 
     // Released already: a second release is refused.
     await Assert.That((await engine.ReleaseAsync(isolate.RequestId, "again", "operator-1")).Accepted).IsFalse();

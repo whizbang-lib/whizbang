@@ -148,7 +148,7 @@ public sealed record OperatingStateTransition(OperatingStateSnapshot From, Opera
 /// <param name="Proceed">Whether the participant lets it go ahead.</param>
 /// <param name="Reason">Why it vetoes; null when it proceeds.</param>
 /// <docs>operations/operating-mode/framework-behavior</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateEngineTests.cs:ALoosening_AParticipantVetoes_NothingChangesAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateEngineTests.cs:Participant_IsCalledInTheDocumentedOrder_AndAVetoBlocksTheLooseningAsync</tests>
 public readonly record struct OperatingModeVote(bool Proceed, string? Reason) {
   /// <summary>Let it go ahead.</summary>
   public static OperatingModeVote Go { get; } = new(true, null);
@@ -188,7 +188,7 @@ public interface IOperatingModeParticipant {
 /// they have prepared for a loosening. Whizbang's own workers implement it.
 /// </summary>
 /// <docs>operations/operating-mode/framework-behavior</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateEngineTests.cs:ATightening_ClosesWhizbangGatesFirst_ThenTellsParticipantsAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateEngineTests.cs:Tightening_ClosesWhizbangGatesBeforeParticipants_Loosening_OpensThemAfterAsync</tests>
 public interface IOperatingModeGate {
   /// <summary>Acts on the new state: close or open the gate.</summary>
   /// <param name="state">The new state.</param>

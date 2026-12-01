@@ -67,10 +67,10 @@ public class OperatingModeOptionsTests {
     await Assert.That(options.EnvironmentId).IsEqualTo("staging");
     await Assert.That(options.Fence.OnRestoreDetected).IsEqualTo(RestoreResponse.RefuseStart);
     await Assert.That(options.Fence.RebindEnvironment).IsTrue();
-    await Assert.That(options.Fence.ProtectedNamespaces).IsEquivalentTo(new[] {
+    await Assert.That(options.Fence.ProtectedNamespaces).IsEquivalentTo([
       new ProtectedNamespace("production-bus.example", "production"),
       new ProtectedNamespace("shared-bus.example", ""),
-    });
+    ]);
     await Assert.That(options.Modes["isolated"].Capabilities["BILLING.EMAIL"]).IsEqualTo(CapabilityOutcome.Substitute);
     await Assert.That(options.Modes[OperatingModes.ISOLATED].Capabilities["whizbang.schedules"]).IsEqualTo(CapabilityOutcome.Allow);
     await Assert.That(options.Modes["DryRun"].BasedOn).IsEqualTo(OperatingModes.ISOLATED);

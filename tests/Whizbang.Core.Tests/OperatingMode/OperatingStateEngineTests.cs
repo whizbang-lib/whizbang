@@ -30,11 +30,11 @@ public class OperatingStateEngineTests {
 
     _ = await engine.RequestAsync(ISOLATED, "drill", "operator-1");
 
-    await Assert.That(log).IsEquivalentTo(new[] {
+    await Assert.That(log).IsEquivalentTo([
       "gate(Isolated)",
       "app.transitioning(visible=Isolated)",
       "app.transitioned(visible=Isolated)",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(participant.Transitioned.Single().IsLoosening).IsFalse();
     await Assert.That(participant.Transitioned.Single().Source).IsEqualTo(OperatingStateSource.Runtime);
   }
@@ -50,11 +50,11 @@ public class OperatingStateEngineTests {
 
     _ = await engine.ReleaseAsync(request.RequestId, "drill over", "operator-1");
 
-    await Assert.That(log).IsEquivalentTo(new[] {
+    await Assert.That(log).IsEquivalentTo([
       "app.transitioning(visible=Isolated)",
       "gate(Normal)",
       "app.transitioned(visible=Normal)",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(participant.Transitioned[^1].IsLoosening).IsTrue();
   }
 
@@ -76,7 +76,7 @@ public class OperatingStateEngineTests {
     await Assert.That(result.Rejection).IsEqualTo("migration in flight");
     await Assert.That(result.Effective.Mode).IsEqualTo(ISOLATED);
     await Assert.That(engine.Mode).IsEqualTo(ISOLATED);
-    await Assert.That(log).IsEquivalentTo(new[] { "app.transitioning(visible=Isolated)" });
+    await Assert.That(log).IsEquivalentTo(["app.transitioning(visible=Isolated)"]);
     // Nothing was persisted for the vetoed request.
     await Assert.That(store.History.Count).IsEqualTo(historyBefore);
   }
@@ -107,7 +107,7 @@ public class OperatingStateEngineTests {
 
     await Assert.That(result.Accepted).IsTrue();
     await Assert.That(engine.Mode).IsEqualTo(READ_ONLY);
-    await Assert.That(log).IsEquivalentTo(new[] { "gate(ReadOnly)" });
+    await Assert.That(log).IsEquivalentTo(["gate(ReadOnly)"]);
   }
 
   [Test]
@@ -121,7 +121,7 @@ public class OperatingStateEngineTests {
     // The same mode again changes nothing a reader can see, so nobody is told.
     _ = await engine.RequestAsync(ISOLATED, "drill", "operator-1");
 
-    await Assert.That(seen).IsEquivalentTo(new[] { ISOLATED });
+    await Assert.That(seen).IsEquivalentTo([ISOLATED]);
   }
 
   [Test]
@@ -246,12 +246,13 @@ public class OperatingStateEngineTests {
 
     // Another instance persisted a request.
     store.Row = Engines.Row(READ_ONLY, 3, null, "maintenance", "operator-2");
-    var changed = new TaskCompletionSource<OperatingStateSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-    engine.Changed += s => changed.TrySetResult(s);
+    OperatingStateSnapshot? applied = null;
+    engine.Changed += s => applied = s;
     await bus.Handler!(new OperatingStateChangedSignal("3"));
 
-    var applied = await changed.Task;
-    await Assert.That(applied.Mode).IsEqualTo(READ_ONLY);
+    // The fakes complete synchronously, so the refresh the signal starts has run by now.
+    await Assert.That(applied).IsNotNull();
+    await Assert.That(applied!.Mode).IsEqualTo(READ_ONLY);
     await Assert.That(applied.Sequence).IsEqualTo(3);
 
     // An older (or the same) row is not applied again.
@@ -290,11 +291,12 @@ public class OperatingStateEngineTests {
     var participant = new LoggingParticipant("app", log, () => engine!, OperatingModeVote.Veto("not yet"));
     engine = Engines.Build(options, participants: [participant]);
 
-    var changed = new TaskCompletionSource<OperatingStateSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-    engine.Changed += s => changed.TrySetResult(s);
+    OperatingStateSnapshot? isolated = null;
+    engine.Changed += s => isolated = s;
     options.Set(new OperatingModeOptions { Mode = ISOLATED });
-    var isolated = await changed.Task;
-    await Assert.That(isolated.Mode).IsEqualTo(ISOLATED);
+    // The fakes complete synchronously, so the reload has been applied when Set returns.
+    await Assert.That(isolated).IsNotNull();
+    await Assert.That(isolated!.Mode).IsEqualTo(ISOLATED);
     await Assert.That(isolated.ImposedBy).IsEqualTo(OperatingStateSource.Configuration);
 
     options.Set(new OperatingModeOptions { Mode = NORMAL });
@@ -404,7 +406,7 @@ public class OperatingStateEngineTests {
 
     _ = await engine.EnsureResolvedAsync();
 
-    await Assert.That(store.History).IsEquivalentTo(new[] { "Fence:Normal->Isolated:environment-fence" });
+    await Assert.That(store.History).IsEquivalentTo(["Fence:Normal->Isolated:environment-fence"]);
   }
 
   [Test]

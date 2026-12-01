@@ -98,13 +98,15 @@ public class OperatingModeServiceCollectionExtensionsTests {
     var (provider, configuration) = _build();
     await using var disposeProvider = provider;
     var state = provider.GetRequiredService<IOperatingState>();
-    var changed = new TaskCompletionSource<OperatingStateSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-    state.Changed += s => changed.TrySetResult(s);
+    OperatingStateSnapshot? changed = null;
+    state.Changed += s => changed = s;
 
     configuration["Whizbang:OperatingMode"] = "ReadOnly";
     configuration.Reload();
 
-    await Assert.That((await changed.Task).Mode).IsEqualTo(OperatingModes.READ_ONLY);
+    // The reload is applied in the reload's own flow: nothing in it waits on I/O.
+    await Assert.That(changed).IsNotNull();
+    await Assert.That(changed!.Mode).IsEqualTo(OperatingModes.READ_ONLY);
   }
 
   [Test]
