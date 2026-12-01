@@ -109,8 +109,18 @@ public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBi
   /// <inheritdoc />
   public async Task<(string Host, string Database)> CurrentDatabaseAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    return ((conn.Host ?? string.Empty).ToLowerInvariant(), conn.Database);
+    return PlaceOf(conn);
   }
+
+  /// <summary>
+  /// The host (lower-cased) and database a connection names. Npgsql reports no host for a connection without a live
+  /// connector, which an opened connection always has; an empty host is then compared rather than a null dereferenced.
+  /// </summary>
+  /// <param name="conn">The connection.</param>
+  /// <returns>The host and the database.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingStateSqlTests.cs:PlaceOf_AConnectionWithoutAConnector_HasAnEmptyHostAsync</tests>
+  internal static (string Host, string Database) PlaceOf(NpgsqlConnection conn) =>
+    ((conn.Host ?? string.Empty).ToLowerInvariant(), conn.Database);
 
   /// <inheritdoc />
   public async Task<EnvironmentBinding?> ReadBindingAsync(CancellationToken cancellationToken) {

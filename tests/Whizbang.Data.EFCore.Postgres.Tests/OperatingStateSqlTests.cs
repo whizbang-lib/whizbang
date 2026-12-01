@@ -191,6 +191,72 @@ public class OperatingStateSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Read_ReturnsTheBindingARequestWasMadeUnderAsync(CancellationToken cancellationToken) {
+    var store = _store();
+    var request = Guid.Parse("11111111-1111-4111-8111-111111111111");
+    var binding = Guid.Parse("22222222-2222-4222-8222-222222222222");
+
+    _ = await store.WriteAsync(OperatingModes.READ_ONLY, request, "maintenance", "operator-1", binding, cancellationToken);
+    var row = await store.ReadAsync(cancellationToken);
+
+    await Assert.That(row!.BindingId).IsEqualTo(binding);
+    await Assert.That(row.Mode).IsEqualTo(OperatingModes.READ_ONLY);
+  }
+
+  [Test]
+  public async Task AnIdentityWithoutAHostOrDatabase_IsStoredAndFoundAsEmptyTextAsync(CancellationToken cancellationToken) {
+    var store = _store();
+    var unnamed = new EnvironmentBinding(Guid.Parse("33333333-3333-4333-8333-333333333333"),
+      new EnvironmentIdentity(null, null, "bus.example", "env-a"), DateTimeOffset.UnixEpoch, "instance-1");
+
+    var recorded = await store.RecordProvisionalAsync(unnamed, cancellationToken);
+    var found = await store.ReadProvisionalAsync(unnamed.Identity, cancellationToken);
+
+    var stored = unnamed with { Identity = unnamed.Identity with { DatabaseHost = "", DatabaseName = "" } };
+    await Assert.That(recorded).IsEqualTo(stored);
+    await Assert.That(found).IsEqualTo(stored);
+  }
+
+  [Test]
+  public async Task Bind_UnderAnIdAProvisionalBindingHolds_BindsNothing_AndSaysSoAsync(CancellationToken cancellationToken) {
+    // The binding id is the table's key: a first binding that collides with a provisional row inserts nothing, and with
+    // no bound row to read back the store refuses rather than reporting a binding that does not exist.
+    var store = _store();
+    var id = Guid.Parse("33333333-3333-4333-8333-333333333333");
+    _ = await store.RecordProvisionalAsync(_binding(id, "db.copy"), cancellationToken);
+
+    var refused = await Assert.That(async () => await store.BindAsync(_binding(id, "db.example"), cancellationToken))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(refused!.Message).Contains("wh_bind_environment");
+    await Assert.That(await store.ReadBindingAsync(cancellationToken)).IsNull();
+  }
+
+  [Test]
+  public async Task RecordProvisional_UnderTheBoundId_RecordsNothing_AndSaysSoAsync(CancellationToken cancellationToken) {
+    var store = _store();
+    var id = Guid.Parse("11111111-1111-4111-8111-111111111111");
+    _ = await store.BindAsync(_binding(id, "db.source"), cancellationToken);
+    var copy = _binding(id, "db.copy");
+
+    var refused = await Assert.That(async () => await store.RecordProvisionalAsync(copy, cancellationToken))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(refused!.Message).Contains("wh_record_provisional_binding");
+    await Assert.That(await store.ReadProvisionalAsync(copy.Identity, cancellationToken)).IsNull();
+  }
+
+  [Test]
+  public async Task PlaceOf_AConnectionWithoutAConnector_HasAnEmptyHostAsync() {
+    await using var unopened = new NpgsqlConnection("Host=DB.Example;Database=app");
+
+    var (host, database) = PgOperatingStateStore.PlaceOf(unopened);
+
+    await Assert.That(host).IsEqualTo(string.Empty);
+    await Assert.That(database).IsEqualTo("app");
+  }
+
+  [Test]
   public async Task Store_WithoutAConnection_RefusesAsync(CancellationToken cancellationToken) {
     var store = new PgOperatingStateStore(Options.Create(new WhizbangNotificationOptions()), new ConfigurationBuilder().Build());
 
