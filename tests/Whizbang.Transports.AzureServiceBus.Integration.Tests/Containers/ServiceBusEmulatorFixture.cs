@@ -115,7 +115,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
           return;
         }
 
-        Console.WriteLine($"[ServiceBusEmulator] Running container '{containerName}' was created from a DIFFERENT Config.json or SQL sidecar image — recreating...");
+        Console.WriteLine($"[ServiceBusEmulator] Running container '{containerName}' was created from a DIFFERENT Config.json or SQL sidecar image, recreating...");
       }
 
       // Container not running (or running with a stale topology) — start fresh
