@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -73,7 +74,23 @@ public class OperatingModeControlTopicWorkerTests {
       _inner.ReadRequestAsync(requestId, cancellationToken);
   }
 
-  private static Service _build(ITransport bus, string name, OperatingStateEngine? given = null, WhizbangRunPermit? permit = null) {
+  /// <summary>A logger that reports when the worker says it waits for the control plane (its event 1).</summary>
+  private sealed class WaitingLogger : ILogger<OperatingModeControlTopicWorker> {
+    public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (eventId.Id == 1) {
+        Waiting.TrySetResult();
+      }
+    }
+  }
+
+  private static Service _build(ITransport bus, string name, OperatingStateEngine? given = null, WhizbangRunPermit? permit = null,
+      ILogger<OperatingModeControlTopicWorker>? logger = null) {
     var fleet = new SignalingFleetStore();
     var identity = () => new OperatingModeIdentity(name, Engines.InstanceOf(name));
     OperatingModeControlTopicChannel? channel = null;
@@ -82,7 +99,7 @@ public class OperatingModeControlTopicWorkerTests {
     channel = new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(), identity, null, TimeProvider.System,
       NullLogger<OperatingModeControlTopicChannel>.Instance);
     var worker = new OperatingModeControlTopicWorker(transport, engine, fleet, new EnvelopeSerializer(), identity, permit ?? new WhizbangRunPermit(),
-      NullLogger<OperatingModeControlTopicWorker>.Instance);
+      logger ?? NullLogger<OperatingModeControlTopicWorker>.Instance);
     return new Service { Engine = engine, Channel = channel, Worker = worker, Fleet = fleet };
   }
 
@@ -187,7 +204,8 @@ public class OperatingModeControlTopicWorkerTests {
     };
     var marker = new FakeBrokerMarker { Marker = Guid.NewGuid() };
     var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a"), new FakeOperatingStateStore(), Engines.Fence(bindings, marker));
-    await using var billing = _build(new InProcessTransport(), "billing", engine);
+    var logger = new WaitingLogger();
+    await using var billing = _build(new InProcessTransport(), "billing", engine, logger: logger);
     var subscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     billing.Worker.Subscribed += () => subscribed.TrySetResult();
 
@@ -196,6 +214,8 @@ public class OperatingModeControlTopicWorkerTests {
     await billing.Worker.StartAsync(CancellationToken.None);
     _ = await engine.EnsureResolvedAsync();
     await Assert.That(engine.Current.ControlPlaneAllowed).IsFalse();
+    // The worker has found the control plane closed and waits for the transition that opens it.
+    await logger.Waiting.Task;
     await Assert.That(billing.Worker.IsReceiving).IsFalse();
 
     _ = await engine.RebindEnvironmentAsync("promoted", "operator-1");

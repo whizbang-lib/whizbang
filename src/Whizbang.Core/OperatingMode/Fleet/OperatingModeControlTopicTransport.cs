@@ -191,8 +191,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     var service = _identity().Service;
-    LogWaiting(_logger, service);
-    await _whenAllowedAsync(stoppingToken).ConfigureAwait(false);
+    await _whenAllowedAsync(service, stoppingToken).ConfigureAwait(false);
     await _gate.WaitAsync(stoppingToken).ConfigureAwait(false);
     try {
       _subscription = await _transport.SubscribeBatchAsync(
@@ -284,7 +283,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
     }
   }
 
-  private async Task _whenAllowedAsync(CancellationToken cancellationToken) {
+  private async Task _whenAllowedAsync(string service, CancellationToken cancellationToken) {
     var allowed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     void onChanged(OperatingStateSnapshot state) {
       if (state.ControlPlaneAllowed) {
@@ -300,6 +299,8 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
         LogResolutionPending(_logger, ex);
       }
       if (!_state.Current.ControlPlaneAllowed) {
+        // Logged only when it waits, and before the wait: the transition that opens the control plane may follow it.
+        LogWaiting(_logger, service);
         await allowed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
       }
     } finally {
