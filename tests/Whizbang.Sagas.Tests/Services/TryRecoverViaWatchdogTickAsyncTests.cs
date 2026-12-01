@@ -1046,6 +1046,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
         Status = SagaStatus.Completed,
         CompletionEventDispatched = true,
         CreatedAt = DateTimeOffset.UnixEpoch,
+        CompletedAt = DateTimeOffset.UnixEpoch.AddMinutes(9),
       });
 
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(2, 0), CancellationToken.None);
@@ -1055,6 +1056,8 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     await Assert.That(closed.FinalStatus).IsEqualTo(SagaStatus.Completed);
     await Assert.That((closed.TotalItems, closed.CompletedItems, closed.FailedItems)).IsEqualTo((2, 2, 0));
     await Assert.That(closed.InitiatedAt).IsEqualTo((DateTimeOffset?)DateTimeOffset.UnixEpoch);
+    await Assert.That(closed.FinalAt).IsEqualTo(DateTimeOffset.UnixEpoch.AddMinutes(9))
+      .Because("the ending was decided when the projection recorded the completion, not when the tick closed it");
   }
 
   private sealed class ThrowingItemRepository : ISagaItemRepository {

@@ -302,6 +302,116 @@ public class SagaClosingTests {
     await Assert.That(emitter.Published.Count).IsEqualTo(before);
   }
 
+  /// <summary>
+  /// A close that fails is logged and does not fail the completion: the run is final, and the next
+  /// watchdog tick closes it.
+  /// </summary>
+  [Test]
+  public async Task Completion_CloseFails_IsLoggedAndTheCompletionStandsAsync() {
+    var logger = new CapturingLogger();
+    var (svc, emitter, _) = _build(logger: logger);
+    emitter.FailPublishing = typeof(SagaClosedEvent);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    var won = await svc.CompleteSagaAsync(ctx, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+
+    await Assert.That(won).IsTrue();
+    await Assert.That(await svc.GetRunStateAsync(ctx, CancellationToken.None)).IsEqualTo(SagaRunState.Final);
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Error && e.Message.Contains(ctx.SagaId.ToString(), StringComparison.Ordinal))).IsTrue();
+  }
+
+  /// <summary>A second completion on the instance that closed the run returns at once, reading nothing.</summary>
+  [Test]
+  public async Task Completion_OnTheInstanceThatClosedTheRun_ReadsNothingAsync() {
+    var (svc, emitter, _) = _build();
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+    await svc.InitiateSagaAsync(ctx, ["a"], null, CancellationToken.None);
+    await svc.CompleteSagaAsync(ctx, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+    var (reads, published) = (emitter.ClaimReads.Count, emitter.Published.Count);
+
+    var again = await svc.CompleteSagaAsync(ctx, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+
+    await Assert.That(again).IsFalse();
+    await Assert.That((emitter.ClaimReads.Count, emitter.Published.Count)).IsEqualTo((reads, published));
+  }
+
+  /// <summary>
+  /// A tick that finishes a final run closes it with the best counts it has: the projection's without an
+  /// item repository, the item rows' against the rows' own total without a projection, and this instance's
+  /// tracker with neither; and none at all for a run this instance never tracked.
+  /// </summary>
+  /// <param name="source">Which source the counts come from.</param>
+  [Test]
+  [Arguments("projection")]
+  [Arguments("items")]
+  [Arguments("tracker")]
+  [Arguments("none")]
+  public async Task FinalUnclosedRun_TickClosesWithTheBestCountsItHasAsync(string source) {
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+    var projection = source == "projection"
+      ? new BaseSagaModel { Id = ctx.SagaId, TotalItems = 4, CompletedItems = 3, FailedItems = 1 }
+      : null;
+    var items = source == "items" ? new ListedItems(_completed("a"), _completed("b"), _failed("c", "boom"), _completed("d")) : null;
+    var (svc, emitter, _) = _build(itemRepository: items, projection: projection);
+    if (source == "tracker") {
+      await svc.InitiateSagaAsync(ctx, ["a", "b", "c", "d"], null, CancellationToken.None);
+    }
+    await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(svc.Name, ctx.SagaId),
+      SagaFinalityGuard.HolderId(svc.Name, ctx.SagaId, SagaStatus.CompletedWithFailures), CancellationToken.None);
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(
+      new SagaCompletionWatchdogTickEvent { StreamId = ctx.SagaId, SagaName = svc.Name, EntityId = ctx.EntityId }, CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
+    var closed = emitter.Published.OfType<SagaClosedEvent>().Single();
+    var expected = source switch {
+      "tracker" => (4, 0, 0),
+      "none" => (0, 0, 0),
+      _ => (4, 3, 1),
+    };
+    await Assert.That((closed.TotalItems, closed.CompletedItems, closed.FailedItems)).IsEqualTo(expected);
+  }
+
+  /// <summary>
+  /// A tick whose follow-up fails ends the chain without closing: the run stays final, and a later tick or
+  /// completion attempt finishes it.
+  /// </summary>
+  [Test]
+  public async Task FinalUnclosedRun_TickFollowUpFails_LeavesItFinalAsync() {
+    var (svc, emitter, _) = _build();
+    SagaOutcomeRegistry.Register(svc.Name, SagaOutcomePolicy.Default);
+    emitter.FailPublishing = typeof(SagaCommittedEvent);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+    await emitter.Claims.TryClaimAsync(SagaFinalityGuard.ClaimKey(svc.Name, ctx.SagaId),
+      SagaFinalityGuard.HolderId(svc.Name, ctx.SagaId, SagaStatus.Completed), CancellationToken.None);
+
+    var outcome = await svc.TryRecoverViaWatchdogTickAsync(
+      new SagaCompletionWatchdogTickEvent { StreamId = ctx.SagaId, SagaName = svc.Name, EntityId = ctx.EntityId }, CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
+    await Assert.That(emitter.Published.OfType<SagaClosedEvent>()).IsEmpty();
+    await Assert.That(await svc.GetRunStateAsync(ctx, CancellationToken.None)).IsEqualTo(SagaRunState.Final);
+  }
+
+  private sealed class CapturingLogger : ILogger {
+    private readonly Lock _lock = new();
+    private readonly List<(LogLevel Level, string Message)> _entries = [];
+    public IReadOnlyList<(LogLevel Level, string Message)> Entries {
+      get {
+        lock (_lock) {
+          return [.. _entries];
+        }
+      }
+    }
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      lock (_lock) {
+        _entries.Add((logLevel, formatter(state, exception)));
+      }
+    }
+  }
+
   // ── Fixture ─────────────────────────────────────────────────────────────
 
   private static (ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(
