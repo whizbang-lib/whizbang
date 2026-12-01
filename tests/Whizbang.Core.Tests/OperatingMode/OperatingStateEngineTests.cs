@@ -125,6 +125,35 @@ public class OperatingStateEngineTests {
   }
 
   [Test]
+  public async Task WatchAsync_StreamsEveryVisibleTransition_AndEndsOnItsTokenAsync() {
+    var options = TestOptionsMonitor.Of();
+    var engine = Engines.Build(options);
+    using var cts = new CancellationTokenSource();
+    await using var stream = engine.WatchAsync(cts.Token).GetAsyncEnumerator(cts.Token);
+    var first = stream.MoveNextAsync();
+    await Assert.That(first.IsCompleted).IsFalse();
+
+    options.Set(new OperatingModeOptions { Mode = OperatingModes.ISOLATED });
+    await Assert.That(await first).IsTrue();
+    await Assert.That(stream.Current.Mode).IsEqualTo(OperatingModes.ISOLATED);
+
+    // Two transitions while the reader is busy: the next item is the state as it is then.
+    options.Set(new OperatingModeOptions { Mode = OperatingModes.READ_ONLY });
+    options.Set(new OperatingModeOptions { Mode = OperatingModes.ISOLATED });
+    options.Set(new OperatingModeOptions());
+    await Assert.That(await stream.MoveNextAsync()).IsTrue();
+    await Assert.That(stream.Current.Mode).IsEqualTo(OperatingModes.NORMAL);
+
+    var last = stream.MoveNextAsync();
+    await cts.CancelAsync();
+    await Assert.That(async () => await last).Throws<OperationCanceledException>();
+    await Assert.That(engine.Sources).IsSameReferenceAs(engine.Current.Impositions);
+    await using var ended = engine.WatchAsync(cts.Token).GetAsyncEnumerator(CancellationToken.None);
+    await Assert.That(await ended.MoveNextAsync()).IsFalse().Because("a stream whose token is canceled ends");
+    await Assert.That(engine.Allows(OperatingCapabilities.EXTERNAL, "x")).IsTrue();
+  }
+
+  [Test]
   public async Task Since_MovesOnlyWhenTheModeChangesAsync() {
     var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
     var options = TestOptionsMonitor.Of();

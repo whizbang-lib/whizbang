@@ -74,4 +74,82 @@ public class OperatingModeObservabilityTests {
     await Assert.That(runtime).IsGreaterThan(fence);
     await Assert.That(effective).IsGreaterThan(runtime);
   }
+
+  [Test]
+  // Every engine tags every Whizbang span, in the order engines were built, so the newest engine's tag is the one a span
+  // keeps. Run alone, this test's engine is the newest while it runs.
+  [NotInParallel]
+  public async Task EffectiveMode_IsOnTheResourceAndEveryLogScope_AndUpdatesOnTransitionAsync() {
+    using var source = new System.Diagnostics.ActivitySource("Whizbang.OperatingModeTest");
+    using var recorder = new System.Diagnostics.ActivityListener {
+      ShouldListenTo = s => s.Name == "Whizbang.OperatingModeTest",
+      Sample = static (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+        System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+    };
+    System.Diagnostics.ActivitySource.AddActivityListener(recorder);
+    var options = TestOptionsMonitor.Of(OperatingModes.ISOLATED, "env-a");
+    using var engine = Engines.Build(options);
+
+    using (var span = source.StartActivity("isolated-work")) {
+      await Assert.That(span!.GetTagItem(OperatingModeTelemetry.MODE_ATTRIBUTE)).IsEqualTo("Isolated");
+    }
+    await Assert.That(OperatingModeTelemetry.ResourceAttributes(engine)).IsEquivalentTo(new[] {
+      new KeyValuePair<string, object>("whizbang.operating_mode", "Isolated"),
+      new KeyValuePair<string, object>("whizbang.environment_id", "env-a"),
+    });
+    await Assert.That(OperatingModeTelemetry.LogScope(engine)[0]).IsEqualTo(new KeyValuePair<string, object?>("OperatingMode", "Isolated"));
+
+    options.Set(new OperatingModeOptions());
+
+    using (var span = source.StartActivity("normal-work")) {
+      await Assert.That(span!.GetTagItem(OperatingModeTelemetry.MODE_ATTRIBUTE)).IsEqualTo("Normal");
+    }
+    await Assert.That(OperatingModeTelemetry.ResourceAttributes(engine)).Count().IsEqualTo(1);
+    await Assert.That(OperatingModeTelemetry.LogScope(engine)[1].Key).IsEqualTo("OperatingModeReason");
+    await Assert.That(() => OperatingModeTelemetry.ResourceAttributes(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => OperatingModeTelemetry.LogScope(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task HeldAndDenied_AreCountedPerCapabilityAsync() {
+    await using var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var meterFactory = services.GetRequiredService<IMeterFactory>();
+    using var held = new MetricCollector<int>(meterFactory, OperatingStateEngine.METER_NAME, "whizbang.operating_mode.held");
+    using var denied = new MetricCollector<long>(meterFactory, OperatingStateEngine.METER_NAME, "whizbang.operating_mode.denied");
+    using var engine = new OperatingStateEngine(TestOptionsMonitor.Of(OperatingModes.READ_ONLY), [], null, null, [], null, null, null, null, null, meterFactory);
+    var hook = new OperatingModeCommandAcceptanceHook(engine);
+    var situation = new Whizbang.Core.Dispatch.Policy.DispatchSituation(typeof(object), Whizbang.Core.Dispatch.Policy.MessageTraits.Command,
+      Whizbang.Core.Dispatch.Policy.LocalHandlers.Generated, null, null, false, true);
+    var proposed = new Whizbang.Core.Dispatch.Policy.DispatchDecision(Whizbang.Core.Dispatch.Policy.LocalRun.Now, false, false, null,
+      Whizbang.Core.Dispatch.Policy.DispatchRejection.None, Whizbang.Core.Dispatch.Policy.DispatchReason.Default);
+
+    _ = hook.Decide(Whizbang.Core.Dispatch.Policy.DispatchPolicies.Send, in situation, in proposed);
+    held.RecordObservableInstruments();
+
+    await Assert.That(denied.GetMeasurementSnapshot().Single().Tags["capability"]).IsEqualTo(OperatingCapabilities.COMMANDS_ACCEPT);
+    var schedules = held.GetMeasurementSnapshot().Single(m => (string?)m.Tags["capability"] == OperatingCapabilities.SCHEDULES);
+    var commands = held.GetMeasurementSnapshot().Single(m => (string?)m.Tags["capability"] == OperatingCapabilities.COMMANDS_ACCEPT);
+    await Assert.That(schedules.Value).IsEqualTo(1);
+    await Assert.That(commands.Value).IsEqualTo(0).Because("commands are denied in ReadOnly, not held");
+  }
+
+  [Test]
+  public async Task Report_StatesModeReasonSinceSourcesAndCapabilitiesAsync() {
+    var bindings = new FakeBindingStore();
+    var engine = Engines.Build(TestOptionsMonitor.Of(OperatingModes.READ_ONLY), fence: Engines.Fence(bindings, null));
+    var state = await engine.EnsureResolvedAsync();
+
+    var report = OperatingStateReport.Of(state);
+
+    await Assert.That(report.Mode).IsEqualTo("ReadOnly");
+    await Assert.That(report.Reason).Contains("configured");
+    await Assert.That(report.Since).IsEqualTo(state.Since);
+    await Assert.That(report.Resolved).IsTrue();
+    await Assert.That(report.Sources.Single()).IsEqualTo(
+      new OperatingStateSourceReport("Configuration", "ReadOnly", state.Reason, "configuration", state.Impositions[0].Since));
+    await Assert.That(report.Capabilities[OperatingCapabilities.COMMANDS_ACCEPT]).IsEqualTo("Deny");
+    await Assert.That(report.Fence).IsEqualTo("Bound");
+    await Assert.That(OperatingStateReport.Of(Engines.Build().Current).Fence).IsNull();
+    await Assert.That(() => OperatingStateReport.Of(null!)).Throws<ArgumentNullException>();
+  }
 }

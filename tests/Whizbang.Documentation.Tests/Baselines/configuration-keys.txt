@@ -204,6 +204,7 @@ Whizbang:Offloads:AzureBlob:*:ContainerName
 Whizbang:Offloads:AzureBlob:*:DefaultAccessTier
 Whizbang:Offloads:AzureBlob:*:MaxDownloadBytes
 Whizbang:OperatingMode
+Whizbang:OperatingModes:*:Allowlists:*:*
 Whizbang:OperatingModes:*:BasedOn
 Whizbang:OperatingModes:*:Capabilities:*
 Whizbang:OperationalRetention:BatchSize

@@ -59,6 +59,8 @@ public class OperatingModeOptionsTests {
       ["Whizbang:OperatingModes:DryRun:BasedOn"] = "isolated",
       ["Whizbang:OperatingModes:DryRun:Capabilities:whizbang.messaging.relay"] = "Allow",
       ["Whizbang:OperatingModes:Isolated:Capabilities:app.bogus"] = "Sometimes",
+      ["Whizbang:OperatingModes:Isolated:Allowlists:billing.email:0"] = " example.com ",
+      ["Whizbang:OperatingModes:Isolated:Allowlists:billing.email:1"] = "",
     });
 
     await Assert.That(options.Mode).IsEqualTo(OperatingModes.ISOLATED);
@@ -73,6 +75,7 @@ public class OperatingModeOptionsTests {
     await Assert.That(options.Modes[OperatingModes.ISOLATED].Capabilities["whizbang.schedules"]).IsEqualTo(CapabilityOutcome.Allow);
     await Assert.That(options.Modes["DryRun"].BasedOn).IsEqualTo(OperatingModes.ISOLATED);
     await Assert.That(options.Modes["DryRun"].Capabilities["whizbang.messaging.relay"]).IsEqualTo(CapabilityOutcome.Allow);
+    await Assert.That(options.Modes[OperatingModes.ISOLATED].Allowlists["billing.email"]).IsEquivalentTo(["example.com"]);
     // An outcome that names nothing is ignored, so the default holds.
     await Assert.That(options.Modes[OperatingModes.ISOLATED].Capabilities.ContainsKey("app.bogus")).IsFalse();
   }

@@ -44,6 +44,9 @@ public class OperatingStateResolutionServiceTests {
 
     public Task<OperatingStateSnapshot> WhenAllowedAsync(string capability, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();
+
+    public IAsyncEnumerable<OperatingStateSnapshot> WatchAsync(CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
   }
 
   private sealed class RecordingExit : IWhizbangInstanceExit {

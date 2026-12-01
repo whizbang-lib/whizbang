@@ -61,6 +61,25 @@ public class RabbitMQDeadLetterUpgradeTests {
   }
 
   [Test]
+  public async Task Isolated_QueueRecreate_IsDenied_TheQueueIsLeft_AndTheWorkContinuesAsync() {
+    // #2712: deleting and declaring a queue again is whizbang.provisioning.recreate, denied outside Normal.
+    var script = new BrokerScript { RefuseFirstDeclareOf = QUEUE };
+    var main = script.NewChannel();
+    var logger = new CapturingLogger<RabbitMQDeadLetterUpgradeTests>();
+    var options = new RabbitMQOptions { RecreateAllowed = () => false };
+
+    var live = await _declareAsync(script, main, options, logger);
+
+    await Assert.That(live).IsSameReferenceAs(script.Channels[1]);
+    await Assert.That(script.Channels[1].QueueDeletes).IsEmpty();
+    await Assert.That(script.Channels[1].QueueBindings).Contains((QUEUE, EXCHANGE, "#"));
+    await Assert.That(logger.Entries.Any(e => e.Message.Contains("whizbang.provisioning.recreate", StringComparison.Ordinal))).IsTrue();
+
+    var quiet = new BrokerScript { RefuseFirstDeclareOf = QUEUE };
+    await Assert.That(await _declareAsync(quiet, quiet.NewChannel(), options, logger: null)).IsSameReferenceAs(quiet.Channels[1]);
+  }
+
+  [Test]
   public async Task Upgrade_WithoutALogger_StillUpgradesAndRetiresTheFanoutAsync() {
     var script = new BrokerScript { RefuseFirstDeclareOf = QUEUE };
 

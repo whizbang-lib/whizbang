@@ -185,6 +185,36 @@ public class OperatingModeMatrixTests {
   }
 
   [Test]
+  public async Task Allowlist_AcceptsListedTargetsAndDomains_InheritsFromTheBaseModeAsync() {
+    var modes = _modes(
+      (OperatingModes.ISOLATED, null, [("billing.email", Allowlist)]),
+      ("Restricted", OperatingModes.NORMAL, [("billing.email", Allowlist)]),
+      ("Drill", OperatingModes.ISOLATED, []));
+    modes[OperatingModes.ISOLATED].Allowlists["billing.email"] = ["example.com", "ops@partner.test"];
+    var matrix = new OperatingModeMatrix([_declare("billing.email", _ => { })], modes);
+
+    await Assert.That(matrix.AllowlistAccepts(OperatingModes.ISOLATED, "billing.email", "a@example.com")).IsTrue();
+    await Assert.That(matrix.AllowlistAccepts(OperatingModes.ISOLATED, "billing.email", "mail.EXAMPLE.com")).IsTrue();
+    await Assert.That(matrix.AllowlistAccepts(OperatingModes.ISOLATED, "billing.email", "example.com")).IsTrue();
+    await Assert.That(matrix.AllowlistAccepts(OperatingModes.ISOLATED, "billing.email", "ops@partner.test")).IsTrue();
+    await Assert.That(matrix.AllowlistAccepts(OperatingModes.ISOLATED, "billing.email", "a@notexample.com")).IsFalse();
+    // A custom mode without a list of its own uses its base mode's; a built-in mode without one accepts nothing.
+    await Assert.That(matrix.AllowlistAccepts("Drill", "billing.email", "a@example.com")).IsTrue();
+    await Assert.That(matrix.AllowlistAccepts("Restricted", "billing.email", "a@example.com")).IsFalse();
+    await Assert.That(() => matrix.AllowlistAccepts(OperatingModes.ISOLATED, " ", "x")).Throws<ArgumentException>();
+    await Assert.That(() => matrix.AllowlistAccepts(OperatingModes.ISOLATED, "billing.email", null!)).Throws<ArgumentNullException>();
+
+    var state = new OperatingStateSnapshot(matrix,
+      [new OperatingStateImposition(OperatingStateSource.Configuration, OperatingModes.ISOLATED, "r", "a", DateTimeOffset.UnixEpoch)],
+      isResolved: true, needsResolution: false, fence: null, brokerProtected: false, sequence: 0, since: DateTimeOffset.UnixEpoch);
+    await Assert.That(state.Allows("billing.email", "a@example.com")).IsTrue();
+    await Assert.That(state.Allows("billing.email", "a@elsewhere.test")).IsFalse();
+    await Assert.That(state.Allows(OperatingCapabilities.COMMANDS_ACCEPT, "anything")).IsTrue();
+    await Assert.That(state.Allows(OperatingCapabilities.EXTERNAL, "anything")).IsFalse();
+    await Assert.That(() => state.Allows("billing.email", null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
   public async Task Configuration_OverridesABuiltInDefaultAsync() {
     var matrix = new OperatingModeMatrix([], _modes((OperatingModes.ISOLATED, null, [(SCHEDULES, Allow)])));
 
