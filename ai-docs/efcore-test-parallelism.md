@@ -5,6 +5,9 @@ time under one key, `EFCorePostgresTests`, inherited from `EFCoreTestBase` with 
 shared container's connections", although each test creates a database of its own. An EF Core shard was the last
 suite to finish in every CI run.
 
+The Dapper Postgres project follows the same rules since #2725; its schema template, classification and guards are in
+[dapper-test-parallelism.md](dapper-test-parallelism.md).
+
 ## The rule
 
 1. **A test is parallel unless it says otherwise.** `EFCoreTestBase` carries no `[NotInParallel]`.

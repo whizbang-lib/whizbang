@@ -22,9 +22,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.TestIsolation;
 /// the container's capacity, and the project's parallel limit is sized to it.
 /// </para>
 /// <para>
-/// These rules keep it that way, the same rules the EF Core project keeps (<c>ai-docs/efcore-test-parallelism.md</c>,
-/// which has the Dapper classification too): a new test is parallel unless it says otherwise, and saying otherwise
-/// takes a reason on the attribute's line.
+/// These rules keep it that way, the same rules the EF Core project keeps (<c>ai-docs/efcore-test-parallelism.md</c>;
+/// the Dapper classification is in <c>ai-docs/dapper-test-parallelism.md</c>): a new test is parallel unless it says
+/// otherwise, and saying otherwise takes a reason on the attribute's line.
 /// </para>
 /// </remarks>
 [Category("Integration")]

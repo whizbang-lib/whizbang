@@ -18,7 +18,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// Tests deriving from this class run in parallel (#2725). Each owns its database, so what they share is the
 /// container's capacity, which the assembly's <see cref="PostgresContainerLimit"/> is sized to. A test that shares
 /// something else (a process-wide registry, a static switch) says so with its own <c>[NotInParallel]</c> and a reason;
-/// see <c>ai-docs/efcore-test-parallelism.md</c>.
+/// see <c>ai-docs/dapper-test-parallelism.md</c>.
 /// </para>
 /// <para>
 /// The database is a copy of <see cref="DapperSchemaTemplate"/>, built once per process with the infrastructure schema
