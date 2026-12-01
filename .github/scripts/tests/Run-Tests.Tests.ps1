@@ -192,6 +192,26 @@ Test run summary: Aborted! - A.Tests.dll (net10.0|arm64)
   error: 1
 '@
 
+  # A module that stopped making progress (#2731): the hang dump fired, taking the dump threw, the runtime aborted the
+  # process (exit 134), and `dotnet test` printed only the module's error and the counts of the tests that finished.
+  # The thousand-odd tests still queued never ran, so this is a crash, not cleanup noise.
+  $script:HangDumpOutput = @'
+Hang dump timeout of '00:10:00' expired
+Dumping process 3528 - dotnet
+Error while taking dump of process 3528 - dotnet: System.ArgumentException: A BadImageFormatException has been thrown while parsing the signature.
+Unhandled exception. System.ArgumentException: A BadImageFormatException has been thrown while parsing the signature.
+   at Microsoft.Testing.Platform.Hosts.CommonHost.RunAsync()
+A.Tests.dll (net10.0|arm64) failed [+10/x0/?0] (11m 31s)
+Exit code: 134
+Test run summary: Failed!
+  total: 10
+  failed: 0
+  succeeded: 10
+  skipped: 0
+  error: 1
+Test run completed with non-success exit code: 134.
+'@
+
   # A crash the platform reports only by its exit code: no runtime or platform message reached the output.
   $script:SilentCrashOutput = @'
 Test run summary: Aborted! - A.Tests.dll (net10.0|arm64)
@@ -238,6 +258,25 @@ Describe 'Run-Tests.ps1 reports a crashed test process as a failure (#2231)' -Sk
     $r.ExitCode | Should -Not -Be 0
     $r.Output | Should -Match 'TEST PROCESS CRASHED'
     $r.Output | Should -Match 'exit code 7'
+  }
+
+  It 'fails a <Mode> run whose test module the hang dump killed, naming the hang (#2731)' -ForEach @(
+    @{ Mode = 'Unit' }, @{ Mode = 'AiUnit' }) {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', $Mode, '-Configuration', 'Release', '-NoBuild') -TestOutput $HangDumpOutput -TestExitCode 1
+    ($r.Calls -join "`n") | Should -Match '(?m)^dotnet test ' -Because 'the test step must have run, or a failure here would prove nothing'
+    $r.ExitCode | Should -Not -Be 0
+    $r.Output | Should -Not -Match 'cleanup noise'
+    $r.Output | Should -Not -Match 'All tests passed'
+  }
+
+  It 'names the hang dump as the crash in an AiUnit run (#2731)' {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'AiUnit', '-Configuration', 'Release', '-NoBuild') -TestOutput $HangDumpOutput -TestExitCode 1
+    $r.Output | Should -Match 'TEST PROCESS CRASHED'
+    $r.Output | Should -Match "Hang dump timeout of '00:10:00' expired"
   }
 
   It 'still passes a <Mode> run whose only problem is a broken pipe after every test passed' -ForEach @(
@@ -816,6 +855,7 @@ Describe 'Get-TestRunVerdict' {
     @{ Case = 'an infrastructure error on a zero exit with passing tests'; Overrides = @{ InfrastructureErrors = 1 }; Expected = $false }
     @{ Case = 'exit code 7'; Overrides = @{ ExitCode = 7; InfrastructureErrors = 1 }; Expected = $true }
     @{ Case = 'a crash line on a zero exit'; Overrides = @{ CrashLines = @('Stack overflow.') }; Expected = $true }
+    @{ Case = 'cleanup-noise counts after a hang dump (#2731)'; Overrides = @{ ExitCode = 1; InfrastructureErrors = 1; CrashLines = @("Hang dump timeout of '00:10:00' expired") }; Expected = $true }
   ) {
     (Get-Verdict $Overrides).HasErrors | Should -Be $Expected
   }
@@ -854,12 +894,14 @@ Describe 'Select-TestProcessCrashLine' {
     @{ Line = 'Test host did not exit gracefully.' }
     @{ Line = 'The active run was aborted: Test host process crashed' }
     @{ Line = 'Stack overflow.' }
+    @{ Line = "Hang dump timeout of '00:10:00' expired" }
+    @{ Line = 'Unhandled exception. System.ArgumentException: A BadImageFormatException has been thrown' }
   ) {
     @(Select-TestProcessCrashLine -Line @("  $Line  ")) | Should -Be @($Line)
   }
 
   It 'selects nothing from ordinary output, blank lines or no lines' {
-    @(Select-TestProcessCrashLine -Line @('  succeeded: 10', '', $null, 'System.IO.IOException: Broken pipe', 'a test named Stack overflow. guard')) | Should -HaveCount 0
+    @(Select-TestProcessCrashLine -Line @('  succeeded: 10', '', $null, 'System.IO.IOException: Broken pipe', 'a test named Stack overflow. guard', 'Assert.Throws: Unhandled exception. expected', 'The hang dump timeout is 10m')) | Should -HaveCount 0
     @(Select-TestProcessCrashLine -Line $null) | Should -HaveCount 0
     @(Select-TestProcessCrashLine -Line @()) | Should -HaveCount 0
   }
