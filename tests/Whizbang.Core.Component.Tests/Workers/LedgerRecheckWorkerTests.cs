@@ -86,10 +86,10 @@ public class LedgerRecheckWorkerTests {
     await Assert.That(request.Recheck).IsTrue().Because("a re-check is a compare, never a drill-down or a repair");
     await Assert.That(request.KnownOriginGeneration).IsEqualTo(12L);
     await Assert.That(transport.Published.Single().Envelope.Target).IsEqualTo("origin-svc");
-    var claim = coordinator.TypeLaneClaims.Single();
-    await Assert.That(claim.RecheckedBefore).IsEqualTo(_fixedNow.AddMinutes(-90));
-    await Assert.That(claim.MaxAttempts).IsEqualTo(6);
-    await Assert.That(claim.Limit).IsEqualTo(7);
+    var (recheckedBefore, maxAttempts, _, limit) = coordinator.TypeLaneClaims.Single();
+    await Assert.That(recheckedBefore).IsEqualTo(_fixedNow.AddMinutes(-90));
+    await Assert.That(maxAttempts).IsEqualTo(6);
+    await Assert.That(limit).IsEqualTo(7);
     await Assert.That(metrics.Rechecked).IsEqualTo(3L).Because("each claimed type lane is a re-checked row");
   }
 
