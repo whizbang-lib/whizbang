@@ -799,6 +799,7 @@ public static class ServiceCollectionExtensions {
   /// </summary>
   /// <docs>fundamentals/dispatcher/publish-once</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:AddClaimedEmissionStore_RegistersTheStoreAndTheGeneralPruneOnceAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:AddClaimedEmissionStore_OnAHostWithoutLogging_StillBuildsThePruneStepAsync</tests>
   internal static void _addClaimedEmissionStore(IServiceCollection services, string connectionString) {
     services.TryAddScoped<IClaimedEmissionStore>(_ => new DapperClaimedEmissionStore(connectionString));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, Whizbang.Core.Workers.ClaimedEmissionPruneStep>(sp =>

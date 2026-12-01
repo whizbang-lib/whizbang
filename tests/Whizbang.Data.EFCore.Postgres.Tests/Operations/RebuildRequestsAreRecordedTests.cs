@@ -108,6 +108,20 @@ public class RebuildRequestsAreRecordedTests {
   }
 
   [Test]
+  public async Task AWholePerspectiveRebuildInPlace_WithNoRunStore_IsRunHere_AndRecordedAsEveryStreamAsync() {
+    var host = _host();
+
+    await host.Handler.HandleAsync(new RebuildPerspectiveCommand([PERSPECTIVE], RebuildMode.InPlace));
+
+    var (request, start) = host.Ledger.Requests.Single();
+    await Assert.That(start).IsEqualTo(OperationStart.RunHere);
+    await Assert.That(request.StreamIds).IsNull().Because("a whole-perspective rebuild is recorded as every stream");
+    var (operationId, state, _, _, _) = host.Ledger.Finishes.Single();
+    await Assert.That(operationId).IsEqualTo(request.OperationId);
+    await Assert.That(state).IsEqualTo(OperationState.Succeeded);
+  }
+
+  [Test]
   public async Task ARebuildRunHereThatRefusesItsStreams_IsFinishedRefused_WithTheRebuildsErrorAsync() {
     var host = _host(refuse: true);
 

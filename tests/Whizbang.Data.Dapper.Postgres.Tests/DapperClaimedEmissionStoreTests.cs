@@ -193,6 +193,18 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
     await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<ClaimedEmissionPruneStep>().Count()).IsEqualTo(1);
   }
 
+  [Test]
+  public async Task AddClaimedEmissionStore_OnAHostWithoutLogging_StillBuildsThePruneStepAsync() {
+    var services = new ServiceCollection();
+    ServiceCollectionExtensions._addClaimedEmissionStore(services, "Host=localhost;Database=test;Username=u;Password=p");
+
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+
+    await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<ClaimedEmissionPruneStep>().Count()).IsEqualTo(1)
+      .Because("a host that registers no logging still gets the prune, logging to nowhere");
+  }
+
   // The claims are aged on the database clock, so the cutoff is read from it too: the host clock may disagree.
   private async Task<DateTimeOffset> _databaseNowAsync() {
     await using var connection = new NpgsqlConnection(ConnectionString);
