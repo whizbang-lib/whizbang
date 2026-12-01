@@ -47,3 +47,21 @@ public partial class SchemaTemplateGuardTests {
       .Because("an empty database would have to be migrated, test by test");
   }
 }
+
+/// <summary>
+/// A base-class test's database is a copy of the run's current template: it carries the marker the template was built
+/// with, which no database migrated on its own has (#2725).
+/// </summary>
+[Category("Integration")]
+public class BaseClassDatabaseOriginTests : PostgresTestBase {
+  [Test]
+  public async Task ABaseClassTestsDatabase_IsACopyOfTheCurrentTemplateAsync() {
+    await using var connection = new Npgsql.NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var marker = new Npgsql.NpgsqlCommand("SELECT obj_description('public'::regnamespace, 'pg_namespace')", connection);
+
+    await Assert.That((string?)await marker.ExecuteScalarAsync())
+      .IsEqualTo(DapperSchemaTemplate.MarkerFor(DapperSchemaTemplate.Fingerprint))
+      .Because("the database has to come from the template built for this run's schema, not a migration of its own");
+  }
+}
