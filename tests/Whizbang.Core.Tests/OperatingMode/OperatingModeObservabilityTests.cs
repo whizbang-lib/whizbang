@@ -76,13 +76,13 @@ public class OperatingModeObservabilityTests {
   }
 
   [Test]
-  // Every engine tags every Whizbang span, in the order engines were built, so the newest engine's tag is the one a span
-  // keeps. Run alone, this test's engine is the newest while it runs.
+  // Every engine tags the Whizbang span that becomes current, in the order engines were built, so the newest engine's
+  // tag is the one a span keeps. Run alone, this test's engine is the newest while it runs.
   [NotInParallel]
   public async Task EffectiveMode_IsOnTheResourceAndEveryLogScope_AndUpdatesOnTransitionAsync() {
     using var source = new System.Diagnostics.ActivitySource("Whizbang.OperatingModeTest");
     using var recorder = new System.Diagnostics.ActivityListener {
-      ShouldListenTo = s => s.Name == "Whizbang.OperatingModeTest",
+      ShouldListenTo = s => s.Name is "Whizbang.OperatingModeTest" or "Other.OperatingModeTest",
       Sample = static (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
         System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
     };
@@ -93,6 +93,10 @@ public class OperatingModeObservabilityTests {
     using (var span = source.StartActivity("isolated-work")) {
       await Assert.That(span!.GetTagItem(OperatingModeTelemetry.MODE_ATTRIBUTE)).IsEqualTo("Isolated");
     }
+    using var other = new System.Diagnostics.ActivitySource("Other.OperatingModeTest");
+    using (var span = other.StartActivity("not-whizbang")) {
+      await Assert.That(span!.GetTagItem(OperatingModeTelemetry.MODE_ATTRIBUTE)).IsNull().Because("only Whizbang's spans are tagged");
+    }
     await Assert.That(OperatingModeTelemetry.ResourceAttributes(engine)).IsEquivalentTo(new[] {
       new KeyValuePair<string, object>("whizbang.operating_mode", "Isolated"),
       new KeyValuePair<string, object>("whizbang.environment_id", "env-a"),
@@ -101,6 +105,9 @@ public class OperatingModeObservabilityTests {
 
     options.Set(new OperatingModeOptions());
 
+    // Watching Activity.Current registers no activity listener: a source nobody records stays without listeners.
+    using var unrecorded = new System.Diagnostics.ActivitySource("Whizbang.OperatingModeUnrecorded");
+    await Assert.That(unrecorded.HasListeners()).IsFalse();
     using (var span = source.StartActivity("normal-work")) {
       await Assert.That(span!.GetTagItem(OperatingModeTelemetry.MODE_ATTRIBUTE)).IsEqualTo("Normal");
     }

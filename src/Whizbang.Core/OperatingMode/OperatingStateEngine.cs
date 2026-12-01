@@ -111,19 +111,18 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
           o.Value == CapabilityOutcome.Hold ? 1 : 0, new KeyValuePair<string, object?>("capability", o.Key))),
         description: "1 for each capability held right now (its effects wait and run when it returns), tagged capability.");
     }
-    // Every Whizbang span carries the effective mode. The listener never asks for a span to be created (it samples
-    // nothing), so it costs nothing until something else records Whizbang's spans.
-    _spanTagger = new System.Diagnostics.ActivityListener {
-      ShouldListenTo = static source => source.Name.StartsWith("Whizbang", StringComparison.Ordinal),
-      Sample = static (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
-        System.Diagnostics.ActivitySamplingResult.None,
-      ActivityStarted = activity => activity.SetTag(OperatingModeTelemetry.MODE_ATTRIBUTE, Current.Mode),
-    };
-    System.Diagnostics.ActivitySource.AddActivityListener(_spanTagger);
+    // Every Whizbang span carries the effective mode. Watching Activity.Current rather than registering an activity
+    // listener keeps HasListeners() false where nothing records spans, so no span is created for this alone.
+    System.Diagnostics.Activity.CurrentChanged += _onCurrentActivityChanged;
   }
 
   private readonly System.Diagnostics.Metrics.Counter<long>? _denied;
-  private readonly System.Diagnostics.ActivityListener _spanTagger;
+
+  private void _onCurrentActivityChanged(object? sender, System.Diagnostics.ActivityChangedEventArgs e) {
+    if (e.Current is { } activity && activity.Source.Name.StartsWith("Whizbang", StringComparison.Ordinal)) {
+      _ = activity.SetTag(OperatingModeTelemetry.MODE_ATTRIBUTE, Current.Mode);
+    }
+  }
 
   /// <summary>The environment id this instance runs as (<c>Whizbang:EnvironmentId</c>); null when not set.</summary>
   public string? EnvironmentId => _inputs.Options.EnvironmentId;
@@ -344,7 +343,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
 
   /// <inheritdoc />
   public void Dispose() {
-    _spanTagger.Dispose();
+    System.Diagnostics.Activity.CurrentChanged -= _onCurrentActivityChanged;
     _optionsSubscription?.Dispose();
     _signalSubscription?.Dispose();
     _serialize.Dispose();
