@@ -382,7 +382,13 @@ public static class TransportConsumerBuilderExtensions {
           sp.GetService<TimeProvider>(),
           sp.GetRequiredService<DeadLetterLoggingOptions>(),
           // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
-          sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>())));
+          sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>(),
+          // #2712: the operating state, which the transport registration always brings.
+          sp.GetService<Whizbang.Core.OperatingMode.IOperatingState>())));
+    // #2712: the consumer is one of Whizbang's own operating-mode gates: a tightening pauses its subscriptions before
+    // participants hear of it; a loosening resumes them last.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IOperatingModeGate, TransportConsumerWorkerGate>(
+      static sp => new TransportConsumerWorkerGate(sp)));
     // The consumer dead-letters what it cannot store, so the level option binds here too: a host can register the
     // consumer without the worker pipeline (#1901).
     Whizbang.Core.Configuration.ProcessWideOptionsBinding.AddDeadLetterLogging(services);
@@ -481,4 +487,18 @@ public static class TransportConsumerBuilderExtensions {
     // Ultimate fallback
     return "UnknownService";
   }
+}
+
+/// <summary>
+/// The transport consumer as one of Whizbang's operating-mode gates (#2712), resolved when a transition is applied, so
+/// registering the gate never builds the consumer (or its transport) early. A host with no transport has no consumer,
+/// and the gate does nothing.
+/// </summary>
+/// <param name="services">Where the consumer is resolved.</param>
+/// <docs>operations/operating-mode/framework-behavior#consumers</docs>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeGateRegistrationTests.cs</tests>
+internal sealed class TransportConsumerWorkerGate(IServiceProvider services) : Whizbang.Core.OperatingMode.IOperatingModeGate {
+  /// <inheritdoc />
+  public Task ApplyAsync(Whizbang.Core.OperatingMode.OperatingStateSnapshot state, CancellationToken cancellationToken) =>
+    services.GetService<TransportConsumerWorker>() is { } consumer ? consumer.ApplyAsync(state, cancellationToken) : Task.CompletedTask;
 }

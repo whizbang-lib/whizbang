@@ -25,7 +25,9 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// <param name="tagOptions">Tag options, so a namespace carries the class routed to it.</param>
 /// <exception cref="ArgumentNullException">Thrown when transport is null.</exception>
 public sealed class AsbTrafficClassOpsRateSource(ITransport transport, TagOptions? tagOptions = null) : ITrafficClassOpsRateSource {
-  private readonly ITransport _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+  // The registered transport is the operating-mode guard around the real one (#2712): read the real one.
+  private readonly ITransport _transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(
+    transport ?? throw new ArgumentNullException(nameof(transport)));
   private readonly TagOptions? _tagOptions = tagOptions;
 
   /// <inheritdoc />

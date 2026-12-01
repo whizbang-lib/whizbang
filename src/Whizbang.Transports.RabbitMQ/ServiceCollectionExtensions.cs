@@ -144,6 +144,8 @@ public static class ServiceCollectionExtensions {
     var existingConn = services.Any(sd => sd.ServiceType == typeof(IConnection));
     if (!existingConn) {
       services.AddSingleton<IConnection>(sp => {
+        // #2712: a broker protected for another environment is never connected to.
+        Whizbang.Core.OperatingMode.TransportRegistration.EnsureMayConnect(sp, new Uri(connectionString).Host.ToLowerInvariant());
         var options = sp.GetRequiredService<RabbitMQOptions>();
         var logger = sp.GetService<ILogger<RabbitMQConnectionRetry>>();
         if (logger?.IsEnabled(LogLevel.Information) == true) {
@@ -242,7 +244,7 @@ public static class ServiceCollectionExtensions {
       return new RabbitMqFleetDeadLetterDrainer(
         connectionFactory: () => sp.GetRequiredService<global::RabbitMQ.Client.IConnection>(),
         activeDeadLetterQueues: () =>
-          sp.GetRequiredService<ITransport>() is RabbitMQTransport rmq
+          Whizbang.Core.OperatingMode.TransportDecorators.Innermost(sp.GetRequiredService<ITransport>()) is RabbitMQTransport rmq
             ? rmq.ActiveDeadLetterQueues
             : [],
         importAsync: async (import, ct) => {
@@ -261,7 +263,17 @@ public static class ServiceCollectionExtensions {
     // Register transport. The NON-default TransportNamespaces (topology arc phase 8) open their
     // own connection + channel pool here; with none configured this is EXACTLY today's
     // single-connection factory — _buildNamespaceRouter returns the transport unchanged.
-    services.AddSingleton<ITransport>(sp => {
+    // #2712: the environment fence's broker half: a marker exchange per service naming the binding that owns the broker.
+    services.TryAddSingleton<Whizbang.Core.OperatingMode.IEnvironmentBrokerMarker>(sp => {
+      var uri = new Uri(connectionString);
+      return new OperatingMode.RabbitMqBindingMarker(
+        () => sp.GetRequiredService<IConnection>(),
+        uri.Host + uri.AbsolutePath.TrimEnd('/'),
+        sp.GetService<Whizbang.Core.Observability.IServiceInstanceProvider>()?.ServiceName ?? "service");
+    });
+
+    // #2712: registered behind the operating-mode guard, so every publish and subscribe obeys the operating state.
+    Whizbang.Core.OperatingMode.TransportRegistration.AddWhizbangTransport(services, sp => {
       var options = sp.GetRequiredService<RabbitMQOptions>();
       var connection = sp.GetRequiredService<IConnection>();
       var pool = sp.GetRequiredService<RabbitMQChannelPool>();

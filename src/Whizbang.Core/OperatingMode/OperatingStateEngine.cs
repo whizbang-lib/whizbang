@@ -71,7 +71,8 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       ISignalBus? signalBus,
       WhizbangRunPermit? permit,
       TimeProvider? timeProvider,
-      ILogger<OperatingStateEngine>? logger) {
+      ILogger<OperatingStateEngine>? logger,
+      System.Diagnostics.Metrics.IMeterFactory? meterFactory = null) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(declarations);
     ArgumentNullException.ThrowIfNull(participants);
@@ -94,7 +95,25 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       options.CurrentValue);
     _current = _compose(_inputs, now);
     _optionsSubscription = options.OnChange(changed => _ = _applyConfigurationAsync(changed));
+    if (meterFactory is not null) {
+      var meter = meterFactory.Create(new System.Diagnostics.Metrics.MeterOptions(METER_NAME));
+      _transitions = meter.CreateCounter<long>("whizbang.operating_mode.transitions",
+        description: "Effective operating-mode transitions, tagged from, to and source.");
+      _ = meter.CreateObservableGauge("whizbang.operating_mode.restricted",
+        () => new System.Diagnostics.Metrics.Measurement<int>(
+          string.Equals(Current.Mode, OperatingModes.NORMAL, StringComparison.Ordinal) ? 0 : 1,
+          new KeyValuePair<string, object?>("mode", Current.Mode)),
+        description: "1 while the effective operating mode is not Normal.");
+    }
   }
+
+  /// <summary>The meter the operating state reports on.</summary>
+  public const string METER_NAME = "Whizbang.OperatingMode";
+
+  private readonly System.Diagnostics.Metrics.Counter<long>? _transitions;
+
+  /// <summary>Raised after every transition that changed what a reader sees, with its source and direction.</summary>
+  public event Action<OperatingStateTransition>? Transitioned;
 
   /// <summary>Whether anything (a fence, a store) must run before the state is resolved.</summary>
   public bool NeedsResolution => _store is not null || _fence is not null;
@@ -281,19 +300,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   private async Task<OperatingStateSnapshot> _resolveAsync(CancellationToken cancellationToken) {
     var result = _fence is null ? null : await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
     var fenceOptions = _inputs.Options.Fence;
-    if (result is { Isolates: true } && fenceOptions.RebindEnvironment) {
-      // Whizbang:EnvironmentFence:RebindEnvironment applies only when the fence finds a mismatch: one audited rebind.
-      var rebound = await _fence!.RebindAsync(EnvironmentFenceOptions.SECTION + ":RebindEnvironment", "configuration", cancellationToken)
-        .ConfigureAwait(false);
-      LogRebound(_logger, "configuration", EnvironmentFenceOptions.SECTION + ":RebindEnvironment", rebound.BindingId, _inputs.Configuration.Mode);
-      if (_store is not null) {
-        await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fence, OperatingModes.ISOLATED, _inputs.Configuration.Mode,
-          "environment rebound by configuration", "configuration", ct), cancellationToken).ConfigureAwait(false);
-      }
-      result = await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
-    } else if (fenceOptions.RebindEnvironment && _fence is not null) {
-      LogRebindLeftSet(_logger, OperatingModeDiagnostics.RebindLeftSet.ToString());
-    }
+    result = await _rebindByConfigurationAsync(result, fenceOptions.RebindEnvironment, cancellationToken).ConfigureAwait(false);
     if (result is { Isolates: true }) {
       LogFenceIsolates(_logger, OperatingModeDiagnostics.Describe(result));
       if (fenceOptions.OnRestoreDetected == RestoreResponse.RefuseStart) {
@@ -313,8 +320,43 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     if (_signalBus is not null && _signalSubscription is null) {
       _signalSubscription = _signalBus.Subscribe<OperatingStateChangedSignal>(_onChangedSignal);
     }
+    _logSources(result);
     LogResolved(_logger, Current.Mode, Current.Reason, result?.Verdict);
     return Current;
+  }
+
+  /// <summary>
+  /// Whizbang:EnvironmentFence:RebindEnvironment: applies only when the fence finds a mismatch (one audited rebind, a
+  /// new binding id); while it stays set and finds nothing to rebind, every start warns.
+  /// </summary>
+  private async Task<EnvironmentFenceResult?> _rebindByConfigurationAsync(
+      EnvironmentFenceResult? result, bool rebind, CancellationToken cancellationToken) {
+    if (!rebind || _fence is null) {
+      return result;
+    }
+    if (result is not { Isolates: true }) {
+      LogRebindLeftSet(_logger, OperatingModeDiagnostics.RebindLeftSet.ToString());
+      return result;
+    }
+    var rebound = await _fence.RebindAsync(EnvironmentFenceOptions.SECTION + ":RebindEnvironment", "configuration", cancellationToken)
+      .ConfigureAwait(false);
+    LogRebound(_logger, "configuration", EnvironmentFenceOptions.SECTION + ":RebindEnvironment", rebound.BindingId, _inputs.Configuration.Mode);
+    if (_store is not null) {
+      await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fence, OperatingModes.ISOLATED, _inputs.Configuration.Mode,
+        "environment rebound by configuration", "configuration", ct), cancellationToken).ConfigureAwait(false);
+    }
+    return await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>One line per source, then the effective state: what the startup report shows.</summary>
+  private void _logSources(EnvironmentFenceResult? result) {
+    LogSourceLine(_logger, "configuration", _inputs.Configuration.Mode);
+    if (result is not null) {
+      LogSourceLine(_logger, "environment fence", result.Isolates ? OperatingModes.ISOLATED + " (" + result.Verdict + ")" : "nothing (" + result.Verdict + ")");
+    }
+    if (Current.Impositions.FirstOrDefault(i => i.Source == OperatingStateSource.Runtime) is { } runtime) {
+      LogSourceLine(_logger, "runtime request", runtime.Mode);
+    }
   }
 
   private ValueTask _onChangedSignal(OperatingStateChangedSignal signal) {
@@ -374,6 +416,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
         return (false, null);
       }
       LogTransitioned(_logger, before.Mode, after.Mode, source, after.Reason);
+      _transitions?.Add(1,
+        new KeyValuePair<string, object?>("from", before.Mode),
+        new KeyValuePair<string, object?>("to", after.Mode),
+        new KeyValuePair<string, object?>("source", source.ToString()));
       foreach (var gate in _gates()) {
         await _bestEffortAsync(ct => gate.ApplyAsync(after, ct), cancellationToken).ConfigureAwait(false);
       }
@@ -386,6 +432,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
         await _bestEffortAsync(ct => participant.OnTransitionedAsync(transition, ct).AsTask(), cancellationToken).ConfigureAwait(false);
       }
       _raiseChanged(after);
+      _raiseTransitioned(transition);
       return (true, null);
     } finally {
       _serialize.Release();
@@ -401,6 +448,14 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       _changed = _newSignal();
     }
     changed.TrySetResult();
+  }
+
+  private void _raiseTransitioned(OperatingStateTransition transition) {
+    try {
+      Transitioned?.Invoke(transition);
+    } catch (Exception ex) {
+      LogChangedHandlerFailed(_logger, ex);
+    }
   }
 
   private void _raiseChanged(OperatingStateSnapshot snapshot) {
@@ -539,6 +594,9 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   [LoggerMessage(EventId = 13, Level = LogLevel.Warning,
     Message = "{Diagnostic}: Whizbang:EnvironmentFence:RebindEnvironment is still true, and the fence finds nothing to rebind")]
   static partial void LogRebindLeftSet(ILogger logger, string diagnostic);
+
+  [LoggerMessage(EventId = 15, Level = LogLevel.Information, Message = "Operating mode from {Source}: {Mode}")]
+  static partial void LogSourceLine(ILogger logger, string source, string mode);
 
   [LoggerMessage(EventId = 14, Level = LogLevel.Information,
     Message = "Operating state: runtime request {RequestId} released by {Actor} ({Reason}): released {Released}; effective mode {Effective}")]

@@ -50,7 +50,7 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerDropGateTests.cs:BatchHandler_CompositeWireType_NotDroppedByNoConsumerGateAsync</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs</tests>
 public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
-  Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit {
+  Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit, Whizbang.Core.OperatingMode.IOperatingModeGate {
   /// <summary>
   /// The active body cleanups this worker started and that are still running. Its stop waits for them, so they finish
   /// while the services they resolve are still alive (#1721). Replaces a bag nothing ever added to.
@@ -187,7 +187,10 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     DeadLetterLoggingOptions? deadLetterLogging = null,
     // #2045: the instance's run permit. A close pauses every subscription and a reopening resumes them; a consumer built
     // without one is under no run control.
-    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null
+    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
+    // #2712: the operating state. The consumer neither provisions nor subscribes until whizbang.messaging.consume is
+    // allowed, and pauses its subscriptions when it is held; a consumer built without one is under no operating state.
+    Whizbang.Core.OperatingMode.IOperatingState? operatingState = null
   ) {
 #pragma warning restore S107
     ArgumentNullException.ThrowIfNull(transport);
@@ -239,7 +242,22 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     RunPermit = runPermit ?? new Whizbang.Core.RunControl.WhizbangRunPermit();
     _obedience = RunPermit.Obey((_, _) => _obeyRunPermitAsync());
+    _operatingState = operatingState;
   }
+
+  private readonly Whizbang.Core.OperatingMode.IOperatingState? _operatingState;
+
+  /// <summary>
+  /// Whether this consumer may receive now: the run permit is open and the operating state allows consuming (#2045,
+  /// #2712). One answer for both, so a pause and a held capability close the same gate.
+  /// </summary>
+  private bool _mayReceive =>
+    RunPermit.IsRunning && (_operatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME) ?? true);
+
+  /// <inheritdoc />
+  /// <remarks>A transition of the operating state brings every subscription in line, as a run-permit change does.</remarks>
+  public Task ApplyAsync(Whizbang.Core.OperatingMode.OperatingStateSnapshot state, CancellationToken cancellationToken) =>
+    _obeyRunPermitAsync();
 
   /// <summary>The run permit this consumer obeys (#2045): nothing is received while it is closed.</summary>
   public Whizbang.Core.RunControl.WhizbangRunPermit RunPermit { get; }
@@ -255,7 +273,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private async Task _obeyRunPermitAsync() {
     await _permitGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
     try {
-      if (RunPermit.IsRunning) {
+      if (_mayReceive) {
         await ResumeAllSubscriptionsAsync().ConfigureAwait(false);
       } else {
         await PauseAllSubscriptionsAsync().ConfigureAwait(false);
@@ -272,6 +290,15 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       LogPauseUnderClosedPermitFailed(_logger, ex, address);
     }
   }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Transport consumer: waiting for whizbang.messaging.consume before provisioning or subscribing (operating mode {Mode})")]
+  private static partial void LogWaitingForConsume(ILogger logger, string mode);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Transport consumer: whizbang.provisioning is not allowed in operating mode {Mode}; nothing is provisioned, and "
+      + "the consumer subscribes to the entities that exist")]
+  private static partial void LogProvisioningNotAllowed(ILogger logger, string mode);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "A subscription to {Address} established while the run permit is closed could not be paused; it receives until "
@@ -338,7 +365,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private void _raiseSubscriptionStatusChanged(SubscriptionState state, SubscriptionStatus previousStatus, SubscriptionStatus status) {
     // #2045: a subscription (re)established while the run permit is closed (a reconnect, a recovery, the health monitor)
     // is paused at once, so nothing is received until the permit reopens.
-    if (status == SubscriptionStatus.Healthy && !RunPermit.IsRunning && state.Subscription is { } established) {
+    if (status == SubscriptionStatus.Healthy && !_mayReceive && state.Subscription is { } established) {
       _ = _pauseEstablishedAsync(established, state.Destination.Address);
     }
     var handlers = SubscriptionStatusChanged;
@@ -395,6 +422,13 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     _linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
 
+    // #2712: nothing is provisioned or subscribed before the operating state allows consuming. A consumer that subscribed
+    // and then paused would receive in between, and on a shared broker a receive takes a message from someone else.
+    if (_operatingState is { } operatingState) {
+      LogWaitingForConsume(_logger, operatingState.Mode);
+      _ = await operatingState.WhenAllowedAsync(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME, stoppingToken);
+    }
+
     try {
       // Wait for transport readiness if readiness check is configured
       using (var scope = _scopeFactory.CreateScope()) {
@@ -415,6 +449,11 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
         // Provision infrastructure for owned domains before creating subscriptions
         var provisioner = scope.ServiceProvider.GetService<IInfrastructureProvisioner>();
         var routingOptions = scope.ServiceProvider.GetOptionsValue<RoutingOptions>();
+        // #2712: provisioning is a capability of its own (denied in ReadOnly): without it the consumer subscribes to what exists.
+        if (provisioner != null && !(_operatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.PROVISIONING) ?? true)) {
+          LogProvisioningNotAllowed(_logger, _operatingState.Mode);
+          provisioner = null;
+        }
         if (provisioner != null && routingOptions?.OwnedDomains.Count > 0) {
           if (_logger.IsEnabled(LogLevel.Debug)) {
             var ownedDomainsCount = routingOptions.OwnedDomains.Count;

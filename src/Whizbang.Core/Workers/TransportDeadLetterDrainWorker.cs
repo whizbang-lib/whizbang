@@ -106,8 +106,18 @@ public partial class TransportDeadLetterDrainWorker(
   /// Public so operators can trigger a sweep on demand (e.g. from a maintenance endpoint)
   /// and so the regression suite can exercise the dispatch logic without spinning the loop.
   /// </summary>
+  /// <remarks>
+  /// Draining a broker's dead-letter queue receives from the broker, so it needs whizbang.messaging.consume (#2712):
+  /// while the operating state holds it, a pass drains nothing and the messages stay on the broker.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportDeadLetterDrainWorkerTests.cs:DeadLetterReplay_UnderHold_IsHeldNotSentAsync</tests>
   public async Task DrainOnceAsync(CancellationToken ct) {
     using var scope = _scopeFactory.CreateScope();
+    if (scope.ServiceProvider.GetService<Whizbang.Core.OperatingMode.IOperatingState>() is { } state
+        && !state.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME)) {
+      LogDrainHeld(_logger, state.Mode);
+      return;
+    }
     var drainers = scope.ServiceProvider.GetServices<ITransportDeadLetterDrainer>().ToList();
     if (drainers.Count == 0) {
       // Warn ONCE: an enabled drain worker with zero drainers means broker dead-letter
@@ -149,6 +159,10 @@ public partial class TransportDeadLetterDrainWorker(
   [LoggerMessage(EventId = 3, Level = LogLevel.Information,
     Message = "TransportDeadLetterDrainWorker stopped")]
   static partial void LogStopped(ILogger logger);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Debug,
+    Message = "Broker dead-letter drain held in operating mode {Mode}: whizbang.messaging.consume is not allowed, so nothing is drained")]
+  private static partial void LogDrainHeld(ILogger logger, string mode);
 
   [LoggerMessage(EventId = 8, Level = LogLevel.Warning,
     Message = "TransportDeadLetterDrainWorker is ENABLED but no ITransportDeadLetterDrainer is registered — broker dead-letter queues will NOT be recovered (see the transport hosting registration)")]

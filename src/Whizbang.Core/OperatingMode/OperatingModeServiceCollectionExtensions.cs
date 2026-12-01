@@ -52,7 +52,8 @@ public static class OperatingModeServiceCollectionExtensions {
       sp.GetService<ISignalBus>(),
       sp.GetService<WhizbangRunPermit>(),
       sp.GetService<TimeProvider>(),
-      sp.GetLoggerOrNullLogger<OperatingStateEngine>()));
+      sp.GetLoggerOrNullLogger<OperatingStateEngine>(),
+      sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
     services.TryAddSingleton<IOperatingState>(static sp => sp.GetRequiredService<OperatingStateEngine>());
     services.TryAddSingleton<IOperatingModeController>(static sp => sp.GetRequiredService<OperatingStateEngine>());
     services.TryAddSingleton(static sp => new OperatingStateResolutionService(
@@ -62,6 +63,9 @@ public static class OperatingModeServiceCollectionExtensions {
       ResolutionRetryDelay,
       sp.GetLoggerOrNullLogger<OperatingStateResolutionService>()));
     services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<OperatingStateResolutionService>());
+    // The effective mode on health: anything but Normal reports PausedByDesign, with the mode and the reason.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Health.IWhizbangHealthSource, OperatingModeHealthSource>(
+      static sp => new OperatingModeHealthSource(sp.GetRequiredService<IOperatingState>())));
     return services;
   }
 

@@ -160,6 +160,8 @@ public static class ServiceCollectionExtensions {
     var existingRegistration = services.Any(sd => sd.ServiceType == typeof(Azure.Messaging.ServiceBus.ServiceBusClient));
     if (!existingRegistration) {
       services.AddSingleton(sp => {
+        // #2712: a namespace protected for another environment is never connected to, so no client is created.
+        Whizbang.Core.OperatingMode.TransportRegistration.EnsureMayConnect(sp, NamespaceOf(connectionString));
         var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<AzureServiceBusOptions>>().Value;
         var logger = sp.GetService<ILogger<AzureServiceBusConnectionRetry>>();
         if (logger?.IsEnabled(LogLevel.Information) == true) {
@@ -191,7 +193,9 @@ public static class ServiceCollectionExtensions {
     // The NON-default TransportNamespaces (topology arc phase 8) resolve their own clients
     // here too; with no extra namespaces configured this is EXACTLY today's single-client
     // factory — _buildNamespaceRouter short-circuits to the default transport instance.
-    services.AddSingleton<ITransport>(sp => {
+    // #2712: registered behind the operating-mode guard, so every publish and subscribe obeys the operating state.
+    Whizbang.Core.OperatingMode.TransportRegistration.AddWhizbangTransport(services, sp => {
+      Whizbang.Core.OperatingMode.TransportRegistration.EnsureMayConnect(sp, NamespaceOf(connectionString));
       var logger = sp.GetService<ILogger<AzureServiceBusTransport>>();
       var client = sp.GetRequiredService<Azure.Messaging.ServiceBus.ServiceBusClient>();
 
@@ -214,6 +218,13 @@ public static class ServiceCollectionExtensions {
 
       return _buildNamespaceRouter(sp, jsonOptions, transport, nonDefaultNamespaces);
     });
+
+    // #2712: the environment fence's broker half: a marker topic per service naming the binding that owns the namespace.
+    services.TryAddSingleton<Whizbang.Core.OperatingMode.IEnvironmentBrokerMarker>(sp =>
+      new OperatingMode.AzureServiceBusBindingMarker(
+        () => sp.GetService<IServiceBusAdminClient>(),
+        NamespaceOf(connectionString) ?? "unknown",
+        sp.GetService<Whizbang.Core.Observability.IServiceInstanceProvider>()?.ServiceName ?? "service"));
 
     // Managed-resource health: the idle ops-rate self-check DEGRADES the "transport" component
     // while the projected idle broker-op rate exceeds the warning threshold (it recovers when a
@@ -388,7 +399,7 @@ public static class ServiceCollectionExtensions {
     // it. Optional: a container without the Whizbang worker pipeline keeps pre-8.5 behavior.
     var poisonDetector = sp.GetService<Whizbang.Core.Routing.IPoisonMessageDetector>();
 
-    return new AzureServiceBusTransport(
+    var transport = new AzureServiceBusTransport(
       client, jsonOptions, options, logger, adminClient,
       receptorRegistry: receptorRegistry,
       perspectiveRegistry: perspectiveRegistry,
@@ -401,6 +412,28 @@ public static class ServiceCollectionExtensions {
       // #1996: the receptor interceptors gate a raw receptor as they gate every other receptor
       receptorInterceptors: sp.GetService<Whizbang.Core.Security.ReceptorInterceptorPipeline>(),
       acceptorMetrics: sp.GetService<AsbAcceptorMetrics>());
+    // #2712: deleting and recreating a subscription drops every message in it, so it is its own capability, denied
+    // outside Normal; the transport logs what it would have recreated and leaves the subscription as it is.
+    var operatingState = sp.GetService<Whizbang.Core.OperatingMode.IOperatingState>();
+    if (operatingState is not null) {
+      transport.RecreateAllowed = () => operatingState.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.PROVISIONING_RECREATE);
+    }
+    return transport;
+  }
+
+  /// <summary>
+  /// The fully qualified namespace a connection string names (lower-cased), or null when it names none: what the
+  /// protected-namespace check and the environment fence's broker marker compare (#2712).
+  /// </summary>
+  /// <param name="connectionString">An Azure Service Bus connection string.</param>
+  /// <returns>The namespace's host name, or null.</returns>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusOperatingModeTests.cs:NamespaceOf_ReadsTheFullyQualifiedNamespaceAsync</tests>
+  internal static string? NamespaceOf(string connectionString) {
+    try {
+      return Azure.Messaging.ServiceBus.ServiceBusConnectionStringProperties.Parse(connectionString).FullyQualifiedNamespace?.ToLowerInvariant();
+    } catch (FormatException) {
+      return null;
+    }
   }
 
   /// <summary>
@@ -432,6 +465,9 @@ public static class ServiceCollectionExtensions {
 
     if (merged.Count == 0) {
       return defaultTransport;
+    }
+    foreach (var namespaceConnectionString in merged.Values) {
+      Whizbang.Core.OperatingMode.TransportRegistration.EnsureMayConnect(sp, NamespaceOf(namespaceConnectionString));
     }
 
     var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<AzureServiceBusOptions>>().Value;
