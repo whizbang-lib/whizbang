@@ -313,6 +313,30 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
       .Throws<OperationCanceledException>();
   }
 
+  [Test]
+  public async Task IntegrityRearmTypeLanesForWindow_WithTheLedgerUnavailable_ReArmsNothingAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_rearm_type_lanes_for_window");
+
+    var rearmed = await ((IWorkCoordinator)_build(ctx)).IntegrityRearmTypeLanesForWindowAsync(
+      _originId, [new IntegrityRepairLedger.DivergenceKey(_originId, null, "OrderCreated", Guid.Empty)], 0, 300, 8, DateTimeOffset.UtcNow);
+
+    await Assert.That(rearmed).IsEqualTo(0).Because("the row keeps its window until the next comparison reports the other one");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityRearmTypeLanesForWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityRearmTypeLanesForWindowAsync(
+        _originId, [new IntegrityRepairLedger.DivergenceKey(_originId, null, "OrderCreated", Guid.Empty)], 0, 300, 8,
+        DateTimeOffset.UtcNow, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
   private static StreamDigest _storedDigest() => new() {
     TenantScope = "tenant-a",
     EventType = "OrderCreated",

@@ -3632,6 +3632,50 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<bool>?>(null);
 
   /// <summary>
+  /// #2723: re-arms each type-lane row (the empty stream) of <paramref name="typeKeys"/> that repair gave up on (marked
+  /// unhealable, exhausted, or at <paramref name="maxRepairAttempts"/>) when a comparison now reports its type short in
+  /// a different window than the one the row holds: the row takes the reported window and a fresh attempt budget, so a
+  /// real gap elsewhere in the type's history is asked for, though it is smaller than the deficit the row recorded. A row
+  /// whose window is the reported one, a row still being repaired and a per-stream row are left as they are. A lifted
+  /// unhealable mark counts as a reopened bucket. Returns the rows re-armed. Default 0 (no ledger).
+  /// </summary>
+  /// <param name="originServiceId">The origin the comparison was against.</param>
+  /// <param name="typeKeys">The type lanes the comparison found short (stream ids are ignored).</param>
+  /// <param name="windowFrom">The reported window's start (null: from the start, 0).</param>
+  /// <param name="windowUntil">The reported window's end.</param>
+  /// <param name="maxRepairAttempts">A row at this many repair attempts counts as exhausted.</param>
+  /// <param name="now">The comparison's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows re-armed.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  Task<int> IntegrityRearmTypeLanesForWindowAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
+    int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #2723: claims up to <paramref name="limit"/> type-lane rows (the empty stream) of <paramref name="originIds"/> that
+  /// repair gave up on (marked unhealable, exhausted, or at <paramref name="maxRepairAttempts"/>) and that were not
+  /// re-checked since <paramref name="recheckedBefore"/>, least recently re-checked first, stamping each as re-checked at
+  /// <paramref name="now"/>. The idle re-check asks each one's origin for its type's roll-up over the whole history; a
+  /// roll-up that matches heals the row, whatever the seal and the other types. Default none (no ledger).
+  /// </summary>
+  /// <param name="originIds">The origins whose request topic is known.</param>
+  /// <param name="recheckedBefore">A row re-checked at or after this is not claimed.</param>
+  /// <param name="maxRepairAttempts">A row at this many repair attempts counts as exhausted.</param>
+  /// <param name="now">The tick's clock, stamped on each claimed row.</param>
+  /// <param name="limit">The most rows claimed.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The claimed type lanes, each keyed with the empty stream.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-repair-gave-up-on-is-rechecked-over-the-whole-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
+    IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+
+  /// <summary>
   /// #2349: whether the audit asks an origin this cycle. <see cref="IntegrityAskDecision.Skip"/> when a full match is
   /// remembered, none of its four values moved, and the last ask is younger than <paramref name="maxSkip"/>; any other
   /// answer asks and records <paramref name="now"/> as the last ask. Default

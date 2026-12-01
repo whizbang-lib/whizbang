@@ -3357,6 +3357,17 @@ public partial class IntegrityManifestReceptorTests {
         && s.DigestLo == o.DigestLo && s.DigestHi == o.DigestHi))]);
     }
 
+    /// <summary>#2723: each re-arm of type lanes for a reported window, and how many rows it answers re-armed.</summary>
+    public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, long? From, long Until, int MaxAttempts)> Rearms { get; } = [];
+    public int RearmAnswer { get; set; }
+
+    public Task<int> IntegrityRearmTypeLanesForWindowAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
+        int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      Rearms.Add((originServiceId, typeKeys, windowFrom, windowUntil, maxRepairAttempts));
+      return Task.FromResult(RearmAnswer);
+    }
+
     /// <summary>#2699: each whole-surface type-lane heal asked for, and the ages it answers (null: unsupported).</summary>
     public List<(Guid Origin, long Through)> TypeLaneHeals { get; } = [];
     public IReadOnlyList<double>? TypeLaneHealAges { get; set; } = [];
