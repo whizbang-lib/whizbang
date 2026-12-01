@@ -363,6 +363,18 @@ public class LedgerRecheckWorkerTests {
   }
 
   [Test]
+  public async Task RecheckTick_WithoutMetrics_StillAsksForTheTypeLanesAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin, withMetrics: false);
+    coordinator.TypeLanes.Add(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", Guid.Empty));
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    await Assert.That(_deserializeManifestRequest(transport.Published.Single().Envelope).Level).IsEqualTo(ManifestLevel.Types)
+      .Because("counting is optional; the type-lane re-check is not");
+  }
+
+  [Test]
   public async Task Constructor_RejectsMissingOptions_AndDefaultsTheClockAsync() {
     var scopeFactory = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
 
