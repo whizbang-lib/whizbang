@@ -156,6 +156,8 @@ public static class OperationalTableRegistry {
     _rolling("wh_multi_stream_runs", OperationalCategory.Queues, "own retention: MultiStreamCommandOptions.CompletedRunRetention (7 days)"),
     _state("wh_notify_state", "instances and notification keys"),
     _state("wh_offload_claims", "offloaded bodies; expire after MessageBodyOffloadOptions.PassiveExpiry"),
+    _rolling("wh_operations", OperationalCategory.Queues,
+      "own retention: OperationLedgerOptions.FinishedRetention (7 days) for finished operations; an unfinished one stays until it finishes (#2724)"),
     _state("wh_origin_position_unknown",
       "received events held without a position that their origin cannot place: a row leaves with its event (#2544)"),
     _state("wh_origin_position_walk", "origins: one position-fill cursor each (#2544)"),
