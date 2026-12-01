@@ -27,7 +27,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// writes the columns, the store reloads a Split model from them, and SQL filters and sorts on them.
 /// </summary>
 /// <docs>fundamentals/perspectives/physical-fields#column-names</docs>
-[NotInParallel("PostgreSQL")]
 public class DapperMixedCaseColumnsTests : PostgresTestBase {
   private const string TABLE = "wh_per_dapper_mixed_case";
 

@@ -44,13 +44,8 @@ public class PostgresSchemaInitializerTypeCompareTests {
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpschematype")).Name;
 
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-#pragma warning disable S2077 // The database name is the test's own generated test_<guid>; a database name cannot be a query parameter.
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
-#pragma warning restore S2077
 
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName

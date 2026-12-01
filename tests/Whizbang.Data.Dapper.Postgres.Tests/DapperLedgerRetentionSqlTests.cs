@@ -15,7 +15,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/workers/maintenance-steps#ledger-retention</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/221_LedgerRetention.sql</code-under-test>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 public class DapperLedgerRetentionSqlTests : PostgresTestBase {
 

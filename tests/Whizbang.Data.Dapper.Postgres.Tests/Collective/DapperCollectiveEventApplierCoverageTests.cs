@@ -27,7 +27,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// Each generated statement here (jsonb_set, the scope->>'…' predicate) is genuinely Postgres SQL, so
 /// these branches can only be reached against a real server — there is no fakes-only route to them.
 /// </summary>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
   private const string TABLE = "wh_per_collective_dapper_coverage";

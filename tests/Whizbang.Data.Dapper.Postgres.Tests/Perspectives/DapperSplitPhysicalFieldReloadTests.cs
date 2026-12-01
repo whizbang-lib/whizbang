@@ -24,7 +24,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// values, silently, on every event that does not set them.
 /// </summary>
 /// <remarks>Driven through the generated runner, so the load, the apply and the write are the ones an application runs.</remarks>
-[NotInParallel("PostgreSQL")]
+[NotInParallel("SplitPhysicalFieldRegistry.VectorModel")] // its tests register different process-wide split maps for the one test-local VectorModel
 public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_split_reload";
   private static readonly float[] _components = [1f, 2f, 3f];

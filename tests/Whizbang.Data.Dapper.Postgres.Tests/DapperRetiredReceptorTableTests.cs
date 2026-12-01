@@ -27,10 +27,7 @@ public class DapperRetiredReceptorTableTests {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _databaseName = $"retired_{Guid.NewGuid():N}";
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_databaseName}");
+    _databaseName = (await PerTestDatabaseFactory.CreateAsync("dpretiredtable")).Name;
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _databaseName,
     }.ConnectionString;

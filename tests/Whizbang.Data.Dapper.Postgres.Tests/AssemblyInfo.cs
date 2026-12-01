@@ -4,6 +4,7 @@
 using TUnit.Core;
 using Whizbang.Data.Dapper.Postgres.Tests;
 
-// Limit concurrent Postgres tests to 15 to prevent overwhelming the system
-// with too many PostgreSQL containers (each test gets its own container)
+// Every test in the project runs under one limit sized to the shared container's connections (#2725). Tests share one
+// container and each owns a database on it; they are parallel by default. See PostgresTestBase and
+// ai-docs/efcore-test-parallelism.md for when one serializes and why.
 [assembly: ParallelLimiter<PostgresContainerLimit>]

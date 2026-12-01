@@ -15,7 +15,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// commit order (#963), the order the perspective worker applies them in.
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 [Category("CollectiveEvents")]
 public class DapperCollectiveSinkQueueTests : PostgresTestBase {

@@ -31,7 +31,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <docs>operations/infrastructure/partitioned-ledgers#pg-partman</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/PartitionMaintenance.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/PartitionStrategyAnnouncer.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 public class PgPartmanPartitionMaintenanceTests : PostgresTestBase {
   private const string TABLE = "wh_partition_probe";

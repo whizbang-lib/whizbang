@@ -24,7 +24,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.Postgres/Perspectives/PostgresPerspectiveTableSwapper.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperPostgresPerspectiveStore.cs</code-under-test>
 [Category("Integration")]
-[NotInParallel("PostgreSQL")]
 public partial class PostgresPerspectiveTableSwapperTests : PostgresTestBase {
   private const string LIVE = "wh_per_swap_order";
   private const string SHADOW = LIVE + "_bg";
@@ -410,7 +409,9 @@ public partial class PostgresPerspectiveTableSwapperTests : PostgresTestBase {
     bounded.CancelAfter(TimeSpan.FromSeconds(30));
     await using var probe = await _openAsync();
     while (!await probe.QuerySingleAsync<bool>(
-        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = to_regclass(@table) AND NOT granted)", new { table })) {
+        // pg_locks is cluster-wide, and every copy of the schema template has the same relation OIDs: name the database.
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = to_regclass(@table) AND NOT granted "
+        + "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))", new { table })) {
       await Task.Delay(20, bounded.Token);
     }
   }

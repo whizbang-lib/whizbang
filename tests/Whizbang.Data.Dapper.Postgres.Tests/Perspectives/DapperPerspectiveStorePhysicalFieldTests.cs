@@ -16,7 +16,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// The Dapper store writes a perspective's physical columns, on insert and on update, so a query or an
 /// index that reads a promoted property from its column sees the value rather than NULL.
 /// </summary>
-[NotInParallel("PostgreSQL")]
 public class DapperPerspectiveStorePhysicalFieldTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_physical";
   private JsonSerializerOptions _jsonOptions = null!;

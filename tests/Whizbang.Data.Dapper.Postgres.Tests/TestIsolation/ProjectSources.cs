@@ -21,13 +21,17 @@ internal static class ProjectSources {
     throw new InvalidOperationException("Could not locate the whizbang repository root from AppContext.BaseDirectory");
   }
 
-  /// <summary>Every source file of the project, by its path relative to the project, with '/' separators.</summary>
+  /// <summary>
+  /// Every source file of the project, by its path relative to the project, with '/' separators: build output and the
+  /// generators' cache under <c>.whizbang</c> left out.
+  /// </summary>
   internal static List<(string Path, string Text)> All() {
     var projectDirectory = ProjectDirectory();
     var separator = Path.DirectorySeparatorChar;
     return [.. Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
       .Where(path => !path.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
-        && !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal))
+        && !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
+        && !path.Contains($"{separator}.whizbang{separator}", StringComparison.Ordinal))
       .Select(path => (Path.GetRelativePath(projectDirectory, path).Replace(separator, '/'), File.ReadAllText(path)))
       .OrderBy(source => source.Item1, StringComparer.Ordinal)];
   }

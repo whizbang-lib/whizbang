@@ -20,7 +20,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// the normalized type name; leased rows and every other type are left alone.
 /// </summary>
 [Category("Integration")]
-[NotInParallel(nameof(DapperDiscardPendingMessagesTests))]
 public class DapperDiscardPendingMessagesTests : PostgresTestBase {
   private const string REQUEST_TYPE =
     "Whizbang.Core.Messaging.RequestRedeliveryCommand, Whizbang.Core, Version=0.1.0.0, Culture=neutral, PublicKeyToken=null";

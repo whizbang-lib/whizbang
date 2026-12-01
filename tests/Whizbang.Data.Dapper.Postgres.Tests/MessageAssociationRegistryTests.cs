@@ -29,11 +29,8 @@ public class MessageAssociationRegistryTests {
     await SharedPostgresContainer.InitializeAsync();
 
     // Create unique database for THIS test
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpmsgassoc")).Name;
 
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
 
     // Build connection string for the test database
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {

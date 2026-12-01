@@ -23,7 +23,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// the resolver's scope filter is the SOLE predicate: a tenant-A event archives every tenant-A row and
 /// leaves tenant-B rows untouched, via a single <c>UPDATE … SET data = jsonb_set(...) WHERE scope-&gt;&gt;…</c>.
 /// </summary>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
 
   private const string TABLE = "wh_per_collective_dapper";

@@ -65,6 +65,7 @@ public class DapperRowRetentionTests : PostgresTestBase {
   }
 
   [Test]
+  [NotInParallel] // registers stream groups and then clears the process-wide stream group registry every maintenance cycle reads
   public async Task TheMaintenanceCycle_AdoptsTheDeclaredWindow_SweepsExpiredRows_AndCascadesToTheGroupAsync() {
     var expired = Guid.CreateVersion7();
     var live = Guid.CreateVersion7();

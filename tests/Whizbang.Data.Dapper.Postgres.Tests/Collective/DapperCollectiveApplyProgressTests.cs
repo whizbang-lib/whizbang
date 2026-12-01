@@ -24,7 +24,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// </summary>
 /// <tests>src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveEventApplier.cs</tests>
 /// <tests>src/Whizbang.Data.Postgres/Collective/CollectiveApplyProgress.cs</tests>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectiveApplyProgressTests : PostgresTestBase {
   private const string TABLE = "wh_per_collective_dapper_progress";
   private const string TENANT = "t-progress";

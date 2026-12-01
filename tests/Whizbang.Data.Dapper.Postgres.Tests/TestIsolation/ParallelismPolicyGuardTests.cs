@@ -186,6 +186,7 @@ public partial class ParallelismPolicyGuardTests {
 
     await Assert.That(_limitsTheAssembly().IsMatch(assemblyInfo.Text)).IsTrue()
       .Because("without the limit TUnit runs eight tests per processor, more than the one container has connections for");
+    await Assert.That(new PostgresContainerLimit().Limit).IsEqualTo(PostgresContainerLimit.MAX_CONCURRENT_TESTS);
   }
 
   /// <summary>

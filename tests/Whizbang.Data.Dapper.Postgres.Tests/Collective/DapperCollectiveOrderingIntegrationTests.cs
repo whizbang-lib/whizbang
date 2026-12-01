@@ -25,7 +25,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
 /// <tests>src/Whizbang.Data.Postgres/Collective/CollectivePredicateSqlCompiler.cs</tests>
-[NotInParallel("PostgreSQL")]
 [Category("CollectiveEvents")]
 public class DapperCollectiveOrderingIntegrationTests : PostgresTestBase {
   private const string TABLE = "wh_per_dapper_ranked";

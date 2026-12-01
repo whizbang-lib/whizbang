@@ -51,7 +51,6 @@ public sealed class DapperRowListPerspective : IPerspectiveFor<DapperRowList, Da
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRunnerBase.StreamFold.cs</code-under-test>
 /// <docs>fundamentals/perspectives/fold-on-read#drivers</docs>
-[NotInParallel("PostgreSQL")]
 public class DapperStreamModelTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_row_list";
 

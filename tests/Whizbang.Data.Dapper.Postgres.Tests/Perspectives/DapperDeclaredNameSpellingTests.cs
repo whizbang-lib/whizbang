@@ -38,7 +38,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.Postgres/Perspectives/DeclaredKeySpellingPass.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/ServiceCollectionExtensions.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 public class DapperDeclaredNameSpellingTests : PostgresTestBase {
   private const string TABLE = "wh_per_dapper_declared_picture";
   private const string EMPTY = "{}";

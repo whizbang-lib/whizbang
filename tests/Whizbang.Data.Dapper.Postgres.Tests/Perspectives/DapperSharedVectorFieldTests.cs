@@ -29,7 +29,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperPostgresPerspectiveStore.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Generators/PerspectiveSchemaGenerator.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Generators/PerspectiveRunnerGenerator.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 public class DapperSharedVectorFieldTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_shared_vector";
   private static readonly float[] _edge = [-0f, float.Epsilon, float.MaxValue];

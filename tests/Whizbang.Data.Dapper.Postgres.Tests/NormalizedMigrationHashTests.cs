@@ -35,10 +35,7 @@ public class NormalizedMigrationHashTests {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _databaseName = $"test_{TrackedGuid.New().Value:N}";
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_databaseName}");
+    _databaseName = (await PerTestDatabaseFactory.CreateAsync("dpmighash")).Name;
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _databaseName
     }.ConnectionString;
