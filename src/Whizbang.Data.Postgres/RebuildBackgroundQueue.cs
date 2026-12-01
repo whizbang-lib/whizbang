@@ -21,6 +21,12 @@ internal sealed class RebuildBackgroundQueue {
   private readonly Channel<(string PerspectiveName, RebuildOrigin Origin)> _channel =
     Channel.CreateUnbounded<(string, RebuildOrigin)>();
 
+  /// <summary>RED stub (#2724).</summary>
+  public RebuildBackgroundQueue(Whizbang.Data.Postgres.Operations.IOperationLedgerStore store) => Store = store;
+
+  /// <summary>RED stub (#2724).</summary>
+  public Whizbang.Data.Postgres.Operations.IOperationLedgerStore Store { get; }
+
   /// <summary>How many rebuilds are queued and not yet started.</summary>
   public int Pending => _channel.Reader.Count;
 
@@ -30,6 +36,15 @@ internal sealed class RebuildBackgroundQueue {
   public void Enqueue(string perspectiveName, RebuildOrigin origin) =>
     // An unbounded channel that is never completed always accepts a write.
     _ = _channel.Writer.TryWrite((perspectiveName, origin));
+
+  /// <summary>RED stub (#2724).</summary>
+  public Task<bool> EnqueueAsync(Whizbang.Data.Postgres.Operations.OperationRequest request, CancellationToken cancellationToken) {
+    _ = (Store, request, cancellationToken);
+    return Task.FromResult(false);
+  }
+
+  /// <summary>RED stub (#2724).</summary>
+  public void Wake() => _ = Pending;
 }
 
 /// <summary>
@@ -44,7 +59,27 @@ internal sealed partial class RebuildBackgroundWorker : BackgroundService {
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly ILogger<RebuildBackgroundWorker> _logger;
 
-  public RebuildBackgroundWorker(RebuildBackgroundQueue queue, IServiceScopeFactory scopeFactory, ILogger<RebuildBackgroundWorker> logger) {
+  /// <summary>RED stub (#2724).</summary>
+  internal const int MAX_ATTEMPTS = 3;
+
+  /// <summary>RED stub (#2724).</summary>
+  internal static readonly TimeSpan REAP_INTERVAL = TimeSpan.FromHours(1);
+
+  /// <summary>RED stub (#2724).</summary>
+  public event Action<int> OnPassCompleted = static _ => { };
+
+  /// <summary>RED stub (#2724).</summary>
+  internal Task<int> RunOnceAsync(CancellationToken cancellationToken) {
+    _ = cancellationToken;
+    OnPassCompleted(0);
+    return Task.FromResult(0);
+  }
+
+  public RebuildBackgroundWorker(
+      RebuildBackgroundQueue queue, IServiceScopeFactory scopeFactory, ILogger<RebuildBackgroundWorker> logger,
+      Microsoft.Extensions.Options.IOptions<Whizbang.Core.Operations.OperationLedgerOptions> options, TimeProvider? timeProvider,
+      Whizbang.Core.RunControl.WhizbangRunPermit? runPermit) {
+    _ = (options, timeProvider, runPermit);
     ArgumentNullException.ThrowIfNull(queue);
     ArgumentNullException.ThrowIfNull(scopeFactory);
     ArgumentNullException.ThrowIfNull(logger);

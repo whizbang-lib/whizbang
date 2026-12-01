@@ -543,7 +543,10 @@ public partial class StartupParityTests {
     // The Dapper driver registered neither, so a Dapper host could rebuild only by calling the rebuilder itself.
     await Assert.That(_hostedCount<RebuildCommandReceptorRegistrar>(composed!)).IsEqualTo(1)
       .Because("RebuildPerspectiveCommand is handled the same way on both drivers");
-    await Assert.That(_hostedCount<RebuildBackgroundWorker>(composed!)).IsEqualTo(1);
+    await Assert.That(_hostedCount<Whizbang.Core.Startup.StartupStageGatedService<RebuildBackgroundWorker>>(composed!)).IsEqualTo(1);
+    await Assert.That(composed!.Count(d => d.ServiceType == typeof(Whizbang.Core.Operations.IOperationLedger)
+      && d.ImplementationInstance is not Whizbang.Core.INullDefault)).IsEqualTo(1)
+      .Because("each driver records rebuild requests in, and answers the operator query from, the operations ledger");
     await Assert.That(composed!.Count(d => d.ServiceType == typeof(RebuildBackgroundQueue))).IsEqualTo(1);
   }
 

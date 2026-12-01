@@ -89,12 +89,13 @@ internal static class RebuildCommandRegistration {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RebuildCommandReceptorRegistrar>(sp =>
       new RebuildCommandReceptorRegistrar(sp)));
     // #1353: a whole-perspective blue-green rebuild runs on this worker, off the inbox handler's budget.
-    services.TryAddSingleton(_ => new RebuildBackgroundQueue());
+    services.TryAddSingleton(sp => new RebuildBackgroundQueue(sp.GetRequiredService<Whizbang.Data.Postgres.Operations.IOperationLedgerStore>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RebuildBackgroundWorker>(sp =>
       new RebuildBackgroundWorker(
         sp.GetRequiredService<RebuildBackgroundQueue>(),
         sp.GetRequiredService<IServiceScopeFactory>(),
-        sp.GetRequiredService<ILogger<RebuildBackgroundWorker>>())));
+        sp.GetRequiredService<ILogger<RebuildBackgroundWorker>>(),
+        Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Operations.OperationLedgerOptions()), null, null)));
     return services;
   }
 }

@@ -44,6 +44,8 @@ public sealed class RunPermitAuditTests {
   /// <summary>Takes work for this instance and obeys the permit itself.</summary>
   private static readonly HashSet<string> _obeysThePermit = new(StringComparer.Ordinal) {
     "ClaimWorker", "CoalesceShipWorker", "MultiStreamCommandWorker", "ScheduleWorker", "TransportConsumerWorker",
+    // Claims queued rebuilds from the operations ledger, which another instance may have queued (#2724).
+    "RebuildBackgroundWorker",
     // Registered by the host itself rather than the library; it obeys the container's permit by default all the same.
     "ServiceBusConsumerWorker",
   };
@@ -105,8 +107,6 @@ public sealed class RunPermitAuditTests {
     // Operator-driven or fleet-wide recovery: it returns dead letters to the queues for every instance; this instance
     // takes them back only through the claim worker and the consumer, which obey the permit.
     "DeadLetterRecoveryWorker", "TransportDeadLetterDrainWorker", "SubscriptionExpansionWorker",
-    // Fed only by a command receptor, whose dispatch arrives through the obeying consumer and claim worker.
-    "RebuildBackgroundWorker",
   };
 
   /// <summary>#2092: the paced backfill is hosted by the turnkey pipeline, and does its work on the maintainer's turn.</summary>
