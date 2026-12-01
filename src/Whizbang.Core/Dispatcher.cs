@@ -4441,7 +4441,21 @@ public abstract partial class Dispatcher(
   [DebuggerStepThrough]
   [StackTraceHidden]
 #endif
-  public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default) {
+  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default)
+    => PublishOnceAsync(claimKey, eventData, TrackedGuid.New(), cancellationToken);
+
+  /// <summary>
+  /// <see cref="PublishOnceAsync{TEvent}(string, TEvent, CancellationToken)"/>, claiming under
+  /// <paramref name="claimedById"/> so the holder can be read back through
+  /// <see cref="IClaimedEmissionStore.GetClaimedByAsync"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherPublishOnceTests.cs:PublishOnceAsync_WithAHolder_ClaimsUnderThatHolderAsync</tests>
+  /// <docs>fundamentals/dispatcher/publish-once#claim-holders</docs>
+#if !WHIZBANG_ENABLE_FRAMEWORK_DEBUGGING
+  [DebuggerStepThrough]
+  [StackTraceHidden]
+#endif
+  public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid claimedById, CancellationToken cancellationToken = default) {
     ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
 #pragma warning disable S2955 // Generic parameters not constrained to reference types should not be compared to 'null'
     if (eventData == null) {
@@ -4461,7 +4475,7 @@ public abstract partial class Dispatcher(
 
     var eventTypeName = TypeNameFormatter.SimpleName(eventData.GetType());
 
-    var claimed = await claimStore.TryClaimAsync(claimKey, TrackedGuid.New(), cancellationToken).ConfigureAwait(false);
+    var claimed = await claimStore.TryClaimAsync(claimKey, claimedById, cancellationToken).ConfigureAwait(false);
     if (!claimed) {
       _dispatcherMetrics?.PublishOnceClaimsLost.Add(1,
         new KeyValuePair<string, object?>(METRIC_MESSAGE_TYPE, eventTypeName));
