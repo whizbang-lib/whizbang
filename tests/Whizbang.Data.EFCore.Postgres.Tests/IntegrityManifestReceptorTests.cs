@@ -3338,6 +3338,25 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(UnresolvedFloor);
     }
 
+    /// <summary>#2722: this store's stored whole-stream digests (null: the engine cannot read them), and the reads made.</summary>
+    public IReadOnlyList<StreamDigest>? StoredDigests { get; set; } = [];
+    public int StoredDigestAsks { get; private set; }
+    public bool StoredDigestsAnswerOneShort { get; set; }
+
+    public Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) {
+      StoredDigestAsks++;
+      if (StoredDigests is not { } stored) {
+        return Task.FromResult<IReadOnlyList<bool>?>(null);
+      }
+      if (StoredDigestsAnswerOneShort) {
+        return Task.FromResult<IReadOnlyList<bool>?>([.. originDigests.Skip(1).Select(_ => true)]);
+      }
+      return Task.FromResult<IReadOnlyList<bool>?>([.. originDigests.Select(o => stored.Any(s =>
+        s.TenantScope == o.TenantScope && s.EventType == o.EventType && s.StreamId == o.StreamId
+        && s.DigestLo == o.DigestLo && s.DigestHi == o.DigestHi))]);
+    }
+
     /// <summary>#2699: each whole-surface type-lane heal asked for, and the ages it answers (null: unsupported).</summary>
     public List<(Guid Origin, long Through)> TypeLaneHeals { get; } = [];
     public IReadOnlyList<double>? TypeLaneHealAges { get; set; } = [];

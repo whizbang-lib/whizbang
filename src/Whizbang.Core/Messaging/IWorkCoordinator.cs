@@ -3614,6 +3614,24 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<double>?>(null);
 
   /// <summary>
+  /// #2722: whether this service's STORED digest of each stream bucket, over the stream's whole history, equals the origin
+  /// digest given: one flag per element of <paramref name="originDigests"/>, in order. The stored digest keeps what an
+  /// archive or a cut carried, so a stream whose events this service archived still folds whole here, though a fold of a
+  /// window over its stored events reads short. A stored digest equal to the origin's digest of a window means this service
+  /// holds exactly that window's events, so the window has nothing missing, whatever window the comparison asked for. An
+  /// origin digest of zero matches nothing. Reads only. Default null (no stored digests): nothing is proven.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose lane the buckets are in.</param>
+  /// <param name="originDigests">The origin's digests, one per stream bucket.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One flag per bucket, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityArchivedStreamRepairSqlTests.cs</tests>
+  Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<bool>?>(null);
+
+  /// <summary>
   /// #2349: whether the audit asks an origin this cycle. <see cref="IntegrityAskDecision.Skip"/> when a full match is
   /// remembered, none of its four values moved, and the last ask is younger than <paramref name="maxSkip"/>; any other
   /// answer asks and records <paramref name="now"/> as the last ask. Default
