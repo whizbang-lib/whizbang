@@ -119,8 +119,10 @@ public class ServiceCollectionExtensionsTests(ServiceBusEmulatorFixtureSource fi
     var transport = provider.GetService<ITransport>();
 
     // Assert
+    // Every resolution is the operating-mode guard (#2712); the Service Bus transport sits under it.
     await Assert.That(transport).IsNotNull();
-    await Assert.That(transport).IsTypeOf<AzureServiceBusTransport>();
+    await Assert.That(transport).IsTypeOf<Whizbang.Core.OperatingMode.OperatingModeTransportGuard>();
+    await Assert.That(Whizbang.Core.OperatingMode.TransportDecorators.Innermost(transport!)).IsTypeOf<AzureServiceBusTransport>();
   }
 
   [Test]
