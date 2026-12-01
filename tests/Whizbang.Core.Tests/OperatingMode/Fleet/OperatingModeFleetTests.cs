@@ -448,4 +448,34 @@ public class OperatingModeFleetTests {
     time.Advance(TimeSpan.FromMinutes(5));
     await Assert.That(pending.Mode).IsEqualTo(ISOLATED);
   }
+
+  /// <summary>A controller that implements only what it must, so the interface's own overload is what runs.</summary>
+  private sealed class MinimalController : IOperatingModeController {
+    public (string Mode, DateTimeOffset? ExpiresAt)? Asked { get; private set; }
+
+    public Task<OperatingModeRequestResult> RequestAsync(string mode, string reason, string actor, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public Task<OperatingModeRequestResult> ReleaseAsync(Guid requestId, string reason, string actor, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public Task<OperatingStateSnapshot> RebindEnvironmentAsync(string reason, string actor, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public Task<OperatingModeFleetRequestResult> RequestFleetAsync(
+        string mode, OperatingModeScope scope, string reason, string actor, DateTimeOffset? expiresAt, CancellationToken cancellationToken = default) {
+      Asked = (mode, expiresAt);
+      return Task.FromResult(new OperatingModeFleetRequestResult(Guid.Empty, 1, mode, Published: true, Local: null));
+    }
+  }
+
+  [Test]
+  public async Task RequestFleetAsync_WithoutAnExpiry_IsTheRequestWithNoneAsync() {
+    var controller = new MinimalController();
+
+    _ = await ((IOperatingModeController)controller).RequestFleetAsync(ISOLATED, OperatingModeScope.AllServices, "incident", "operator-1");
+
+    await Assert.That(controller.Asked!.Value.Mode).IsEqualTo(ISOLATED);
+    await Assert.That(controller.Asked!.Value.ExpiresAt).IsNull();
+  }
 }

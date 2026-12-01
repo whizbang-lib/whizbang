@@ -45,6 +45,7 @@ public class ExternalEffectDecoratorGeneratorTests {
         services.AddExternalEffect<IMailClient>("billing.email");
         services.AddExternalEffect<IMailClient>("billing.email");
         ExternalEffectServiceCollectionExtensions.AddExternalEffect<IMailClient>(services, "billing.email");
+        services.AddExternalEffect<IBase>("partners.verify");
         services.AddSingleton<IMailClient>(_ => null!);
         services.Other<IMailClient>();
       }
@@ -60,7 +61,10 @@ public class ExternalEffectDecoratorGeneratorTests {
     var generated = GeneratorTestHelper.GetGeneratedSource(result, "ExternalEffectDecorators.g.cs");
 
     await Assert.That(generated).IsNotNull();
-    await Assert.That(generated!.Split("ExternalEffectDecorators.Register<").Length - 1).IsEqualTo(1);
+    await Assert.That(generated!.Split("ExternalEffectDecorators.Register<global::MyApp.IMailClient>").Length - 1).IsEqualTo(1);
+    // One decorator per interface, in a stable order.
+    await Assert.That(generated.IndexOf("Register<global::MyApp.IBase>", StringComparison.Ordinal))
+      .IsLessThan(generated.IndexOf("Register<global::MyApp.IMailClient>", StringComparison.Ordinal));
     await Assert.That(generated).Contains("RunTaskAsync(_gate, _capability, \"IMailClient.SendAsync\", () => _inner.SendAsync(@event, cancellationToken), cancellationToken)");
     await Assert.That(generated).Contains("\"IBase.VerifyAsync\"");
     await Assert.That(generated).Contains("RunValueTaskAsync(_gate, _capability, \"IMailClient.PingAsync\"");
@@ -129,5 +133,26 @@ public class ExternalEffectDecoratorGeneratorTests {
     await Assert.That(messages.Count(m => m.Contains("cannot name it", StringComparison.Ordinal))).IsEqualTo(3);
     // A nested interface generated code can name is decorated.
     await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, "ExternalEffectDecorators.g.cs")).Contains("global::MyApp.Outer.INested");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_WhenEveryCallIsRefused_WritesNoFileAsync() {
+    const string source = """
+      using Microsoft.Extensions.DependencyInjection;
+      using Whizbang.Core.OperatingMode;
+
+      namespace MyApp;
+
+      public sealed class NotAnInterface;
+
+      public static class Startup {
+        public static void Configure(IServiceCollection services) => services.AddExternalEffect<NotAnInterface>("x");
+      }
+      """;
+    var (result, _) = GeneratorTestHelper.RunGeneratorWithFullReferences(new ExternalEffectDecoratorGenerator(), source);
+
+    await Assert.That(result.Diagnostics.Count(d => d.Id == "WHIZ182")).IsEqualTo(1);
+    await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, "ExternalEffectDecorators.g.cs")).IsNull();
   }
 }

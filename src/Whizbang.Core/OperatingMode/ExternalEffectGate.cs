@@ -114,14 +114,20 @@ public sealed partial class ExternalEffectGate : IExternalEffectGate {
     ArgumentException.ThrowIfNullOrWhiteSpace(capability);
     ArgumentNullException.ThrowIfNull(target);
     var state = _state.Current;
-    return state.Outcome(capability) switch {
-      CapabilityOutcome.Allow => ExternalEffectResult.Ran,
-      CapabilityOutcome.Allowlist => state.Allows(capability, target) ? ExternalEffectResult.Ran : ExternalEffectResult.Suppressed,
-      CapabilityOutcome.Substitute => ExternalEffectResult.Substituted,
-      CapabilityOutcome.Hold => throw CapabilityHeldException.For(capability, state),
-      CapabilityOutcome.Deny => throw _denied(capability, state),
-      _ => ExternalEffectResult.Suppressed,
-    };
+    var outcome = state.Outcome(capability);
+    if (outcome == CapabilityOutcome.Hold) {
+      throw CapabilityHeldException.For(capability, state);
+    }
+    if (outcome == CapabilityOutcome.Deny) {
+      throw _denied(capability, state);
+    }
+    if (outcome == CapabilityOutcome.Substitute) {
+      return ExternalEffectResult.Substituted;
+    }
+    // Allow runs; an allowlist runs for a target it accepts; Suppress, and a target an allowlist refuses, is suppressed.
+    return outcome == CapabilityOutcome.Allow || (outcome == CapabilityOutcome.Allowlist && state.Allows(capability, target))
+      ? ExternalEffectResult.Ran
+      : ExternalEffectResult.Suppressed;
   }
 
   /// <summary>

@@ -35,7 +35,7 @@ public sealed partial class PgDryRunLedger : IDryRunLedger, IAsyncDisposable {
   }
 
   /// <summary>Raised after each batch is written or failed, with its size: the signal a test waits on.</summary>
-  public event Action<int, Exception?>? BatchWritten;
+  public event Action<int, Exception?> BatchWritten = static (_, _) => { };
 
   /// <inheritdoc />
   public void Record(DryRunEntry entry) {
@@ -75,7 +75,7 @@ public sealed partial class PgDryRunLedger : IDryRunLedger, IAsyncDisposable {
           LogNotWritten(_logger, ex, lost);
         }
       }
-      BatchWritten?.Invoke(batch.Count, failure);
+      BatchWritten(batch.Count, failure);
       batch.Clear();
     }
   }

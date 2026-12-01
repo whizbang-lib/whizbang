@@ -186,7 +186,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   public bool IsReceiving => _subscription is { IsActive: true };
 
   /// <summary>Raised once the subscription is open: the signal a test waits on.</summary>
-  public event Action? Subscribed;
+  public event Action Subscribed = static () => { };
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -204,7 +204,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
     // The permit may have closed while it waited: the subscription receives only while it is open.
     await ApplyAsync(_state.Current, stoppingToken).ConfigureAwait(false);
     LogSubscribed(_logger, service);
-    Subscribed?.Invoke();
+    Subscribed();
   }
 
   /// <inheritdoc />
