@@ -36,8 +36,9 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
     return connection;
   }, Schema: null);
 
-  private PostgresObjectArchiveStore _coordinator(InMemoryArchiveObjectStore objects, ArchiveSweepMetrics? metrics = null) =>
-    new(_database(), objects, logger: null, timeProvider: null, metrics);
+  private PostgresObjectArchiveStore _coordinator(
+      InMemoryArchiveObjectStore objects, ArchiveSweepMetrics? metrics = null, TimeProvider? clock = null) =>
+    new(_database(), objects, logger: null, clock ?? new FakeTimeProvider(), metrics);
 
   // The coordinator's metrics, and what the unreadable-object counter has counted, read through a listener.
   private sealed class UnreadableCount {
@@ -390,44 +391,127 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
     await Assert.That(await _unindexedAsync(stream)).IsEqualTo(1L);
   }
 
+  // #2708: a host on the driver's turnkey registration, its archive in this object store, reading on this clock.
+  private ServiceProvider _host(InMemoryArchiveObjectStore objects, FakeTimeProvider clock, int batchSize) {
+    var services = new ServiceCollection().AddLogging();
+    services.AddSingleton<TimeProvider>(clock);
+    services.AddWhizbangArchiveObjectStore(_ => new ArchiveObjectStoreSelection(objects, "code"));
+    services.AddWhizbangPostgres(ConnectionString, JsonContextRegistry.CreateCombinedOptions(), initializeSchema: false, _noEntries, configureOptions: null);
+    services.AddWhizbangWorkers();
+    services.Configure<StreamIntegrityOptions>(o => o.ArchivedPositionIndex.BatchSize = batchSize);
+    return services.BuildServiceProvider();
+  }
+
+  private static async Task _runCycleAsync(IServiceProvider host, CancellationToken cancellationToken = default) {
+    await using var scope = host.CreateAsyncScope();
+    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<ArchivedPositionIndexStep>().Single();
+    await step.RunAsync(scope.ServiceProvider, cancellationToken);
+  }
+
+  private static int _gets(InMemoryArchiveObjectStore objects) => objects.Requests.Count(r => r.StartsWith("get", StringComparison.Ordinal));
+
   [Test]
-  public async Task Step_ReadsAtMostTheConfiguredBatchPerCycle_AndOnceCaughtUpTheOriginPlacesEveryEventAsync() {
+  public async Task Step_OneCycle_ReadsBatchAfterBatchUntilCaughtUp_AndTheOriginPlacesEveryEventAsync() {
     var (stream, ids) = await _seedAsync(5);
     var objects = _objects();
     _ = await _coordinator(objects).WriteAsync(ArchiveBatch.WholeStream(stream));
     await _asIfArchivedBeforeTheIndexAsync(stream);
-    var services = new ServiceCollection().AddLogging();
-    services.AddWhizbangArchiveObjectStore(_ => new ArchiveObjectStoreSelection(objects, "code"));
-    services.AddWhizbangPostgres(ConnectionString, JsonContextRegistry.CreateCombinedOptions(), initializeSchema: false, _noEntries, configureOptions: null);
-    services.AddWhizbangWorkers();
-    services.Configure<StreamIntegrityOptions>(o => o.ArchivedPositionIndex.BatchSize = 1);
-    await using var provider = services.BuildServiceProvider();
-    await using var scope = provider.CreateAsyncScope();
-    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<ArchivedPositionIndexStep>().Single();
+    await using var host = _host(objects, new FakeTimeProvider(), batchSize: 1);
     await Assert.That((await _askAsync(ids)).Select(l => l.State).Distinct()).IsEquivalentTo(["unknown"])
       .Because("the precondition: five events in three objects archived before the index, none placed");
 
-    var reads = new List<int>();
-    var unindexed = new List<long>();
-    for (var cycle = 0; cycle < 3; cycle++) {
-      var before = objects.Requests.Count(r => r.StartsWith("get", StringComparison.Ordinal));
-      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
-      reads.Add(objects.Requests.Count(r => r.StartsWith("get", StringComparison.Ordinal)) - before);
-      unindexed.Add(await _unindexedAsync(stream));
-    }
+    var before = _gets(objects);
+    await _runCycleAsync(host);
 
-    await Assert.That(reads).IsEquivalentTo([1, 1, 1]).Because("each cycle reads at most the configured batch of objects");
-    await Assert.That(unindexed).IsEquivalentTo([2L, 1L, 0L]);
-    var answer = await _askAsync(ids);
-    await Assert.That(answer.Select(l => l.State).Distinct()).IsEquivalentTo(["archived"])
-      .Because("after the step caught up, the origin answers a position request for every event it archived (#2708)");
+    await Assert.That(_gets(objects) - before).IsEqualTo(3)
+      .Because("each read is bounded by the batch, and the cycle keeps reading until nothing is left (#2708)");
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(0L).Because("one cycle caught up");
+    await Assert.That((await _askAsync(ids)).Select(l => l.State).Distinct()).IsEquivalentTo(["archived"])
+      .Because("after the step caught up, the origin answers a position request for every event it archived");
+  }
+
+  [Test]
+  public async Task Step_ACycleThatSpentItsBudget_Stops_AndTheNextCycleContinuesFromTheCursorAsync() {
+    var (stream, _) = await _seedAsync(5);
+    var objects = _objects();
+    _ = await _coordinator(objects).WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    var first = _firstObject(objects, stream);
+    objects.Corrupt(first, [1, 2, 3]);
+    var clock = new FakeTimeProvider();
+    // Every storage read takes longer than the whole budget.
+    objects.Faults = (operation, _) => {
+      if (operation == "get") {
+        clock.Advance(TimeSpan.FromSeconds(11));
+      }
+      return InMemoryArchiveObjectStore.Fault.None;
+    };
+    await using var host = _host(objects, clock, batchSize: 1);
+
+    var before = objects.Requests.Count;
+    await _runCycleAsync(host);
+    var cycle1 = objects.Requests.Skip(before).Where(r => r.StartsWith("get", StringComparison.Ordinal)).ToList();
+    before = objects.Requests.Count;
+    await _runCycleAsync(host);
+    var cycle2 = objects.Requests.Skip(before).Where(r => r.StartsWith("get", StringComparison.Ordinal)).ToList();
+
+    await Assert.That(cycle1).IsEquivalentTo([$"get {first}"]).Because("the budget was spent after the first batch, so the cycle stopped");
+    await Assert.That(cycle2).Count().IsEqualTo(1);
+    await Assert.That(cycle2[0]).IsNotEqualTo($"get {first}")
+      .Because("the next cycle continues past the object the previous one read, not from the start");
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(2L).Because("the unreadable first object and the third remain");
+  }
+
+  [Test]
+  public async Task Step_AllUnreadable_EndsTheCycleAfterOnePass_CountingEachOnceAsync() {
+    var (stream, _) = await _seedAsync(5);
+    var objects = _objects();
+    _ = await _coordinator(objects).WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    foreach (var path in objects.Paths.Where(p => p.StartsWith($"{stream:D}/", StringComparison.Ordinal)).ToList()) {
+      objects.Corrupt(path, [1, 2, 3]);
+    }
+    var unreadable = new UnreadableCount();
+    var clock = new FakeTimeProvider();
+    var coordinator = _coordinator(objects, unreadable.Metrics, clock);
+    await using var host = new ServiceCollection()
+      .AddSingleton<IArchiveStore>(coordinator)
+      .Configure<StreamIntegrityOptions>(o => o.ArchivedPositionIndex.BatchSize = 1)
+      .BuildServiceProvider();
+
+    var before = _gets(objects);
+    await ArchivedPositionIndexStep.FromServices(host).RunAsync(host, CancellationToken.None);
+
+    await Assert.That(_gets(objects) - before).IsEqualTo(3).Because("one pass reads each object once, then the cycle ends");
+    await Assert.That(unreadable.Read()).IsEqualTo(3L);
+    await Assert.That(await _unindexedAsync(stream)).IsEqualTo(3L);
+  }
+
+  [Test]
+  public async Task Step_CanceledBetweenBatches_StopsTheCycleAsync() {
+    var (stream, _) = await _seedAsync(5);
+    var objects = _objects();
+    _ = await _coordinator(objects).WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    using var shutdown = new CancellationTokenSource();
+    var gets = 0;
+    objects.Faults = (operation, _) => {
+      if (operation == "get" && ++gets == 1) {
+        shutdown.Cancel();
+      }
+      return InMemoryArchiveObjectStore.Fault.None;
+    };
+    await using var host = _host(objects, new FakeTimeProvider(), batchSize: 1);
+
+    await Assert.That(() => _runCycleAsync(host, shutdown.Token)).Throws<OperationCanceledException>();
+    await Assert.That(gets).IsEqualTo(1).Because("a canceled cycle reads no further batch");
   }
 
   [Test]
   public async Task Step_WithoutOptionsRegistered_ReadsTheDefaultBatchAsync() {
     var (stream, _) = await _seedAsync(2);
     var objects = _objects();
-    var coordinator = _coordinator(objects);
+    var coordinator = _coordinator(objects, clock: new FakeTimeProvider());
     _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
     await _asIfArchivedBeforeTheIndexAsync(stream);
     await using var services = new ServiceCollection().AddSingleton<IArchiveStore>(coordinator).BuildServiceProvider();
