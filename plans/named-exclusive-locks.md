@@ -1,6 +1,6 @@
 # Named locks held across a multi-step operation (#1390)
 
-Status: **design, phase 1 (documentation-first). No code, no SQL.** Revision 2 (2026-11-20). The owner
+Status: **design, phase 1 (documentation-first). No code, no SQL.** Revision 3 (2026-12-01): per-use contention override (3.1); the tables in 4.6 are created first by the operating-mode PR (whizbang#2713/#2714), whose capability hold is an `operating-mode` holder kind with parked waiters, which also settles D10 as park. Revision 2 (2026-11-20). The owner
 asked for the full feature set: five lock kinds, saga locks, Wait mode in 1.0, deadlock detection, and
 a defined response to every fault. Awaiting review of the remaining decisions in section 16 before
 implementation. Board #1 (1.0 scope, decided 2026-10-20; start confirmed by the owner 2026-11-20).
@@ -85,9 +85,53 @@ public sealed partial class TenantRollupLock;
 - `Order`: the global acquisition order (9.1). Required once a definition is used anywhere that can hold
   two locks; diagnostic otherwise.
 - `Scope`: `Tenant` (default) or `Global`. `Lease`: default `LockOptions.DefaultLease` (5 minutes; 30
-  seconds for `Session`). `OnContention`: `Reject` (default) or `Wait(timeout)` (8).
+  seconds for `Session`). `OnContention`: `Reject` (default) or `Wait(timeout)` (8). This is the
+  lock's default; each use may override it (3.1).
 - The generator emits a static `Definition` on the partial class and registers it; nothing is found by
   reflection.
+
+### 3.1 Per-use contention override (owner, 2026-12-01)
+
+The definition's `OnContention` is the default, not the rule. Every use site may choose its own outcome
+for the same lock, because two operations sharing a lock often want different behavior: an interactive
+command should fail fast and tell the user, while a background saga on the same key should queue behind
+it.
+
+```csharp
+[LockDefinition("catalog", Kind = LockKind.Exclusive, Order = 10)]        // default: Reject
+public sealed partial class CatalogLock;
+
+[Saga("BulkImport")]
+[HoldsLock<CatalogLock>(Key = SagaLockKey.EntityId, OnContention = LockContention.Wait, WaitTimeout = "00:10:00")]
+public partial class BulkImportSaga;                                         // queues behind the holder
+
+[Saga("CatalogRestructure")]
+[HoldsLock<CatalogLock>(Key = SagaLockKey.EntityId)]                         // the default: refused at once
+public partial class CatalogRestructureSaga;
+
+[TakesLock<CatalogLock>(Key = nameof(CatalogId), OperationId = nameof(EditId), OnContention = LockContention.Reject)]
+public sealed record EditCatalog(...);
+
+await locks.AcquireAsync<CatalogLock>(key, operationId, new LockAcquireOptions {
+  OnContention = LockContention.Wait, WaitTimeout = TimeSpan.FromSeconds(30) });
+```
+
+- Available on every use: `[TakesLock<T>]`, `[HoldsLock<T>]` (lifetime and step-range), and the explicit
+  `ILocks.AcquireAsync` options. The effective policy is the use's override, else the definition's.
+- `WaitTimeout` is required with `Wait` unless the definition supplies one; it is bounded by
+  `LockOptions.MaxWait` at startup like a definition's timeout (8.3).
+- The override changes only what **this requester** does on contention. It never changes kind, mode,
+  order, scope or lease, which stay single-sourced on the definition. A Reject requester never jumps a
+  queue of waiters: it is refused if anyone holds the key or waits ahead of it (8.1 fairness is unchanged).
+- The choice is stored per request (`wh_lock_waiters` only exists for Wait; a Reject request writes no
+  waiter), and reported on `LockRequestRefused` and in `ILockAdmin.ExplainAsync` so an operator can see
+  why one requester was refused while another waited.
+- A multi-lock acquire (several `[TakesLock<T>]` on one command, a saga's lifetime set) takes one policy
+  for the whole all-or-nothing call: Wait only when every lock in it resolves to Wait, otherwise Reject.
+  Mixing would park a request that holds nothing yet still blocks on part of its set; the generator
+  reports a mixed declaration as a warning naming the locks.
+- Generator: the attribute property is validated (Wait without a resolvable timeout is an error; Wait on
+  an event receptor's lock use is already an error, 6).
 
 ## 4. Lock kinds
 
@@ -277,7 +321,8 @@ public partial class BulkImportSaga;
 - `Key` is `SagaLockKey.EntityId` (default), `SagaLockKey.SagaId`, `SagaLockKey.Scope`, or a key the
   initiating receptor supplies (`SagaContext.LockKeys`).
 - Acquired by `InitiateSagaAsync`, before the initiated event is emitted, all of the saga's lifetime
-  locks in one all-or-nothing call. The operation id is the saga id. Contention follows the definition:
+  locks in one all-or-nothing call. The operation id is the saga id. Contention follows the saga's
+  `OnContention` override when it declares one (3.1), else the definition:
   `Reject` throws `LockContendedException` from `InitiateSagaAsync`, which fails the initiating receptor
   the way any refusal does (7.3); `Wait` parks the initiating command (8.3).
 - Released by the saga's terminal events (`ISagaCompletedEvent`, `ISagaRolledBackEvent`,
@@ -562,11 +607,11 @@ that works on its own, with its docs-site page section in the companion docs PR.
 | 0 | Docs-site proposal page (whole feature) | none | 3 | 1.0 |
 | 1 | Definitions and contracts: `[LockDefinition]`, kinds, `ILocks`, `ILockAdmin` shape, exceptions, events, options; in-memory engine for exclusive, read-write, semaphore and re-entry (no waiting); contract suite | 0 | 8 | 1.0 |
 | 2 | Migration 543: `wh_locks`, `wh_lock_holdings`, `wh_lock_history`, acquire (incl. all-or-nothing multi), release, assert, status; Postgres stores for EF Core and Dapper; SQL tests | 1 | 8 | 1.0 |
-| 3 | Generator: definitions, `[TakesLock<T>]` / `[ReleasesLock<T>]` / `[RequiresLock<T>]`, extractors, diagnostics (key, operation id, endings, sync receptor, event receptor, session misuse, upgrade, order ties) | 1 | 8 | 1.0 |
+| 3 | Generator: definitions, `[TakesLock<T>]` / `[ReleasesLock<T>]` / `[RequiresLock<T>]`, extractors, diagnostics (key, operation id, endings, sync receptor, event receptor, session misuse, upgrade, order ties, per-use `OnContention` override and its timeout, mixed-policy warning) | 1 | 8 | 1.0 |
 | 4 | Dispatcher: acquire in the invoker, compensation, release at `PostLifecycle`, ending subscriptions, fenced steps, Reject on local and inbox (`LockRequestRefused`), tenant fail-closed, startup invariants, transport 409 mapping; integration and multi-service tests | 2, 3 | 13 | 1.0 |
 | 5 | Expiry and loss: reaper and purge maintenance step, `LockExpired`, `LockLost`, `ILockLostHandler<T>`, metrics, `ILockAdmin` list/explain/force-release (audited), alert docs | 4 | 8 | 1.0 |
 | 6 | Sagas: lifetime and step-range locks, watchdog renew and abandon, `OnLost` rollback | 5 | 8 | 1.0 |
-| 7 | Wait: migration 544 `wh_lock_waiters`, FIFO and writer preference, hand-off with pickup lease, local wait with timeout and cancellation, parked commands and their re-dispatch worker, stuck-waiter reaping | 5 | 13 | 1.0 |
+| 7 | Wait (the per-use override of 3.1 included): `wh_lock_waiters` (table already created by the operating-mode PR), FIFO and writer preference, hand-off with pickup lease, local wait with timeout and cancellation, parked commands and their re-dispatch worker, stuck-waiter reaping | 5 | 13 | 1.0 |
 | 8 | Deadlock: runtime order check, enqueue cycle check, periodic scan, victim rule, victim outcomes, `LockDeadlockDetected`; build-time order diagnostics for sagas and fenced steps | 6, 7 | 8 | 1.0 |
 | 9 | Session kind: migration 545 (session columns and liveness function reusing `_role_void_reason` rules), `AcquireSessionAsync` handle, keepalive, local deadline, `Lost`; maintenance-step usage sample | 5 (and 7 for waiting sessions) | 8 | 1.0 |
 | 10 | Failover handling: timeline detection seam, token gap, suspect marking, `LockStoreFailedOver` | 2 | 5 | 1.0 |
@@ -586,6 +631,8 @@ the fault catalogue are in scope; migrations from 543. Still open:
   duplicate waiting, deadlock, expiry and tooling four times.
 - **D2. Default contention policy.** Recommend `Reject` as the default for every definition, with `Wait`
   opt-in per definition. A default wait hides contention and creates parked work nobody asked for.
+  **Owner, 2026-12-01:** every use may override the definition's policy (3.1), so two sagas or a command
+  and a saga sharing one lock can differ (one rejects, one waits). Only the default remains open.
 - **D3. Lease renewal for operation kinds.** Recommend fixed lease, renewed by re-entry (a later step or
   fenced step acquiring again) and by the saga watchdog. Not by every message of the operation.
 - **D4. Endings name the holding by a declared operation id.** Recommend yes for 1.0 (generator-enforced);
@@ -599,6 +646,8 @@ the fault catalogue are in scope; migrations from 543. Still open:
 - **D10. Inbox wait.** Recommend parking the command on the waiter row over a deferred inbox row, for the
   hidden stream-order deadlock in 8.3. The brief named "the inbox deferred-retry outcome"; this is the
   owner's call because it changes where a waiting command lives.
+  **Settled 2026-12-01 (owner): park.** The operating-mode PR (whizbang#2713/#2714) parks held messages on
+  `wh_lock_waiters` the same way.
 - **D11. Shared-to-exclusive upgrade.** Recommend refusing it at build and run time.
 - **D12. Weighted semaphores.** Recommend later.
 - **D13. A definition changed while holdings exist** (kind or permits). Recommend refusing acquires of
