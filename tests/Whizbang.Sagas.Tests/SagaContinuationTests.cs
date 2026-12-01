@@ -223,7 +223,7 @@ public class SagaContinuationTests {
 
     await Assert.That(emitter.PublishedOnce.Select(p => p.Event)
       .OfType<SagaContinuationRequestedEvent>()).IsEmpty();
-    await Assert.That(emitter.PublishedOnce.Count).IsEqualTo(1)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.Event is not SagaClosedEvent)).IsEqualTo(1)
       .Because("the completion event itself is still published");
   }
 

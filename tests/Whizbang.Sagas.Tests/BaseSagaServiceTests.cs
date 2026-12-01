@@ -126,7 +126,7 @@ public class BaseSagaServiceTests {
 
     await svc.CompleteSagaAsync(new SagaContext(_sagaId, _entityId), finalStatus: SagaStatus.Completed, completedByItemIdentifier: "item-last", completedItems: 10, failedItems: 0, totalItems: 10, CancellationToken.None);
 
-    await Assert.That(emitter.PublishedOnce.Count).IsEqualTo(1)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent)).IsEqualTo(1)
       .Because("CompleteSagaAsync must use PublishOnceAsync — not PublishAsync — so concurrent terminal handlers collapse to exactly one emission.");
     await Assert.That(emitter.PublishedOnce[0].claimKey).IsEqualTo($"saga-completed:{SAGA_NAME}:{_sagaId}")
       .Because("The claim key follows the SagaCompletionGuard convention; routing through any other shape would collide with other emitters or split the claim across saga types.");

@@ -109,6 +109,25 @@ public class SagaFrameworkEventStreamTests {
   }
 
   /// <summary>
+  /// The closing event is stored on the run's own stream, where the saga projection folds it, and takes its
+  /// stream through the framework extractor (#2690).
+  /// </summary>
+  [Test]
+  public async Task ClosingEvent_PublishedThroughTheDispatcher_IsStoredOnTheSagasStream_AndSetsItsStreamAsync() {
+    await using var host = _host();
+    var emitter = new DispatcherSagaEventEmitter(host.Dispatcher);
+    var extractor = new SagaFrameworkEventStreamIds();
+    var unset = new SagaClosedEvent();
+
+    await emitter.PublishAsync(new SagaClosedEvent { StreamId = _sagaId, SagaName = ProbeSaga.SagaName, EntityId = _entityId });
+
+    await Assert.That(host.Outbox.Rows.Single().Message.StreamId).IsEqualTo(_sagaId)
+      .Because("on a stream of its own the closing event could not be applied to the saga's row");
+    await Assert.That(extractor.SetStreamId(unset, _sagaId)).IsTrue();
+    await Assert.That(extractor.ExtractStreamId(unset, unset.GetType())).IsEqualTo(_sagaId);
+  }
+
+  /// <summary>
   /// The extractor answers for the three framework events and every saga stream event, and for nothing
   /// else, so it cannot claim a consumer's own event from the extractor generated for it.
   /// </summary>
