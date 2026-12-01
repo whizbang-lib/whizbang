@@ -129,7 +129,9 @@ public class DispatchSurfaceDerivedIdentityComponentTests {
 
   /// <summary>Dispatch methods with no probe of their own, and the probed path each one runs through.</summary>
   private static readonly Dictionary<string, string> _coveredElsewhere = new(StringComparer.Ordinal) {
-    ["PublishOnceAsync<TEvent>(String,TEvent,CancellationToken)"] = "claims the key, then publishes through PublishAsync<TEvent>(TEvent)",
+    ["PublishOnceAsync<TEvent>(String,TEvent,CancellationToken)"] = "claims under a fresh holder through the holder overload below",
+    ["PublishOnceAsync<TEvent>(String,TEvent,Guid,CancellationToken)"] =
+      "claims the key under the caller's holder, then publishes through PublishAsync<TEvent>(TEvent,DispatchOptions); the holder names the claim, not a message (#2690)",
     ["LocalInvokeAndSyncAsync<TMessage,TResult>(TMessage,Nullable<TimeSpan>,Action<SyncWaitingContext>,Action<SyncDecisionContext>,CancellationToken)"] =
       "invokes through the LocalInvokeAsync envelope path, then waits for perspectives; the wait creates no message",
     ["LocalInvokeAndSyncAsync<TMessage>(TMessage,Nullable<TimeSpan>,Action<SyncWaitingContext>,Action<SyncDecisionContext>,CancellationToken)"] =

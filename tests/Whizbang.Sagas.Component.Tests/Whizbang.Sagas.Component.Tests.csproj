@@ -36,5 +36,9 @@
        so the saga generator emits them in each. -->
   <ItemGroup>
     <Compile Include="../Whizbang.Sagas.Tests/Generators/GeneratorTestSagas.cs" Link="Shared/GeneratorTestSagas.cs" />
+    <!-- A hand-written saga service over generated events, and a claim table with the claim store's rules. -->
+    <Compile Include="../Whizbang.Sagas.Tests/ProbeSaga.cs" Link="Shared/ProbeSaga.cs" />
+    <Compile Include="../Whizbang.Sagas.Tests/ClaimTable.cs" Link="Shared/ClaimTable.cs" />
+    <Compile Include="../Whizbang.Sagas.Tests/ClaimTableEmitter.cs" Link="Shared/ClaimTableEmitter.cs" />
   </ItemGroup>
 </Project>

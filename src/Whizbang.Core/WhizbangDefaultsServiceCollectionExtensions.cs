@@ -113,6 +113,12 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // that supplies the real one registers it with TryAddSingletonOverNullDefault, so it wins whether
     // it is added before or after this call while a host's own registration is still left alone.
     services.TryAddSingleton<Messaging.IDeadLetterStore>(Messaging.NullDeadLetterStore.Instance);
+    // #2724: the operations ledger a Postgres data layer supplies; until then no operation is known. Its retention binds
+    // here, so a host reads Whizbang:Operations whichever data layer it runs.
+    services.TryAddSingleton<Operations.IOperationLedger>(Operations.NullOperationLedger.Instance);
+    services.AddOptions<Operations.OperationLedgerOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<Operations.OperationLedgerOptions>, Operations.ConfigureOperationLedgerOptions>(
+      sp => new Operations.ConfigureOperationLedgerOptions(sp.GetRequiredService<IConfiguration>())));
     services.TryAddSingleton<Perspectives.IPerspectiveSnapshotStore>(Perspectives.NullPerspectiveSnapshotStore.Instance);
     services.TryAddSingleton<Perspectives.IPerspectiveStreamLocker>(Perspectives.NullPerspectiveStreamLocker.Instance);
     services.TryAddSingleton<Startup.IStartupAssessor>(Startup.NullStartupAssessor.Instance);

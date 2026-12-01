@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Dispatch;
 
@@ -61,11 +62,7 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
     ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
 
     await using var cmd = await _commandAsync(cancellationToken).ConfigureAwait(false);
-    cmd.CommandText = $"""
-      INSERT INTO {_table()} (claim_key, claimed_by_event_id)
-      VALUES (@key, @eventId)
-      ON CONFLICT (claim_key) DO NOTHING
-      """;
+    cmd.CommandText = ClaimedEmissionSql.TryClaim(_table());
 
     var keyParam = cmd.CreateParameter();
     keyParam.ParameterName = "@key";
@@ -93,7 +90,7 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
     }
 
     await using var cmd = await _commandAsync(cancellationToken).ConfigureAwait(false);
-    cmd.CommandText = $"SELECT claim_key FROM {_table()} WHERE claim_key = ANY(@keys)";
+    cmd.CommandText = ClaimedEmissionSql.FindClaimed(_table());
     cmd.Parameters.AddWithValue("keys", claimKeys.ToArray());
 
     var held = new HashSet<string>(StringComparer.Ordinal);
@@ -105,11 +102,22 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Dispatch/ClaimedEmissionStoreTests.cs:GetClaimedBy_ReturnsTheWinningEventIdAsync</tests>
+  public async Task<Guid?> GetClaimedByAsync(string claimKey, CancellationToken cancellationToken) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
+
+    await using var cmd = await _commandAsync(cancellationToken).ConfigureAwait(false);
+    cmd.CommandText = ClaimedEmissionSql.GetClaimedBy(_table());
+    cmd.Parameters.AddWithValue("key", claimKey);
+    return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as Guid?;
+  }
+
+  /// <inheritdoc />
   public async Task<bool> ReleaseAsync(string claimKey, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
 
     await using var cmd = await _commandAsync(cancellationToken).ConfigureAwait(false);
-    cmd.CommandText = $"DELETE FROM {_table()} WHERE claim_key = @key";
+    cmd.CommandText = ClaimedEmissionSql.Release(_table());
     cmd.Parameters.AddWithValue("key", claimKey);
     return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
   }
@@ -123,7 +131,7 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
     ArgumentException.ThrowIfNullOrWhiteSpace(keyPrefix);
 
     await using var cmd = await _commandAsync(cancellationToken).ConfigureAwait(false);
-    cmd.CommandText = $"DELETE FROM {_table()} WHERE starts_with(claim_key, @prefix) AND claimed_at < @before";
+    cmd.CommandText = ClaimedEmissionSql.Prune(_table());
     cmd.Parameters.AddWithValue("prefix", keyPrefix);
     cmd.Parameters.AddWithValue("before", claimedBefore);
     return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -139,16 +147,8 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
     ArgumentNullException.ThrowIfNull(retainedKeyPrefixes);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxClaims);
 
-    var table = _table();
     await using var cmd = await _commandAsync(cancellationToken).ConfigureAwait(false);
-    cmd.CommandText = $"""
-      DELETE FROM {table} WHERE claim_key IN (
-        SELECT c.claim_key FROM {table} c
-        WHERE c.expires_at < @before
-          AND NOT EXISTS (SELECT 1 FROM unnest(@retained) AS r(prefix) WHERE starts_with(c.claim_key, r.prefix))
-        ORDER BY c.expires_at
-        LIMIT @max)
-      """;
+    cmd.CommandText = ClaimedEmissionSql.PruneExpired(_table());
     cmd.Parameters.AddWithValue("before", expiredBefore);
     cmd.Parameters.AddWithValue("retained", retainedKeyPrefixes.ToArray());
     cmd.Parameters.AddWithValue("max", maxClaims);

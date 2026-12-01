@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core;
 using Whizbang.Core.Data;
+using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
@@ -247,6 +248,8 @@ public static class ServiceCollectionExtensions {
     // rows into wh_dead_letters. The store is singleton-safe (only stashes the
     // connection string at construction; opens connections on demand).
     _addDeadLetterStore(services, connectionString);
+    // PublishOnceAsync's claim store and the general claim prune, as the EF Core driver registers them.
+    _addClaimedEmissionStore(services, connectionString);
     _addDeadLetterRecoveryService(services, connectionString);
     _addPerspectiveTableSwapper(services, connectionString);
     _addTableStatistics(services, connectionString);
@@ -432,6 +435,8 @@ public static class ServiceCollectionExtensions {
     // rows into wh_dead_letters. The store is singleton-safe (only stashes the
     // connection string at construction; opens connections on demand).
     _addDeadLetterStore(services, connectionString);
+    // PublishOnceAsync's claim store and the general claim prune, as the EF Core driver registers them.
+    _addClaimedEmissionStore(services, connectionString);
     _addDeadLetterRecoveryService(services, connectionString);
     _addPerspectiveTableSwapper(services, connectionString);
     _addTableStatistics(services, connectionString);
@@ -786,6 +791,24 @@ public static class ServiceCollectionExtensions {
   /// <see cref="Npgsql.NpgsqlConnection"/> per <c>MoveAsync</c> call.
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ServiceCollectionExtensions_DeadLetterRegistrationTests.cs:AddDeadLetterStore_RegistersDeadLetterStoreAsSingletonAsync</tests>
+  /// <summary>
+  /// Registers <see cref="IClaimedEmissionStore"/> over this connection string, so <c>PublishOnceAsync</c> (saga
+  /// completion and finality, idempotent emissions) works on the Dapper driver as on the EF Core one, and the
+  /// general claim prune, so the claims it takes do not grow the table for good. Idempotent: a store the host
+  /// registered first is kept, and the prune is registered once.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/publish-once</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:AddClaimedEmissionStore_RegistersTheStoreAndTheGeneralPruneOnceAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:AddClaimedEmissionStore_OnAHostWithoutLogging_StillBuildsThePruneStepAsync</tests>
+  internal static void _addClaimedEmissionStore(IServiceCollection services, string connectionString) {
+    services.TryAddScoped<IClaimedEmissionStore>(_ => new DapperClaimedEmissionStore(connectionString));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, Whizbang.Core.Workers.ClaimedEmissionPruneStep>(sp =>
+      new Whizbang.Core.Workers.ClaimedEmissionPruneStep(
+        sp.GetService<ILogger<Whizbang.Core.Workers.ClaimedEmissionPruneStep>>()
+          ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Core.Workers.ClaimedEmissionPruneStep>.Instance,
+        sp.GetService<TimeProvider>())));
+  }
+
   internal static void _addDeadLetterStore(IServiceCollection services, string connectionString) {
     services.TryAddSingletonOverNullDefault<IDeadLetterStore>(sp =>
       new DapperDeadLetterStore(

@@ -200,12 +200,13 @@ public class SagaOutcomeTests {
     await service.CompleteSagaAsync(_ctx(), SagaStatus.Failed, "item-1", 0, 1, 1, CancellationToken.None);
 
     await Assert.That(emitter.Published.OfType<ISagaOutcomeEvent>()).IsEmpty();
-    await Assert.That(emitter.ClaimsAttempted.Count).IsEqualTo(1)
-      .Because("only the completion claim is taken; an extra claim per run would cost every saga that never asked");
+    await Assert.That(emitter.ClaimsAttempted).IsEquivalentTo([
+        SagaCompletionGuard.ClaimKey("OutcomeTestsNotOptedIn", _sagaId), SagaClosedGuard.ClaimKey("OutcomeTestsNotOptedIn", _sagaId)])
+      .Because("no outcome claim is taken; an extra claim per run would cost every saga that never asked");
   }
 
   /// <summary>
-  /// A caller that loses the completion claim still signals the outcome.
+  /// A caller that loses the completion claim to another completion still signals the outcome.
   /// </summary>
   /// <remarks>
   /// The loss window the separate claim closes: if only the completion winner signaled, a process
@@ -218,6 +219,7 @@ public class SagaOutcomeTests {
     SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
     var emitter = new ClaimingEmitter();
     emitter.Claimed.Add(SagaCompletionGuard.ClaimKey(NAME, _sagaId));
+    emitter.Holders[SagaCompletionGuard.ClaimKey(NAME, _sagaId)] = SagaFinalityGuard.HolderId(NAME, _sagaId, SagaStatus.Failed);
     var service = new OutcomeTestSagaService(NAME, emitter);
 
     var won = await service.CompleteSagaAsync(_ctx(), SagaStatus.Failed, "item-1", 0, 1, 1, CancellationToken.None);
@@ -424,7 +426,8 @@ public class SagaOutcomeTests {
 
     await service.TryRecoverViaWatchdogTickAsync(_tick(NAME), CancellationToken.None);
 
-    await Assert.That(emitter.ClaimsAttempted).IsEmpty();
+    await Assert.That(emitter.ClaimsAttempted).IsEquivalentTo([SagaClosedGuard.ClaimKey(NAME, _sagaId)])
+      .Because("no outcome claim is taken; the tick only closes the run's books (#2690)");
   }
 
   /// <summary>
@@ -519,7 +522,11 @@ public class SagaOutcomeTests {
     public List<IEvent> Published { get; } = [];
     public HashSet<string> Claimed { get; } = new(StringComparer.Ordinal);
     public List<string> ClaimsAttempted { get; } = [];
+    public Dictionary<string, Guid> Holders { get; } = new(StringComparer.Ordinal);
     public bool ThrowOnOutcome { get; init; }
+
+    public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
+      => Task.FromResult(Holders.TryGetValue(claimKey, out var holder) ? holder : (Guid?)null);
 
     public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent {
       Published.Add(eventData);

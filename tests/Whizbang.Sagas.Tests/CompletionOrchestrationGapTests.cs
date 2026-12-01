@@ -123,11 +123,13 @@ public class CompletionOrchestrationGapTests {
 
     // The framework should detect "all 3 items terminal" and emit the SagaCompletedEvent
     // via PublishOnceAsync (claim-key dedup) without the consumer wiring a receptor.
-    await Assert.That(emitter.PublishedOnce.Count)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent))
       .IsEqualTo(1)
       .Because("Framework owns completion: when every item the saga was initiated with has reached a terminal " +
                "state, the SagaCompletedEvent emission must happen automatically via the orchestrator. " +
                "Today, every consumer wires this by hand — that's the duplicated 200+ lines we're removing.");
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is SagaClosedEvent)).IsEqualTo(1)
+      .Because("with every follow-up done, the run's books close once (#2690)");
   }
 
   // ── RED-1b: stranded item — framework recovers via watchdog ──────────
@@ -177,7 +179,7 @@ public class CompletionOrchestrationGapTests {
       .Because("The framework must expose a watchdog-driven recovery path that runs reconciliation and " +
                "emits SagaCompletedEvent. Until that exists, stranded sagas have no internal way to unstuck.");
 
-    await Assert.That(emitter.PublishedOnce.Count)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent))
       .IsEqualTo(1)
       .Because("Watchdog recovery must emit SagaCompletedEvent exactly once even when a per-item terminal event was lost.");
   }

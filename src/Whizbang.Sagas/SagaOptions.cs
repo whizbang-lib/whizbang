@@ -129,6 +129,28 @@ public sealed class SagaOptions {
   /// <summary>The clock the stranded-saga sweep reads; replaced only by tests.</summary>
   internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
+  private int _closingSummaryFailureLimit = 1000;
+
+  /// <summary>
+  /// The most failed items a run's <see cref="SagaClosedEvent"/> names, each by identifier and error
+  /// message; any beyond it are counted in <see cref="SagaClosedEvent.FailuresOmitted"/>. Default 1,000.
+  /// </summary>
+  /// <remarks>
+  /// Keeps one event's body bounded for a run with mass failures. Bound from
+  /// <c>Whizbang:Sagas:ClosingSummaryFailureLimit</c>.
+  /// </remarks>
+  /// <exception cref="ArgumentOutOfRangeException">Set to zero or less.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:ClosingEvent_MoreFailuresThanTheLimit_CarriesTheLimitAndTheRestCountAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaOptionsConfigurationBindingTests.cs:ClosingSummaryFailureLimit_DefaultsTo1000_AndMustBePositiveAsync</tests>
+  public int ClosingSummaryFailureLimit {
+    get => _closingSummaryFailureLimit;
+    set {
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+      _closingSummaryFailureLimit = value;
+    }
+  }
+
   private TimeSpan _claimRetention = TimeSpan.FromDays(7);
 
   /// <summary>

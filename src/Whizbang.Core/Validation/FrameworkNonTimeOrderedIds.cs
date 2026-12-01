@@ -40,9 +40,10 @@ public static class FrameworkNonTimeOrderedIds {
       "The id of a deferred integrity delivery in wh_integrity_deliveries, derived from its type and payload so one delivery "
       + "is recorded once. It never reaches the inbox, outbox or event store; the drain orders by queued_at and uses the id "
       + "only as a tie-break and the dedup key."),
-    new("src/Whizbang.Data.Postgres/PerspectiveRebuildRequestHandler.cs:_runIdFor", 0, NonTimeOrderedIdUse.NotAMessageId,
-      "A multi-stream rebuild run id inside the RebuildPerspectiveStreamsCommand payload, derived from the request and the "
-      + "perspective so a redelivered command finds its run. The command's message id is minted."),
+    new("src/Whizbang.Core/Operations/IOperationLedger.cs:ForRebuild", 0, NonTimeOrderedIdUse.NotAMessageId,
+      "A rebuild's operation id (wh_operations) and the multi-stream rebuild run id inside the "
+      + "RebuildPerspectiveStreamsCommand payload, derived from the request and the perspective so a redelivered command "
+      + "finds its operation and its run. The command's message id is minted."),
     new("src/Whizbang.Core/Temporal/SagaDeadlineScheduler.cs:DeadlineScheduleId", 0, NonTimeOrderedIdUse.NotAMessageId,
       "A schedule id (wh_schedules), derived from the saga stream and the deadline name so re-arming moves the deadline. "
       + "Occurrences are published with minted message ids."),

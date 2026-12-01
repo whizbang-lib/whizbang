@@ -221,6 +221,7 @@ Whizbang:OperationalRetention:RecheckRuns
 Whizbang:OperationalRetention:RepairLedger
 Whizbang:OperationalRetention:Reports
 Whizbang:OperationalRetention:RewriteLog
+Whizbang:Operations:FinishedRetention
 Whizbang:OrderedStreamProcessor:ParallelizeStreams
 Whizbang:PerspectiveRowRetention:AutoAcknowledge
 Whizbang:PerspectiveRowRetention:Enabled
@@ -294,6 +295,7 @@ Whizbang:Routing:PoisonMessages:MaxDurableObservations
 Whizbang:Routing:RetireSharedInbox
 Whizbang:Routing:RouteAllCommandNamespacesToInbox
 Whizbang:Sagas:ClaimRetention
+Whizbang:Sagas:ClosingSummaryFailureLimit
 Whizbang:Sagas:MaxConsecutiveStalls
 Whizbang:Sagas:MaxWatchdogDelay
 Whizbang:Sagas:MinWatchdogDelay

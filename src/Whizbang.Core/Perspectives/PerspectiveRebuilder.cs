@@ -97,7 +97,10 @@ public sealed partial class PerspectiveRebuilder(
   public async Task<IReadOnlyList<Guid>?> ResolveStreamIdsAsync(string perspectiveName, CancellationToken ct = default) {
     await using var scope = scopeFactory.CreateAsyncScope();
     var sp = scope.ServiceProvider;
-    var registry = sp.GetRequiredService<IPerspectiveRunnerRegistry>();
+    // #2718: a host with no perspectives has no registry, and so no streams of any perspective to replay.
+    if (sp.GetService<IPerspectiveRunnerRegistry>() is not { } registry) {
+      return [];
+    }
     return await _resolveStreamIdsToReplayAsync(sp, perspectiveName, _effectiveEventTypes(sp, registry, perspectiveName), ct);
   }
 
@@ -261,6 +264,26 @@ public sealed partial class PerspectiveRebuilder(
     }
   }
 
+  /// <summary>
+  /// The perspective's runner, and the registry it came from; false with the reason when there is none. A host with no
+  /// perspectives has no registry at all (#2718): it runs no perspective, so it has no runner for this one either.
+  /// </summary>
+  private static bool _tryGetRunner(
+      IServiceProvider sp, string perspectiveName,
+      [global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPerspectiveRunnerRegistry? registry,
+      [global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPerspectiveRunner? runner,
+      out string noRunner) {
+    registry = sp.GetService<IPerspectiveRunnerRegistry>();
+    runner = registry?.GetRunner(perspectiveName, sp);
+    if (registry is not null && runner is not null) {
+      noRunner = string.Empty;
+      return true;
+    }
+    var registered = registry is null ? string.Empty : string.Join(", ", registry.GetRegisteredPerspectives().Select(p => p.ClrTypeName));
+    noRunner = $"No runner found for perspective '{perspectiveName}'. Registered: {registered}";
+    return false;
+  }
+
   /// <summary>Runs a rebuild of every stream, named streams, or one stream of a multi-stream run.</summary>
   /// <param name="partOfRun">True for one stream of a multi-stream run: it reports nothing of its own (no rebuild events,
   /// no row digests, no Information log), because the run reports once when it completes; its result still says how it
@@ -281,12 +304,7 @@ public sealed partial class PerspectiveRebuilder(
       await using var scope = scopeFactory.CreateAsyncScope();
       var sp = scope.ServiceProvider;
 
-      var registry = sp.GetRequiredService<IPerspectiveRunnerRegistry>();
-      var runner = registry.GetRunner(perspectiveName, sp);
-
-      if (runner == null) {
-        var registered = string.Join(", ", registry.GetRegisteredPerspectives().Select(p => p.ClrTypeName));
-        var noRunner = $"No runner found for perspective '{perspectiveName}'. Registered: {registered}";
+      if (!_tryGetRunner(sp, perspectiveName, out var registry, out var runner, out var noRunner)) {
         await _emitAsync(new PerspectiveRebuildFailed(
             rebuildStreamId, perspectiveName, mode, noRunner, 0, sw.Elapsed, origin), partOfRun);
         return new RebuildResult(perspectiveName, 0, 0, sw.Elapsed, false, noRunner);

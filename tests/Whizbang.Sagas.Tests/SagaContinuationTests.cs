@@ -223,7 +223,7 @@ public class SagaContinuationTests {
 
     await Assert.That(emitter.PublishedOnce.Select(p => p.Event)
       .OfType<SagaContinuationRequestedEvent>()).IsEmpty();
-    await Assert.That(emitter.PublishedOnce.Count).IsEqualTo(1)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.Event is not SagaClosedEvent)).IsEqualTo(1)
       .Because("the completion event itself is still published");
   }
 
@@ -246,12 +246,13 @@ public class SagaContinuationTests {
   }
 
   /// <summary>
-  /// A caller that loses the completion claim still asks for the continuation.
+  /// A caller that loses the completion claim to another completion still asks for the continuation.
   /// </summary>
   /// <remarks>
   /// This is the loss window the separate claim key exists to close. If only the completion winner
-  /// attempted the continuation, a process dying between the two publishes would strand the chain
-  /// forever, because the completion claim is already taken and no retry or watchdog tick re-emits it.
+  /// attempted the continuation, a process dying between the two publishes would strand the chain until a
+  /// watchdog tick repaired it. The loser reads the finality claim's holder first (#2690): only a
+  /// completion's follow-ups are its to finish, never another ending's.
   /// </remarks>
   [Test]
   public async Task LosingTheCompletionClaimStillRequestsTheContinuationAsync() {
@@ -325,6 +326,15 @@ public class SagaContinuationTests {
 
     public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent => Task.CompletedTask;
 
+    /// <summary>The holder each key was last claimed under, read back as the winner's.</summary>
+    private readonly Dictionary<string, Guid> _holders = new(StringComparer.Ordinal);
+
+    public Task<bool> PublishOnceAsync<TEvent>(
+        string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken) where TEvent : IEvent {
+      _holders[claimKey] = holderId;
+      return PublishOnceAsync(claimKey, eventData, cancellationToken);
+    }
+
     public Task<bool> PublishOnceAsync<TEvent>(
         string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent {
       if (ThrowOnContinuation && eventData is SagaContinuationRequestedEvent) {
@@ -334,6 +344,9 @@ public class SagaContinuationTests {
       PublishedOnce.Add((claimKey, eventData!));
       return Task.FromResult(WinClaims);
     }
+
+    public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
+      => Task.FromResult(_holders.TryGetValue(claimKey, out var holder) ? holder : (Guid?)null);
   }
 
   private sealed class ChainInitiatedEvent : ISagaInitiatedEvent {

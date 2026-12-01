@@ -82,6 +82,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     public int Completed;
     public int Failed;
     public bool DispatchedCompletion;
+    public DateTimeOffset? InitiatedAt;
+    public bool Closed;
   }
 
   /// <summary>The saga name this service emits events for — matches the value supplied to <c>[Saga("Name")]</c>.</summary>
@@ -178,7 +180,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     lock (_completionLock) {
       _completionTrackers[ctx.SagaId] = new SagaCompletionTracker {
         EntityId = ctx.EntityId,
-        Total = itemIdentifiers.Count
+        Total = itemIdentifiers.Count,
+        InitiatedAt = _options.TimeProvider.GetUtcNow(),
       };
     }
 
@@ -351,6 +354,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     Recovered,
     AlreadyComplete,
     SagaNotFound,
+    AwaitingOperator,
   }
 
   /// <summary>
@@ -379,6 +383,11 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Recovery tries the in-memory tracker first and falls back to the projection, and the fallback has its own reasons not to run: no loader, the saga gone, completion already dispatched, no items, or counts not yet terminal. The two paths and their exits are the recovery contract the summary describes.")]
   private async Task<WatchdogRecoveryResult> _tryRecoverAsync(SagaContext ctx, CancellationToken cancellationToken) {
     cancellationToken.ThrowIfCancellationRequested();
+
+    // A run this instance closed is closed for good: nothing to read, nothing to recover.
+    if (_isClosedHere(ctx.SagaId)) {
+      return WatchdogRecoveryResult.AlreadyComplete;
+    }
 
     // Fast path — re-check the in-memory tracker. If a per-item terminal event came in
     // between the watchdog being armed and now, the in-memory state already reflects it.
@@ -421,16 +430,28 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     // never reach the saga projection's Apply chain, so its CompletedItems can be stale 0
     // even when every item is terminal in the durable event store.
     var saga = await LoadProjectionAsync(ctx.SagaId, cancellationToken).ConfigureAwait(false);
+
+    // Closure before progress (#2690): a closed run's progress may already be reclaimed, so its counts,
+    // its item rows and its item streams are never read. The projection's mirror answers first, since it is
+    // already loaded; the retained claims answer when it has not caught up or no loader is wired, in one
+    // read with the finality claim.
+    if (saga?.ClosedAt is not null) {
+      _markClosedHere(ctx.SagaId);
+      return WatchdogRecoveryResult.AlreadyComplete;
+    }
+    var closedKey = SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId);
+    var finalityKey = SagaFinalityGuard.ClaimKey(_sagaName, ctx.SagaId);
+    var held = await _emitter.FindClaimedAsync([closedKey, finalityKey], cancellationToken).ConfigureAwait(false);
+    if (held.Contains(closedKey)) {
+      _markClosedHere(ctx.SagaId);
+      return WatchdogRecoveryResult.AlreadyComplete;
+    }
+    if (held.Contains(finalityKey) || saga is { CompletionEventDispatched: true }) {
+      return await _finishFinalRunAsync(ctx, saga, finalityKey, cancellationToken).ConfigureAwait(false);
+    }
+
     if (saga is null) {
       return _noProjectionLoaderWired ? WatchdogRecoveryResult.NotYet : WatchdogRecoveryResult.SagaNotFound;
-    }
-    if (saga.CompletionEventDispatched) {
-      // The run's outcome again, from the status the projection recorded: covers a process that won
-      // the completion and died before the signal, and a signal whose publish failed and was
-      // swallowed so the completion stood. Free when the signal did land, because the claim is taken.
-      // A status not yet terminal on the projection decides nothing, and is left to the next tick.
-      await _trySignalOutcomeAsync(ctx, saga.Status, cancellationToken).ConfigureAwait(false);
-      return WatchdogRecoveryResult.AlreadyComplete;
     }
     if (saga.TotalItems <= 0) {
       return WatchdogRecoveryResult.NotYet;
@@ -739,6 +760,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     WatchdogRecoveryResult.Recovered => WatchdogTickOutcome.Recovered,
     WatchdogRecoveryResult.AlreadyComplete => WatchdogTickOutcome.AlreadyComplete,
     WatchdogRecoveryResult.SagaNotFound => WatchdogTickOutcome.SagaNotFound,
+    WatchdogRecoveryResult.AwaitingOperator => WatchdogTickOutcome.AwaitingOperator,
     _ => null,
   };
 
@@ -794,16 +816,20 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     // The status covers a saga whose perspective records it; the abandonment claim covers every saga,
     // including one whose perspective does not. Re-driving it is an explicit act:
     // ReDriveAbandonedSagaAsync.
+    //
+    // A closed run is not stranded either (#2690): its projection's closure, or its closed claim, read in
+    // the same claim call as the abandonment claims, keeps it out.
     var candidates = (await LoadIncompleteSagasAsync(cancellationToken).ConfigureAwait(false))
       .Where(c => !c.Saga.CompletionEventDispatched
                && c.Saga.TotalItems > 0
-               && c.Saga.Status != SagaStatus.Abandoned)
+               && c.Saga.Status != SagaStatus.Abandoned
+               && c.Saga.ClosedAt is null)
       .ToList();
     if (candidates.Count > 0) {
-      var abandoned = await _emitter.FindClaimedAsync(
-          [.. candidates.Select(c => SagaAbandonGuard.ClaimKey(_sagaName, c.Saga.Id))], cancellationToken)
+      var held = await _emitter.FindClaimedAsync(
+          [.. candidates.SelectMany(c => _sweepClaimKeys(c.Saga.Id))], cancellationToken)
         .ConfigureAwait(false);
-      candidates.RemoveAll(c => abandoned.Contains(SagaAbandonGuard.ClaimKey(_sagaName, c.Saga.Id)));
+      candidates.RemoveAll(c => _sweepClaimKeys(c.Saga.Id).Any(held.Contains));
     }
     if (candidates.Count == 0) {
       return 0;
@@ -833,6 +859,10 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     }
     return armed;
   }
+
+  /// <summary>The claims that keep a run out of the sweep: its abandonment and its closure.</summary>
+  private string[] _sweepClaimKeys(Guid sagaId) =>
+    [SagaAbandonGuard.ClaimKey(_sagaName, sagaId), SagaClosedGuard.ClaimKey(_sagaName, sagaId)];
 
   /// <summary>
   /// One saga's share of the sweep, run inside its tenant: arms a tick when it has been idle past the guard.
@@ -1090,20 +1120,259 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   }
 
   /// <summary>
-  /// Emits the saga's terminal completion event exactly once — routes
-  /// through <see cref="ISagaEventEmitter.PublishOnceAsync"/> with the
-  /// saga claim-key convention so concurrent terminal handlers collapse
-  /// to a single emission.
+  /// Where a run stands, from its claims: <see cref="SagaRunState.Closed"/>, <see cref="SagaRunState.Final"/>,
+  /// <see cref="SagaRunState.Stalled"/> or <see cref="SagaRunState.Open"/>.
   /// </summary>
-  /// <returns><c>true</c> if this caller won the claim and the event was published; <c>false</c> if another caller already won it.</returns>
+  /// <remarks>
+  /// <para>
+  /// One read of the run's closed, finality and stall claims, which are the authority on the run whatever
+  /// its projection says; a run this instance closed answers without a read. Closed outranks final, and
+  /// final outranks stalled.
+  /// </para>
+  /// <para>
+  /// For code that calls <see cref="SagaItemCompletionReconciler"/> directly: check that the run is open
+  /// first, because a closed run's item progress may already be reclaimed and the reconciler would read a
+  /// missing terminal event as "not terminal".
+  /// </para>
+  /// </remarks>
+  /// <param name="ctx">The run.</param>
+  /// <param name="cancellationToken">Cancels the read.</param>
+  /// <returns>The run's state.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#run-state</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:GetRunState_IsReadFromTheRunsClaimsInOneCallAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:ClosedOnThisInstance_RunStateAndRecoveryReadNothingAsync</tests>
+  public async Task<SagaRunState> GetRunStateAsync(SagaContext ctx, CancellationToken cancellationToken) {
+    cancellationToken.ThrowIfCancellationRequested();
+    if (_isClosedHere(ctx.SagaId)) {
+      return SagaRunState.Closed;
+    }
+    var stallKey = SagaAbandonGuard.ClaimKey(_sagaName, ctx.SagaId);
+    var finalityKey = SagaFinalityGuard.ClaimKey(_sagaName, ctx.SagaId);
+    var closedKey = SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId);
+    var held = await _emitter.FindClaimedAsync([stallKey, finalityKey, closedKey], cancellationToken).ConfigureAwait(false);
+    if (held.Contains(closedKey)) {
+      return SagaRunState.Closed;
+    }
+    if (held.Contains(finalityKey)) {
+      return SagaRunState.Final;
+    }
+    return held.Contains(stallKey) ? SagaRunState.Stalled : SagaRunState.Open;
+  }
+
+  /// <summary>
+  /// Decides the run's ending as a completion, under the run's one finality claim, and runs that ending's
+  /// follow-ups behind it: continuations, the outcome signal, and then the closing of the books.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The completion event is published under <see cref="SagaFinalityGuard.ClaimKey"/> with the holder id
+  /// naming <paramref name="finalStatus"/>, so concurrent terminal handlers collapse to one emission and a
+  /// later reader can tell which ending won. A caller that loses runs the follow-ups only when the holder
+  /// is a completion (whose winner may have died before them), and does nothing when it cannot tell.
+  /// </para>
+  /// <para>
+  /// A closed run is never completed again: its closed claim, never pruned, is read first, so a completion
+  /// arriving after the finality claim was pruned on the claim retention publishes nothing.
+  /// </para>
+  /// <para>
+  /// The books close (<see cref="SagaClosedEvent"/> under <see cref="SagaClosedGuard.ClaimKey"/>) only once
+  /// every follow-up succeeded. A failed follow-up or close is logged and does not fail the completion;
+  /// the run is then final but not closed, and the next watchdog tick finishes it.
+  /// </para>
+  /// </remarks>
+  /// <returns><c>true</c> if this caller won the finality claim and published the completion; <c>false</c> otherwise.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#one-claim-decides-how-a-run-ends</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:CompletedRun_IsClosedWithTheBooksOnTheClosingEventAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:CompletionLoser_HolderIsACompletion_FinishesTheFollowUpsAndClosesAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:CompletionLoser_HolderUnknown_PublishesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:Completion_ClosedRun_PublishesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaClosingTests.cs:CompletedRun_FollowUpFailed_IsFinalButNotClosedAsync</tests>
   public async Task<bool> CompleteSagaAsync(SagaContext ctx, SagaStatus finalStatus, string? completedByItemIdentifier, int completedItems, int failedItems, int totalItems, CancellationToken cancellationToken) {
     cancellationToken.ThrowIfCancellationRequested();
+    var closedKey = SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId);
+    if (_isClosedHere(ctx.SagaId)
+        || (await _emitter.FindClaimedAsync([closedKey], cancellationToken).ConfigureAwait(false)).Contains(closedKey)) {
+      _markClosedHere(ctx.SagaId);
+      return false;
+    }
+
+    var finalAt = _options.TimeProvider.GetUtcNow();
     var evt = BuildCompletedEvent(ctx, finalStatus, completedByItemIdentifier, completedItems, failedItems, totalItems, DateTimeOffset.UtcNow);
-    var claimKey = SagaCompletionGuard.ClaimKey(_sagaName, ctx.SagaId);
-    var won = await _emitter.PublishOnceAsync(claimKey, evt, cancellationToken).ConfigureAwait(false);
-    await _requestContinuationsAsync(ctx, finalStatus, cancellationToken).ConfigureAwait(false);
-    await _trySignalOutcomeAsync(ctx, finalStatus, cancellationToken).ConfigureAwait(false);
+    var finalityKey = SagaFinalityGuard.ClaimKey(_sagaName, ctx.SagaId);
+    var won = await _emitter.PublishOnceAsync(
+      finalityKey, evt, SagaFinalityGuard.HolderId(_sagaName, ctx.SagaId, finalStatus), cancellationToken).ConfigureAwait(false);
+    var ending = finalStatus;
+    if (!won) {
+      var holder = await _emitter.GetClaimHolderAsync(finalityKey, cancellationToken).ConfigureAwait(false);
+      if (SagaFinalityGuard.EndingOf(_sagaName, ctx.SagaId, holder) is not { } decided) {
+        // Another ending, or one this release cannot name, won the run: its follow-ups are not ours.
+        return false;
+      }
+      ending = decided;
+    }
+
+    if (await _runFollowUpsAsync(ctx, ending, cancellationToken).ConfigureAwait(false)) {
+      try {
+        await _closeAsync(ctx, ending, new ClosingCounts(totalItems, completedItems, failedItems), finalAt, projection: null, cancellationToken)
+          .ConfigureAwait(false);
+      } catch (Exception ex) {
+        LogCloseFailed(_logger, _sagaName, ctx.SagaId, ending, ex);
+      }
+    }
     return won;
+  }
+
+  /// <summary>The counts a closing event records.</summary>
+  private readonly record struct ClosingCounts(int Total, int Completed, int Failed);
+
+  /// <summary>
+  /// A decided ending's follow-ups: continuations, then the outcome signal. Each is claimed on its own and
+  /// a failure in either is logged, not thrown.
+  /// </summary>
+  /// <returns>Whether every follow-up succeeded, so the books may close.</returns>
+  private async Task<bool> _runFollowUpsAsync(SagaContext ctx, SagaStatus ending, CancellationToken cancellationToken) {
+    var continued = await _requestContinuationsAsync(ctx, ending, cancellationToken).ConfigureAwait(false);
+    var signaled = await _trySignalOutcomeAsync(ctx, ending, cancellationToken).ConfigureAwait(false);
+    return continued && signaled;
+  }
+
+  /// <summary>
+  /// Finishes a run whose ending was decided but whose books are not closed: the ending from the projection
+  /// when it recorded one, otherwise from the finality claim's holder; its follow-ups; then the close.
+  /// </summary>
+  /// <remarks>
+  /// A holder that names no ending, with no ending on the projection either, is left for an operator rather
+  /// than guessed. A projection that says the completion was dispatched without a terminal status, and no
+  /// readable holder, decides nothing and the tick ends as it did before closing existed.
+  /// </remarks>
+  private async Task<WatchdogRecoveryResult> _finishFinalRunAsync(
+      SagaContext ctx, BaseSagaModel? saga, string finalityKey, CancellationToken cancellationToken) {
+    SagaStatus? ending = saga is { CompletionEventDispatched: true } && SagaFinalityGuard.IsEnding(saga.Status) ? saga.Status : null;
+    if (ending is null) {
+      var holder = await _emitter.GetClaimHolderAsync(finalityKey, cancellationToken).ConfigureAwait(false);
+      ending = SagaFinalityGuard.EndingOf(_sagaName, ctx.SagaId, holder);
+    }
+    if (ending is not { } decided) {
+      if (saga is { CompletionEventDispatched: true }) {
+        return WatchdogRecoveryResult.AlreadyComplete;
+      }
+      LogFinalityUndetermined(_logger, _sagaName, ctx.SagaId, null);
+      return WatchdogRecoveryResult.AwaitingOperator;
+    }
+
+    _markCompletionDispatched(ctx.SagaId);
+    if (await _runFollowUpsAsync(ctx, decided, cancellationToken).ConfigureAwait(false)) {
+      var counts = await _closingCountsAsync(ctx, saga, cancellationToken).ConfigureAwait(false);
+      // Propagates: this tick ends the chain, so a failed close is retried by the tick's redelivery.
+      await _closeAsync(ctx, decided, counts, saga?.CompletedAt ?? _options.TimeProvider.GetUtcNow(), new ProjectionRead(saga), cancellationToken)
+        .ConfigureAwait(false);
+    }
+    return WatchdogRecoveryResult.AlreadyComplete;
+  }
+
+  /// <summary>
+  /// The counts a repaired run closes with: the item rows' when an item repository is wired (the saga
+  /// projection's counts can be stale when item events ride per-item streams), against the projection's
+  /// declared total; otherwise the projection's; otherwise this instance's tracker.
+  /// </summary>
+  private async Task<ClosingCounts> _closingCountsAsync(SagaContext ctx, BaseSagaModel? saga, CancellationToken cancellationToken) {
+    if (_itemRepository is not null) {
+      var agg = await _itemRepository.GetAggregateForSagaAsync(ctx.SagaId, cancellationToken).ConfigureAwait(false);
+      return new ClosingCounts(saga is { TotalItems: > 0 } ? saga.TotalItems : agg.Total, agg.Completed, agg.Failed);
+    }
+    if (saga is not null) {
+      return new ClosingCounts(saga.TotalItems, saga.CompletedItems, saga.FailedItems);
+    }
+    lock (_completionLock) {
+      return _completionTrackers.TryGetValue(ctx.SagaId, out var tracker)
+        ? new ClosingCounts(tracker.Total, tracker.Completed, tracker.Failed)
+        : default;
+    }
+  }
+
+  /// <summary>A projection already read, possibly <see langword="null"/>, so closing does not read it again.</summary>
+  private sealed record ProjectionRead(BaseSagaModel? Saga);
+
+  /// <summary>
+  /// Closes the run's books: publishes <see cref="SagaClosedEvent"/> under the run's closed claim, and
+  /// records the closure in this instance's tracker.
+  /// </summary>
+  private async Task _closeAsync(
+      SagaContext ctx, SagaStatus ending, ClosingCounts counts, DateTimeOffset finalAt, ProjectionRead? projection,
+      CancellationToken cancellationToken) {
+    var (failures, omitted) = await _failuresAsync(ctx, counts.Failed, cancellationToken).ConfigureAwait(false);
+    var closed = new SagaClosedEvent {
+      SagaName = _sagaName,
+      EntityId = ctx.EntityId,
+      StreamId = ctx.SagaId,
+      FinalStatus = ending,
+      Outcome = SagaOutcomeRegistry.For(_sagaName)?.OutcomeFor(ending),
+      Reason = _reasonFor(ending),
+      InitiatedAt = await _initiatedAtAsync(ctx, projection, cancellationToken).ConfigureAwait(false),
+      FinalAt = finalAt,
+      ClosedAt = _options.TimeProvider.GetUtcNow(),
+      TotalItems = counts.Total,
+      CompletedItems = counts.Completed,
+      FailedItems = counts.Failed,
+      NotStartedItems = Math.Max(0, counts.Total - counts.Completed - counts.Failed),
+      Failures = failures,
+      FailuresOmitted = omitted,
+    };
+    await _emitter.PublishOnceAsync(SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId), closed, cancellationToken).ConfigureAwait(false);
+    _markClosedHere(ctx.SagaId);
+  }
+
+  /// <summary>
+  /// The failed items the closing event names, up to <see cref="SagaOptions.ClosingSummaryFailureLimit"/>,
+  /// and how many failures it leaves out. Without an item repository none can be named.
+  /// </summary>
+  private async Task<(IReadOnlyList<SagaClosedItemFailure> Failures, int Omitted)> _failuresAsync(
+      SagaContext ctx, int failedCount, CancellationToken cancellationToken) {
+    if (_itemRepository is null) {
+      return ([], failedCount);
+    }
+    var items = await _itemRepository.GetItemsAsync(ctx.SagaId, cancellationToken).ConfigureAwait(false);
+    List<SagaClosedItemFailure> named = [.. items
+      .Where(i => i.State == SagaItemState.Failed)
+      .Take(_options.ClosingSummaryFailureLimit)
+      .Select(i => new SagaClosedItemFailure(i.ItemIdentifier, i.ErrorMessage))];
+    return (named, Math.Max(0, failedCount - named.Count));
+  }
+
+  /// <summary>
+  /// When the run was initiated: as this instance recorded it, otherwise as its projection records it
+  /// (read once here when no caller read it already), otherwise unknown.
+  /// </summary>
+  private async Task<DateTimeOffset?> _initiatedAtAsync(SagaContext ctx, ProjectionRead? projection, CancellationToken cancellationToken) {
+    lock (_completionLock) {
+      if (_completionTrackers.TryGetValue(ctx.SagaId, out var tracker) && tracker.InitiatedAt is { } initiated) {
+        return initiated;
+      }
+    }
+    var saga = projection is null
+      ? await LoadProjectionAsync(ctx.SagaId, cancellationToken).ConfigureAwait(false)
+      : projection.Saga;
+    return saga is { CreatedAt: var created } && created != default ? created : null;
+  }
+
+  /// <summary>Whether this instance closed the run, or saw it closed.</summary>
+  private bool _isClosedHere(Guid sagaId) {
+    lock (_completionLock) {
+      return _completionTrackers.TryGetValue(sagaId, out var tracker) && tracker.Closed;
+    }
+  }
+
+  /// <summary>
+  /// Records in this instance's tracker that the run is closed, so per-item recovery on this instance ends
+  /// without a read. A run this instance never tracked gains no entry.
+  /// </summary>
+  private void _markClosedHere(Guid sagaId) {
+    lock (_completionLock) {
+      if (_completionTrackers.TryGetValue(sagaId, out var tracker)) {
+        tracker.Closed = true;
+        tracker.DispatchedCompletion = true;
+      }
+    }
   }
 
   /// <summary>
@@ -1164,11 +1433,14 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// records it, and propagating would roll back the caller's transaction and re-run the terminal
   /// path. The watchdog tick that finds the run complete signals again from the recorded status.
   /// </remarks>
-  private async Task _trySignalOutcomeAsync(SagaContext ctx, SagaStatus finalStatus, CancellationToken cancellationToken) {
+  /// <returns>Whether the signal went out or was not needed; <see langword="false"/> when it failed.</returns>
+  private async Task<bool> _trySignalOutcomeAsync(SagaContext ctx, SagaStatus finalStatus, CancellationToken cancellationToken) {
     try {
       await _signalOutcomeAsync(ctx, finalStatus, cancellationToken).ConfigureAwait(false);
+      return true;
     } catch (Exception ex) {
       LogOutcomeSignalFailed(_logger, _sagaName, ctx.SagaId, finalStatus, ex);
+      return false;
     }
   }
 
@@ -1238,12 +1510,11 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// undone completion is worse.
   /// </para>
   /// </remarks>
-  private async Task _requestContinuationsAsync(
+  /// <returns>Whether every matching request went out; <see langword="false"/> when one failed.</returns>
+  private async Task<bool> _requestContinuationsAsync(
       SagaContext ctx, SagaStatus finalStatus, CancellationToken cancellationToken) {
+    var allRequested = true;
     var continuations = SagaContinuationRegistry.For(_sagaName);
-    if (continuations.Count == 0) {
-      return;
-    }
 
     foreach (var continuation in continuations) {
       if (!continuation.StartsAfter(finalStatus)) {
@@ -1267,8 +1538,10 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
         LogContinuationRequested(_logger, continuation.SagaName, _sagaName, ctx.SagaId, null);
       } catch (Exception ex) {
         LogContinuationRequestFailed(_logger, continuation.SagaName, _sagaName, ctx.SagaId, ex);
+        allRequested = false;
       }
     }
+    return allRequested;
   }
 
   public async Task ResetItemAsync(SagaContext ctx, string itemIdentifier, SagaItemState previousStatus, CancellationToken cancellationToken) {
@@ -1343,6 +1616,12 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   [LoggerMessage(EventId = 8, Level = LogLevel.Error, Message = "Could not signal the outcome of {SagaName} {SagaId} after it ended {FinalStatus}; the run still completed, and the next watchdog tick signals it again")]
   private static partial void LogOutcomeSignalFailed(ILogger logger, string SagaName, Guid SagaId, SagaStatus FinalStatus, Exception exception);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Warning, Message = "{SagaName} {SagaId} has decided how it ends but not closed, and its finality claim's holder cannot be read, so which ending won is unknown; it is left for an operator rather than guessed between commit and rollback")]
+  private static partial void LogFinalityUndetermined(ILogger logger, string SagaName, Guid SagaId, Exception? exception);
+
+  [LoggerMessage(EventId = 10, Level = LogLevel.Error, Message = "Could not close the books of {SagaName} {SagaId} after it ended {FinalStatus}; the run still ended, and the next watchdog tick closes it")]
+  private static partial void LogCloseFailed(ILogger logger, string SagaName, Guid SagaId, SagaStatus FinalStatus, Exception exception);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Hook {HookName} already terminal on saga {SagaName} {SagaId} — skip")]
   private static partial void LogHookSkipped(ILogger logger, string HookName, string SagaName, Guid SagaId, Exception? exception);
