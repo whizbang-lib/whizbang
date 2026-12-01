@@ -35,6 +35,9 @@ internal sealed record ClaimedOperation(OperationRequest Request, int Attempts);
 /// Every write is made as this instance; a lease is held by the instance that claimed or started the operation, and
 /// holds while that instance is live.
 /// </summary>
+/// <docs>fundamentals/perspectives/rebuild#claimed-by-lease</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Operations/OperationLedgerSqlTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Operations/RebuildRequestsAreRecordedTests.cs</tests>
 internal interface IOperationLedgerStore {
   /// <summary>Records <paramref name="request"/>, starting as <paramref name="start"/> says. Idempotent on the operation id.</summary>
   /// <returns>True when this call recorded it; false when it was already recorded.</returns>
