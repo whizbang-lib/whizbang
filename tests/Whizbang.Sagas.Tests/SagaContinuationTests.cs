@@ -445,7 +445,7 @@ public class SagaContinuationTests {
     : BaseSagaService<ChainInitiatedEvent, ChainItemsDispatchedEvent, ChainItemStartedEvent,
                       ChainItemCompletedEvent, ChainItemFailedEvent, ChainCompletedEvent,
                       ChainResetEvent, ChainHookStartedEvent, ChainHookCompletedEvent>(
-        sagaName, emitter, NullLogger<ChainTestSagaService>.Instance) {
+        sagaName, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<ChainTestSagaService>.Instance) {
 
     protected override ChainInitiatedEvent BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt) =>
       new() { EntityId = ctx.EntityId, ItemIdentifiers = itemIdentifiers, TotalItems = itemIdentifiers.Count, HookNames = hookNames };

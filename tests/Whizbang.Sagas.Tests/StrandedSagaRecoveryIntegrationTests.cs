@@ -274,7 +274,7 @@ public class StrandedSagaRecoveryIntegrationTests {
   private sealed class SimulatorSagaService(ISagaEventEmitter emitter)
     : BaseSagaService<SimInitiatedEvent, SimItemsDispatchedEvent, SimItemStartedEvent, SimItemCompletedEvent,
                       SimItemFailedEvent, SimCompletedEvent, SimResetEvent, SimHookStartedEvent, SimHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<SimulatorSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<SimulatorSagaService>.Instance) {
 
     /// <summary>Test-only projection loader hook to drive the slow-path recovery.</summary>
     internal BaseSagaModel? FakeProjection { get; set; }

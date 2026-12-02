@@ -1242,7 +1242,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
       ILogger? logger = null)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, itemRepository, terminalReader, options, logger ?? NullLogger<TestSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository, terminalReader, options ?? new SagaOptions(), logger ?? NullLogger<TestSagaService>.Instance) {
 
     private readonly BaseSagaModel? _projection = projection;
 

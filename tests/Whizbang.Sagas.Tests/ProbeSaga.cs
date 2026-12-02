@@ -27,7 +27,7 @@ internal sealed class ProbeSagaService(
   : BaseSagaService<ProbeSaga.InitiatedEvent, ProbeSaga.ItemsDispatchedEvent, ProbeSaga.ItemStartedEvent,
                     ProbeSaga.ItemCompletedEvent, ProbeSaga.ItemFailedEvent, ProbeSaga.CompletedEvent,
                     ProbeSaga.ResetEvent, ProbeSaga.HookStartedEvent, ProbeSaga.HookCompletedEvent>(
-      ProbeSaga.SagaName, emitter, itemRepository, terminalReader, options, NullLogger<ProbeSagaService>.Instance) {
+      ProbeSaga.SagaName, emitter, itemRepository, terminalReader, options ?? new SagaOptions(), NullLogger<ProbeSagaService>.Instance) {
 
   protected override Task<IReadOnlyList<IncompleteSaga>> LoadIncompleteSagasAsync(CancellationToken cancellationToken)
     => Task.FromResult(incomplete);

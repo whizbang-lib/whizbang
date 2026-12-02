@@ -216,7 +216,7 @@ public class SagaBackfillTests {
   private sealed class MinimalSagaService(ISagaEventEmitter emitter)
     : BaseSagaService<MinimalInit, MinimalItemsDispatched, MinimalItemStarted, MinimalItemCompleted,
                       MinimalItemFailed, MinimalCompleted, MinimalReset, MinimalHookStarted, MinimalHookCompleted>(
-        "M", emitter, NullLogger<MinimalSagaService>.Instance) {
+        "M", emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<MinimalSagaService>.Instance) {
 
     protected override MinimalInit BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt)
       => new() { EntityId = ctx.EntityId, ItemIdentifiers = itemIdentifiers, TotalItems = itemIdentifiers.Count, HookNames = hookNames };

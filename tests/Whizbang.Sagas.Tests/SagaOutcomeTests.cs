@@ -642,7 +642,7 @@ public class SagaOutcomeTests {
     : BaseSagaService<OutcomeInitiatedEvent, OutcomeItemsDispatchedEvent, OutcomeItemStartedEvent,
                       OutcomeItemCompletedEvent, OutcomeItemFailedEvent, OutcomeCompletedEvent,
                       OutcomeResetEvent, OutcomeHookStartedEvent, OutcomeHookCompletedEvent>(
-        sagaName, emitter, itemRepository, terminalReader, options: null, NullLogger<OutcomeTestSagaService>.Instance) {
+        sagaName, emitter, itemRepository, terminalReader, new SagaOptions(), NullLogger<OutcomeTestSagaService>.Instance) {
 
     protected override Task<BaseSagaModel?> LoadProjectionAsync(Guid sagaId, CancellationToken cancellationToken) =>
       Task.FromResult(projection);

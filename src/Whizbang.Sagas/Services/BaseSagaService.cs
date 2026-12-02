@@ -97,54 +97,48 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   string ISagaWatchdogParticipant.SagaName => _sagaName;
 
   /// <summary>
-  /// Backwards-compatible constructor that wires only the emitter + logger.
-  /// <c>TryRecoverViaWatchdogAsync</c>'s slow path falls back to
-  /// <c>LoadProjectionAsync</c>'s <c>CompletedItems</c>/<c>FailedItems</c> directly —
-  /// suitable for sagas whose consumer projection accurately tracks per-item terminal
-  /// counts (i.e., the projection's <c>Apply</c> chain receives per-item events).
-  /// </summary>
-  protected BaseSagaService(string sagaName, ISagaEventEmitter emitter, ILogger logger)
-    : this(sagaName, emitter, itemRepository: null, terminalReader: null, options: null, logger) {
-  }
-
-  /// <summary>
-  /// Constructor that wires the per-item aggregate primitives.
-  /// <c>TryRecoverViaWatchdogAsync</c>'s slow path consults
-  /// <see cref="SagaItemCompletionReconciler.ResolveCompletionCountsAsync(Guid, int, SagaItemAggregate, Func{CancellationToken, Task{IReadOnlyList{SagaItemModel}}}, ISagaItemTerminalReader, ISagaItemStreamIdDeriver, CancellationToken)"/> over
-  /// <paramref name="itemRepository"/> + <paramref name="terminalReader"/> to derive
-  /// authoritative completion counts — required when the consumer's saga projection
-  /// doesn't see per-item terminal events on its <c>Apply</c> chain (the
-  /// per-item-stream design), as is the case under multi-pod fan-out.
-  /// </summary>
-  protected BaseSagaService(
-      string sagaName,
-      ISagaEventEmitter emitter,
-      ISagaItemRepository? itemRepository,
-      ISagaItemTerminalReader? terminalReader,
-      ILogger logger)
-    : this(sagaName, emitter, itemRepository, terminalReader, options: null, logger) {
-  }
-
-  /// <summary>
-  /// Full constructor — adds <see cref="SagaOptions"/> for tunable knobs (chiefly
-  /// the watchdog re-arm <see cref="SagaOptions.WatchdogBackoff"/> schedule used by
-  /// <c>TryRecoverViaWatchdogTickAsync</c>). Pass <c>null</c> to fall back to
-  /// framework defaults.
+  /// Builds the service from the host's <see cref="SagaOptions"/>, the ones its <c>AddWhizbangSagas</c> registered, as
+  /// the container injects them.
   /// </summary>
   /// <remarks>
-  /// Given the <see cref="SagaOptions"/> its host's <c>AddWhizbangSagas</c> registered (as the container injects them),
-  /// the service derives per-item stream ids under that host's namespace, so the watchdog and the stranded-item
-  /// resolution read the streams this host writes however many hosts share the process (#1888). Given options it built
-  /// itself, or none, it derives under the process-wide namespace (<see cref="SagaItemStreams.AppDefaultNamespace"/>).
+  /// <para>
+  /// The options carry every <c>Whizbang:Sagas</c> setting, the host's saga metrics and the refusal gate's memory of
+  /// which runs are open, final or closed, which every saga service given them shares. They are required: a service
+  /// cannot run on default settings of its own (#2737). A hand-written service takes <see cref="SagaOptions"/> in its
+  /// own constructor and passes them here, as the service a <c>[Saga]</c> declaration generates does.
+  /// </para>
+  /// <para>
+  /// Given the options its host registered, the service derives per-item stream ids under that host's namespace, so the
+  /// watchdog and the stranded-item resolution read the streams this host writes however many hosts share the process
+  /// (#1888). Given options it built itself, it derives under the process-wide namespace
+  /// (<see cref="SagaItemStreams.AppDefaultNamespace"/>).
+  /// </para>
+  /// <para>
+  /// <paramref name="itemRepository"/> and <paramref name="terminalReader"/> are optional. Given both, the watchdog's slow
+  /// path derives authoritative completion counts from the per-item aggregate
+  /// (<see cref="SagaItemCompletionReconciler.ResolveCompletionCountsAsync(Guid, int, SagaItemAggregate, Func{CancellationToken, Task{IReadOnlyList{SagaItemModel}}}, ISagaItemTerminalReader, ISagaItemStreamIdDeriver, CancellationToken)"/>),
+  /// which a saga needs when its projection does not see per-item terminal events, as under multi-pod fan-out. Without
+  /// them it reads the projection's <c>CompletedItems</c> and <c>FailedItems</c>.
+  /// </para>
   /// </remarks>
+  /// <param name="sagaName">The saga's name, as declared in <c>[Saga("Name")]</c>.</param>
+  /// <param name="emitter">Publishes the saga's events.</param>
+  /// <param name="itemRepository">The saga's per-item rows, or <see langword="null"/>.</param>
+  /// <param name="terminalReader">Reads per-item terminal events, or <see langword="null"/>.</param>
+  /// <param name="options">The host's saga options. Required.</param>
+  /// <param name="logger">The service's logger.</param>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <exception cref="ArgumentNullException"><paramref name="emitter"/>, <paramref name="options"/> or <paramref name="logger"/> is null.</exception>
   /// <docs>fundamentals/sagas/whizbang-sagas#per-item-streams-cross-pod-safe-fan-out</docs>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaItemStreamNamespacePerHostTests.cs:TwoHostsWithDifferentNamespaces_EachHostsWatchdogReadsItsOwnItemsAsTerminalAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/BaseSagaServiceOptionsTests.cs:HandWrittenService_WithoutOptions_ThrowsAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaGeneratedServiceOptionsTests.cs:GeneratedService_FromTheHost_SharesItsRunStateMemoryAndConfiguredTtlAsync</tests>
   protected BaseSagaService(
       string sagaName,
       ISagaEventEmitter emitter,
       ISagaItemRepository? itemRepository,
       ISagaItemTerminalReader? terminalReader,
-      SagaOptions? options,
+      SagaOptions options,
       ILogger logger) {
     ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
     _sagaName = sagaName;
@@ -152,7 +146,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     _emitter = emitter;
     _itemRepository = itemRepository;
     _terminalReader = terminalReader;
-    _options = options ?? new SagaOptions();
+    ArgumentNullException.ThrowIfNull(options);
+    _options = options;
     _itemStreams = SagaItemStreamIdDeriver.For(options);
     ArgumentNullException.ThrowIfNull(logger);
     _logger = logger;

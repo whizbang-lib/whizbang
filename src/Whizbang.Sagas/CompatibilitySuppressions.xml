@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
+<!-- #2737: the BaseSagaService constructors that took no SagaOptions were removed on purpose, so a saga service is always
+     built from its host's options and can no longer run on default settings of its own. The upgrade note is in
+     changelog.d/2737.md. -->
+<Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Sagas.Services.BaseSagaService`9.#ctor(System.String,Whizbang.Sagas.Services.ISagaEventEmitter,Microsoft.Extensions.Logging.ILogger)</Target>
+    <Left>lib/net10.0/Whizbang.Sagas.dll</Left>
+    <Right>lib/net10.0/Whizbang.Sagas.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Sagas.Services.BaseSagaService`9.#ctor(System.String,Whizbang.Sagas.Services.ISagaEventEmitter,Whizbang.Sagas.Repositories.ISagaItemRepository,Whizbang.Sagas.Helpers.ISagaItemTerminalReader,Microsoft.Extensions.Logging.ILogger)</Target>
+    <Left>lib/net10.0/Whizbang.Sagas.dll</Left>
+    <Right>lib/net10.0/Whizbang.Sagas.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Sagas.Services.BaseSagaService`9.#ctor(System.String,Whizbang.Sagas.Services.ISagaEventEmitter,Microsoft.Extensions.Logging.ILogger)</Target>
+    <Left>lib/net11.0/Whizbang.Sagas.dll</Left>
+    <Right>lib/net11.0/Whizbang.Sagas.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Sagas.Services.BaseSagaService`9.#ctor(System.String,Whizbang.Sagas.Services.ISagaEventEmitter,Whizbang.Sagas.Repositories.ISagaItemRepository,Whizbang.Sagas.Helpers.ISagaItemTerminalReader,Microsoft.Extensions.Logging.ILogger)</Target>
+    <Left>lib/net11.0/Whizbang.Sagas.dll</Left>
+    <Right>lib/net11.0/Whizbang.Sagas.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+</Suppressions>

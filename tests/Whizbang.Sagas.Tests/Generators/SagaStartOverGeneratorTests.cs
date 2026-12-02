@@ -27,7 +27,7 @@ public class SagaStartOverGeneratorTests {
   [Test]
   public async Task Generator_InitiatedEvent_CarriesPredecessorSagaIdAsync() {
     var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero))));
-    var svc = new GeneratorTestDefaultSaga.Service(emitter, NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
+    var svc = new GeneratorTestDefaultSaga.Service(emitter, new SagaOptions(), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
     var closedRun = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
     await svc.InitiateSagaAsync(closedRun, ["a"], null, CancellationToken.None);
     await emitter.Claims.TryClaimAsync(

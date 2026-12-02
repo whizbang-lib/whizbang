@@ -53,6 +53,8 @@ internal sealed class CapturedOutboxHost : IAsyncDisposable {
     // The assembly's [Saga]-declared sagas have generated receivers the dispatcher resolves for every
     // tick it publishes locally; each filters on its saga name, so a tick for another saga is left alone.
     services.AddScoped<Whizbang.Sagas.Services.ISagaEventEmitter, Whizbang.Sagas.Services.DispatcherSagaEventEmitter>();
+    // A generated saga service is built from the host's options; this host registers them by hand, as it does the emitter.
+    services.AddSingleton(new SagaOptions());
     services.AddGeneratorTestDefaultSaga();
     services.AddGeneratorTestCustomBaseSaga();
     services.AddGeneratorTestChainedSaga();

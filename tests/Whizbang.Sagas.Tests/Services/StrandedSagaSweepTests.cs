@@ -902,7 +902,7 @@ public class StrandedSagaSweepTests {
       SagaOptions? options = null)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, itemRepository, new NotTerminalReader(), options, logger ?? NullLogger<SweptSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository, new NotTerminalReader(), options ?? new SagaOptions(), logger ?? NullLogger<SweptSagaService>.Instance) {
 
     protected override Task<IReadOnlyList<IncompleteSaga>> LoadIncompleteSagasAsync(CancellationToken cancellationToken)
       => incomplete is null ? base.LoadIncompleteSagasAsync(cancellationToken) : Task.FromResult(incomplete);
