@@ -27,6 +27,7 @@ public class SagaRefusalTests {
   /// The refusal is a <see cref="CommandRefusedException"/> with the saga code, so inside a receptor the command
   /// completes with no retry and no dead letter and the sender can branch on the code.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-final-run-refuses-new-work</docs>
   [Test]
   public async Task SagaRunClosedException_IsACommandRefusalWithTheSagaCodeAsync() {
     var sagaId = Guid.CreateVersion7();
@@ -117,6 +118,7 @@ public class SagaRefusalTests {
   /// An open answer is trusted for the TTL, so items of a busy run cost one read per interval rather than one each; a
   /// final answer is kept for good, since finality never reverts.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-final-run-refuses-new-work</docs>
   [Test]
   public async Task GateRead_OpenRun_IsCachedForTheTtl_FinalRunForGoodAsync() {
     var (svc, emitter, clock) = _build();

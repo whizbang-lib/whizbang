@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>SagaClosingTheBooks.Sample</RootNamespace>
+  </PropertyGroup>
+
+  <!-- The service: the run's projection and the operations over the saga declared in the contracts. -->
+  <ItemGroup>
+    <ProjectReference Include="../SagaClosingTheBooks.Contracts/SagaClosingTheBooks.Contracts.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Generators/Whizbang.Generators.csproj"
+      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

@@ -56,6 +56,7 @@ public class SagaOutcomeTests {
   /// A canceled run and an abandoned run both roll back, whatever the saga declared for a partly failed run: each was
   /// stopped partway (#2693, decision 11). A stalled run, not final, has no outcome.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-no-continuation-after-a-stop</docs>
   [Test]
   public async Task OutcomeFor_CanceledAndAbandoned_AreRollbackAsync() {
     var tolerant = new SagaOutcomePolicy(SagaOutcome.Commit);

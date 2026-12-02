@@ -86,6 +86,7 @@ namespace Whizbang.Sagas {
   /// A saga with no <c>AbandonAfter</c> fails the build with WHIZ038, an error pointing at its <c>[Saga]</c> attribute,
   /// and its types are still generated so the build reports the one thing to fix.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandon-timeframe-required</docs>
   [Test]
   [RequiresAssemblyFiles]
   public async Task Generator_SagaWithoutAbandonAfter_ReportsTheErrorAsync() {
@@ -103,6 +104,7 @@ namespace Whizbang.Sagas {
 
   /// <summary>A declared value that is not a duration in the invariant <c>d.hh:mm:ss</c> form is the second message.</summary>
   /// <param name="declared">The declared value.</param>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandon-timeframe-required</docs>
   [Test]
   [RequiresAssemblyFiles]
   [Arguments("two days")]
@@ -117,6 +119,7 @@ namespace Whizbang.Sagas {
 
   /// <summary>A duration of zero or less is the third message.</summary>
   /// <param name="declared">The declared value.</param>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandon-timeframe-required</docs>
   [Test]
   [RequiresAssemblyFiles]
   [Arguments("00:00:00")]
@@ -132,6 +135,7 @@ namespace Whizbang.Sagas {
   /// A valid timeframe is parsed at build time into ticks and registered from a module initializer, whatever else the
   /// attribute says, including for a saga with no generated service; the generic form registers the same way.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandon-timeframe-required</docs>
   [Test]
   [RequiresAssemblyFiles]
   public async Task Generator_AbandonAfter_IsRegisteredByTheModuleInitializerAsync() {
@@ -143,7 +147,11 @@ namespace Whizbang.Sagas {
 
     await Assert.That(result.Diagnostics).IsEmpty();
     var import = GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.ImportSaga.g.cs")!;
-    await Assert.That(import).Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]");
+    // The registration itself is the module initializer, not merely beside one: other registrations in the same file
+    // carry the attribute too.
+    var registration = import.IndexOf("internal static void RegisterAbandonAfter()", StringComparison.Ordinal);
+    await Assert.That(registration).IsGreaterThan(0);
+    await Assert.That(import[..registration].TrimEnd()).EndsWith("[global::System.Runtime.CompilerServices.ModuleInitializer]");
     await Assert.That(import).Contains(
       "global::Whizbang.Sagas.SagaAbandonRegistry.Register(\"Import\", global::System.TimeSpan.FromTicks(" + TimeSpan.FromDays(2).Ticks + "L));");
     await Assert.That(import).DoesNotContain("class Service").Because("GenerateService = false still registers the timeframe");
@@ -156,6 +164,7 @@ namespace Whizbang.Sagas {
   /// The code fix inserts <c>AbandonAfter = "d.hh:mm:ss"</c>; the placeholder is not a duration, so the build stays red
   /// with WHIZ038's second message until a real timeframe replaces it, and goes green once one does.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandon-timeframe-required</docs>
   [Test]
   [RequiresAssemblyFiles]
   public async Task CodeFix_InsertsThePlaceholder_AndTheBuildStaysRedUntilItIsSetAsync() {

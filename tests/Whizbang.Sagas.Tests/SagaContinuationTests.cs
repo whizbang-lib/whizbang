@@ -114,6 +114,7 @@ public class SagaContinuationTests {
   /// a stopped run left a half-written set, so the default and the failure trigger do not cover it. Driven through a
   /// real cancel, so the request is what the cancel actually publishes.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-no-continuation-after-a-stop</docs>
   [Test]
   public async Task Continuation_CanceledParent_StartsOnlyWhenTheTriggerNamesCanceledAsync() {
     var parent = $"ContinuationTestsCanceled-{Guid.CreateVersion7():N}";
@@ -138,6 +139,7 @@ public class SagaContinuationTests {
   /// (#2693, decision 11): the deadline stopped the run partway, so neither the default, the failure trigger nor the
   /// cancel trigger covers it. Driven through a real abandonment.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-no-continuation-after-a-stop</docs>
   [Test]
   public async Task Continuation_AbandonedParent_StartsOnlyWhenTheTriggerNamesAbandonedAsync() {
     var parent = $"ContinuationTestsAbandoned-{Guid.CreateVersion7():N}";
