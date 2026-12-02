@@ -248,7 +248,7 @@ public class DispatcherSagaEventEmitterTests {
     var dispatcher = new RecordingDispatcher();
     var claims = new Claims();
     var emitter = new DispatcherSagaEventEmitter(dispatcher, claims);
-    var at = DateTimeOffset.UtcNow.AddDays(2);
+    var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(2);
 
     var first = await emitter.PublishOnceAsync("saga-deadline:S:1", new TestEvent(), at, CancellationToken.None);
     var second = await emitter.PublishOnceAsync("saga-deadline:S:1", new TestEvent(), at, CancellationToken.None);
@@ -266,7 +266,7 @@ public class DispatcherSagaEventEmitterTests {
     var claims = new Claims();
     var emitter = new DispatcherSagaEventEmitter(dispatcher, claims);
 
-    await Assert.That(() => emitter.PublishOnceAsync("k", new TestEvent(), DateTimeOffset.UtcNow, CancellationToken.None))
+    await Assert.That(() => emitter.PublishOnceAsync("k", new TestEvent(), new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), CancellationToken.None))
       .ThrowsExactly<InvalidOperationException>();
 
     await Assert.That(claims.Held).IsEmpty();
@@ -277,7 +277,7 @@ public class DispatcherSagaEventEmitterTests {
   public async Task ScheduledPublishOnce_NoClaimStore_PublishesOnScheduleAsync() {
     var dispatcher = new RecordingDispatcher();
     var emitter = new DispatcherSagaEventEmitter(dispatcher);
-    var at = DateTimeOffset.UtcNow.AddHours(1);
+    var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddHours(1);
 
     var published = await emitter.PublishOnceAsync("k", new TestEvent(), at, CancellationToken.None);
     dispatcher.FailOptionsPublish = new InvalidOperationException("outbox down");

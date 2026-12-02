@@ -34,7 +34,7 @@ namespace Whizbang.Sagas.Generated;
 // `JsonTypeInfo metadata for type 'Whizbang.Core.Observability.MessageEnvelope`1[…]'
 // was not provided` at watchdog-tick receive time.
 [JsonSerializable(typeof(MessageEnvelope<SagaCompletionWatchdogTickEvent>))]
-// SagaCompletionStalledEvent — bare + envelope. Emitted by
+// SagaCompletionStalledEvent: bare + envelope. Emitted by
 // BaseSagaService.TryRecoverViaWatchdogTickAsync when the stall limit is
 // reached. Same publish path as the watchdog tick, so the same pair of
 // registrations is needed for publish + transport-consume.

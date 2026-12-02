@@ -52,13 +52,13 @@ public static class SagaRecoveryReceptorShapes {
   private const string PRE_INBOX_INLINE =
       "global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline";
 
-  /// <summary>The framework-owned tick event the watchdog handler receives — shared by every saga.</summary>
+  /// <summary>The framework-owned tick event the watchdog handler receives, shared by every saga.</summary>
   internal const string WATCHDOG_TICK_EVENT = "Whizbang.Sagas.SagaCompletionWatchdogTickEvent";
 
-  /// <summary>The framework-owned abandon deadline the deadline handler receives — shared by every saga.</summary>
+  /// <summary>The framework-owned abandon deadline the deadline handler receives, shared by every saga.</summary>
   internal const string ABANDON_DEADLINE_EVENT = "Whizbang.Sagas.SagaAbandonDeadlineEvent";
 
-  /// <summary>The framework-owned cross-service cancel command the cancel handler receives — shared by every saga.</summary>
+  /// <summary>The framework-owned cross-service cancel command the cancel handler receives, shared by every saga.</summary>
   internal const string CANCEL_SAGA_COMMAND = "Whizbang.Sagas.CancelSagaCommand";
 
   /// <summary>

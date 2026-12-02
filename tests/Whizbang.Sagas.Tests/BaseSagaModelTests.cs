@@ -224,7 +224,7 @@ public class BaseSagaModelTests {
   [Test]
   public async Task TryStall_ThenReset_RunsAgainAsync() {
     var saga = new BaseSagaModel { Status = SagaStatus.Running, TotalItems = 3 };
-    saga.TryStall(DateTimeOffset.UtcNow);
+    saga.TryStall(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     // What the reset path does: back to a non-terminal state.
     saga.Status = SagaStatus.Reset;

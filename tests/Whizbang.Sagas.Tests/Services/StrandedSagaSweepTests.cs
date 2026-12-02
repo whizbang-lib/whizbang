@@ -421,7 +421,7 @@ public class StrandedSagaSweepTests {
   /// <summary>A stalled run whose deadline cannot be armed is logged, and the sweep goes on to the other runs.</summary>
   [Test]
   public async Task Sweep_ArmingAStalledRunsDeadlineFails_IsLoggedAndTheOthersAreSweptAsync() {
-    var clock = new ManualClock(DateTimeOffset.UtcNow);
+    var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     var options = new SagaOptions { TimeProvider = clock };
     options.DeclareAbandonAfter(SAGA_NAME, TimeSpan.FromDays(1));
     var emitter = new ClaimTableEmitter(new ClaimTable(clock)) { FailPublishing = typeof(SagaAbandonDeadlineEvent) };
