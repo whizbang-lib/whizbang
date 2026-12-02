@@ -52,7 +52,8 @@ public class OperatingModeControlChannelTests {
   }
 
   private static OperatingModeControlTopicChannel _channel(CapturingTransport transport) =>
-    new(transport, new EnvelopeSerializer(), () => new OperatingModeIdentity("billing", Engines.InstanceOf("billing")), null,
+    new(transport, new EnvelopeSerializer(), () => new OperatingModeIdentity("billing", Engines.InstanceOf("billing")),
+      new ServiceInstanceProvider(Engines.InstanceOf("billing"), "billing", "host", 1),
       new FakeTimeProvider(DateTimeOffset.UnixEpoch), NullLogger<OperatingModeControlTopicChannel>.Instance);
 
   private static readonly Guid _id = Guid.Parse("22222222-2222-4222-8222-222222222222");
@@ -101,7 +102,12 @@ public class OperatingModeControlChannelTests {
     await Assert.That(roundTrip.Scope.Services!.Single()).IsEqualTo("orders");
     await Assert.That(roundTrip.FleetSequence).IsEqualTo(7);
     await Assert.That(roundTrip.ExpiresAt).IsEqualTo(_at);
+    // The hop names the publishing instance: the channel always holds one (it is required, never null).
+    await Assert.That(envelope.Hops.Single().ServiceInstance.ServiceName).IsEqualTo("billing");
     await Assert.That(async () => await channel.PublishAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(),
+      () => new OperatingModeIdentity("billing", Guid.Empty), null!, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
+      NullLogger<OperatingModeControlTopicChannel>.Instance)).Throws<ArgumentNullException>();
   }
 
   [Test]

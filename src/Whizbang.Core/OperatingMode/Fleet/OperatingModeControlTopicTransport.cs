@@ -24,7 +24,7 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
   private readonly ITransport _transport;
   private readonly IEnvelopeSerializer _serializer;
   private readonly Func<OperatingModeIdentity> _identity;
-  private readonly IServiceInstanceProvider? _instance;
+  private readonly IServiceInstanceProvider _instance;
   private readonly TimeProvider _time;
   private readonly ILogger _logger;
   private readonly Channel<IOperatingModeEvent> _events = Channel.CreateUnbounded<IOperatingModeEvent>(
@@ -36,13 +36,14 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
   /// <param name="transport">The guarded transport.</param>
   /// <param name="serializer">Serializes each envelope, so its payload type travels by name.</param>
   /// <param name="identity">The service and instance publishing.</param>
-  /// <param name="instance">The instance, for the message's hop; null records an unknown one.</param>
+  /// <param name="instance">The instance, for the message's hop.</param>
   /// <param name="timeProvider">The clock.</param>
   /// <param name="logger">The logger.</param>
   public OperatingModeControlTopicChannel(
       ITransport transport, IEnvelopeSerializer serializer, Func<OperatingModeIdentity> identity,
-      IServiceInstanceProvider? instance, TimeProvider timeProvider, ILogger<OperatingModeControlTopicChannel> logger) {
+      IServiceInstanceProvider instance, TimeProvider timeProvider, ILogger<OperatingModeControlTopicChannel> logger) {
     ArgumentNullException.ThrowIfNull(transport);
+    ArgumentNullException.ThrowIfNull(instance);
     ArgumentNullException.ThrowIfNull(serializer);
     ArgumentNullException.ThrowIfNull(identity);
     ArgumentNullException.ThrowIfNull(timeProvider);

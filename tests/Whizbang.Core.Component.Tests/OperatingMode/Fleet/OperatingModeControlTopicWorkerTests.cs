@@ -97,7 +97,8 @@ public class OperatingModeControlTopicWorkerTests {
     OperatingModeControlTopicChannel? channel = null;
     var engine = given ?? Engines.Build(service: name, channel: new Deferred(() => channel!));
     var transport = new OperatingModeTransportGuard(bus, engine);
-    channel = new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(), identity, null, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
+    channel = new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(), identity,
+      new ServiceInstanceProvider(Engines.InstanceOf(name), name, "host", 1), new FakeTimeProvider(DateTimeOffset.UnixEpoch),
       NullLogger<OperatingModeControlTopicChannel>.Instance);
     var worker = new OperatingModeControlTopicWorker(transport, engine, fleet, new EnvelopeSerializer(), identity, permit ?? new WhizbangRunPermit(),
       logger ?? NullLogger<OperatingModeControlTopicWorker>.Instance);

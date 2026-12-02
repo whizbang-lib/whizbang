@@ -276,7 +276,7 @@ public static class TransportRegistration {
       sp.GetRequiredService<ITransport>(),
       sp.GetService<Messaging.IEnvelopeSerializer>() ?? new Messaging.EnvelopeSerializer(),
       _identityOf(sp),
-      sp.GetService<IServiceInstanceProvider>(),
+      _instanceOf(sp),
       sp.GetService<TimeProvider>() ?? TimeProvider.System,
       sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicChannel>()));
     services.TryAddSingleton<Fleet.IOperatingModeControlChannel>(static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicChannel>());
@@ -299,6 +299,18 @@ public static class TransportRegistration {
 
   private static Func<Fleet.OperatingModeIdentity> _identityOf(IServiceProvider sp) =>
     () => OperatingModeServiceCollectionExtensions._identityOf(sp);
+
+  /// <summary>
+  /// The instance a control-topic message's hop names: the registered provider, or, when the application registers none,
+  /// one naming the same unnamed service its operating-mode events report, so the channel always holds one.
+  /// </summary>
+  private static IServiceInstanceProvider _instanceOf(IServiceProvider sp) {
+    if (sp.GetService<IServiceInstanceProvider>() is { } provider) {
+      return provider;
+    }
+    var identity = OperatingModeServiceCollectionExtensions._identityOf(sp);
+    return new ServiceInstanceProvider(identity.Instance, identity.Service, Environment.MachineName, Environment.ProcessId);
+  }
 
   /// <summary>
   /// Refuses to connect to <paramref name="brokerNamespace"/> when it is protected against this environment
