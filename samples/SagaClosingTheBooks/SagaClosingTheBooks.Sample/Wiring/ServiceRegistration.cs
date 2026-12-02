@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
-using SagaClosingTheBooks.Sample.Operations;
 using SagaClosingTheBooks.Contracts.Sagas;
+using SagaClosingTheBooks.Sample.Operations;
 
 namespace SagaClosingTheBooks.Sample.Wiring;
 

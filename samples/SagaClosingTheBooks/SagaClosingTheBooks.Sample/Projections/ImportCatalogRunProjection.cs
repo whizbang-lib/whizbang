@@ -1,8 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using SagaClosingTheBooks.Sample.Models;
 using SagaClosingTheBooks.Contracts.Sagas;
+using SagaClosingTheBooks.Sample.Models;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.Perspectives;
 using Whizbang.Sagas;
