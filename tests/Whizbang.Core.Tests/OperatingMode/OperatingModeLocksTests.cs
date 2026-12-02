@@ -106,7 +106,7 @@ public class OperatingModeLocksTests {
     var options = TestOptionsMonitor.Of(mode, "env-a");
     var engine = Engines.Build(options, stateStore, fence, declarations: [_declare(CapabilityOutcome.Hold)]);
     var store = new FakeLockStore();
-    var locks = new OperatingModeLocks(store, engine, () => _instance, () => bus, time ?? TimeProvider.System,
+    var locks = new OperatingModeLocks(store, engine, () => _instance, () => bus, time ?? new FakeTimeProvider(DateTimeOffset.UnixEpoch),
       NullLogger<OperatingModeLocks>.Instance, meters);
     return (locks, store, options, engine);
   }
@@ -300,11 +300,11 @@ public class OperatingModeLocksTests {
     var log = NullLogger<OperatingModeLocks>.Instance;
     Func<Guid> id = () => _instance;
     Func<ISignalBus?> bus = () => null;
-    await Assert.That(() => new OperatingModeLocks(null!, engine, id, bus, TimeProvider.System, log, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new OperatingModeLocks(store, null!, id, bus, TimeProvider.System, log, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new OperatingModeLocks(store, engine, null!, bus, TimeProvider.System, log, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new OperatingModeLocks(store, engine, id, null!, TimeProvider.System, log, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingModeLocks(null!, engine, id, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingModeLocks(store, null!, id, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingModeLocks(store, engine, null!, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingModeLocks(store, engine, id, null!, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();
     await Assert.That(() => new OperatingModeLocks(store, engine, id, bus, null!, log, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new OperatingModeLocks(store, engine, id, bus, TimeProvider.System, null!, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new OperatingModeLocks(store, engine, id, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), null!, null)).Throws<ArgumentNullException>();
   }
 }

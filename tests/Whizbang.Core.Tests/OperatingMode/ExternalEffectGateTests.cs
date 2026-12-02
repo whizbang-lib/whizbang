@@ -221,7 +221,7 @@ public class ExternalEffectGateTests {
   public async Task Gate_OverAStateThatIsNotTheEngine_DeniesWithoutCountingAsync() {
     var (_, _, engine) = Build(CapabilityOutcome.Deny);
     var gate = new ExternalEffectGate(new SnapshotOnlyState(engine.Current), new CapturingLedger(), [],
-      () => new OperatingModeIdentity("billing", Guid.Empty), TimeProvider.System, NullLogger<ExternalEffectGate>.Instance, null);
+      () => new OperatingModeIdentity("billing", Guid.Empty), new FakeTimeProvider(DateTimeOffset.UnixEpoch), NullLogger<ExternalEffectGate>.Instance, null);
 
     await Assert.That(() => gate.Run(EMAIL, "smtp", () => 1)).Throws<CapabilityDeniedException>();
   }

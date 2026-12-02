@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -168,7 +169,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     var store = new ParkingLockStore();
     var engine = new Whizbang.Core.OperatingMode.OperatingStateEngine(
       new OptionsMonitorOf(new Whizbang.Core.OperatingMode.OperatingModeOptions()), [], null, null, [], null, null, null, null, null, null);
-    return (new Whizbang.Core.OperatingMode.OperatingModeLocks(store, engine, Guid.NewGuid, () => null, TimeProvider.System,
+    return (new Whizbang.Core.OperatingMode.OperatingModeLocks(store, engine, Guid.NewGuid, () => null, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
       NullLogger<Whizbang.Core.OperatingMode.OperatingModeLocks>.Instance, null), store);
   }
 

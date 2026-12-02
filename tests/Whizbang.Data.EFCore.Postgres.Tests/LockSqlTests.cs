@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -303,7 +304,7 @@ public class LockSqlTests : EFCoreTestBase {
     var instance = (Guid)TrackedGuid.New();
     var withInstance = new ServiceCollection();
     withInstance.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(instance, "svc", "host", 1));
-    withInstance.AddSingleton(TimeProvider.System);
+    withInstance.AddSingleton(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
     withInstance.AddLogging();
     withInstance.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
     withInstance.AddWhizbangPostgresCoordination(ConnectionString);

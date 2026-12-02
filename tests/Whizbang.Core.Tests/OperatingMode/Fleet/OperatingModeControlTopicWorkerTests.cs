@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
@@ -96,7 +97,7 @@ public class OperatingModeControlTopicWorkerTests {
     OperatingModeControlTopicChannel? channel = null;
     var engine = given ?? Engines.Build(service: name, channel: new Deferred(() => channel!));
     var transport = new OperatingModeTransportGuard(bus, engine);
-    channel = new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(), identity, null, TimeProvider.System,
+    channel = new OperatingModeControlTopicChannel(transport, new EnvelopeSerializer(), identity, null, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
       NullLogger<OperatingModeControlTopicChannel>.Instance);
     var worker = new OperatingModeControlTopicWorker(transport, engine, fleet, new EnvelopeSerializer(), identity, permit ?? new WhizbangRunPermit(),
       logger ?? NullLogger<OperatingModeControlTopicWorker>.Instance);

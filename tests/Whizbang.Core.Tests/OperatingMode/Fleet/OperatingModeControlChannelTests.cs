@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
@@ -52,7 +53,7 @@ public class OperatingModeControlChannelTests {
 
   private static OperatingModeControlTopicChannel _channel(CapturingTransport transport) =>
     new(transport, new EnvelopeSerializer(), () => new OperatingModeIdentity("billing", Engines.InstanceOf("billing")), null,
-      TimeProvider.System, NullLogger<OperatingModeControlTopicChannel>.Instance);
+      new FakeTimeProvider(DateTimeOffset.UnixEpoch), NullLogger<OperatingModeControlTopicChannel>.Instance);
 
   private static readonly Guid _id = Guid.Parse("22222222-2222-4222-8222-222222222222");
   private static readonly DateTimeOffset _at = DateTimeOffset.UnixEpoch;
