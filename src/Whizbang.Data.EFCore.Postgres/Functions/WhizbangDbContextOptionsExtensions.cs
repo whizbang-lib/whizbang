@@ -71,7 +71,7 @@ public static class WhizbangDbContextOptionsExtensions {
   ///   options.UseNpgsql(dataSource, npgsql =&gt; npgsql.UseWhizbangFunctions()));
   /// </code>
   /// A generated context that sets its own provider does so in <c>OnConfiguringExtended</c>, which its generated
-  /// <c>OnConfiguring</c> calls (an override of its own is WHIZ704):
+  /// <c>OnConfiguring</c> calls (an override of its own is WHIZ711):
   /// <code>
   /// partial void OnConfiguringExtended(DbContextOptionsBuilder optionsBuilder) =&gt;
   ///   optionsBuilder.UseNpgsql(connectionString, npgsql =&gt; npgsql.UseWhizbangFunctions());

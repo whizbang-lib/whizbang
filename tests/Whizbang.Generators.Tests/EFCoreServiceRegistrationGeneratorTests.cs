@@ -645,11 +645,11 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   }
 
   /// <summary>
-  /// A context that overrides OnConfiguring itself gets WHIZ704 at its override, naming the hook, and no second override
+  /// A context that overrides OnConfiguring itself gets WHIZ711 at its override, naming the hook, and no second override
   /// from the generator (#2518).
   /// </summary>
   [Test]
-  public async Task Generator_WithDbContextThatOverridesOnConfiguring_ReportsWhiz704Async() {
+  public async Task Generator_WithDbContextThatOverridesOnConfiguring_ReportsWhiz711Async() {
     var source = $$"""
       using Microsoft.EntityFrameworkCore;
       using Whizbang.Data.EFCore.Custom;
@@ -668,12 +668,12 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
 
-    var whiz704 = result.Diagnostics.Where(d => d.Id == "WHIZ704").ToList();
+    var whiz711 = result.Diagnostics.Where(d => d.Id == "WHIZ711").ToList();
     var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
-    await Assert.That(whiz704).Count().IsEqualTo(1);
-    await Assert.That(whiz704[0].Severity).IsEqualTo(Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
-    await Assert.That(whiz704[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("OnConfiguringExtended");
-    await Assert.That(whiz704[0].Location.SourceTree).IsNotNull().Because("it points at the consumer's override");
+    await Assert.That(whiz711).Count().IsEqualTo(1);
+    await Assert.That(whiz711[0].Severity).IsEqualTo(Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+    await Assert.That(whiz711[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("OnConfiguringExtended");
+    await Assert.That(whiz711[0].Location.SourceTree).IsNotNull().Because("it points at the consumer's override");
     await Assert.That(sourceText).DoesNotContain("void OnConfiguring(");
   }
 

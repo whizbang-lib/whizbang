@@ -324,7 +324,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         // The name earlier releases derived from the class, read as a fallback only when the context
         // names no connection string (see WhizbangNamingConvention.ResolveConnectionStringName).
         LegacyConnectionStringName: explicitConnectionStringName is null ? _legacyConnectionStringName(TypeNameUtilities.SimpleName(symbol)) : null,
-        // #2518: the generated partial overrides OnConfiguring; an override of the consumer's own is reported (WHIZ704).
+        // #2518: the generated partial overrides OnConfiguring; an override of the consumer's own is reported (WHIZ711).
         OwnOnConfiguring: symbol.GetMembers("OnConfiguring").OfType<IMethodSymbol>()
           .FirstOrDefault(m => m.IsOverride && m.Parameters.Length == 1)?.Locations.FirstOrDefault()
     );
@@ -1689,7 +1689,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("  }");
       sb.AppendLine();
       if (dbContext.OwnOnConfiguring is { } ownOnConfiguring) {
-        // WHIZ704: a second OnConfiguring would be a duplicate member; the consumer's configuration belongs in the hook.
+        // WHIZ711: a second OnConfiguring would be a duplicate member; the consumer's configuration belongs in the hook.
         context.ReportDiagnostic(Diagnostic.Create(
           DiagnosticDescriptors.DbContextOverridesOnConfiguring, ownOnConfiguring, dbContext.ClassName));
       } else {
