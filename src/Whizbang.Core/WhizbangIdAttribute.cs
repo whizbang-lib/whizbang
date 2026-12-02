@@ -278,7 +278,7 @@ public sealed class WhizbangIdAttribute(string? targetNamespace = null) : Attrib
   /// </para>
   /// <para>
   /// When the <c>[WhizbangId]</c> declarations for one id (the struct, a property, a parameter) list different
-  /// versions, the id accepts the versions they have in common and WHIZ038 is reported at each list that was
+  /// versions, the id accepts the versions they have in common and WHIZ047 is reported at each list that was
   /// narrowed. An empty list, or declarations with no version in common, is an error (WHIZ043), as is a bit that
   /// names no version, such as <c>(UuidVersions)1</c> (WHIZ044). Writing this together with
   /// <c>AcceptAnyVersion = true</c> is an error (WHIZ039).

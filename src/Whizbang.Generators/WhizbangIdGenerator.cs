@@ -496,7 +496,7 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
   /// The one id that the routes discovering the same type resolve to: the strictest version rule they have in common,
   /// whatever the discovery order. When every route agrees, the first is kept, as before. Otherwise a route without
   /// <c>AcceptAnyVersion</c> is kept, its <c>Versions</c> narrowed to the versions every such route lists, and each
-  /// route whose rule was narrowed is reported: WHIZ029 at an ignored <c>AcceptAnyVersion</c> opt-in (#2071), WHIZ038
+  /// route whose rule was narrowed is reported: WHIZ029 at an ignored <c>AcceptAnyVersion</c> opt-in (#2071), WHIZ047
   /// at a narrowed <c>Versions</c> list (#2516). A rule that accepts no version is WHIZ043, and
   /// <c>AcceptAnyVersion = true</c> written with <c>Versions</c> is WHIZ039.
   /// </summary>
@@ -507,7 +507,7 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
 
   /// <summary>
   /// The route whose version rule the id keeps: the versions every listing route has in common, reporting WHIZ029 at each
-  /// ignored <c>AcceptAnyVersion</c> opt-in (#2071) and WHIZ038 at each list that was narrowed (#2516).
+  /// ignored <c>AcceptAnyVersion</c> opt-in (#2071) and WHIZ047 at each list that was narrowed (#2516).
   /// </summary>
   private static WhizbangIdInfo _resolveVersionRule(SourceProductionContext context, List<WhizbangIdInfo> all) {
     _reportVersionDeclarationErrors(context, all);
