@@ -45,8 +45,8 @@ public class SagaClosingTests {
     await svc.UpdateItemAsync(ctx, "c", SagaItemState.Completed, null, CancellationToken.None);
 
     var closed = emitter.Published.OfType<SagaClosedEvent>().Single();
-    await Assert.That(emitter.Published[^1]).IsSameReferenceAs(closed)
-      .Because("the books close only after every follow-up of the ending was published");
+    await Assert.That(emitter.Published.Last(e => e is not SagaReclaimDueEvent)).IsSameReferenceAs(closed)
+      .Because("the books close only after every follow-up of the ending was published; only the reclaim it schedules follows");
     await Assert.That(closed.SagaName).IsEqualTo(svc.Name);
     await Assert.That(closed.StreamId).IsEqualTo(ctx.SagaId);
     await Assert.That(closed.EntityId).IsEqualTo(ctx.EntityId);

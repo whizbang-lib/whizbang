@@ -58,6 +58,9 @@ namespace Whizbang.Sagas.Generated;
 [JsonSerializable(typeof(MessageEnvelope<SagaAbandonedEvent>))]
 [JsonSerializable(typeof(SagaAbandonDeadlineEvent))]
 [JsonSerializable(typeof(MessageEnvelope<SagaAbandonDeadlineEvent>))]
+// The reclaim trigger (#2695) is scheduled and received by the saga's own service, like the deadline.
+[JsonSerializable(typeof(SagaReclaimDueEvent))]
+[JsonSerializable(typeof(MessageEnvelope<SagaReclaimDueEvent>))]
 // The cross-service cancel and its answer (#2694) cross the outbox, the transport and the inbox.
 [JsonSerializable(typeof(CancelSagaCommand))]
 [JsonSerializable(typeof(MessageEnvelope<CancelSagaCommand>))]

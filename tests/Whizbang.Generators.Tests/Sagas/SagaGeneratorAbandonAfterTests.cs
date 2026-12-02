@@ -41,6 +41,7 @@ namespace Whizbang.Sagas {
     public bool IncludeHooks { get; init; } = true;
     public bool GenerateService { get; init; } = true;
     public string? AbandonAfter { get; init; }
+    public SagaProgressDisposition Progress { get; init; }
   }
 
   [System.AttributeUsage(System.AttributeTargets.Class)]
@@ -50,7 +51,10 @@ namespace Whizbang.Sagas {
     public bool IncludeHooks { get; init; } = true;
     public bool GenerateService { get; init; } = true;
     public string? AbandonAfter { get; init; }
+    public SagaProgressDisposition Progress { get; init; }
   }
+
+  public enum SagaProgressDisposition { Delete = 0, Archive = 1, Keep = 2 }
 
   [System.Flags]
   public enum SagaContinuationTriggers { None = 0, Completed = 1, CompletedWithFailures = 2, Failed = 4, Canceled = 8, Abandoned = 16, RanToTheEnd = 3 }

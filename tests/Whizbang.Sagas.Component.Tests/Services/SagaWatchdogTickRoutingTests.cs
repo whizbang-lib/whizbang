@@ -106,6 +106,44 @@ public class SagaWatchdogTickRoutingTests {
     await Assert.That(importer.Deadlines).IsEmpty();
   }
 
+  /// <summary>
+  /// A closed run's reclaim trigger reaches only the participant serving the saga that scheduled it (#2695), which decides
+  /// from the run's bookkeeping; a participant that is not a saga service reclaims nothing.
+  /// </summary>
+  [Test]
+  public async Task ReclaimRouter_DeliversATriggerToTheSagaThatScheduledItAsync() {
+    var importer = new RecordingParticipant("Import");
+    var mapper = new RecordingParticipant("Mapping");
+    var services = new ServiceCollection();
+    services.AddScoped<ISagaWatchdogParticipant>(_ => importer);
+    services.AddScoped<ISagaWatchdogParticipant>(_ => mapper);
+    await using var sp = services.BuildServiceProvider();
+    var router = new SagaReclaimRouter(sp.GetRequiredService<IServiceScopeFactory>());
+    var due = new SagaReclaimDueEvent { StreamId = Guid.NewGuid(), SagaName = "Mapping", EntityId = Guid.NewGuid() };
+
+    await router.HandleAsync(due, CancellationToken.None);
+
+    await Assert.That(mapper.Reclaims).IsEquivalentTo([due]);
+    await Assert.That(importer.Reclaims).IsEmpty().Because("routing is by saga name; every other saga must see nothing");
+    ISagaWatchdogParticipant plain = new RecordingParticipantService();
+    await Assert.That(await plain.ReclaimClosedRunAsync(due, CancellationToken.None)).IsEqualTo(SagaReclaimOutcome.Unsupported)
+      .Because("a participant that does not implement the reclaim reclaims nothing");
+  }
+
+  /// <summary>A trigger for a saga no participant serves is left alone: a [Saga] has its own generated receiver.</summary>
+  [Test]
+  public async Task ReclaimRouter_WithNoMatchingSaga_DoesNothingAsync() {
+    var importer = new RecordingParticipant("Import");
+    var services = new ServiceCollection();
+    services.AddScoped<ISagaWatchdogParticipant>(_ => importer);
+    await using var sp = services.BuildServiceProvider();
+    var router = new SagaReclaimRouter(sp.GetRequiredService<IServiceScopeFactory>());
+
+    await router.HandleAsync(new SagaReclaimDueEvent { SagaName = "DeclaredWithTheSagaAttribute" }, CancellationToken.None);
+
+    await Assert.That(importer.Reclaims).IsEmpty();
+  }
+
   [Test]
   public async Task Registrar_RegistersTheRouterOnTheReceivingSideOnlyAsync() {
     var registry = new RecordingRegistry();
@@ -117,12 +155,14 @@ public class SagaWatchdogTickRoutingTests {
     await registrar.StartAsync(CancellationToken.None);
     await registrar.StopAsync(CancellationToken.None);
 
-    await Assert.That(registry.Stages).IsEquivalentTo([LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline])
+    await Assert.That(registry.Stages).IsEquivalentTo([LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline])
       .Because("a sending-side receptor would fire at arming and re-arm at once, and the post-inbox stage is skipped for a tick its own service published");
     await Assert.That(registry.Receptors[0]).IsTypeOf<SagaWatchdogTickRouter>();
     await Assert.That(registry.Receptors[1]).IsTypeOf<SagaAbandonDeadlineRouter>()
       .Because("a run's abandon deadline is scheduled and received by its own service, exactly as its ticks are");
-    await Assert.That(registry.Receptors[2]).IsTypeOf<SagaCancelRouter>()
+    await Assert.That(registry.Receptors[2]).IsTypeOf<SagaReclaimRouter>()
+      .Because("a closed run's reclaim trigger is scheduled and received by its own service too");
+    await Assert.That(registry.Receptors[3]).IsTypeOf<SagaCancelRouter>()
       .Because("a cancel another service sends is received at the stage that captures a refusal for the sender");
   }
 
@@ -168,11 +208,12 @@ public class SagaWatchdogTickRoutingTests {
     await using var sp = services.BuildServiceProvider();
 
     var declared = sp.GetServices<Whizbang.Core.Routing.IRuntimeEventSubscription>().Select(s => s.EventType).ToList();
-    await Assert.That(declared.Count).IsEqualTo(2)
-      .Because("declaring the tick and the deadline twice must not subscribe to their topic twice");
+    await Assert.That(declared.Count).IsEqualTo(3)
+      .Because("declaring the tick, the deadline and the reclaim trigger twice must not subscribe to their topic twice");
     await Assert.That(declared[0] == typeof(SagaCompletionWatchdogTickEvent)).IsTrue()
       .Because("without the declaration the router listens on a topic the host never subscribes to");
     await Assert.That(declared[1] == typeof(SagaAbandonDeadlineEvent)).IsTrue();
+    await Assert.That(declared[2] == typeof(SagaReclaimDueEvent)).IsTrue();
     var commands = sp.GetServices<Whizbang.Core.Routing.IRuntimeCommandSubscription>().Select(s => s.CommandType).ToList();
     await Assert.That(commands.Count == 1 && commands[0] == typeof(CancelSagaCommand)).IsTrue()
       .Because("the router receives the cancel only if the inbox subscribes to it, once however often it is declared");
@@ -196,7 +237,13 @@ public class SagaWatchdogTickRoutingTests {
   private sealed class RecordingParticipant(string sagaName) : ISagaWatchdogParticipant {
     public List<SagaCompletionWatchdogTickEvent> Received { get; } = [];
     public List<SagaAbandonDeadlineEvent> Deadlines { get; } = [];
+    public List<SagaReclaimDueEvent> Reclaims { get; } = [];
     public string SagaName => sagaName;
+
+    public Task<SagaReclaimOutcome> ReclaimClosedRunAsync(SagaReclaimDueEvent due, CancellationToken cancellationToken) {
+      Reclaims.Add(due);
+      return Task.FromResult(SagaReclaimOutcome.Reclaimed);
+    }
 
     public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
 

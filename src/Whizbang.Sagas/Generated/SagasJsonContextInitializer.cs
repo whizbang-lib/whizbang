@@ -54,6 +54,9 @@ public static class SagasJsonContextInitializer {
     // transport and the inbox like the watchdog tick.
     _registerEventRoutes<SagaAbandonedEvent>("Whizbang.Sagas.SagaAbandonedEvent");
     _registerEventRoutes<SagaAbandonDeadlineEvent>("Whizbang.Sagas.SagaAbandonDeadlineEvent");
+    // The reclaim trigger crosses the same boundaries as the deadline: one that does not resolve on arrival is a closed
+    // run whose progress is never reclaimed.
+    _registerEventRoutes<SagaReclaimDueEvent>("Whizbang.Sagas.SagaReclaimDueEvent");
     // The cross-service cancel and its answer: a command that does not resolve on arrival is a cancel nobody receives.
     _registerEventRoutes<SagaCancelAccepted>("Whizbang.Sagas.SagaCancelAccepted");
     _registerCommandRoutes<CancelSagaCommand>("Whizbang.Sagas.CancelSagaCommand");

@@ -24,7 +24,7 @@ public sealed record SagaRecoveryReceptorShape(
     bool IsCommand = false);
 
 /// <summary>
-/// The compile-time shape of the five recovery receptors
+/// The compile-time shape of the six recovery receptors
 /// <c>Whizbang.Sagas.Generators.SagaGenerator._emitRecoveryReceptors</c> emits into every
 /// <c>[Saga]</c>-marked class that generates a service.
 ///
@@ -57,6 +57,9 @@ public static class SagaRecoveryReceptorShapes {
 
   /// <summary>The framework-owned abandon deadline the deadline handler receives, shared by every saga.</summary>
   internal const string ABANDON_DEADLINE_EVENT = "Whizbang.Sagas.SagaAbandonDeadlineEvent";
+
+  /// <summary>The framework-owned reclaim trigger the reclaim handler receives, shared by every saga.</summary>
+  internal const string RECLAIM_DUE_EVENT = "Whizbang.Sagas.SagaReclaimDueEvent";
 
   /// <summary>The framework-owned cross-service cancel command the cancel handler receives, shared by every saga.</summary>
   internal const string CANCEL_SAGA_COMMAND = "Whizbang.Sagas.CancelSagaCommand";
@@ -96,6 +99,12 @@ public static class SagaRecoveryReceptorShapes {
     new("SagaAbandonDeadlineHandler",
         SagaEventClassName: null,
         FrameworkMessageType: ABANDON_DEADLINE_EVENT,
+        LifecycleStage: PRE_INBOX_INLINE),
+
+    // A closed run's reclaim trigger (#2695), scheduled and received by the saga's own service like the deadline.
+    new("SagaReclaimDueHandler",
+        SagaEventClassName: null,
+        FrameworkMessageType: RECLAIM_DUE_EVENT,
         LifecycleStage: PRE_INBOX_INLINE),
 
     // Another service's cancel of a run (#2694): a command, received at the pre-inbox stage like the router's.

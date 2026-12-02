@@ -1615,7 +1615,10 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       FailuresOmitted = omitted,
       AbandonAfter = _options.AbandonAfterFor(_sagaName),
     };
-    await _emitter.PublishOnceAsync(SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId), closed, cancellationToken).ConfigureAwait(false);
+    if (await _emitter.PublishOnceAsync(SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId), closed, cancellationToken).ConfigureAwait(false)) {
+      // The instance that closed the books schedules the reclaim, in the same flush; one that lost the claim leaves it.
+      await _scheduleReclaimAsync(ctx, closed.ClosedAt).ConfigureAwait(false);
+    }
     _markClosedHere(ctx.SagaId);
   }
 

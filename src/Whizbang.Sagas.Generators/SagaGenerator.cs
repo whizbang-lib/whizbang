@@ -27,6 +27,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   private const string SIGNALS_OUTCOME_ATTRIBUTE = "Whizbang.Sagas.SignalsOutcomeAttribute";
   private const int OUTCOME_COMMIT = 1;     // SagaOutcome.Commit
   private const int OUTCOME_ROLLBACK = 2;   // SagaOutcome.Rollback
+  private const int PROGRESS_ARCHIVE = 1;   // SagaProgressDisposition.Archive
 
   // Members every generated saga state carries. They are emitted by each of the state
   // shapes below, so each declaration lives here once and the shapes agree by construction.
@@ -124,6 +125,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     var includeHooks = _namedArgument(attrData, "IncludeHooks") is not false;
     var generateService = _namedArgument(attrData, "GenerateService") is not false;
     var abandonAfter = _namedArgument(attrData, "AbandonAfter") as string;
+    // The enum's underlying value; Delete (0), the default, needs no registration.
+    var progress = _namedArgument(attrData, "Progress") as int? ?? 0;
 
     string eventBaseFullName = "global::Whizbang.Sagas.SagaEventBase";
     if (hasTypeArg && attrData.AttributeClass!.TypeArguments[0] is INamedTypeSymbol baseSymbol) {
@@ -139,6 +142,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
       location: classDecl.Identifier.GetLocation(),
       continuations: _readContinuations(typeSymbol)) {
       AbandonAfter = _parseAbandonAfter(abandonAfter),
+      Progress = progress,
       AttributeLocation = attrData.ApplicationSyntaxReference!.GetSyntax().GetLocation(),
     };
   }
@@ -224,6 +228,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
 
     if (info.AbandonAfter.Ticks is { } abandonAfterTicks) {
       _emitAbandonRegistration(sb, info, abandonAfterTicks);
+    }
+
+    if (info.Progress != 0) {
+      _emitProgressRegistration(sb, info);
     }
 
     var fileName = (info.Namespace is null ? "" : info.Namespace + ".") + info.ClassName + ".g.cs";
@@ -405,7 +413,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   private const string RECEPTOR_METHOD_END = "    }";
 
   /// <summary>
-  /// Emits the five recovery receptors that bridge per-item terminal events,
+  /// Emits the six recovery receptors that bridge per-item terminal events,
   /// the auto-armed watchdog tick and the run's abandon deadline to the framework-owned recovery path
   /// (<c>BaseSagaService.TryRecoverViaWatchdogAsync</c> + the
   /// <c>TryRecoverViaWatchdogTickAsync</c> re-arm-or-abandon lifecycle). Under
@@ -415,7 +423,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// drives <c>SagaCompletedEvent</c> via <c>PublishOnceAsync</c>. The watchdog
   /// tick handler is the safety net the framework re-arms with backoff (and
   /// eventually stalls via <c>SagaCompletionStalledEvent</c>); the deadline handler abandons a run that reached its
-  /// declared timeframe (<c>BaseSagaService.AbandonAtDeadlineAsync</c>); the cancel handler cancels a run on another
+  /// declared timeframe (<c>BaseSagaService.AbandonAtDeadlineAsync</c>); the reclaim handler tries to reclaim a closed
+  /// run's progress (<c>BaseSagaService.ReclaimClosedRunAsync</c>); the cancel handler cancels a run on another
   /// service's request (<c>BaseSagaService.CancelAsync</c>).
   /// </summary>
   private static void _emitRecoveryReceptors(StringBuilder sb) {
@@ -464,6 +473,18 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaAbandonDeadlineEvent @event, global::System.Threading.CancellationToken ct) {");
     sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      await _svc.AbandonAtDeadlineAsync(@event, ct).ConfigureAwait(false);");
+    sb.AppendLine(RECEPTOR_METHOD_END);
+    sb.AppendLine("  }");
+
+    // A closed run's reclaim trigger (#2695) is scheduled by this saga's service when the books close and received by
+    // it, at the pre-inbox stage for the reasons the tick is.
+    sb.AppendLine();
+    sb.AppendLine("  /// <summary>Tries to reclaim a closed run of this saga when its reclaim trigger arrives; the run's bookkeeping decides.</summary>");
+    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine("  public sealed class SagaReclaimDueHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaReclaimDueEvent> {");
+    sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaReclaimDueEvent @event, global::System.Threading.CancellationToken ct) {");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
+    sb.AppendLine("      await _svc.ReclaimClosedRunAsync(@event, ct).ConfigureAwait(false);");
     sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
@@ -588,6 +609,26 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
+  /// Emits the registration that puts this saga's declared progress disposition in the runtime registry, when it
+  /// declared one other than the default.
+  /// </summary>
+  /// <remarks>
+  /// A module initializer for the reason the abandon registration is one: it registers the saga whether or not a service
+  /// was generated, and without the host calling an Add method.
+  /// </remarks>
+  private static void _emitProgressRegistration(StringBuilder sb, SagaInfo info) {
+    var disposition = info.Progress == PROGRESS_ARCHIVE ? "Archive" : "Keep";
+    sb.AppendLine();
+    sb.Append("internal static class ").Append(info.ClassName).AppendLine("ProgressRegistration {");
+    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.AppendLine("  internal static void RegisterProgress() {");
+    sb.Append("    global::Whizbang.Sagas.SagaProgressRegistry.Register(\"").Append(info.SagaName)
+      .Append("\", global::Whizbang.Sagas.SagaProgressDisposition.").Append(disposition).AppendLine(");");
+    sb.AppendLine("  }");
+    sb.AppendLine("}");
+  }
+
+  /// <summary>
   /// The trigger as named flags, so the generated call reads like the declaration it came from.
   /// </summary>
   private static string _renderTrigger(int trigger) {
@@ -660,6 +701,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     public int? OnCompletedWithFailures => options.OnCompletedWithFailures;
     public Location Location { get; } = location;
     public AbandonAfterDeclaration AbandonAfter { get; init; }
+    /// <summary>The declared <c>Progress</c> disposition's underlying value: 0 Delete (the default), 1 Archive, 2 Keep.</summary>
+    public int Progress { get; init; }
     /// <summary>Where the <c>[Saga]</c> attribute is applied: what WHIZ038 points at, and what its code fix edits.</summary>
     public Location AttributeLocation { get; init; } = Location.None;
   }
