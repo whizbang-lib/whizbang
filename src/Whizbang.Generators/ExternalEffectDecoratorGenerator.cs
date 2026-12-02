@@ -26,12 +26,21 @@ public class ExternalEffectDecoratorGenerator : IIncrementalGenerator {
   private const string EXTENSIONS = "global::Whizbang.Core.OperatingMode.ExternalEffectServiceCollectionExtensions";
   private const string RUNTIME = "global::Whizbang.Core.OperatingMode.ExternalEffectDecorators";
 
+  /// <summary>
+  /// The syntax predicate: a call of <c>AddExternalEffect&lt;T&gt;(...)</c> with one type argument, the only node whose
+  /// symbols the transform binds.
+  /// </summary>
+  /// <param name="node">The node.</param>
+  /// <returns>Whether it is such a call.</returns>
+  public static bool IsExternalEffectRegistrationCandidate(SyntaxNode node) =>
+    node is InvocationExpressionSyntax {
+      Expression: MemberAccessExpressionSyntax { Name: GenericNameSyntax { Identifier.ValueText: "AddExternalEffect", TypeArgumentList.Arguments.Count: 1 } },
+    };
+
   /// <inheritdoc/>
   public void Initialize(IncrementalGeneratorInitializationContext context) {
     var decorators = context.SyntaxProvider.CreateSyntaxProvider(
-        predicate: static (node, _) => node is InvocationExpressionSyntax {
-          Expression: MemberAccessExpressionSyntax { Name: GenericNameSyntax { Identifier.ValueText: "AddExternalEffect", TypeArgumentList.Arguments.Count: 1 } },
-        },
+        predicate: static (node, _) => IsExternalEffectRegistrationCandidate(node),
         transform: static (ctx, ct) => _decoratorOf(ctx, ct))
       .Where(static d => d is not null)
       .Select(static (d, _) => d!);
