@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>SagaClosingTheBooks.Contracts</RootNamespace>
+  </PropertyGroup>
+
+  <!-- The saga declaration lives with the application's other contracts: the saga generator emits its events, service
+       and receptors here, and the Whizbang generator registers them. -->
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Sagas/Whizbang.Sagas.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Generators/Whizbang.Generators.csproj"
+      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../../src/Whizbang.Sagas.Generators/Whizbang.Sagas.Generators.csproj"
+      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>
