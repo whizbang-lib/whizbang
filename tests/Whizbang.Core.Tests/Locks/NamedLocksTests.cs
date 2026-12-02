@@ -6,6 +6,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
 using Whizbang.Core.Security;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Locks;
 
@@ -21,10 +22,10 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Acquire_GrantsTheKey_AndASecondOperationIsRefusedWithTheRefusalEventAsync() {
     var kit = new LockTestKit();
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
 
     var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
-    var refused = await Assert.That(async () => await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid())).Throws<LockContendedException>();
+    var refused = await Assert.That(async () => await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New())).Throws<LockContendedException>();
 
     await Assert.That(grant.Reentered).IsFalse();
     await Assert.That(refused!.Refused.Code).IsEqualTo("lock-" + LockReasons.CONTENDED);
@@ -37,7 +38,7 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Acquire_BySameOperation_ReentersAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var first = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", op);
 
     var again = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", op);
@@ -50,8 +51,8 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Acquire_SeveralKeys_IsAllOrNothing_AndNamesAtLeastOneAsync() {
     var kit = new LockTestKit();
-    _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", Guid.NewGuid(), new LockAcquireOptions { Permits = 3 });
-    var op = Guid.NewGuid();
+    _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", (Guid)TrackedGuid.New(), new LockAcquireOptions { Permits = 3 });
+    var op = (Guid)TrackedGuid.New();
 
     await Assert.That(async () => await kit.Locks.AcquireAsync(
       [new LockUse(TestExclusiveLock.Definition, "k"), new LockUse(TestSlotsLock.Definition, "s")], op)).Throws<LockContendedException>();
@@ -62,7 +63,7 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Acquire_ALowerOrderAfterAHigherOne_AndAnUpgrade_AreProgrammingErrorsAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", op);
     _ = await kit.Locks.AcquireAsync<TestReadWriteLock>("r", op, new LockAcquireOptions { Mode = LockMode.Shared });
 
@@ -76,8 +77,8 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_IsGrantedWhenTheHolderReleases_AndTheGrantIsTheCallersOwnAsync() {
     var kit = new LockTestKit(new LockOptions { PublishWaitStarted = true, PublishAcquired = true, PublishReleased = true });
-    var holder = Guid.NewGuid();
-    var waiter = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var waiter = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
 
     var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", waiter, _wait);
@@ -99,13 +100,13 @@ public sealed class NamedLocksTests {
     var bus = new CapturingSignalBus();
     var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
     var store = new InMemoryNamedLockStore(time);
-    var locks = new NamedLocks(store, new LockOptions(), time, Guid.NewGuid, () => bus, new RecordingLockEventSink(),
+    var locks = new NamedLocks(store, new LockOptions(), time, static () => (Guid)TrackedGuid.New(), () => bus, new RecordingLockEventSink(),
       Microsoft.Extensions.Logging.Abstractions.NullLogger<NamedLocks>.Instance);
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
     _ = await locks.AcquireAsync<TestExclusiveLock>("k", holder);
 
-    var waiting = locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid(), _wait);
-    var second = locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid(), _wait);
+    var waiting = locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New(), _wait);
+    var second = locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New(), _wait);
     _ = await store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
     await bus.ReleaseAsync();
     var grant = await waiting;
@@ -144,14 +145,14 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_PollsWhenNothingWakesIt_AndAFreeKeyIsGrantedAtOnceAsync() {
     var kit = new LockTestKit();
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestWaitingLock>("k", holder);
 
-    var waiting = kit.Locks.AcquireAsync<TestWaitingLock>("k", Guid.NewGuid());
+    var waiting = kit.Locks.AcquireAsync<TestWaitingLock>("k", (Guid)TrackedGuid.New());
     _ = await kit.Store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
     kit.Time.Advance(kit.Options.WaitPollInterval);
     var polled = await waiting;
-    var free = await kit.Locks.AcquireAsync<TestWaitingLock>("free", Guid.NewGuid());
+    var free = await kit.Locks.AcquireAsync<TestWaitingLock>("free", (Guid)TrackedGuid.New());
 
     await Assert.That(polled.Reentered).IsFalse();
     await Assert.That(free.Reentered).IsFalse();
@@ -160,9 +161,9 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_TimesOut_GivingUpItsPlace_WithReasonTimeoutAsync() {
     var kit = new LockTestKit();
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
 
-    var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid(), _wait with { WaitTimeout = TimeSpan.FromSeconds(1) });
+    var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New(), _wait with { WaitTimeout = TimeSpan.FromSeconds(1) });
     kit.Time.Advance(TimeSpan.FromSeconds(1));
     var timedOut = await Assert.That(async () => await waiting).Throws<LockContendedException>();
 
@@ -173,10 +174,10 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_Canceled_GivesUpItsPlace_AndThrowsCancellationAsync() {
     var kit = new LockTestKit();
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
     using var cts = new CancellationTokenSource();
 
-    var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid(), _wait, cts.Token);
+    var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New(), _wait, cts.Token);
     await cts.CancelAsync();
 
     await Assert.That(async () => await waiting).Throws<OperationCanceledException>();
@@ -186,9 +187,9 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_RemovedBeforeItsDeadline_IsRefused_AndPastItsDeadline_IsATimeoutAsync() {
     var kit = new LockTestKit();
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
-    var canceledOp = Guid.NewGuid();
-    var reapedOp = Guid.NewGuid();
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
+    var canceledOp = (Guid)TrackedGuid.New();
+    var reapedOp = (Guid)TrackedGuid.New();
 
     var canceled = kit.Locks.AcquireAsync<TestExclusiveLock>("k", canceledOp, _wait);
     var reaped = kit.Locks.AcquireAsync<TestExclusiveLock>("k", reapedOp, _wait with { WaitTimeout = TimeSpan.FromSeconds(5) });
@@ -210,8 +211,8 @@ public sealed class NamedLocksTests {
     // Two locks of one Order: the order rule (a later step only takes a higher Order) cannot keep them out of a cycle.
     var first = new LockDefinition("deadlock-first", LockKind.Exclusive, 0, LockScope.Global);
     var second = new LockDefinition("deadlock-second", LockKind.Exclusive, 0, LockScope.Global);
-    var older = Guid.NewGuid();
-    var younger = Guid.NewGuid();
+    var older = (Guid)TrackedGuid.New();
+    var younger = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync([new LockUse(first, "k")], older);
     _ = await kit.Locks.AcquireAsync([new LockUse(second, "k")], younger);
     var olderWaits = kit.Locks.AcquireAsync([new LockUse(second, "k")], older, _wait);
@@ -229,8 +230,8 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_ForSeveralKeys_WaitsKeyByKey_AndGivesBackWhatItWaitedForWhenItFailsAsync() {
     var kit = new LockTestKit();
-    var holder = Guid.NewGuid();
-    var op = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var op = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
     _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", holder, new LockAcquireOptions { Permits = 3 });
     LockUse[] uses = [new(TestExclusiveLock.Definition, "k"), new(TestSlotsLock.Definition, "s", Weight: 3)];
@@ -248,8 +249,8 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Wait_ForSeveralKeys_IsGrantedOnceEveryKeyIsFreeAsync() {
     var kit = new LockTestKit();
-    var holder = Guid.NewGuid();
-    var op = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var op = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
     LockUse[] uses = [new(TestExclusiveLock.Definition, "k"), new(TestSlotsLock.Definition, "s")];
 
@@ -327,8 +328,8 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task CancelWait_RefusesEachWait_AndPublishesItsRefusalAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
+    var op = (Guid)TrackedGuid.New();
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
     _ = await kit.Store.EnqueueAsync(new LockWaitCall(new LockRequest(TestExclusiveLock.Definition, "", "k", LockMode.Exclusive, 1,
       TimeSpan.FromMinutes(1)), op, LockHolderKind.Operation, null, Whizbang.Core.Priority.WorkBucket.Standard, null, TimeSpan.FromMinutes(1)), default);
 
@@ -355,7 +356,7 @@ public sealed class NamedLocksTests {
     var kit = new LockTestKit(new LockOptions { PublishAcquired = true });
     kit.Sink.Fail = true;
 
-    var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
+    var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
 
     await Assert.That(grant.Reentered).IsFalse();
   }
@@ -376,10 +377,10 @@ public sealed class NamedLocksTests {
   [Test]
   public async Task Events_ADeadlockWithNothingReleased_StillNamesItsVictimAsync() {
     var kit = new LockTestKit();
-    var victim = Guid.NewGuid();
+    var victim = (Guid)TrackedGuid.New();
 
     await kit.Locks.PublishDeadlockAsync(new LockDeadlock([victim], victim, [], []), default);
-    await kit.Locks.PublishRefusedWaitsAsync([new LockRefusedWait(1, "a", "", "k", victim, Guid.NewGuid(), "Cmd", Parked: true, LockReasons.TIMEOUT),
+    await kit.Locks.PublishRefusedWaitsAsync([new LockRefusedWait(1, "a", "", "k", victim, (Guid)TrackedGuid.New(), "Cmd", Parked: true, LockReasons.TIMEOUT),
       new LockRefusedWait(2, "a", "", "k", victim, null, null, Parked: false, LockReasons.TIMEOUT)], default);
 
     await Assert.That(kit.Sink.Of<LockDeadlockDetected>().Single().StreamId).IsEqualTo(Guid.Empty);

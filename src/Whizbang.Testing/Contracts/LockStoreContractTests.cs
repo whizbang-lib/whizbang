@@ -6,6 +6,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
 using Whizbang.Core.Priority;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Testing.Contracts;
 
@@ -51,16 +52,16 @@ public abstract class LockStoreContractTests {
   /// <summary>A unique lock name per test, so suites can share a database.</summary>
   /// <param name="what">What the test is about.</param>
   /// <returns>The name.</returns>
-  protected static string Name(string what) => what + "-" + Guid.NewGuid().ToString("N")[..8];
+  protected static string Name(string what) => what + "-" + ((Guid)TrackedGuid.New()).ToString("N")[^8..];
 
   private static LockRequest _request(LockDefinition definition, string key = "k1", LockMode mode = LockMode.Exclusive, int weight = 1,
       string scope = SCOPE) => new(definition, scope, key, mode, weight, _lease);
 
   private static LockAcquireCall _call(Guid op, params LockRequest[] requests) =>
-    new(requests, op, LockHolderKind.Operation, null, WorkBucket.Standard, Guid.NewGuid());
+    new(requests, op, LockHolderKind.Operation, null, WorkBucket.Standard, (Guid)TrackedGuid.New());
 
   private static LockWaitCall _wait(Guid op, LockRequest request, WorkBucket priority = WorkBucket.Standard, TimeSpan? wait = null) =>
-    new(request, op, LockHolderKind.Operation, null, priority, Guid.NewGuid(), wait ?? TimeSpan.FromMinutes(1));
+    new(request, op, LockHolderKind.Operation, null, priority, (Guid)TrackedGuid.New(), wait ?? TimeSpan.FromMinutes(1));
 
   private static LockDefinition _exclusive(int order = 10) => new(Name("exclusive"), LockKind.Exclusive, order);
 
@@ -68,10 +69,10 @@ public abstract class LockStoreContractTests {
   public async Task Exclusive_GrantsOneHolderPerKey_AndRefusesTheSecond_NamingTheBlockerAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var first = Guid.NewGuid();
+    var first = (Guid)TrackedGuid.New();
 
     var granted = await store.AcquireAsync(_call(first, _request(definition)), default);
-    var refused = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var refused = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
 
     await Assert.That(granted.IsGranted).IsTrue();
     await Assert.That(granted.Grants[0].Reentered).IsFalse();
@@ -86,10 +87,10 @@ public abstract class LockStoreContractTests {
   public async Task Exclusive_OtherKeysAndOtherScopes_DoNotContendAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
 
-    var otherKey = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, key: "k2")), default);
-    var otherScope = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, scope: "tenant-2")), default);
+    var otherKey = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, key: "k2")), default);
+    var otherScope = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, scope: "tenant-2")), default);
 
     await Assert.That(otherKey.IsGranted).IsTrue();
     await Assert.That(otherScope.IsGranted).IsTrue();
@@ -99,7 +100,7 @@ public abstract class LockStoreContractTests {
   public async Task Reentry_BySameOperation_ReturnsTheSameHoldingAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var first = await store.AcquireAsync(_call(op, _request(definition)), default);
 
     var again = await store.AcquireAsync(_call(op, _request(definition)), default);
@@ -114,11 +115,11 @@ public abstract class LockStoreContractTests {
   public async Task Tokens_AreMonotonicPerKey_AcrossHoldersAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var first = Guid.NewGuid();
+    var first = (Guid)TrackedGuid.New();
     var one = await store.AcquireAsync(_call(first, _request(definition)), default);
     _ = await store.ReleaseOperationAsync(first, null, LockReasons.RELEASED, "test", default);
 
-    var two = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var two = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
 
     await Assert.That(two.Grants[0].Token).IsGreaterThan(one.Grants[0].Token);
   }
@@ -128,11 +129,11 @@ public abstract class LockStoreContractTests {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("rw"), LockKind.ReadWrite, 10);
 
-    var readerA = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, mode: LockMode.Shared)), default);
-    var readerB = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, mode: LockMode.Shared)), default);
-    var writer = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, mode: LockMode.Exclusive)), default);
-    var writerKey2 = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, key: "k2", mode: LockMode.Exclusive)), default);
-    var readerOnKey2 = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, key: "k2", mode: LockMode.Shared)), default);
+    var readerA = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, mode: LockMode.Shared)), default);
+    var readerB = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, mode: LockMode.Shared)), default);
+    var writer = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, mode: LockMode.Exclusive)), default);
+    var writerKey2 = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, key: "k2", mode: LockMode.Exclusive)), default);
+    var readerOnKey2 = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, key: "k2", mode: LockMode.Shared)), default);
 
     await Assert.That(readerA.IsGranted).IsTrue();
     await Assert.That(readerB.IsGranted).IsTrue();
@@ -147,7 +148,7 @@ public abstract class LockStoreContractTests {
   public async Task ReadWrite_SharedToExclusiveUpgrade_IsRefusedAsync() {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("rw"), LockKind.ReadWrite, 10);
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(op, _request(definition, mode: LockMode.Shared)), default);
 
     var upgrade = await store.AcquireAsync(_call(op, _request(definition, mode: LockMode.Exclusive)), default);
@@ -161,7 +162,7 @@ public abstract class LockStoreContractTests {
   public async Task ReadWrite_AnExclusiveHolder_ReentersShared_AsItsExclusiveHoldingAsync() {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("rw"), LockKind.ReadWrite, 10);
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(op, _request(definition, mode: LockMode.Exclusive)), default);
 
     var shared = await store.AcquireAsync(_call(op, _request(definition, mode: LockMode.Shared)), default);
@@ -175,10 +176,10 @@ public abstract class LockStoreContractTests {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("sem"), LockKind.Semaphore, 30, Permits: 4);
 
-    var three = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, weight: 3)), default);
-    var two = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, weight: 2)), default);
-    var one = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, weight: 1)), default);
-    var another = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, weight: 1)), default);
+    var three = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, weight: 3)), default);
+    var two = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, weight: 2)), default);
+    var one = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, weight: 1)), default);
+    var another = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, weight: 1)), default);
 
     await Assert.That(three.IsGranted).IsTrue();
     await Assert.That(two.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
@@ -193,14 +194,14 @@ public abstract class LockStoreContractTests {
     var store = await CreateStoreAsync();
     var a = _exclusive(10);
     var b = _exclusive(20);
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(b)), default);
-    var op = Guid.NewGuid();
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(b)), default);
+    var op = (Guid)TrackedGuid.New();
 
     var both = await store.AcquireAsync(_call(op, _request(a), _request(b)), default);
 
     await Assert.That(both.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
     await Assert.That(await store.HoldingsAsync(new LockFilter(OperationId: op), default)).IsEmpty();
-    var free = await store.AcquireAsync(_call(Guid.NewGuid(), _request(a)), default);
+    var free = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(a)), default);
     await Assert.That(free.IsGranted).IsTrue();
   }
 
@@ -210,12 +211,12 @@ public abstract class LockStoreContractTests {
     var low = _exclusive(10);
     var high = _exclusive(20);
     var higher = _exclusive(30);
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(op, _request(high)), default);
 
     var lower = await store.AcquireAsync(_call(op, _request(low)), default);
     var up = await store.AcquireAsync(_call(op, _request(higher)), default);
-    var together = await store.AcquireAsync(_call(Guid.NewGuid(), _request(low, key: "k9"), _request(higher, key: "k9")), default);
+    var together = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(low, key: "k9"), _request(higher, key: "k9")), default);
 
     await Assert.That(lower.Outcome).IsEqualTo(LockAcquireOutcome.OrderViolation);
     await Assert.That(lower.Blockers.Single().LockName).IsEqualTo(high.Name);
@@ -228,7 +229,7 @@ public abstract class LockStoreContractTests {
     var store = await CreateStoreAsync();
     var a = _exclusive(10);
     var b = _exclusive(20);
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var granted = await store.AcquireAsync(_call(op, _request(a), _request(b)), default);
 
     var onlyA = await store.ReleaseOperationAsync(op, a.Name, LockReasons.RELEASED, "test", default);
@@ -246,9 +247,9 @@ public abstract class LockStoreContractTests {
   public async Task Fencing_ATokenIsValidOnlyWhileItHolds_AndAfterItsLeaseItIsNotAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var token = (await store.AcquireAsync(_call(op, _request(definition)), default)).Grants[0].Token;
-    var other = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, key: "k2")), default)).Grants[0].Token;
+    var other = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, key: "k2")), default)).Grants[0].Token;
 
     var whileHeld = await store.IsHeldAsync(token, default);
     _ = await store.ReleaseOperationAsync(op, null, LockReasons.RELEASED, "test", default);
@@ -265,11 +266,11 @@ public abstract class LockStoreContractTests {
   public async Task AnExpiredHolding_IsTakenOver_WithItsReasonAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var first = Guid.NewGuid();
+    var first = (Guid)TrackedGuid.New();
     var old = await store.AcquireAsync(_call(first, _request(definition)), default);
     await AgeAsync(store, _lease + TimeSpan.FromSeconds(1));
 
-    var next = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var next = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
 
     await Assert.That(next.IsGranted).IsTrue();
     await Assert.That(next.Vacancies.Single().Token).IsEqualTo(old.Grants[0].Token);
@@ -281,11 +282,11 @@ public abstract class LockStoreContractTests {
   public async Task AnExpiredHolding_LiveWorkCarries_IsRenewed_NotTakenOverAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var held = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var held = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
     await CarryAsync(store, held.Grants[0].Token);
     await AgeAsync(store, _lease + TimeSpan.FromSeconds(1));
 
-    var next = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var next = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
     var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
 
     await Assert.That(next.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
@@ -298,8 +299,8 @@ public abstract class LockStoreContractTests {
   public async Task TheReaper_ExpiresAHolding_OrRenewsOneLiveWorkCarriesAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var lapsed = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
-    var carried = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, key: "k2")), default);
+    var lapsed = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
+    var carried = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, key: "k2")), default);
     await CarryAsync(store, carried.Grants[0].Token);
     await AgeAsync(store, _lease + TimeSpan.FromSeconds(1));
 
@@ -315,13 +316,13 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_IsFifo_ANewcomerIsQueuedBehindAWaiter_AndReleaseHandsOffAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var holder = Guid.NewGuid();
-    var waiter = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var waiter = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(holder, _request(definition)), default);
     var queued = await store.EnqueueAsync(_wait(waiter, _request(definition)), default);
 
     _ = await store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
-    var newcomer = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var newcomer = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
     var pickup = await store.PickupAsync(queued.RequestSeq!.Value, default);
     var again = await store.PickupAsync(queued.RequestSeq.Value, default);
 
@@ -338,10 +339,10 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_AQueuedWaiterBlocksANewcomer_EvenWhenTheNewcomerFitsAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
-    var queued = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition)), default);
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
+    var queued = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition)), default);
 
-    var newcomer = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    var newcomer = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
     var pending = await store.PickupAsync(queued.RequestSeq!.Value, default);
 
     await Assert.That(newcomer.Blockers.Any(b => b.Queued)).IsTrue();
@@ -352,7 +353,7 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_AFreeKey_IsGrantedAtEnqueueAsync() {
     var store = await CreateStoreAsync();
 
-    var queued = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(_exclusive())), default);
+    var queued = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(_exclusive())), default);
     var pickup = await store.PickupAsync(queued.RequestSeq!.Value, default);
 
     await Assert.That(queued.GrantedToken.HasValue).IsTrue();
@@ -363,11 +364,11 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_AHeavyWaiterIsNotPassed_ByALighterOneThatWouldFitAsync() {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("sem"), LockKind.Semaphore, 30, Permits: 4);
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(holder, _request(definition, weight: 3)), default);
-    var heavy = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition, weight: 2)), default);
+    var heavy = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition, weight: 2)), default);
 
-    var light = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, weight: 1)), default);
+    var light = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, weight: 1)), default);
     _ = await store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
     var heavyPickup = await store.PickupAsync(heavy.RequestSeq!.Value, default);
 
@@ -379,11 +380,11 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_WriterPreference_SharedRequestsQueueBehindAWaitingWriterAsync() {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("rw"), LockKind.ReadWrite, 10);
-    var reader = Guid.NewGuid();
+    var reader = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(reader, _request(definition, mode: LockMode.Shared)), default);
-    var writer = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition, mode: LockMode.Exclusive)), default);
+    var writer = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition, mode: LockMode.Exclusive)), default);
 
-    var lateReader = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, mode: LockMode.Shared)), default);
+    var lateReader = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, mode: LockMode.Shared)), default);
     _ = await store.ReleaseOperationAsync(reader, null, LockReasons.RELEASED, "test", default);
 
     await Assert.That(lateReader.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
@@ -394,10 +395,10 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_AHandOffNeverPickedUp_LapsesAsAStuckWaiter_AndTheNextIsGrantedAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(holder, _request(definition)), default);
-    var gone = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition), wait: TimeSpan.FromHours(1)), default);
-    var next = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition), wait: TimeSpan.FromHours(1)), default);
+    var gone = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition), wait: TimeSpan.FromHours(1)), default);
+    var next = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition), wait: TimeSpan.FromHours(1)), default);
     _ = await store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
     await AgeAsync(store, TimeSpan.FromMinutes(1));
 
@@ -412,8 +413,8 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_AWaitPastItsDeadline_IsReapedAsATimeoutAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
-    var op = Guid.NewGuid();
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
+    var op = (Guid)TrackedGuid.New();
     var queued = await store.EnqueueAsync(_wait(op, _request(definition), wait: TimeSpan.FromSeconds(30)), default);
     await AgeAsync(store, TimeSpan.FromMinutes(1));
 
@@ -430,10 +431,10 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_AbandoningAGrantedWait_ReleasesItsHolding_AndAPendingOneLetsTheQueueMoveAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(holder, _request(definition)), default);
-    var first = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition)), default);
-    var second = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition)), default);
+    var first = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition)), default);
+    var second = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition)), default);
 
     var abandonedPending = await store.AbandonWaitAsync(first.RequestSeq!.Value, LockReasons.CANCELED, default);
     _ = await store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
@@ -450,8 +451,8 @@ public abstract class LockStoreContractTests {
   public async Task Waiting_CancelingAnOperationsWaits_RemovesThemAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
-    var op = Guid.NewGuid();
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
+    var op = (Guid)TrackedGuid.New();
     _ = await store.EnqueueAsync(_wait(op, _request(definition)), default);
 
     var canceled = await store.CancelWaitsAsync(op, default);
@@ -466,8 +467,8 @@ public abstract class LockStoreContractTests {
     var store = await CreateStoreAsync();
     var first = _exclusive(10);
     var second = _exclusive(20);
-    var urgent = Guid.NewGuid();
-    var idle = Guid.NewGuid();
+    var urgent = (Guid)TrackedGuid.New();
+    var idle = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(urgent, _request(first)) with { Priority = WorkBucket.Interactive }, default);
     _ = await store.AcquireAsync(_call(idle, _request(second)) with { Priority = WorkBucket.Idle }, default);
     var urgentWait = await store.EnqueueAsync(_wait(urgent, _request(second), WorkBucket.Interactive), default);
@@ -489,8 +490,8 @@ public abstract class LockStoreContractTests {
     var store = await CreateStoreAsync();
     var first = _exclusive(10);
     var second = _exclusive(20);
-    var older = Guid.NewGuid();
-    var younger = Guid.NewGuid();
+    var older = (Guid)TrackedGuid.New();
+    var younger = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(older, _request(first)), default);
     _ = await store.AcquireAsync(_call(younger, _request(second)), default);
     var youngerWait = await store.EnqueueAsync(_wait(younger, _request(first)), default);
@@ -506,8 +507,8 @@ public abstract class LockStoreContractTests {
   public async Task Deadlock_TheScan_FindsNothingWithoutACycleAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
-    _ = await store.EnqueueAsync(_wait(Guid.NewGuid(), _request(definition)), default);
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
+    _ = await store.EnqueueAsync(_wait((Guid)TrackedGuid.New(), _request(definition)), default);
 
     var found = await store.FindDeadlocksAsync(10, default);
 
@@ -518,13 +519,13 @@ public abstract class LockStoreContractTests {
   public async Task Session_AHoldingIsVoidAsSoonAsItsInstanceIsEvicted_AndTakenOverAsync() {
     var store = await CreateStoreAsync();
     var definition = new LockDefinition(Name("session"), LockKind.Session, 40, Lease: TimeSpan.FromSeconds(30));
-    var instance = Guid.NewGuid();
+    var instance = (Guid)TrackedGuid.New();
     await RegisterInstanceAsync(store, instance);
     var call = new LockAcquireCall([_request(definition)], null, LockHolderKind.Session, instance);
     var held = await store.AcquireAsync(call, default);
-    var refused = await store.AcquireAsync(call with { InstanceId = Guid.NewGuid() }, default);
+    var refused = await store.AcquireAsync(call with { InstanceId = (Guid)TrackedGuid.New() }, default);
 
-    var successor = Guid.NewGuid();
+    var successor = (Guid)TrackedGuid.New();
     await RegisterInstanceAsync(store, successor);
     await EvictInstanceAsync(store, instance);
     var next = await store.AcquireAsync(call with { InstanceId = successor }, default);
@@ -539,7 +540,7 @@ public abstract class LockStoreContractTests {
   public async Task Renew_ExtendsALiveHolding_AndRefusesALapsedOneAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var live = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default)).Grants[0];
+    var live = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default)).Grants[0];
     await AgeAsync(store, TimeSpan.FromMinutes(1));
     var aged = (await store.HoldingsAsync(new LockFilter(definition.Name), default)).Single().LeaseExpiresAt;
     var renewed = await store.RenewAsync([live.Token], default);
@@ -554,11 +555,11 @@ public abstract class LockStoreContractTests {
   [Test]
   public async Task RenewOperation_RenewsEveryLiveHoldingOfTheOperationAsync() {
     var store = await CreateStoreAsync();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(op, _request(_exclusive(10)), _request(_exclusive(20))), default);
 
     var renewed = await store.RenewOperationAsync(op, default);
-    var none = await store.RenewOperationAsync(Guid.NewGuid(), default);
+    var none = await store.RenewOperationAsync((Guid)TrackedGuid.New(), default);
 
     await Assert.That(renewed).IsEqualTo(2);
     await Assert.That(none).IsEqualTo(0);
@@ -568,13 +569,13 @@ public abstract class LockStoreContractTests {
   public async Task Purge_DeletesOldHistoryAndIdleKeys_AndTokensNeverRepeatAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var first = (await store.AcquireAsync(_call(op, _request(definition)), default)).Grants[0].Token;
     _ = await store.ReleaseOperationAsync(op, null, LockReasons.RELEASED, "test", default);
     await AgeAsync(store, TimeSpan.FromDays(2));
 
     var purged = await store.PurgeAsync(TimeSpan.FromDays(1), 10_000, default);
-    var next = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default)).Grants[0].Token;
+    var next = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default)).Grants[0].Token;
 
     await Assert.That(purged).IsGreaterThanOrEqualTo(2);
     await Assert.That(next).IsGreaterThan(first);
@@ -584,13 +585,13 @@ public abstract class LockStoreContractTests {
   public async Task Failover_TheFirstCheckRecords_ASameTimelineIsNothing_AndANewOneMarksRecentGrantsAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var epoch = "timeline-" + Guid.NewGuid().ToString("N");
+    var epoch = "timeline-" + ((Guid)TrackedGuid.New()).ToString("N");
     var recorded = await store.CheckFailoverAsync(epoch, TimeSpan.FromMinutes(1), 1000, default);
     var same = await store.CheckFailoverAsync(epoch, TimeSpan.FromMinutes(1), 1000, default);
-    var before = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default)).Grants[0].Token;
+    var before = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default)).Grants[0].Token;
 
     var failed = await store.CheckFailoverAsync(epoch + "-promoted", TimeSpan.FromMinutes(1), 1000, default);
-    var after = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition, key: "k2")), default)).Grants[0].Token;
+    var after = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition, key: "k2")), default)).Grants[0].Token;
 
     await Assert.That(recorded.FailedOver).IsFalse();
     await Assert.That(same.FailedOver).IsFalse();
@@ -607,11 +608,11 @@ public abstract class LockStoreContractTests {
     var name = Name("sem");
     var wide = new LockDefinition(name, LockKind.Semaphore, 30, Permits: 3);
     var narrow = wide with { Permits = 1 };
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(wide)), default);
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(wide)), default);
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(wide)), default);
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(wide)), default);
 
     var drift = await store.DefinitionDriftAsync([narrow], default);
-    var refused = await store.AcquireAsync(_call(Guid.NewGuid(), _request(narrow)), default);
+    var refused = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(narrow)), default);
     var holdings = await store.HoldingsAsync(new LockFilter(name), default);
     var settled = await store.DefinitionDriftAsync([narrow], default);
 
@@ -626,9 +627,9 @@ public abstract class LockStoreContractTests {
   public async Task Lists_FilterByLockKeyAndOperation_AndCarryWhatAnOperatorNeedsAsync() {
     var store = await CreateStoreAsync();
     var definition = _exclusive();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(op, _request(definition)) with { Priority = WorkBucket.Background }, default);
-    var waiter = Guid.NewGuid();
+    var waiter = (Guid)TrackedGuid.New();
     _ = await store.EnqueueAsync(_wait(waiter, _request(definition), WorkBucket.Idle), default);
 
     var byOp = await store.HoldingsAsync(new LockFilter(OperationId: op), default);

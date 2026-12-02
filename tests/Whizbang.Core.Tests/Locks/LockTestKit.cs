@@ -98,7 +98,7 @@ internal sealed class LockTestKit {
   public RecordingLockEventSink Sink { get; }
   public LockOptions Options { get; }
   public NamedLocks Locks { get; }
-  public Guid Instance { get; } = Guid.NewGuid();
+  public Guid Instance { get; } = (Guid)TrackedGuid.New();
 
   public static MessageEnvelope<T> Envelope<T>(T payload, IReadOnlyList<CarriedGrant>? carried = null) where T : notnull => new() {
     MessageId = MessageId.New(),

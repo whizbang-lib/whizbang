@@ -5,6 +5,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Locks;
 
@@ -21,14 +22,14 @@ public sealed class LockGateTests {
     var kit = new LockTestKit();
 
     await Assert.That(await kit.Locks.EnterAsync("plain", null, default)).IsNull();
-    await Assert.That(await kit.Locks.EnterAsync(new ExclusiveDone(Guid.NewGuid()), null, default)).IsNull();
+    await Assert.That(await kit.Locks.EnterAsync(new ExclusiveDone((Guid)TrackedGuid.New()), null, default)).IsNull();
   }
 
   [Test]
   public async Task Enter_AMessageCarryingGrants_HoldsThem_AndPassesThemOnAsync() {
     var kit = new LockTestKit();
-    var message = new ExclusiveDoneCarried(Guid.NewGuid());
-    CarriedGrant[] carried = [new(42, "test-exclusive", Guid.NewGuid())];
+    var message = new ExclusiveDoneCarried((Guid)TrackedGuid.New());
+    CarriedGrant[] carried = [new(42, "test-exclusive", (Guid)TrackedGuid.New())];
 
     var held = await kit.Locks.EnterAsync(message, LockTestKit.Envelope(message, carried), default);
 
@@ -40,7 +41,7 @@ public sealed class LockGateTests {
   [Test]
   public async Task Enter_TakesTheLock_ByTheOperationProperty_AndReentersOnRedeliveryAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var message = new TakeExclusive("k", op);
 
     var first = await kit.Locks.EnterAsync(message, LockTestKit.Envelope(message), default);
@@ -66,9 +67,9 @@ public sealed class LockGateTests {
   [Test]
   public async Task Enter_AContendedKey_IsACommandRefusal_AndWhatAnEarlierGroupAcquiredIsGivenBackAsync() {
     var kit = new LockTestKit();
-    _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", Guid.NewGuid(), new LockAcquireOptions { Permits = 3 });
-    var op = Guid.NewGuid();
-    var message = new TakeTwoOperations("k", "s", op, Guid.NewGuid());
+    _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", (Guid)TrackedGuid.New(), new LockAcquireOptions { Permits = 3 });
+    var op = (Guid)TrackedGuid.New();
+    var message = new TakeTwoOperations("k", "s", op, (Guid)TrackedGuid.New());
 
     var refused = await Assert.That(async () => await kit.Locks.EnterAsync(message, LockTestKit.Envelope(message), default))
       .Throws<LockContendedException>();
@@ -80,13 +81,13 @@ public sealed class LockGateTests {
   [Test]
   public async Task Enter_AFencedStep_RunsWhileItsOperationHolds_AndIsRefusedOnceItDoesNotAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", op);
 
     var holding = await kit.Locks.EnterAsync(new FencedStep(op), null, default);
     _ = await kit.Locks.ReleaseOperationAsync(op);
     var lost = await Assert.That(async () => await kit.Locks.EnterAsync(new FencedStep(op), null, default)).Throws<LockContendedException>();
-    var nothingCarried = await Assert.That(async () => await kit.Locks.EnterAsync(new FencedByCarried(Guid.NewGuid()), null, default))
+    var nothingCarried = await Assert.That(async () => await kit.Locks.EnterAsync(new FencedByCarried((Guid)TrackedGuid.New()), null, default))
       .Throws<LockContendedException>();
 
     await Assert.That(holding).IsNotNull();
@@ -97,9 +98,9 @@ public sealed class LockGateTests {
   [Test]
   public async Task Enter_AFencedStep_FindsItsOperationInTheGrantItsCascadeCarries_AndALapsedHoldingIsLostAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", op);
-    var step = new FencedByCarried(Guid.NewGuid());
+    var step = new FencedByCarried((Guid)TrackedGuid.New());
     var envelope = LockTestKit.Envelope(step, [new CarriedGrant(grant.Token, "test-exclusive", op)]);
 
     var held = await kit.Locks.EnterAsync(step, envelope, default);
@@ -113,7 +114,7 @@ public sealed class LockGateTests {
   [Test]
   public async Task Compensate_GivesBackWhatTheInvocationAcquired_NeverWhatItReenteredAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var message = new TakeExclusive("k", op);
     var acquired = await kit.Locks.EnterAsync(message, LockTestKit.Envelope(message), default);
     var reentered = await kit.Locks.EnterAsync(message, LockTestKit.Envelope(message), default);
@@ -130,15 +131,15 @@ public sealed class LockGateTests {
   [Test]
   public async Task End_ReleasesByTheDeclaredOperation_OrByWhatTheCascadeCarries_AndIsIdempotentAsync() {
     var kit = new LockTestKit(new LockOptions { PublishReleased = true });
-    var declared = Guid.NewGuid();
-    var carried = Guid.NewGuid();
+    var declared = (Guid)TrackedGuid.New();
+    var carried = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("a", declared);
     var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("b", carried);
-    var ending = new ExclusiveDoneCarried(Guid.NewGuid());
+    var ending = new ExclusiveDoneCarried((Guid)TrackedGuid.New());
 
     var byDeclared = await kit.Locks.EndAsync(new ExclusiveDone(declared), null, default);
     var byCarried = await kit.Locks.EndAsync(ending, LockTestKit.Envelope(ending, [new CarriedGrant(grant.Token, "test-exclusive", carried),
-      new CarriedGrant(7, "other-lock", Guid.NewGuid()), new CarriedGrant(8, "test-exclusive", null)]), default);
+      new CarriedGrant(7, "other-lock", (Guid)TrackedGuid.New()), new CarriedGrant(8, "test-exclusive", null)]), default);
     var again = await kit.Locks.EndAsync(new ExclusiveDone(declared), null, default);
     var notAnEnding = await kit.Locks.EndAsync(new TakeExclusive("k", declared), null, default);
 
@@ -152,10 +153,10 @@ public sealed class LockGateTests {
   [Test]
   public async Task Park_OnlyAWaitCommandWhoseKeyIsNotFree_IsParkedAsync() {
     var kit = new LockTestKit(new LockOptions { PublishWaitStarted = true });
-    var holder = Guid.NewGuid();
-    var free = new TakeWaiting("free", Guid.NewGuid());
-    var held = new TakeWaiting("held", Guid.NewGuid());
-    var reject = new TakeExclusive("held", Guid.NewGuid());
+    var holder = (Guid)TrackedGuid.New();
+    var free = new TakeWaiting("free", (Guid)TrackedGuid.New());
+    var held = new TakeWaiting("held", (Guid)TrackedGuid.New());
+    var reject = new TakeExclusive("held", (Guid)TrackedGuid.New());
     _ = await kit.Locks.AcquireAsync<TestWaitingLock>("held", holder);
 
     var parkedNoLocks = await kit.Locks.TryParkAsync("plain", LockTestKit.Envelope("plain"), default);
@@ -177,8 +178,8 @@ public sealed class LockGateTests {
   [Test]
   public async Task Park_AStoreThatCannotPark_LeavesTheCommandToWaitInItsReceptorAsync() {
     var kit = new LockTestKit(store: new InMemoryNamedLockStore(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch)));
-    var held = new TakeWaiting("held", Guid.NewGuid());
-    _ = await kit.Locks.AcquireAsync<TestWaitingLock>("held", Guid.NewGuid());
+    var held = new TakeWaiting("held", (Guid)TrackedGuid.New());
+    _ = await kit.Locks.AcquireAsync<TestWaitingLock>("held", (Guid)TrackedGuid.New());
 
     var parked = await kit.Locks.TryParkAsync(held, LockTestKit.Envelope(held), default);
 
@@ -189,8 +190,8 @@ public sealed class LockGateTests {
   [Test]
   public async Task Park_AsADeadlocksVictim_TheCommandIsDroppedAndRefusedAsync() {
     var kit = new LockTestKit();
-    var older = Guid.NewGuid();
-    var younger = Guid.NewGuid();
+    var older = (Guid)TrackedGuid.New();
+    var younger = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", older, new LockAcquireOptions { Permits = 3 });
     _ = await kit.Locks.AcquireAsync<TestWaitingLock>("w", younger);
     _ = await kit.Store.EnqueueAsync(new LockWaitCall(new LockRequest(TestWaitingLock.Definition, "", "w", LockMode.Exclusive, 1,
@@ -207,7 +208,7 @@ public sealed class LockGateTests {
   [Test]
   public async Task Park_AnOrderViolation_IsLeftToTheReceptorsOwnAcquireAsync() {
     var kit = new LockTestKit();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var command = new TakeWaiting("x", op);
     _ = await kit.Store.AcquireAsync(new LockAcquireCall([new LockRequest(TestTenantLock.Definition with { Scope = LockScope.Global }, "", "t",
       LockMode.Exclusive, 1, TimeSpan.FromMinutes(1))], op, LockHolderKind.Operation, null), default);
@@ -242,8 +243,8 @@ public sealed class LockGateTests {
   [Test]
   public async Task ReceptorLockScope_KeepsWhatACompletedBodyAcquired_AndGivesBackWhatAFailedOneDidAsync() {
     var kit = new LockTestKit();
-    var kept = new TakeExclusive("kept", Guid.NewGuid());
-    var failed = new TakeExclusive("failed", Guid.NewGuid());
+    var kept = new TakeExclusive("kept", (Guid)TrackedGuid.New());
+    var failed = new TakeExclusive("failed", (Guid)TrackedGuid.New());
     var keptFrame = new LockInvocationFrame { Held = await kit.Locks.EnterAsync(kept, LockTestKit.Envelope(kept), default) };
     var failedFrame = new LockInvocationFrame { Held = await kit.Locks.EnterAsync(failed, LockTestKit.Envelope(failed), default) };
 

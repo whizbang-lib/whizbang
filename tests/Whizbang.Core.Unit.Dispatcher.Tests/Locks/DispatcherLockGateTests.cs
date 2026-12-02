@@ -75,7 +75,7 @@ public class DispatcherLockGateTests {
   [Test]
   public async Task LocalInvoke_TakesTheLockBeforeTheReceptor_AndTheBodyRunsWithItsGrantAsync() {
     var (dispatcher, store) = _create();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
 
     var done = await dispatcher.LocalInvokeAsync<LockedDone>(new LockedCommand("k1", op));
 
@@ -89,7 +89,7 @@ public class DispatcherLockGateTests {
   [Test]
   public async Task LocalInvoke_AReceptorThatThrows_GivesTheLockBackAsync() {
     var (dispatcher, store) = _create();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
 
     await Assert.That(async () => await dispatcher.LocalInvokeAsync<LockedDone>(new LockedCommand("k2", op, Fail: true)))
       .Throws<InvalidOperationException>();
@@ -102,10 +102,10 @@ public class DispatcherLockGateTests {
   [Test]
   public async Task LocalInvoke_AContendedKey_RefusesTheCommandAsync() {
     var (dispatcher, store) = _create();
-    var holder = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
     await dispatcher.LocalInvokeAsync(new LockedVoidCommand("k4", holder));
 
-    var refused = await Assert.That(async () => await dispatcher.LocalInvokeAsync<LockedDone>(new LockedCommand("k4", Guid.NewGuid())))
+    var refused = await Assert.That(async () => await dispatcher.LocalInvokeAsync<LockedDone>(new LockedCommand("k4", (Guid)TrackedGuid.New())))
       .Throws<LockContendedException>();
 
     await Assert.That(refused!.Refused.Blockers).IsEquivalentTo([holder]);
@@ -116,7 +116,7 @@ public class DispatcherLockGateTests {
   public async Task LocalInvoke_ASynchronousReceptorOfALockedCommand_IsRefusedAsync() {
     var (dispatcher, _) = _create();
 
-    await Assert.That(async () => await dispatcher.LocalInvokeAsync<LockedSyncDone>(new LockedSyncCommand("k5", Guid.NewGuid())))
+    await Assert.That(async () => await dispatcher.LocalInvokeAsync<LockedSyncDone>(new LockedSyncCommand("k5", (Guid)TrackedGuid.New())))
       .Throws<InvalidOperationException>();
   }
 }

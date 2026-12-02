@@ -5,13 +5,14 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Locks;
 
 /// <summary>#1390: a lock definition is validated, registered once by name, and a request is checked against it.</summary>
 [Category("Locks")]
 public sealed class LockDefinitionTests {
-  private static string _name(string what) => what + "-" + Guid.NewGuid().ToString("N")[..8];
+  private static string _name(string what) => what + "-" + ((Guid)TrackedGuid.New()).ToString("N")[^8..];
 
   [Test]
   public async Task Validate_RefusesABlankNameNoPermitsAndPermitsOutsideASemaphoreAsync() {

@@ -8,6 +8,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
 using Whizbang.Core.Priority;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Testing.Contracts;
 
 namespace Whizbang.Core.Tests.Locks;
@@ -68,9 +69,9 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
   public async Task AParkedCommand_IsHandedToTheReDispatcherOnGrant_HoldingItsKeyAsync() {
     var (store, _) = _create();
     var definition = new LockDefinition(Name("parked"), LockKind.Exclusive, 10);
-    var holder = Guid.NewGuid();
-    var command = Guid.NewGuid();
-    var op = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var command = (Guid)TrackedGuid.New();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(new LockAcquireCall([_request(definition)], holder, LockHolderKind.Operation, null), default);
     var parked = await store.ParkAsync(command, new LockWaitCall(_request(definition), op, LockHolderKind.Operation, null,
       WorkBucket.Standard, null, TimeSpan.FromMinutes(1)), default);
@@ -93,9 +94,9 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
   public async Task AParkedCommandPastItsDeadline_IsReapedAsARefusedParkedWaitAsync() {
     var (store, state) = _create();
     var definition = new LockDefinition(Name("parked"), LockKind.Exclusive, 10);
-    var command = Guid.NewGuid();
-    _ = await store.AcquireAsync(new LockAcquireCall([_request(definition)], Guid.NewGuid(), LockHolderKind.Operation, null), default);
-    _ = await store.ParkAsync(command, new LockWaitCall(_request(definition), Guid.NewGuid(), LockHolderKind.Operation, null,
+    var command = (Guid)TrackedGuid.New();
+    _ = await store.AcquireAsync(new LockAcquireCall([_request(definition)], (Guid)TrackedGuid.New(), LockHolderKind.Operation, null), default);
+    _ = await store.ParkAsync(command, new LockWaitCall(_request(definition), (Guid)TrackedGuid.New(), LockHolderKind.Operation, null,
       WorkBucket.Standard, null, TimeSpan.FromSeconds(10)), default);
     state.Time.Advance(TimeSpan.FromMinutes(1));
 
@@ -110,8 +111,8 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
     var (store, _) = _create();
     var first = new LockDefinition(Name("a"), LockKind.Exclusive, 10);
     var second = new LockDefinition(Name("b"), LockKind.Exclusive, 20);
-    var one = Guid.NewGuid();
-    var two = Guid.NewGuid();
+    var one = (Guid)TrackedGuid.New();
+    var two = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(new LockAcquireCall([_request(first)], one, LockHolderKind.Operation, null), default);
     _ = await store.AcquireAsync(new LockAcquireCall([_request(second)], two, LockHolderKind.Operation, null), default);
     store.EnqueueUnchecked(new LockWaitCall(_request(second), one, LockHolderKind.Operation, null, WorkBucket.Standard, null, TimeSpan.FromMinutes(1)));
@@ -130,8 +131,8 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
     for (var i = 0; i < 2; i++) {
       var first = new LockDefinition(Name("a"), LockKind.Exclusive, 10);
       var second = new LockDefinition(Name("b"), LockKind.Exclusive, 20);
-      var one = Guid.NewGuid();
-      var two = Guid.NewGuid();
+      var one = (Guid)TrackedGuid.New();
+      var two = (Guid)TrackedGuid.New();
       _ = await store.AcquireAsync(new LockAcquireCall([_request(first)], one, LockHolderKind.Operation, null), default);
       _ = await store.AcquireAsync(new LockAcquireCall([_request(second)], two, LockHolderKind.Operation, null), default);
       store.EnqueueUnchecked(new LockWaitCall(_request(second), one, LockHolderKind.Operation, null, WorkBucket.Standard, null, TimeSpan.FromMinutes(1)));
@@ -147,7 +148,7 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
   public async Task AHistoryRow_IsWrittenForEveryVacancyAsync() {
     var (store, _) = _create();
     var definition = new LockDefinition(Name("h"), LockKind.Exclusive, 10);
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var token = (await store.AcquireAsync(new LockAcquireCall([_request(definition)], op, LockHolderKind.Operation, null), default)).Grants[0].Token;
 
     _ = await store.ReleaseOperationAsync(op, null, LockReasons.COMPENSATED, "test", default);
@@ -161,8 +162,8 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
     var store = new InMemoryNamedLockStore(time);
     var definition = new LockDefinition(Name("plain"), LockKind.Exclusive, 10);
     var session = new LockDefinition(Name("session"), LockKind.Session, 10);
-    _ = await store.AcquireAsync(new LockAcquireCall([_request(definition)], Guid.NewGuid(), LockHolderKind.Operation, null), default);
-    var sessionHeld = await store.AcquireAsync(new LockAcquireCall([_request(session)], null, LockHolderKind.Session, Guid.NewGuid()), default);
+    _ = await store.AcquireAsync(new LockAcquireCall([_request(definition)], (Guid)TrackedGuid.New(), LockHolderKind.Operation, null), default);
+    var sessionHeld = await store.AcquireAsync(new LockAcquireCall([_request(session)], null, LockHolderKind.Session, (Guid)TrackedGuid.New()), default);
     var sessionHeldIsValid = await store.IsHeldAsync(sessionHeld.Grants[0].Token, default);
     time.Advance(TimeSpan.FromMinutes(6));
 
@@ -177,7 +178,7 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
     var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
     var store = new InMemoryNamedLockStore(time);
     var definition = new LockDefinition(Name("capability"), LockKind.Exclusive, 0);
-    var held = await store.AcquireAsync(new LockAcquireCall([_request(definition)], Guid.NewGuid(), LockHolderKind.OperatingMode, null), default);
+    var held = await store.AcquireAsync(new LockAcquireCall([_request(definition)], (Guid)TrackedGuid.New(), LockHolderKind.OperatingMode, null), default);
     var lease = held.Grants[0].LeaseExpiresAt;
     time.Advance(TimeSpan.FromDays(1));
 
@@ -200,7 +201,7 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
       .Throws<ArgumentException>();
     await Assert.That(async () => await store.EnqueueAsync(new LockWaitCall(noLease, null, LockHolderKind.Session, null, WorkBucket.Standard, null, TimeSpan.FromSeconds(1)), default))
       .Throws<ArgumentException>();
-    await Assert.That(async () => await store.ParkAsync(Guid.NewGuid(), new LockWaitCall(noLease, null, LockHolderKind.Session, null, WorkBucket.Standard, null, TimeSpan.FromSeconds(1)), default))
+    await Assert.That(async () => await store.ParkAsync((Guid)TrackedGuid.New(), new LockWaitCall(noLease, null, LockHolderKind.Session, null, WorkBucket.Standard, null, TimeSpan.FromSeconds(1)), default))
       .Throws<ArgumentException>();
   }
 }

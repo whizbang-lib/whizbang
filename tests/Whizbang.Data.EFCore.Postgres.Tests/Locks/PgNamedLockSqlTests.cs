@@ -29,7 +29,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   private PgOperatingStateStore _store() => new(
     Options.Create(new WhizbangNotificationOptions()), new ConfigurationBuilder().Build(), new DriverConnectionStringFallback(ConnectionString));
 
-  private static LockDefinition _exclusive(string name, int order = 10) => new(name + "-" + Guid.NewGuid().ToString("N")[..6], LockKind.Exclusive, order);
+  private static LockDefinition _exclusive(string name, int order = 10) => new(name + "-" + ((Guid)TrackedGuid.New()).ToString("N")[^6..], LockKind.Exclusive, order);
 
   private static LockRequest _request(LockDefinition definition, string key = "k1") => new(definition, "tenant-1", key, LockMode.Exclusive, 1, _lease);
 
@@ -56,7 +56,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   public async Task TwoConcurrentAcquires_OfOneExclusiveKey_GrantExactlyOneAsync() {
     var definition = _exclusive("race");
 
-    var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => _store().AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default)));
+    var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => _store().AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default)));
 
     await Assert.That(results.Count(r => r.IsGranted)).IsEqualTo(1);
     await Assert.That(results.Count(r => r.Outcome == LockAcquireOutcome.Contended)).IsEqualTo(7);
@@ -65,7 +65,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   [Test]
   public async Task AnExpiredHolding_CarriedByAPendingInboxRow_IsRenewed_NotExpiredAsync() {
     var store = _store();
-    var held = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(_exclusive("inbox"))), default)).Grants[0];
+    var held = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("inbox"))), default)).Grants[0];
     await _expireAsync();
     _ = await _scalarAsync("INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at) "
       + "VALUES (gen_random_uuid(), 'h', 'T', '{}', " + _carrying(held.Token) + ", now())");
@@ -83,9 +83,9 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   [Test]
   public async Task AnExpiredHolding_CarriedByAPendingOutboxRow_OrAStoredEvent_IsRenewedAsync() {
     var store = _store();
-    var byOutbox = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(_exclusive("outbox"))), default)).Grants[0];
-    var byEvent = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(_exclusive("event"))), default)).Grants[0];
-    var byNothing = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(_exclusive("nothing"))), default)).Grants[0];
+    var byOutbox = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("outbox"))), default)).Grants[0];
+    var byEvent = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("event"))), default)).Grants[0];
+    var byNothing = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("nothing"))), default)).Grants[0];
     _ = await _scalarAsync("INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, created_at) "
       + "VALUES (gen_random_uuid(), 'd', 'T', '{}', " + _carrying(byOutbox.Token) + ", now())");
     _ = await _scalarAsync("INSERT INTO wh_event_body (event_id, event_data, metadata) "
@@ -103,7 +103,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   [Test]
   public async Task ASessionHolding_IsVoidAsSoonAsItsInstanceIsEvicted_AndTakenOverAsync() {
     var store = _store();
-    var definition = new LockDefinition("session-" + Guid.NewGuid().ToString("N")[..6], LockKind.Session, 40);
+    var definition = new LockDefinition("session-" + ((Guid)TrackedGuid.New()).ToString("N")[^6..], LockKind.Session, 40);
     var instance = (Guid)TrackedGuid.New();
     _ = await _scalarAsync("INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata) "
       + "VALUES (@id, 'svc', 'host', 1, now(), now(), '{}'::jsonb)", ("id", instance));
@@ -123,7 +123,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   [Test]
   public async Task Assert_RaisesWhl01_ForAStaleOrLapsedToken_AndPassesAValidOneAsync() {
     var store = _store();
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var token = (await store.AcquireAsync(_call(op, _request(_exclusive("fence"))), default)).Grants[0].Token;
 
     _ = await _scalarAsync("SELECT wh_lock_assert(@t)", ("t", token));
@@ -137,8 +137,8 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   public async Task AParkedCommand_IsGrantedOnRelease_AndReturnsToTheInboxHoldingItsKeyAsync() {
     var store = _store();
     var definition = _exclusive("parked");
-    var holder = Guid.NewGuid();
-    var op = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var op = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(holder, _request(definition)), default);
     var messageId = (Guid)TrackedGuid.New();
     _ = await _scalarAsync("""
@@ -172,7 +172,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   public async Task AParkedCommandPastItsDeadline_IsDroppedAndReportedWithItsTypeAsync() {
     var store = _store();
     var definition = _exclusive("parked");
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
     var messageId = (Guid)TrackedGuid.New();
     _ = await _scalarAsync("""
       WITH m AS (
@@ -182,10 +182,10 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
       SELECT message_id, stream_id, received_at, priority, is_event, 3, 1, 0 FROM m
       """, ("id", messageId));
-    _ = await store.ParkAsync(messageId, new LockWaitCall(_request(definition), Guid.NewGuid(), LockHolderKind.Operation, null,
+    _ = await store.ParkAsync(messageId, new LockWaitCall(_request(definition), (Guid)TrackedGuid.New(), LockHolderKind.Operation, null,
       WorkBucket.Standard, null, TimeSpan.FromSeconds(1)), default);
     _ = await _scalarAsync("UPDATE wh_lock_waiters SET deadline = deadline - interval '1 minute'");
-    var gone = await store.ParkAsync(Guid.NewGuid(), new LockWaitCall(_request(definition), Guid.NewGuid(), LockHolderKind.Operation, null,
+    var gone = await store.ParkAsync((Guid)TrackedGuid.New(), new LockWaitCall(_request(definition), (Guid)TrackedGuid.New(), LockHolderKind.Operation, null,
       WorkBucket.Standard, null, TimeSpan.FromSeconds(1)), default);
 
     var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
@@ -198,7 +198,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
 
   [Test]
   public async Task CurrentEpoch_IsTheCheckpointTimeline_OrTheServerStartTimeWhereTheRoleMayNotReadItAsync() {
-    var role = "lockreader_" + Guid.NewGuid().ToString("N")[..8];
+    var role = "lockreader_" + ((Guid)TrackedGuid.New()).ToString("N")[^8..];
     // A managed server can withhold the control functions from the application role; superusers are unaffected, so only
     // this test's role loses it while the grant to PUBLIC is revoked.
     _ = await _scalarAsync("CREATE ROLE " + role + " LOGIN PASSWORD 'reader'; REVOKE EXECUTE ON FUNCTION pg_control_checkpoint() FROM PUBLIC");
@@ -233,8 +233,8 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   public async Task CancelingAParkedCommandsWait_DropsItAndReportsItsTypeAsync() {
     var store = _store();
     var definition = _exclusive("cancel");
-    _ = await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default);
-    var op = Guid.NewGuid();
+    _ = await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default);
+    var op = (Guid)TrackedGuid.New();
     var messageId = await _claimedInboxRowAsync();
     _ = await store.ParkAsync(messageId, new LockWaitCall(_request(definition), op, LockHolderKind.Operation, null, WorkBucket.Standard, null,
       TimeSpan.FromMinutes(5)), default);
@@ -249,8 +249,8 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
   private async Task<(Guid One, Guid Two, LockDefinition Second)> _cycleAsync(PgOperatingStateStore store, string name) {
     var first = _exclusive(name + "-a", 10);
     var second = _exclusive(name + "-b", 20);
-    var one = Guid.NewGuid();
-    var two = Guid.NewGuid();
+    var one = (Guid)TrackedGuid.New();
+    var two = (Guid)TrackedGuid.New();
     _ = await store.AcquireAsync(_call(one, _request(first)), default);
     _ = await store.AcquireAsync(_call(two, _request(second)) with { Priority = WorkBucket.Idle }, default);
     // Waiters written directly, as a cycle formed through a hand-off would leave them, with no enqueue check.

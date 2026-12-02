@@ -146,9 +146,9 @@ public class InboxDispatchWorkerReceptorDenialTests {
   public async Task Dispatch_AWaitCommandWhoseLockIsHeld_IsParked_AndAFreeOneRunsAsync() {
     var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
     var store = new Whizbang.Core.Locks.InMemoryNamedLockStore(time) { CanPark = true };
-    var named = new Whizbang.Core.Locks.NamedLocks(store, new Whizbang.Core.Locks.LockOptions(), time, Guid.NewGuid, () => null,
+    var named = new Whizbang.Core.Locks.NamedLocks(store, new Whizbang.Core.Locks.LockOptions(), time, static () => (Guid)TrackedGuid.New(), () => null,
       new NoLockEvents(), NullLogger<Whizbang.Core.Locks.NamedLocks>.Instance);
-    _ = await named.AcquireAsync<InboxWaitLock>("held", Guid.NewGuid());
+    _ = await named.AcquireAsync<InboxWaitLock>("held", (Guid)TrackedGuid.New());
     var heldInvoker = new AdmissionInvoker(InterceptorResult.Allowed);
     var held = new Harness(heldInvoker, namedLocks: named);
     var freeInvoker = new AdmissionInvoker(InterceptorResult.Allowed);
@@ -215,7 +215,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     var store = new ParkingLockStore();
     var engine = new Whizbang.Core.OperatingMode.OperatingStateEngine(
       new OptionsMonitorOf(new Whizbang.Core.OperatingMode.OperatingModeOptions()), [], null, null, [], null, null, null, null, null, null);
-    return (new Whizbang.Core.OperatingMode.OperatingModeLocks(store, engine, Guid.NewGuid, () => null, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
+    return (new Whizbang.Core.OperatingMode.OperatingModeLocks(store, engine, static () => (Guid)TrackedGuid.New(), () => null, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
       NullLogger<Whizbang.Core.OperatingMode.OperatingModeLocks>.Instance, null), store);
   }
 

@@ -11,6 +11,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
 using Whizbang.Core.Observability;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Locks;
@@ -20,7 +21,7 @@ namespace Whizbang.Core.Tests.Locks;
 public sealed class LockGrantCarrierTests {
   [Test]
   public async Task Stamp_AddsTheGrantsToAHop_AndFromHopsReadsTheLatestHopThatCarriesAnyAsync() {
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     CarriedGrant[] older = [new(1, "a", op)];
     CarriedGrant[] newer = [new(2, "b", null), new(3, "c", op)];
     List<MessageHop> hops = [
@@ -156,11 +157,11 @@ public sealed class LockAdministrationTests {
   public async Task Lists_Holdings_WithTheirWaiters_AndExplainsAKeyWithItsWaitForEdgesAsync() {
     var kit = new LockTestKit();
     var admin = new LockAdministration(kit.Locks, () => null);
-    var holder = Guid.NewGuid();
-    var waiter = Guid.NewGuid();
-    var behind = Guid.NewGuid();
+    var holder = (Guid)TrackedGuid.New();
+    var waiter = (Guid)TrackedGuid.New();
+    var behind = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("free", Guid.NewGuid());
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("free", (Guid)TrackedGuid.New());
     LockRequest request = new(TestExclusiveLock.Definition, "", "k", LockMode.Exclusive, 1, TimeSpan.FromMinutes(1));
     _ = await kit.Store.EnqueueAsync(new LockWaitCall(request, waiter, LockHolderKind.Operation, null, Whizbang.Core.Priority.WorkBucket.Standard, null, TimeSpan.FromMinutes(1)), default);
     _ = await kit.Store.EnqueueAsync(new LockWaitCall(request, behind, LockHolderKind.Operation, null, Whizbang.Core.Priority.WorkBucket.Standard, null, TimeSpan.FromMinutes(1)), default);
@@ -180,7 +181,7 @@ public sealed class LockAdministrationTests {
   public async Task ForceRelease_IsAudited_AndTellsTheHolder_AndRequiresWhoAndWhyAsync() {
     var kit = new LockTestKit();
     var admin = new LockAdministration(kit.Locks, () => null);
-    var op = Guid.NewGuid();
+    var op = (Guid)TrackedGuid.New();
     var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", op);
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k2", op);
 
@@ -202,8 +203,8 @@ public sealed class LockAdministrationTests {
   public async Task CancelWait_CancelsAnOperationsWaits_AndRequiresWhoAndWhyAsync() {
     var kit = new LockTestKit();
     var admin = new LockAdministration(kit.Locks, () => null);
-    var op = Guid.NewGuid();
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
+    var op = (Guid)TrackedGuid.New();
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
     _ = await kit.Store.EnqueueAsync(new LockWaitCall(new LockRequest(TestExclusiveLock.Definition, "", "k", LockMode.Exclusive, 1, TimeSpan.FromMinutes(1)),
       op, LockHolderKind.Operation, null, Whizbang.Core.Priority.WorkBucket.Standard, null, TimeSpan.FromMinutes(1)), default);
 
@@ -223,9 +224,9 @@ public sealed class LockAdministrationTests {
     using var expired = new MetricCollector<long>(meters, LockMetrics.METER_NAME, "whizbang.locks.expired");
     using var failovers = new MetricCollector<long>(meters, LockMetrics.METER_NAME, "whizbang.locks.failovers");
     var step = new LockMaintenanceStep(kit.Locks, metrics, epochs, NullLogger<LockMaintenanceStep>.Instance);
-    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", Guid.NewGuid());
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
     _ = await kit.Store.AcquireAsync(new LockAcquireCall([new LockRequest(TestSlotsLock.Definition with { Permits = 2 }, "", "drift",
-      LockMode.Exclusive, 1, TimeSpan.FromDays(1))], Guid.NewGuid(), LockHolderKind.Operation, null), default);
+      LockMode.Exclusive, 1, TimeSpan.FromDays(1))], (Guid)TrackedGuid.New(), LockHolderKind.Operation, null), default);
     kit.Time.Advance(TimeSpan.FromMinutes(6));
 
     await step.RunAsync(new ServiceCollection().BuildServiceProvider(), default);
@@ -248,8 +249,8 @@ public sealed class LockAdministrationTests {
     using var meters = new TestMeterFactory();
     using var deadlocks = new MetricCollector<long>(meters, LockMetrics.METER_NAME, "whizbang.locks.deadlocks");
     var step = new LockMaintenanceStep(kit.Locks, new LockMetrics(meters), null, NullLogger<LockMaintenanceStep>.Instance);
-    var one = Guid.NewGuid();
-    var two = Guid.NewGuid();
+    var one = (Guid)TrackedGuid.New();
+    var two = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("a", one);
     _ = await kit.Locks.AcquireAsync<TestSlotsLock>("b", two, new LockAcquireOptions { Permits = 3 });
     kit.Memory.EnqueueUnchecked(new LockWaitCall(new LockRequest(TestSlotsLock.Definition, "", "b", LockMode.Exclusive, 1, TimeSpan.FromMinutes(1)),
