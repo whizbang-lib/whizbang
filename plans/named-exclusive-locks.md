@@ -622,37 +622,25 @@ that works on its own, with its docs-site page section in the companion docs PR.
 merged (each takes its own migration number at the time; 543 is the first). Each SQL slice takes the
 next free number after 543 when it is written, and renumbers if another bundle merges first.
 
-## 16. Remaining decisions, with a recommendation each
+## 16. Decisions (all settled by the owner, 2026-12-02)
 
-Settled by the owner's 2026-11-20 brief: all five kinds, saga locks, Wait in 1.0, deadlock detection and
-the fault catalogue are in scope; migrations from 543. Still open:
+| # | Decision | Owner's ruling |
+|---|---|---|
+| D1 | Storage shape | One engine with a kind column; already shipped as the tables of migration 871 (whizbang#2734). |
+| D2 | Default contention policy | `Reject`, and the default itself is configurable per service (`Whizbang:Locks:DefaultContention`), so a service can force its own default everywhere. Precedence: the use (3.1), then the definition, then the service default, then `Reject`. |
+| D3 | Lease renewal | **Passive renewal first, fixed lease as the fallback.** The grant (token and operation id) travels in message metadata through the cascade (D4). Before the reaper expires a holding whose lease has run out, it looks for live work carrying that grant (pending inbox/outbox rows, recent events) and treats the latest one as a renewal. No write per message. If nothing carries it, the fixed lease decides. The lookup's cost must be checked with EXPLAIN ANALYZE on a copied table before it ships (hot-path rule). |
+| D4 | How endings name the holding | **Propagate automatically in 1.0**: the grant rides the cascade context and the ending releases what the cascade carries; a declared operation id stays available for an ending outside the cascade. (Was slice 12; now slice 4.) |
+| D5 | Events that always publish | Faults always (`LockExpired`, `LockLost`, `LockRequestRefused`, `LockDeadlockDetected`, `LockStoreFailedOver`, `LockForceReleased`); `LockAcquired`, `LockReleased`, `LockWaitStarted` opt-in. |
+| D6 | Atomicity | Acquire, then compensate. |
+| D7 | Release point | The ending's `PostLifecycle` in the owning service. |
+| D9 | Inbox refusal | Complete the command and publish `LockRequestRefused`; not a dead letter, not a retry. |
+| D10 | Inbox wait | Park on `wh_lock_waiters` (settled 2026-12-01; the operating mode already parks this way). |
+| D11 | Shared-to-exclusive upgrade | Refused, at build time where the generator sees it and at run time otherwise. |
+| D12 | Weighted semaphores | **In 1.0**: an acquire may take N permits; the waiter hand-off grants a waiter only when its weight fits (FIFO, no barging past a heavy waiter). |
+| D13 | Definition changed while holdings exist | **Apply immediately**: new rules govern new acquires at once; existing holdings keep the rules they were granted under until they end, so for a while more holders than the new permits can coexist. The startup report names the change. |
+| D14 | Asynchronous-replica failover | Document that the guarantee is exact only with synchronous replication; mitigate per 11.2 (token gap, suspect marking, `LockStoreFailedOver`). |
+| D15 | Deadlock victim | Lowest priority bucket, then youngest operation (9.3). |
 
-- **D1. Storage shape.** Recommend one engine with a kind column (4.6). Separate tables per kind would
-  duplicate waiting, deadlock, expiry and tooling four times.
-- **D2. Default contention policy.** Recommend `Reject` as the default for every definition, with `Wait`
-  opt-in per definition. A default wait hides contention and creates parked work nobody asked for.
-  **Owner, 2026-12-01:** every use may override the definition's policy (3.1), so two sagas or a command
-  and a saga sharing one lock can differ (one rejects, one waits). Only the default remains open.
-- **D3. Lease renewal for operation kinds.** Recommend fixed lease, renewed by re-entry (a later step or
-  fenced step acquiring again) and by the saga watchdog. Not by every message of the operation.
-- **D4. Endings name the holding by a declared operation id.** Recommend yes for 1.0 (generator-enforced);
-  cascade propagation is slice 12.
-- **D5. Which events always publish.** Recommend the six in section 12 always, the rest opt-in.
-- **D6. Atomicity.** Recommend acquire-then-compensate; folding acquire into the emission commit would
-  require reworking local dispatch persistence.
-- **D7. Release point.** The ending's `PostLifecycle` in the owning service.
-- **D9. Inbox refusal.** Complete the command and publish `LockRequestRefused`; not a dead letter, not a
-  retry.
-- **D10. Inbox wait.** Recommend parking the command on the waiter row over a deferred inbox row, for the
-  hidden stream-order deadlock in 8.3. The brief named "the inbox deferred-retry outcome"; this is the
-  owner's call because it changes where a waiting command lives.
-  **Settled 2026-12-01 (owner): park.** The operating-mode PR (whizbang#2713/#2714) parks held messages on
-  `wh_lock_waiters` the same way.
-- **D11. Shared-to-exclusive upgrade.** Recommend refusing it at build and run time.
-- **D12. Weighted semaphores.** Recommend later.
-- **D13. A definition changed while holdings exist** (kind or permits). Recommend refusing acquires of
-  the changed definition until its holdings drain, with a startup report; never reinterpreting live rows.
-- **D14. Asynchronous-replica failover.** Recommend documenting that the guarantee is exact only with
-  synchronous replication, plus the mitigation in 11.2. A stronger guarantee would need a consensus store
-  outside Postgres, out of proportion for 1.0.
-- **D15. Victim rule.** Recommend lowest priority bucket, then youngest operation (9.3).
+Delivery (owner, 2026-12-02): **one PR for all of 1.0** (slices 0-10 plus weighted permits and cascade
+propagation), with its docs PR. The tables of migration 871 are reused; new SQL goes in the next free
+migration number at the time of writing.
