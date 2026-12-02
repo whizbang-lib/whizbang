@@ -378,6 +378,51 @@ public class SagaCancelTests {
       .IsEqualTo((canceled.SagaName, canceled.EntityId, canceled.StreamId, canceled.Reason, canceled.RequestedAt));
   }
 
+  /// <summary>
+  /// The cross-service cancel answers like a local one (#2694): a run the cancel decides, or one an earlier cancel
+  /// decided, is answered as accepted; a run another ending won first is refused with <c>saga-run-closed</c>.
+  /// </summary>
+  [Test]
+  public async Task CancelCommand_AnswersAcceptedOrRefusesAsALocalCancelDecidesAsync() {
+    var (svc, emitter, _) = _build();
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+    var command = new CancelSagaCommand(svc.Name, ctx.SagaId, ctx.EntityId, "stop");
+
+    var first = await svc.CancelAsync(command, CancellationToken.None);
+    var again = await svc.CancelAsync(command, CancellationToken.None);
+    var committed = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+    await svc.CompleteSagaAsync(committed, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+    var refused = await Assert.That(async () => await svc.CancelAsync(command with { SagaId = committed.SagaId }, CancellationToken.None))
+      .ThrowsExactly<SagaRunClosedException>();
+
+    await Assert.That((first.Status, again.Status)).IsEqualTo((SagaCancelStatus.Canceled, SagaCancelStatus.AlreadyCanceled));
+    await Assert.That(emitter.Published.OfType<SagaCancelAccepted>().Count()).IsEqualTo(2);
+    await Assert.That((refused!.SagaId, refused.IsClosed)).IsEqualTo((committed.SagaId, true));
+    await Assert.That(async () => await svc.CancelAsync(null!, CancellationToken.None)).ThrowsExactly<ArgumentNullException>();
+  }
+
+  /// <summary>
+  /// The answer's stream is derived from the run and is never the run's own stream; the command and the answer cross the transport through the framework's own JSON context.
+  /// </summary>
+  [Test]
+  public async Task CancelCommandTypes_RoundTripThroughTheFrameworkContextAsync() {
+    var sagaId = Guid.CreateVersion7();
+    var command = new CancelSagaCommand("S", sagaId, Guid.CreateVersion7(), "stop");
+    var accepted = new SagaCancelAccepted { SagaName = "S", SagaId = sagaId, Status = SagaCancelStatus.AlreadyCanceled, IsClosed = true, StreamId = SagaCancelAccepted.StreamOf(sagaId) };
+
+    var commandBack = System.Text.Json.JsonSerializer.Deserialize(
+      System.Text.Json.JsonSerializer.Serialize(command, Whizbang.Sagas.Generated.SagasJsonContext.Default.CancelSagaCommand),
+      Whizbang.Sagas.Generated.SagasJsonContext.Default.CancelSagaCommand);
+    var acceptedBack = System.Text.Json.JsonSerializer.Deserialize(
+      System.Text.Json.JsonSerializer.Serialize(accepted, Whizbang.Sagas.Generated.SagasJsonContext.Default.SagaCancelAccepted),
+      Whizbang.Sagas.Generated.SagasJsonContext.Default.SagaCancelAccepted);
+
+    await Assert.That(commandBack).IsEqualTo(command);
+    await Assert.That(acceptedBack).IsEqualTo(accepted);
+    await Assert.That(SagaCancelAccepted.StreamOf(sagaId)).IsEqualTo(accepted.StreamId);
+    await Assert.That(accepted.StreamId).IsNotEqualTo(sagaId);
+  }
+
   // ── Fixture ─────────────────────────────────────────────────────────────
 
   private static (ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(

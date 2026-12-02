@@ -70,6 +70,7 @@ public sealed class SagaContinuation {
     SagaStatus.CompletedWithFailures => SagaContinuationTriggers.CompletedWithFailures,
     SagaStatus.Failed => SagaContinuationTriggers.Failed,
     SagaStatus.Canceled => SagaContinuationTriggers.Canceled,
+    SagaStatus.Abandoned => SagaContinuationTriggers.Abandoned,
     _ => SagaContinuationTriggers.None,
   };
 }

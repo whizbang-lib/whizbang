@@ -67,7 +67,7 @@ public class SagaStreamKeyTests {
       nameof(GeneratorTestDefaultSaga.ResetEvent), nameof(GeneratorTestDefaultSaga.ItemCompletedEvent),
       nameof(GeneratorTestDefaultSaga.ItemFailedEvent), nameof(GeneratorTestDefaultSaga.CompletedEvent),
       nameof(GeneratorTestDefaultSaga.HookStartedEvent), nameof(GeneratorTestDefaultSaga.HookCompletedEvent),
-      nameof(SagaCompletionAbandonedEvent), nameof(SagaClosedEvent),
+      nameof(SagaCompletionStalledEvent), nameof(SagaClosedEvent), nameof(SagaAbandonDeadlineEvent),
     ]).Because("the precondition: every kind of event the saga emits was published");
     foreach (var row in rows) {
       await Assert.That(row.Message.StreamId).IsEqualTo(_sagaId)

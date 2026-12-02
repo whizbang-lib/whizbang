@@ -14,14 +14,17 @@ namespace Whizbang.Generators.Sagas;
 /// <param name="LifecycleStage">Fully qualified <c>LifecycleStage</c> enum member the emitted
 /// <c>[FireAt]</c> names. Every recovery receptor declares its stage: each one has to run inline at a
 /// specific point, and the default stages are detached.</param>
+/// <param name="IsCommand">True when the receptor handles a command rather than an event, so it is routed and
+/// subscribed as a command handler.</param>
 public sealed record SagaRecoveryReceptorShape(
     string ClassName,
     string? SagaEventClassName,
     string? FrameworkMessageType,
-    string LifecycleStage);
+    string LifecycleStage,
+    bool IsCommand = false);
 
 /// <summary>
-/// The compile-time shape of the three recovery receptors
+/// The compile-time shape of the five recovery receptors
 /// <c>Whizbang.Sagas.Generators.SagaGenerator._emitRecoveryReceptors</c> emits into every
 /// <c>[Saga]</c>-marked class that generates a service.
 ///
@@ -49,8 +52,14 @@ public static class SagaRecoveryReceptorShapes {
   private const string PRE_INBOX_INLINE =
       "global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline";
 
-  /// <summary>The framework-owned tick event the watchdog handler receives — shared by every saga.</summary>
+  /// <summary>The framework-owned tick event the watchdog handler receives, shared by every saga.</summary>
   internal const string WATCHDOG_TICK_EVENT = "Whizbang.Sagas.SagaCompletionWatchdogTickEvent";
+
+  /// <summary>The framework-owned abandon deadline the deadline handler receives, shared by every saga.</summary>
+  internal const string ABANDON_DEADLINE_EVENT = "Whizbang.Sagas.SagaAbandonDeadlineEvent";
+
+  /// <summary>The framework-owned cross-service cancel command the cancel handler receives, shared by every saga.</summary>
+  internal const string CANCEL_SAGA_COMMAND = "Whizbang.Sagas.CancelSagaCommand";
 
   /// <summary>
   /// Named argument on <c>[Saga]</c> that suppresses the generated service — and with it these
@@ -82,5 +91,18 @@ public static class SagaRecoveryReceptorShapes {
         SagaEventClassName: null,
         FrameworkMessageType: WATCHDOG_TICK_EVENT,
         LifecycleStage: PRE_INBOX_INLINE),
+
+    // The run's abandon deadline (#2693), scheduled and received by the saga's own service like the tick.
+    new("SagaAbandonDeadlineHandler",
+        SagaEventClassName: null,
+        FrameworkMessageType: ABANDON_DEADLINE_EVENT,
+        LifecycleStage: PRE_INBOX_INLINE),
+
+    // Another service's cancel of a run (#2694): a command, received at the pre-inbox stage like the router's.
+    new("SagaCancelHandler",
+        SagaEventClassName: null,
+        FrameworkMessageType: CANCEL_SAGA_COMMAND,
+        LifecycleStage: PRE_INBOX_INLINE,
+        IsCommand: true),
   ];
 }

@@ -90,7 +90,7 @@ public class SagaCompletionWatchdogTickEvent : SagaEventBase, ISagaCompletionWat
   /// Number of consecutive watchdog ticks that have observed zero progress
   /// (no new terminal events) since the previous tick. Once this reaches
   /// <see cref="Whizbang.Sagas.SagaOptions.MaxConsecutiveStalls"/> the
-  /// framework emits <see cref="Whizbang.Sagas.SagaCompletionAbandonedEvent"/>
+  /// framework emits <see cref="Whizbang.Sagas.SagaCompletionStalledEvent"/>
   /// instead of re-arming. Progress resets it to zero — slow sagas don't
   /// trigger abandon, only stuck ones.
   /// </summary>

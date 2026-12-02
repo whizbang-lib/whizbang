@@ -25,10 +25,10 @@ public enum WatchdogTickOutcome {
   /// <summary>
   /// The slow path found the saga still in progress AND the configured
   /// <see cref="SagaOptions.WatchdogBackoff"/> schedule is exhausted. The
-  /// framework published <see cref="SagaCompletionAbandonedEvent"/> instead
+  /// framework published <see cref="SagaCompletionStalledEvent"/> instead
   /// of a next tick — the saga is operationally stuck and needs triage.
   /// </summary>
-  Abandoned = 3,
+  Stalled = 3,
 
   /// <summary>
   /// The saga projection shows its completion was already dispatched — typically by the per-item

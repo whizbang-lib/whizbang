@@ -31,6 +31,27 @@ public sealed class SagaAttribute(string sagaName) : Attribute {
 
   /// <summary>When false, the generator omits the <c>Service</c> class and the DI extension — consumers write a custom <c>Service</c> subclass.</summary>
   public bool GenerateService { get; init; } = true;
+
+  /// <summary>
+  /// How long a run of this saga may go without an outcome before it is abandoned: rolled back and closed. Required:
+  /// a saga that does not declare it fails the build (WHIZ038), and there is no default.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A duration in the invariant <see cref="TimeSpan"/> constant form, <c>d.hh:mm:ss</c>
+  /// (<c>AbandonAfter = "1.00:00:00"</c> for one day, <c>"00:30:00"</c> for thirty minutes), because an attribute
+  /// argument cannot be a <see cref="TimeSpan"/>. The saga generator parses it when the project builds and registers
+  /// it, so nothing is parsed at run time. It must be greater than zero.
+  /// </para>
+  /// <para>
+  /// Size it from measured run durations: the longest time a run may legitimately take before it should be rolled
+  /// back. The deadline is fixed from the run's initiation; a re-drive does not move it.
+  /// <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:AbandonAfter</c> may override it per environment.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfter_IsRegisteredByTheModuleInitializerAsync</tests>
+  public string? AbandonAfter { get; init; }
 }
 
 /// <summary>
@@ -59,4 +80,25 @@ public sealed class SagaAttribute<TEventBase>(string sagaName) : Attribute where
 
   /// <summary>When false, the generator omits the <c>Service</c> class and the DI extension — consumers write a custom <c>Service</c> subclass.</summary>
   public bool GenerateService { get; init; } = true;
+
+  /// <summary>
+  /// How long a run of this saga may go without an outcome before it is abandoned: rolled back and closed. Required:
+  /// a saga that does not declare it fails the build (WHIZ038), and there is no default.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A duration in the invariant <see cref="TimeSpan"/> constant form, <c>d.hh:mm:ss</c>
+  /// (<c>AbandonAfter = "1.00:00:00"</c> for one day, <c>"00:30:00"</c> for thirty minutes), because an attribute
+  /// argument cannot be a <see cref="TimeSpan"/>. The saga generator parses it when the project builds and registers
+  /// it, so nothing is parsed at run time. It must be greater than zero.
+  /// </para>
+  /// <para>
+  /// Size it from measured run durations: the longest time a run may legitimately take before it should be rolled
+  /// back. The deadline is fixed from the run's initiation; a re-drive does not move it.
+  /// <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:AbandonAfter</c> may override it per environment.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfter_IsRegisteredByTheModuleInitializerAsync</tests>
+  public string? AbandonAfter { get; init; }
 }

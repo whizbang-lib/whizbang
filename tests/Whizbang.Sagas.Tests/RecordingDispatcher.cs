@@ -28,6 +28,9 @@ internal sealed class RecordingDispatcher : IDispatcher {
   /// <summary>The holder of each <c>PublishOnceAsync</c> that named one, by claim key.</summary>
   public Dictionary<string, Guid> PublishOnceHolders { get; } = new(StringComparer.Ordinal);
 
+  /// <summary>When set, a publish with options fails with this exception.</summary>
+  public Exception? FailOptionsPublish { get; set; }
+
   private static DeliveryReceipt _noopReceipt() =>
     DeliveryReceipt.Accepted(Whizbang.Core.ValueObjects.MessageId.New(), destination: "test");
 
@@ -39,6 +42,9 @@ internal sealed class RecordingDispatcher : IDispatcher {
   public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData, DispatchOptions options) {
     OptionsCallCount++;
     LastCapturedOptions = options;
+    if (FailOptionsPublish is { } failure) {
+      return Task.FromException<IDeliveryReceipt>(failure);
+    }
     return Task.FromResult<IDeliveryReceipt>(_noopReceipt());
   }
 

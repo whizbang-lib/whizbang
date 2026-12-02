@@ -223,7 +223,7 @@ public class SagaClosingTests {
     var (svc, emitter, _) = _build();
     var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
     var keys = new Dictionary<string, string>(StringComparer.Ordinal) {
-      ["stall"] = SagaAbandonGuard.ClaimKey(svc.Name, ctx.SagaId),
+      ["stall"] = SagaStallGuard.ClaimKey(svc.Name, ctx.SagaId),
       ["finality"] = SagaFinalityGuard.ClaimKey(svc.Name, ctx.SagaId),
       ["closed"] = SagaClosedGuard.ClaimKey(svc.Name, ctx.SagaId),
     };

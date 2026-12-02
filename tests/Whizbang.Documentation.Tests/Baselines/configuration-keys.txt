@@ -304,6 +304,7 @@ Whizbang:Sagas:RunStateCacheTtl
 Whizbang:Sagas:StallBackoffMultiplier
 Whizbang:Sagas:StrandedSagaIdleGuard
 Whizbang:Sagas:StrandedSagaRearmInterval
+Whizbang:Sagas:Types:*:AbandonAfter
 Whizbang:Sagas:WatchdogSafetyMargin
 Whizbang:Schema:Reconcile:Drop:*
 Whizbang:Schema:Reconcile:DropAfterFleetConverged

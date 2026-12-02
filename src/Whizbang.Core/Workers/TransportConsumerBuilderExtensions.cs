@@ -450,7 +450,10 @@ public static class TransportConsumerBuilderExtensions {
         // The excluded-event-types checks (#2175) warn on a type the application does not declare and log what each
         // event subscription excludes.
         sp.GetService<IMessageTypeCatalog>(),
-        sp.GetService<Microsoft.Extensions.Logging.ILogger<TransportSubscriptionBuilder>>());
+        sp.GetService<Microsoft.Extensions.Logging.ILogger<TransportSubscriptionBuilder>>()) {
+      // Commands handled by receptors registered at startup join the handled-message enumeration (#2694).
+      RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
+    };
 
     subscriptionBuilder.ConfigureOptions(options);
 

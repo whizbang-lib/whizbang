@@ -159,17 +159,20 @@ public class StrandedSagaSweepTests {
   /// <summary>An abandoned saga is left alone, and is not even asked about.</summary>
   /// <remarks>
   /// Abandoning a saga is the decision that it is not coming back on its own. Re-arming it once per
-  /// StrandedSagaRearmInterval published SagaCompletionAbandonedEvent again each time, which told an
+  /// StrandedSagaRearmInterval published SagaCompletionStalledEvent again each time, which told an
   /// operator nothing new and made the event's count meaningless as a signal. Asserted on the wake
   /// lookup as well as the arm count, because a saga excluded from the candidate set should cost no
   /// query either.
   /// </remarks>
+  /// <param name="status">Stalled, or Abandoned as an earlier release recorded a stall.</param>
   [Test]
-  public async Task Sweep_SkipsAnAbandonedSaga_WithoutAskingAboutItAsync() {
+  [Arguments(SagaStatus.Stalled)]
+  [Arguments(SagaStatus.Abandoned)]
+  public async Task Sweep_SkipsAStalledSaga_WithoutAskingAboutItAsync(SagaStatus status) {
     var old = _ago(TimeSpan.FromHours(2));
     var wakes = new FixedWakes(new HashSet<Guid>());
     var svc = new SweptSagaService(new RecordingEmitter(), _repoIdleSince(_id(11), old), [
-      new IncompleteSaga(_saga(_id(11), old, status: SagaStatus.Abandoned), TENANT)]);
+      new IncompleteSaga(_saga(_id(11), old, status: status), TENANT)]);
 
     var armed = await svc.ArmStrandedSagasAsync(wakes, CancellationToken.None);
 
@@ -187,7 +190,7 @@ public class StrandedSagaSweepTests {
     var wakes = new FixedWakes(new HashSet<Guid>());
     var svc = new SweptSagaService(new RecordingEmitter(), _repoIdleSince(_id(12), old), [
       new IncompleteSaga(_saga(_id(12), old), TENANT),
-      new IncompleteSaga(_saga(_id(13), old, status: SagaStatus.Abandoned), TENANT)]);
+      new IncompleteSaga(_saga(_id(13), old, status: SagaStatus.Stalled), TENANT)]);
 
     var armed = await svc.ArmStrandedSagasAsync(wakes, CancellationToken.None);
 
@@ -225,12 +228,12 @@ public class StrandedSagaSweepTests {
       armedLater += await svc.ArmStrandedSagasAsync(noTickComing, CancellationToken.None);
     }
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned)
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled)
       .Because("the precondition: the sweep's tick arrives at the stall limit with nothing to resolve");
     await Assert.That(armedLater).IsEqualTo(0)
       .Because("an abandoned saga is not coming back on its own; re-arming it only publishes its abandonment again");
     await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Count()).IsEqualTo(1);
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>().Count()).IsEqualTo(1);
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>().Count()).IsEqualTo(1);
   }
 
   /// <summary>The claim holds one saga back, not the sagas swept beside it.</summary>
@@ -238,7 +241,7 @@ public class StrandedSagaSweepTests {
   public async Task Sweep_ArmsARunningSaga_BesideOneHoldingItsAbandonmentClaimAsync() {
     var old = _ago(TimeSpan.FromHours(2));
     var emitter = new ClaimingEmitter();
-    emitter.Claim(SagaAbandonGuard.ClaimKey(SAGA_NAME, _id(52)));
+    emitter.Claim(SagaStallGuard.ClaimKey(SAGA_NAME, _id(52)));
     var wakes = new FixedWakes(new HashSet<Guid>());
     var svc = new SweptSagaService(emitter, _repoIdleSince(_id(51), old), [
       new IncompleteSaga(_saga(_id(51), old), TENANT),
@@ -263,7 +266,7 @@ public class StrandedSagaSweepTests {
     var idleSince = clock.GetUtcNow() - TimeSpan.FromHours(2);
     var emitter = new ClaimTableEmitter(new ClaimTable(clock));
     await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(SAGA_NAME, _id(60)), Guid.CreateVersion7(), CancellationToken.None);
-    await emitter.Claims.TryClaimAsync(SagaAbandonGuard.ClaimKey(SAGA_NAME, _id(61)), Guid.CreateVersion7(), CancellationToken.None);
+    await emitter.Claims.TryClaimAsync(SagaStallGuard.ClaimKey(SAGA_NAME, _id(61)), Guid.CreateVersion7(), CancellationToken.None);
     var closedOnTheProjection = _saga(_id(63), idleSince);
     closedOnTheProjection.ClosedAt = idleSince;
     var svc = new SweptSagaService(emitter, itemRepository: null, [
@@ -278,7 +281,7 @@ public class StrandedSagaSweepTests {
     await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Single().StreamId).IsEqualTo(_id(62));
     await Assert.That(emitter.ClaimReads.Count).IsEqualTo(1).Because("one read answers both questions for every candidate");
     await Assert.That(emitter.ClaimReads[0]).IsEquivalentTo(new[] { _id(60), _id(61), _id(62) }
-      .SelectMany(id => new[] { SagaAbandonGuard.ClaimKey(SAGA_NAME, id), SagaClosedGuard.ClaimKey(SAGA_NAME, id) }));
+      .SelectMany(id => new[] { SagaStallGuard.ClaimKey(SAGA_NAME, id), SagaClosedGuard.ClaimKey(SAGA_NAME, id), SagaDeadlineGuard.ClaimKey(SAGA_NAME, id) }));
   }
 
   /// <summary>An emitter that cannot read claims leaves the sweep as it was.</summary>
@@ -301,20 +304,20 @@ public class StrandedSagaSweepTests {
   }
 
   /// <summary>
-  /// An operator re-drives an abandoned saga: its claim is released and it gets a fresh watchdog chain
-  /// with its whole stall budget.
+  /// An operator re-drives a stalled run before its deadline: its stall claim is released and it gets a fresh
+  /// watchdog chain with its whole stall budget (#2693, decision 14).
   /// </summary>
   [Test]
-  public async Task ReDrive_AbandonedSaga_ReleasesTheClaimAndArmsAFreshTickAsync() {
+  public async Task ReDrive_StalledRunBeforeItsDeadline_IsAllowedAsync() {
     var sagaId = _id(54);
     var clock = new MovableClock(DateTimeOffset.UtcNow);
     var options = new SagaOptions { TimeProvider = clock };
     var emitter = new ClaimingEmitter();
-    emitter.Claim(SagaAbandonGuard.ClaimKey(SAGA_NAME, sagaId));
+    emitter.Claim(SagaStallGuard.ClaimKey(SAGA_NAME, sagaId));
     var svc = new SweptSagaService(emitter, itemRepository: null,
       [new IncompleteSaga(_saga(sagaId, clock.Now - TimeSpan.FromHours(2)), TENANT)], options: options);
 
-    var redriven = await svc.ReDriveAbandonedSagaAsync(new SagaContext(sagaId, _entityId), CancellationToken.None);
+    var redriven = await svc.ReDriveStalledSagaAsync(new SagaContext(sagaId, _entityId), CancellationToken.None);
     clock.Now += options.StrandedSagaRearmInterval;
     var armedAfter = await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
 
@@ -324,23 +327,114 @@ public class StrandedSagaSweepTests {
     await Assert.That(tick.SagaName).IsEqualTo(SAGA_NAME);
     await Assert.That(tick.EntityId).IsEqualTo(_entityId);
     await Assert.That(tick.ConsecutiveStallCount).IsEqualTo(0)
-      .Because("a re-driven saga starts a whole stall budget over, not one stall from abandoning again");
+      .Because("a re-driven run starts a whole stall budget over, not one stall from stalling again");
     await Assert.That(tick.LastObservedAt).IsNull();
     await Assert.That(armedAfter).IsEqualTo(1)
-      .Because("with the claim released the sweep treats the saga as any other again");
+      .Because("with the claim released the sweep treats the run as any other again");
   }
 
-  /// <summary>Re-driving a saga that is not abandoned does nothing, so it cannot start a second chain.</summary>
+  /// <summary>Re-driving a run that is not stalled does nothing, so it cannot start a second chain.</summary>
   [Test]
-  public async Task ReDrive_SagaNotAbandoned_ArmsNothingAsync() {
+  public async Task ReDrive_SagaNotStalled_ArmsNothingAsync() {
     var emitter = new ClaimingEmitter();
     var svc = new SweptSagaService(emitter, itemRepository: null, []);
 
-    var redriven = await svc.ReDriveAbandonedSagaAsync(new SagaContext(_id(55), _entityId), CancellationToken.None);
+    var redriven = await svc.ReDriveStalledSagaAsync(new SagaContext(_id(55), _entityId), CancellationToken.None);
 
     await Assert.That(redriven).IsFalse();
     await Assert.That(emitter.Plain).IsEmpty()
-      .Because("a saga with no abandonment claim still has its chain; a second tick would re-arm beside it");
+      .Because("a run with no stall claim still has its chain; a second tick would re-arm beside it");
+  }
+
+  /// <summary>
+  /// A run its deadline abandoned is final: a re-drive is refused, and its stall claim stays held, so the run is not
+  /// revived after its compensators ran.
+  /// </summary>
+  [Test]
+  public async Task ReDrive_AbandonedRun_IsRefusedAsync() {
+    var sagaId = _id(56);
+    var emitter = new ClaimingEmitter();
+    emitter.Claim(SagaStallGuard.ClaimKey(SAGA_NAME, sagaId));
+    emitter.Claim(SagaFinalityGuard.ClaimKey(SAGA_NAME, sagaId));
+    var svc = new SweptSagaService(emitter, itemRepository: null, []);
+
+    var refused = await Assert.That(() => svc.ReDriveStalledSagaAsync(new SagaContext(sagaId, _entityId), CancellationToken.None))
+      .ThrowsExactly<SagaRunClosedException>();
+
+    await Assert.That(refused!.Code).IsEqualTo(SagaRunClosedException.CODE);
+    await Assert.That(emitter.Plain).IsEmpty();
+    await Assert.That(await emitter.FindClaimedAsync([SagaStallGuard.ClaimKey(SAGA_NAME, sagaId)], CancellationToken.None)).IsNotEmpty();
+  }
+
+  /// <summary>
+  /// A re-drive does not move the deadline: the deadline claim stays held, no new deadline is armed, and the tick the
+  /// re-drive armed arms none either. The timeframe says how long a run may take, not how long since someone looked.
+  /// </summary>
+  [Test]
+  public async Task ReDrive_DoesNotMoveTheDeadlineAsync() {
+    var sagaId = _id(57);
+    var options = new SagaOptions();
+    options.DeclareAbandonAfter(SAGA_NAME, TimeSpan.FromDays(1));
+    var emitter = new ClaimingEmitter();
+    emitter.Claim(SagaStallGuard.ClaimKey(SAGA_NAME, sagaId));
+    emitter.Claim(SagaDeadlineGuard.ClaimKey(SAGA_NAME, sagaId));
+    var svc = new SweptSagaService(emitter, itemRepository: null,
+      [new IncompleteSaga(_saga(sagaId, _ago(TimeSpan.FromHours(2))), TENANT)], options: options);
+
+    await svc.ReDriveStalledSagaAsync(new SagaContext(sagaId, _entityId), CancellationToken.None);
+    await svc.TryRecoverViaWatchdogTickAsync(emitter.Plain.OfType<SagaCompletionWatchdogTickEvent>().Single(), CancellationToken.None);
+
+    await Assert.That(emitter.Plain.OfType<SagaAbandonDeadlineEvent>()).IsEmpty();
+    await Assert.That(emitter.Published.OfType<SagaAbandonDeadlineEvent>()).IsEmpty();
+    await Assert.That(await emitter.FindClaimedAsync([SagaDeadlineGuard.ClaimKey(SAGA_NAME, sagaId)], CancellationToken.None)).IsNotEmpty();
+  }
+
+  /// <summary>
+  /// A stalled run parked before deadlines existed has none and no tick to arm one; the sweep arms it once, from the
+  /// initiation the projection records, in the run's tenant, and arms no tick for the run.
+  /// </summary>
+  [Test]
+  public async Task Sweep_StalledRunWithoutADeadline_IsGivenOneOnceAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+    var options = new SagaOptions { TimeProvider = clock };
+    options.DeclareAbandonAfter(SAGA_NAME, TimeSpan.FromDays(1));
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    await emitter.Claims.TryClaimAsync(SagaStallGuard.ClaimKey(SAGA_NAME, _id(71)), Guid.CreateVersion7(), CancellationToken.None);
+    var initiated = clock.GetUtcNow() - TimeSpan.FromHours(3);
+    var parked = _saga(_id(70), initiated, status: SagaStatus.Abandoned);
+    parked.CreatedAt = initiated;
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(parked, TENANT),
+      new IncompleteSaga(_saga(_id(71), initiated), TENANT)], options: options);
+
+    var armed = await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
+    var armedAgain = await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
+
+    await Assert.That((armed, armedAgain)).IsEqualTo((0, 0)).Because("a stalled run gets no tick");
+    var deadlines = emitter.Published.OfType<SagaAbandonDeadlineEvent>().ToList();
+    await Assert.That(deadlines.Select(d => d.StreamId)).IsEquivalentTo([_id(70), _id(71)]);
+    await Assert.That(emitter.Scheduled[deadlines.Single(d => d.StreamId == _id(70))]).IsEqualTo(initiated + TimeSpan.FromDays(1));
+    await Assert.That(emitter.Scheduled[deadlines.Single(d => d.StreamId == _id(71))]).IsEqualTo(clock.GetUtcNow() + TimeSpan.FromDays(1))
+      .Because("a projection that does not say when the run started holds it to the timeframe from now");
+  }
+
+  /// <summary>A stalled run whose deadline cannot be armed is logged, and the sweep goes on to the other runs.</summary>
+  [Test]
+  public async Task Sweep_ArmingAStalledRunsDeadlineFails_IsLoggedAndTheOthersAreSweptAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    var options = new SagaOptions { TimeProvider = clock };
+    options.DeclareAbandonAfter(SAGA_NAME, TimeSpan.FromDays(1));
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock)) { FailPublishing = typeof(SagaAbandonDeadlineEvent) };
+    var logger = new RecordingLogger();
+    var old = clock.GetUtcNow() - TimeSpan.FromHours(2);
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(_saga(_id(72), old, status: SagaStatus.Stalled), TENANT),
+      new IncompleteSaga(_saga(_id(73), old), TENANT)], logger, options);
+
+    var armed = await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
+
+    await Assert.That(armed).IsEqualTo(1).Because("the open run beside it is still swept");
+    await Assert.That(logger.Entries.Single(e => e.Level == LogLevel.Warning).Message).Contains(_id(72).ToString());
   }
 
   [Test]
@@ -890,6 +984,8 @@ public class StrandedSagaSweepTests {
 
   private sealed class MinimalParticipant : ISagaWatchdogParticipant {
     public string SagaName => SAGA_NAME;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken)
       => Task.FromResult(WatchdogTickOutcome.ReArmed);
   }

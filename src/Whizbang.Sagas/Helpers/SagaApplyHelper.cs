@@ -127,28 +127,48 @@ public static class SagaApplyHelper {
   }
 
   /// <summary>
-  /// Record that the watchdog abandoned the saga, from the perspective that applies
-  /// <c>SagaCompletionAbandonedEvent</c>.
+  /// Records that the watchdog stalled the run, from the perspective that applies <c>SagaCompletionStalledEvent</c>:
+  /// <see cref="SagaStatus.Stalled"/>, from an open run.
   /// </summary>
   /// <remarks>
   /// <para>
-  /// No item is involved, which is what distinguishes this from the three above: nothing failed and
-  /// nothing completed. The saga stopped making progress with nothing left to resolve, and the
-  /// watchdog stopped waiting for it.
+  /// No item is involved: nothing failed and nothing completed. The run stopped making progress with nothing left to
+  /// resolve, and the watchdog stopped waiting for it. A stall is not final; the run's deadline still runs.
   /// </para>
   /// <para>
-  /// Wiring this is what stops the stranded-saga sweep re-arming the saga once per
-  /// <c>StrandedSagaRearmInterval</c> and publishing its abandonment again each time. A saga whose
-  /// perspective does not apply the event stays merely incomplete and keeps being re-armed, exactly
-  /// as before -- the framework publishes the event but cannot record it on a model it does not own.
+  /// Formerly <c>TrackAbandoned(BaseSagaModel, DateTimeOffset)</c>, when the stall limit was called abandonment.
   /// </para>
   /// </remarks>
   /// <param name="saga">The saga model the perspective holds.</param>
-  /// <param name="timestamp">When the watchdog gave up, from the event.</param>
+  /// <param name="timestamp">When the watchdog gave up waiting, from the event.</param>
   /// <returns>Whether this call was the one that recorded it.</returns>
-  public static bool TrackAbandoned(BaseSagaModel saga, DateTimeOffset timestamp) {
+  /// <exception cref="ArgumentNullException"><paramref name="saga"/> is null.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#stalled-runs</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackStalled_RecordsTheStallFromAnOpenRunOnlyAsync</tests>
+  public static bool TrackStalled(BaseSagaModel saga, DateTimeOffset timestamp) {
     ArgumentNullException.ThrowIfNull(saga);
-    return saga.TryAbandon(timestamp);
+    return saga.TryStall(timestamp);
+  }
+
+  /// <summary>
+  /// Applies a run's <see cref="SagaAbandonedEvent"/> to its projection: <see cref="SagaStatus.Abandoned"/>, from an
+  /// open or stalled run. Call it from the perspective's <c>Apply</c> for the abandonment.
+  /// </summary>
+  /// <remarks>
+  /// Idempotent, and a run that already ended keeps its ending. The run's books are recorded later, from its
+  /// <see cref="SagaClosedEvent"/>, once its in-flight items are quiet.
+  /// </remarks>
+  /// <param name="saga">The run's projection.</param>
+  /// <param name="abandoned">The run's abandonment.</param>
+  /// <returns><see langword="true"/> when this apply recorded the abandonment.</returns>
+  /// <exception cref="ArgumentNullException"><paramref name="saga"/> or <paramref name="abandoned"/> is null.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackAbandoned_RecordsTheAbandonmentFromAnOpenOrStalledRunOnlyAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackAbandoned_WithNoSagaOrEvent_SaysWhichArgumentAsync</tests>
+  public static bool TrackAbandoned(BaseSagaModel saga, SagaAbandonedEvent abandoned) {
+    ArgumentNullException.ThrowIfNull(saga);
+    ArgumentNullException.ThrowIfNull(abandoned);
+    return saga.TryAbandon(abandoned.AbandonedAt);
   }
 
   /// <summary>

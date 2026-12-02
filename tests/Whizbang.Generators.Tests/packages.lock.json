@@ -895,6 +895,9 @@
       "SoftwareExtravaganza.Whizbang.Rules": {
         "type": "Project"
       },
+      "SoftwareExtravaganza.Whizbang.Sagas.Generators": {
+        "type": "Project"
+      },
       "SoftwareExtravaganza.Whizbang.Transports.FastEndpoints": {
         "type": "Project",
         "dependencies": {
@@ -1831,6 +1834,9 @@
         }
       },
       "SoftwareExtravaganza.Whizbang.Rules": {
+        "type": "Project"
+      },
+      "SoftwareExtravaganza.Whizbang.Sagas.Generators": {
         "type": "Project"
       },
       "SoftwareExtravaganza.Whizbang.Transports.FastEndpoints": {

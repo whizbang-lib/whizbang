@@ -1,8 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -25,7 +27,6 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   private const string SIGNALS_OUTCOME_ATTRIBUTE = "Whizbang.Sagas.SignalsOutcomeAttribute";
   private const int OUTCOME_COMMIT = 1;     // SagaOutcome.Commit
   private const int OUTCOME_ROLLBACK = 2;   // SagaOutcome.Rollback
-  private const int RAN_TO_THE_END = 3;   // Completed | CompletedWithFailures
 
   // Members every generated saga state carries. They are emitted by each of the state
   // shapes below, so each declaration lives here once and the shapes agree by construction.
@@ -44,6 +45,30 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   // post-init source. dotnet format and other tools that don't fully
   // execute generators see them like any other declared attribute,
   // which keeps the build-then-verify-format pipeline clean.
+
+  /// <summary>
+  /// WHIZ038: a saga that declares no abandon timeframe, or one that is not a positive duration. An error from the
+  /// start, with no default: how long a run may go without an outcome is a property of the domain.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz038</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_SagaWithoutAbandonAfter_ReportsTheErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfterNotADuration_ReportsTheErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfterZeroOrNegative_ReportsTheErrorAsync</tests>
+  private static readonly DiagnosticDescriptor _whiz038NoAbandonTimeframe = new(
+    id: "WHIZ038",
+    title: "Saga declares no abandon timeframe",
+    messageFormat: "Saga '{0}' {1}",
+    category: "Whizbang.Sagas",
+    defaultSeverity: DiagnosticSeverity.Error,
+    isEnabledByDefault: true,
+    description: "Every saga declares how long a run may go without an outcome before it is abandoned and rolled back, as AbandonAfter on its [Saga] attribute, in the invariant TimeSpan form d.hh:mm:ss. There is no default.",
+    helpLinkUri: "https://whizbang-lib.github.io/docs/operations/diagnostics/whiz038");
+
+  /// <summary>The three things WHIZ038 says, after the saga's name.</summary>
+  internal const string ABANDON_AFTER_MISSING =
+    "must declare AbandonAfter: how long a run may go without an outcome before it is abandoned and rolled back (for example AbandonAfter = \"1.00:00:00\" for one day)";
+  internal const string ABANDON_AFTER_NOT_A_DURATION = "AbandonAfter '{0}' is not a duration in the form d.hh:mm:ss";
+  internal const string ABANDON_AFTER_NOT_POSITIVE = "AbandonAfter must be greater than zero";
 
   private static readonly DiagnosticDescriptor _wsaga004NotPartial = new(
     id: "WSAGA004",
@@ -84,53 +109,75 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   }
 
   private static SagaInfo? _extractSagaInfo(GeneratorAttributeSyntaxContext ctx, bool hasTypeArg) {
-    if (ctx.TargetSymbol is not INamedTypeSymbol typeSymbol) {
-      return null;
-    }
+    // The predicate admits class declarations only, and ForAttributeWithMetadataName yields a context only for a
+    // target that carries at least one matching attribute.
+    var typeSymbol = (INamedTypeSymbol)ctx.TargetSymbol;
     var classDecl = (ClassDeclarationSyntax)ctx.TargetNode;
     var isPartial = classDecl.Modifiers.Any(m => m.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword));
+    var attrData = ctx.Attributes[0];
 
-    var attrData = ctx.Attributes.FirstOrDefault();
-    if (attrData is null) {
+    // A [Saga] with no name, or a blank one, is the attribute's own error; nothing is generated for it.
+    if (attrData.ConstructorArguments.FirstOrDefault().Value is not string sagaName || string.IsNullOrWhiteSpace(sagaName)) {
       return null;
     }
 
-    var sagaName = attrData.ConstructorArguments.Length > 0
-      ? attrData.ConstructorArguments[0].Value as string
-      : null;
-    if (string.IsNullOrWhiteSpace(sagaName)) {
-      return null;
-    }
-
-    bool includeHooks = true, generateService = true;
-    foreach (var na in attrData.NamedArguments) {
-      if (na.Key == "IncludeHooks") {
-        includeHooks = (bool)(na.Value.Value ?? true);
-      }
-      if (na.Key == "GenerateService") {
-        generateService = (bool)(na.Value.Value ?? true);
-      }
-    }
+    var includeHooks = _namedArgument(attrData, "IncludeHooks") is not false;
+    var generateService = _namedArgument(attrData, "GenerateService") is not false;
+    var abandonAfter = _namedArgument(attrData, "AbandonAfter") as string;
 
     string eventBaseFullName = "global::Whizbang.Sagas.SagaEventBase";
-    if (hasTypeArg && attrData.AttributeClass is { TypeArguments: { Length: 1 } typeArgs } && typeArgs[0] is INamedTypeSymbol baseSymbol) {
+    if (hasTypeArg && attrData.AttributeClass!.TypeArguments[0] is INamedTypeSymbol baseSymbol) {
       eventBaseFullName = TypeNameUtilities.FullyQualified(baseSymbol);
     }
 
     return new SagaInfo(
       @namespace: TypeNameUtilities.NamespaceOf(typeSymbol).IsGlobalNamespace ? null : TypeNameUtilities.Display(TypeNameUtilities.NamespaceOf(typeSymbol)),
       className: TypeNameUtilities.SimpleName(typeSymbol),
-      sagaName: sagaName!,
+      sagaName: sagaName,
       eventBaseFullName: eventBaseFullName,
       options: new SagaEmitOptions(includeHooks, generateService, isPartial, _readOutcomeDeclaration(typeSymbol)),
       location: classDecl.Identifier.GetLocation(),
-      continuations: _readContinuations(typeSymbol));
+      continuations: _readContinuations(typeSymbol)) {
+      AbandonAfter = _parseAbandonAfter(abandonAfter),
+      AttributeLocation = attrData.ApplicationSyntaxReference!.GetSyntax().GetLocation(),
+    };
+  }
+
+  /// <summary>The value of an attribute's named argument, or <see langword="null"/> when it is not set.</summary>
+  private static object? _namedArgument(AttributeData attribute, string name) {
+    foreach (var named in attribute.NamedArguments) {
+      if (named.Key == name) {
+        return named.Value.Value;
+      }
+    }
+    return null;
+  }
+
+  /// <summary>
+  /// The saga's abandon timeframe as ticks, or why it has none: missing, not a duration in the invariant
+  /// <c>TimeSpan</c> form, or not greater than zero. Parsed here, at build time, so nothing is parsed at run time.
+  /// </summary>
+  private static AbandonAfterDeclaration _parseAbandonAfter(string? declared) {
+    if (declared is null) {
+      return new AbandonAfterDeclaration(null, ABANDON_AFTER_MISSING);
+    }
+    if (!TimeSpan.TryParseExact(declared, "c", CultureInfo.InvariantCulture, out var abandonAfter)) {
+      return new AbandonAfterDeclaration(null, string.Format(CultureInfo.InvariantCulture, ABANDON_AFTER_NOT_A_DURATION, declared));
+    }
+    return abandonAfter <= TimeSpan.Zero
+      ? new AbandonAfterDeclaration(null, ABANDON_AFTER_NOT_POSITIVE)
+      : new AbandonAfterDeclaration(abandonAfter.Ticks, null);
   }
 
   private static void _emit(SourceProductionContext spc, SagaInfo info) {
     if (!info.IsPartial) {
       spc.ReportDiagnostic(Diagnostic.Create(_wsaga004NotPartial, info.Location, info.ClassName));
       return;
+    }
+    // The saga's types are still generated beside the error, so the build reports the one thing to fix rather than
+    // every use of a type that is missing.
+    if (info.AbandonAfter.Error is { } abandonAfterError) {
+      spc.ReportDiagnostic(Diagnostic.Create(_whiz038NoAbandonTimeframe, info.AttributeLocation, info.SagaName, abandonAfterError));
     }
 
     var sb = new StringBuilder();
@@ -173,6 +220,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
 
     if (info.OnCompletedWithFailures is { } onCompletedWithFailures) {
       _emitOutcomeRegistration(sb, info, onCompletedWithFailures);
+    }
+
+    if (info.AbandonAfter.Ticks is { } abandonAfterTicks) {
+      _emitAbandonRegistration(sb, info, abandonAfterTicks);
     }
 
     var fileName = (info.Namespace is null ? "" : info.Namespace + ".") + info.ClassName + ".g.cs";
@@ -346,9 +397,16 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  }");
   }
 
+  // Every generated recovery receptor opens with this saga-name filter: the framework's types are shared by every saga
+  // in the service.
+  private const string RECEPTOR_SAGA_NAME_FILTER = "      if (@event.SagaName != SagaName) return;";
+
+  // Closes a generated recovery receptor's HandleAsync.
+  private const string RECEPTOR_METHOD_END = "    }";
+
   /// <summary>
-  /// Emits the three recovery receptors that bridge per-item terminal events
-  /// and the auto-armed watchdog tick to the framework-owned recovery path
+  /// Emits the five recovery receptors that bridge per-item terminal events,
+  /// the auto-armed watchdog tick and the run's abandon deadline to the framework-owned recovery path
   /// (<c>BaseSagaService.TryRecoverViaWatchdogAsync</c> + the
   /// <c>TryRecoverViaWatchdogTickAsync</c> re-arm-or-abandon lifecycle). Under
   /// multi-pod fan-out the framework's in-memory completion tracker is per-pod
@@ -356,7 +414,9 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// nudge recovery on every terminal event so the last item across all pods
   /// drives <c>SagaCompletedEvent</c> via <c>PublishOnceAsync</c>. The watchdog
   /// tick handler is the safety net the framework re-arms with backoff (and
-  /// eventually abandons via <c>SagaCompletionAbandonedEvent</c>).
+  /// eventually stalls via <c>SagaCompletionStalledEvent</c>); the deadline handler abandons a run that reached its
+  /// declared timeframe (<c>BaseSagaService.AbandonAtDeadlineAsync</c>); the cancel handler cancels a run on another
+  /// service's request (<c>BaseSagaService.CancelAsync</c>).
   /// </summary>
   private static void _emitRecoveryReceptors(StringBuilder sb) {
     sb.AppendLine();
@@ -364,10 +424,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PostAllPerspectivesInline)]");
     sb.AppendLine("  public sealed class SagaItemCompletedRecoveryHandler(Service _svc) : global::Whizbang.Core.IReceptor<ItemCompletedEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(ItemCompletedEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      var ctx = new global::Whizbang.Sagas.SagaContext(@event.SagaId, @event.EntityId);");
     sb.AppendLine("      await _svc.TryRecoverViaWatchdogAsync(ctx, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
     sb.AppendLine();
@@ -375,10 +435,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PostAllPerspectivesInline)]");
     sb.AppendLine("  public sealed class SagaItemFailedRecoveryHandler(Service _svc) : global::Whizbang.Core.IReceptor<ItemFailedEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(ItemFailedEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      var ctx = new global::Whizbang.Sagas.SagaContext(@event.SagaId, @event.EntityId);");
     sb.AppendLine("      await _svc.TryRecoverViaWatchdogAsync(ctx, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
     sb.AppendLine();
@@ -390,9 +450,33 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
     sb.AppendLine("  public sealed class SagaCompletionWatchdogTickHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaCompletionWatchdogTickEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaCompletionWatchdogTickEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      await _svc.TryRecoverViaWatchdogTickAsync(@event, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
+    sb.AppendLine("  }");
+
+    // A run's abandon deadline is scheduled by this saga's service and received by it, at the pre-inbox stage for the
+    // reasons the tick is.
+    sb.AppendLine();
+    sb.AppendLine("  /// <summary>Abandons a run of this saga when its abandon deadline arrives and it is still not final.</summary>");
+    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine("  public sealed class SagaAbandonDeadlineHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaAbandonDeadlineEvent> {");
+    sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaAbandonDeadlineEvent @event, global::System.Threading.CancellationToken ct) {");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
+    sb.AppendLine("      await _svc.AbandonAtDeadlineAsync(@event, ct).ConfigureAwait(false);");
+    sb.AppendLine(RECEPTOR_METHOD_END);
+    sb.AppendLine("  }");
+
+    // Another service cancels a run of this saga by sending the framework's cancel command (#2694). Filtered by saga
+    // name, since every saga in the service receives it; the service answers or refuses the sender.
+    sb.AppendLine();
+    sb.AppendLine("  /// <summary>Cancels a run of this saga on another service's request: the cross-service form of CancelSagaAsync.</summary>");
+    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine("  public sealed class SagaCancelHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.CancelSagaCommand> {");
+    sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.CancelSagaCommand @event, global::System.Threading.CancellationToken ct) {");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
+    sb.AppendLine("      await _svc.CancelAsync(@event, ct).ConfigureAwait(false);");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
   }
 
@@ -410,16 +494,12 @@ public sealed class SagaGenerator : IIncrementalGenerator {
       if (!TypeNameUtilities.IsNamed(attribute.AttributeClass, CONTINUES_WITH_ATTRIBUTE)) {
         continue;
       }
-      if (attribute.ConstructorArguments.Length == 0
-          || attribute.ConstructorArguments[0].Value is not string name
-          || string.IsNullOrWhiteSpace(name)) {
+      if (attribute.ConstructorArguments.FirstOrDefault().Value is not string name || string.IsNullOrWhiteSpace(name)) {
         continue;   // a blank name is the attribute's own argument check, not this generator's
       }
 
-      var trigger = attribute.ConstructorArguments.Length > 1
-                    && attribute.ConstructorArguments[1].Value is int declared
-        ? declared
-        : RAN_TO_THE_END;
+      // The trigger is an optional constructor parameter, so a bound attribute always carries it, the default included.
+      var trigger = (int)attribute.ConstructorArguments[1].Value!;
 
       declarations.Add(new ContinuationDeclaration(name, trigger));
     }
@@ -463,13 +543,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
         continue;
       }
 
-      var onCompletedWithFailures = OUTCOME_ROLLBACK;
-      foreach (var named in attribute.NamedArguments) {
-        if (named.Key == "OnCompletedWithFailures" && named.Value.Value is int declared) {
-          onCompletedWithFailures = declared;
-        }
-      }
-      return onCompletedWithFailures;
+      return _namedArgument(attribute, "OnCompletedWithFailures") is int declared ? declared : OUTCOME_ROLLBACK;
     }
 
     return null;
@@ -496,6 +570,24 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
+  /// Emits the registration that puts this saga's abandon timeframe in the runtime registry, parsed at build time.
+  /// </summary>
+  /// <remarks>
+  /// A module initializer for the reason the outcome registration is one: it registers the saga whether or not a
+  /// service was generated, and without the host calling an Add method.
+  /// </remarks>
+  private static void _emitAbandonRegistration(StringBuilder sb, SagaInfo info, long abandonAfterTicks) {
+    sb.AppendLine();
+    sb.Append("internal static class ").Append(info.ClassName).AppendLine("AbandonRegistration {");
+    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.AppendLine("  internal static void RegisterAbandonAfter() {");
+    sb.Append("    global::Whizbang.Sagas.SagaAbandonRegistry.Register(\"").Append(info.SagaName)
+      .Append("\", global::System.TimeSpan.FromTicks(").Append(abandonAfterTicks.ToString(CultureInfo.InvariantCulture)).AppendLine("L));");
+    sb.AppendLine("  }");
+    sb.AppendLine("}");
+  }
+
+  /// <summary>
   /// The trigger as named flags, so the generated call reads like the declaration it came from.
   /// </summary>
   private static string _renderTrigger(int trigger) {
@@ -504,6 +596,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     if ((trigger & 2) != 0) { names.Add("CompletedWithFailures"); }
     if ((trigger & 4) != 0) { names.Add("Failed"); }
     if ((trigger & 8) != 0) { names.Add("Canceled"); }
+    if ((trigger & 16) != 0) { names.Add("Abandoned"); }
     if (names.Count == 0) { names.Add("None"); }
 
     return string.Join(" | ", names.Select(static n => "global::Whizbang.Sagas.SagaContinuationTriggers." + n));
@@ -512,9 +605,18 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   private static void _emitServiceCollectionExtension(StringBuilder sb, SagaInfo info) {
     sb.AppendLine();
     sb.Append("public static class ").Append(info.ClassName).AppendLine("ServiceCollectionExtensions {");
-    sb.Append("  public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add").Append(info.ClassName).AppendLine("(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) =>");
-    sb.Append("    global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<").Append(info.Namespace is null ? "" : info.Namespace + ".").Append(info.ClassName).AppendLine(".Service>(services);");
+    sb.Append("  public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add").Append(info.ClassName).AppendLine("(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) {");
+    // Registering a saga brings the saga infrastructure when the container does not have it yet (#2739).
+    sb.AppendLine("    global::Whizbang.Sagas.SagaServiceCollectionExtensions.TryAddWhizbangSagas(services);");
+    sb.Append("    return global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<").Append(info.Namespace is null ? "" : info.Namespace + ".").Append(info.ClassName).AppendLine(".Service>(services);");
+    sb.AppendLine("  }");
     sb.AppendLine("}");
+  }
+
+  /// <summary>A saga's abandon timeframe as ticks, or the WHIZ038 clause saying why it has none.</summary>
+  private readonly struct AbandonAfterDeclaration(long? ticks, string? error) {
+    public long? Ticks { get; } = ticks;
+    public string? Error { get; } = error;
   }
 
   /// <summary>One <c>[ContinuesWith]</c> declaration read off a saga class.</summary>
@@ -557,5 +659,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     public bool IsPartial => options.IsPartial;
     public int? OnCompletedWithFailures => options.OnCompletedWithFailures;
     public Location Location { get; } = location;
+    public AbandonAfterDeclaration AbandonAfter { get; init; }
+    /// <summary>Where the <c>[Saga]</c> attribute is applied: what WHIZ038 points at, and what its code fix edits.</summary>
+    public Location AttributeLocation { get; init; } = Location.None;
   }
 }

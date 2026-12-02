@@ -203,11 +203,6 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
 
     var sagaFullyQualifiedName = TypeNameHelper.GetFullyQualifiedName(sagaType);
 
-    // The watchdog tick is a real referenced type, so its polymorphism is read from the symbol
-    // rather than assumed. The per-saga events are emitted `sealed`, so they are never polymorphic.
-    var watchdogTickSymbol = context.SemanticModel.Compilation
-        .GetTypeByMetadataName(SagaRecoveryReceptorShapes.WATCHDOG_TICK_EVENT);
-
     var builder = ImmutableArray.CreateBuilder<ReceptorInfo>();
     foreach (var shape in SagaRecoveryReceptorShapes.All) {
       cancellationToken.ThrowIfCancellationRequested();
@@ -218,11 +213,14 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
         messageType = $"{sagaFullyQualifiedName}.{shape.SagaEventClassName}";
         isPolymorphicMessageType = false;
       } else {
-        if (watchdogTickSymbol is null) {
+        // A framework event is a real referenced type, so its polymorphism is read from the symbol rather than
+        // assumed. The per-saga events are emitted `sealed`, so they are never polymorphic.
+        var frameworkSymbol = context.SemanticModel.Compilation.GetTypeByMetadataName(shape.FrameworkMessageType!);
+        if (frameworkSymbol is null) {
           continue;
         }
-        messageType = TypeNameHelper.GetFullyQualifiedName(watchdogTickSymbol);
-        isPolymorphicMessageType = _isPolymorphicType(watchdogTickSymbol);
+        messageType = TypeNameHelper.GetFullyQualifiedName(frameworkSymbol);
+        isPolymorphicMessageType = _isPolymorphicType(frameworkSymbol);
       }
 
       builder.Add(new ReceptorInfo(
@@ -234,7 +232,7 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
           DefaultRouting: null,
           SyncAttributes: null,
           HasTraceAttribute: false,
-          IsMessageAnEvent: true,
+          IsMessageAnEvent: !shape.IsCommand,
           IsPolymorphicMessageType: isPolymorphicMessageType,
           HasFireDuringReplayAttribute: false,
           IsIdempotent: false));

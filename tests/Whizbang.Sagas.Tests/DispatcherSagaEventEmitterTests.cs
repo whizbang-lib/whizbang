@@ -239,9 +239,77 @@ public class DispatcherSagaEventEmitterTests {
     await Assert.That(await emitter.GetClaimHolderAsync("k", CancellationToken.None)).IsNull();
   }
 
+  /// <summary>
+  /// A scheduled once-only publish claims in the store, then publishes through the options overload on the schedule; a
+  /// second one for the same key publishes nothing.
+  /// </summary>
+  [Test]
+  public async Task ScheduledPublishOnce_ClaimsThenPublishesOnSchedule_OnceAsync() {
+    var dispatcher = new RecordingDispatcher();
+    var claims = new Claims();
+    var emitter = new DispatcherSagaEventEmitter(dispatcher, claims);
+    var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(2);
+
+    var first = await emitter.PublishOnceAsync("saga-deadline:S:1", new TestEvent(), at, CancellationToken.None);
+    var second = await emitter.PublishOnceAsync("saga-deadline:S:1", new TestEvent(), at, CancellationToken.None);
+
+    await Assert.That((first, second)).IsEqualTo((true, false));
+    await Assert.That(dispatcher.OptionsCallCount).IsEqualTo(1);
+    await Assert.That(dispatcher.LastCapturedOptions!.ScheduledFor).IsEqualTo((DateTimeOffset?)at);
+    await Assert.That(claims.Held).Contains("saga-deadline:S:1");
+  }
+
+  /// <summary>A scheduled publish that fails gives its claim back, so a retry can arm it, and the failure propagates.</summary>
+  [Test]
+  public async Task ScheduledPublishOnce_PublishFails_GivesTheClaimBackAsync() {
+    var dispatcher = new RecordingDispatcher { FailOptionsPublish = new InvalidOperationException("outbox down") };
+    var claims = new Claims();
+    var emitter = new DispatcherSagaEventEmitter(dispatcher, claims);
+
+    await Assert.That(() => emitter.PublishOnceAsync("k", new TestEvent(), new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), CancellationToken.None))
+      .ThrowsExactly<InvalidOperationException>();
+
+    await Assert.That(claims.Held).IsEmpty();
+  }
+
+  /// <summary>With no claim store the publish is made on schedule without a claim; a failure still propagates.</summary>
+  [Test]
+  public async Task ScheduledPublishOnce_NoClaimStore_PublishesOnScheduleAsync() {
+    var dispatcher = new RecordingDispatcher();
+    var emitter = new DispatcherSagaEventEmitter(dispatcher);
+    var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddHours(1);
+
+    var published = await emitter.PublishOnceAsync("k", new TestEvent(), at, CancellationToken.None);
+    dispatcher.FailOptionsPublish = new InvalidOperationException("outbox down");
+
+    await Assert.That(published).IsTrue();
+    await Assert.That(dispatcher.LastCapturedOptions!.ScheduledFor).IsEqualTo((DateTimeOffset?)at);
+    await Assert.That(() => emitter.PublishOnceAsync("k", new TestEvent(), at, CancellationToken.None)).ThrowsExactly<InvalidOperationException>();
+  }
+
+  /// <summary>
+  /// An emitter written before scheduled claims existed publishes on schedule, through its own scheduled publish, and
+  /// reports that it published.
+  /// </summary>
+  [Test]
+  public async Task EmitterDefaults_ScheduledPublishOnce_PublishesOnScheduleWithoutAClaimAsync() {
+    var minimal = new OnceOnlyEmitter();
+    ISagaEventEmitter emitter = minimal;
+
+    var published = await emitter.PublishOnceAsync("k", new TestEvent(), DateTimeOffset.UnixEpoch, CancellationToken.None);
+
+    await Assert.That(published).IsTrue();
+    await Assert.That(minimal.Keys).IsEmpty().Because("no claim is taken");
+    await Assert.That(minimal.Plain).IsEqualTo(1);
+  }
+
   private sealed class OnceOnlyEmitter : ISagaEventEmitter {
     public List<string> Keys { get; } = [];
-    public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent => Task.CompletedTask;
+    public int Plain { get; private set; }
+    public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent {
+      Plain++;
+      return Task.CompletedTask;
+    }
     public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent {
       Keys.Add(claimKey);
       return Task.FromResult(true);

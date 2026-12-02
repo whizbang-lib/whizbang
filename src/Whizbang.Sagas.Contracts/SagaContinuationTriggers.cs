@@ -49,6 +49,15 @@ public enum SagaContinuationTriggers {
   Canceled = 8,
 
   /// <summary>
+  /// Start when the run was abandoned: its declared abandon timeframe elapsed with no outcome
+  /// (<see cref="SagaStatus.Abandoned"/>). Outside the default, for the reason <see cref="Canceled"/> is: an abandoned
+  /// run stopped partway and left a half-written set. The compensating case after a deadline.
+  /// </summary>
+  /// <docs>fundamentals/sagas/continuations#triggers</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaContinuationTests.cs:Continuation_AbandonedParent_StartsOnlyWhenTheTriggerNamesAbandonedAsync</tests>
+  Abandoned = 16,
+
+  /// <summary>
   /// Start whenever the saga ran to the end, succeeded outright or not. The default, because a
   /// partially failed run still produced the state the follow-on work applies to, while an abandoned
   /// one did not.

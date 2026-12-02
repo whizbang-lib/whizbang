@@ -74,6 +74,38 @@ public class SagaWatchdogTickRoutingTests {
       .Because("a [Saga]-declared saga has its own generated receiver; routing it here too would re-arm twice");
   }
 
+  /// <summary>A run's abandon deadline reaches the hand-written saga service that armed it, and no other.</summary>
+  [Test]
+  public async Task DeadlineRouter_DeliversADeadlineToTheSagaThatArmedItAsync() {
+    var importer = new RecordingParticipant("Import");
+    var mapper = new RecordingParticipant("Mapping");
+    var services = new ServiceCollection();
+    services.AddScoped<ISagaWatchdogParticipant>(_ => importer);
+    services.AddScoped<ISagaWatchdogParticipant>(_ => mapper);
+    await using var sp = services.BuildServiceProvider();
+    var router = new SagaAbandonDeadlineRouter(sp.GetRequiredService<IServiceScopeFactory>());
+    var deadline = new SagaAbandonDeadlineEvent { StreamId = Guid.NewGuid(), SagaName = "Mapping", EntityId = Guid.NewGuid() };
+
+    await router.HandleAsync(deadline, CancellationToken.None);
+
+    await Assert.That(mapper.Deadlines).IsEquivalentTo([deadline]);
+    await Assert.That(importer.Deadlines).IsEmpty().Because("routing is by saga name; every other saga must see nothing");
+  }
+
+  /// <summary>A deadline for a saga no participant serves is left alone: a [Saga] has its own generated receiver.</summary>
+  [Test]
+  public async Task DeadlineRouter_WithNoMatchingSaga_DoesNothingAsync() {
+    var importer = new RecordingParticipant("Import");
+    var services = new ServiceCollection();
+    services.AddScoped<ISagaWatchdogParticipant>(_ => importer);
+    await using var sp = services.BuildServiceProvider();
+    var router = new SagaAbandonDeadlineRouter(sp.GetRequiredService<IServiceScopeFactory>());
+
+    await router.HandleAsync(new SagaAbandonDeadlineEvent { SagaName = "DeclaredWithTheSagaAttribute" }, CancellationToken.None);
+
+    await Assert.That(importer.Deadlines).IsEmpty();
+  }
+
   [Test]
   public async Task Registrar_RegistersTheRouterOnTheReceivingSideOnlyAsync() {
     var registry = new RecordingRegistry();
@@ -85,9 +117,13 @@ public class SagaWatchdogTickRoutingTests {
     await registrar.StartAsync(CancellationToken.None);
     await registrar.StopAsync(CancellationToken.None);
 
-    await Assert.That(registry.Stages).IsEquivalentTo([LifecycleStage.PreInboxInline])
+    await Assert.That(registry.Stages).IsEquivalentTo([LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline, LifecycleStage.PreInboxInline])
       .Because("a sending-side receptor would fire at arming and re-arm at once, and the post-inbox stage is skipped for a tick its own service published");
-    await Assert.That(registry.Receptors.Single()).IsTypeOf<SagaWatchdogTickRouter>();
+    await Assert.That(registry.Receptors[0]).IsTypeOf<SagaWatchdogTickRouter>();
+    await Assert.That(registry.Receptors[1]).IsTypeOf<SagaAbandonDeadlineRouter>()
+      .Because("a run's abandon deadline is scheduled and received by its own service, exactly as its ticks are");
+    await Assert.That(registry.Receptors[2]).IsTypeOf<SagaCancelRouter>()
+      .Because("a cancel another service sends is received at the stage that captures a refusal for the sender");
   }
 
   [Test]
@@ -132,17 +168,21 @@ public class SagaWatchdogTickRoutingTests {
     await using var sp = services.BuildServiceProvider();
 
     var declared = sp.GetServices<Whizbang.Core.Routing.IRuntimeEventSubscription>().Select(s => s.EventType).ToList();
-    await Assert.That(declared.Count).IsEqualTo(1)
-      .Because("declaring the tick twice must not subscribe to its topic twice");
+    await Assert.That(declared.Count).IsEqualTo(2)
+      .Because("declaring the tick and the deadline twice must not subscribe to their topic twice");
     await Assert.That(declared[0] == typeof(SagaCompletionWatchdogTickEvent)).IsTrue()
       .Because("without the declaration the router listens on a topic the host never subscribes to");
+    await Assert.That(declared[1] == typeof(SagaAbandonDeadlineEvent)).IsTrue();
+    var commands = sp.GetServices<Whizbang.Core.Routing.IRuntimeCommandSubscription>().Select(s => s.CommandType).ToList();
+    await Assert.That(commands.Count == 1 && commands[0] == typeof(CancelSagaCommand)).IsTrue()
+      .Because("the router receives the cancel only if the inbox subscribes to it, once however often it is declared");
   }
 
   [Test]
   public async Task AddSagaService_RegistersTheServiceAndItsWatchdogParticipationAsOneInstanceAsync() {
     var services = new ServiceCollection();
 
-    services.AddSagaService<RecordingParticipantService>();
+    services.AddSagaService<RecordingParticipantService>("Recording", TimeSpan.FromHours(1));
     await using var sp = services.BuildServiceProvider();
     await using var scope = sp.CreateAsyncScope();
 
@@ -155,7 +195,15 @@ public class SagaWatchdogTickRoutingTests {
 
   private sealed class RecordingParticipant(string sagaName) : ISagaWatchdogParticipant {
     public List<SagaCompletionWatchdogTickEvent> Received { get; } = [];
+    public List<SagaAbandonDeadlineEvent> Deadlines { get; } = [];
     public string SagaName => sagaName;
+
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) {
+      Deadlines.Add(deadline);
+      return Task.FromResult(true);
+    }
 
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(
         SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken) {
@@ -167,6 +215,8 @@ public class SagaWatchdogTickRoutingTests {
   /// <summary>A participant with a parameterless constructor, as a container-built saga service would be.</summary>
   internal sealed class RecordingParticipantService : ISagaWatchdogParticipant {
     public string SagaName => "Recording";
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
 
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(
         SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken) =>

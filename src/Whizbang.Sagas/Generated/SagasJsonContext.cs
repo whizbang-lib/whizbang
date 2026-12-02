@@ -34,12 +34,12 @@ namespace Whizbang.Sagas.Generated;
 // `JsonTypeInfo metadata for type 'Whizbang.Core.Observability.MessageEnvelope`1[…]'
 // was not provided` at watchdog-tick receive time.
 [JsonSerializable(typeof(MessageEnvelope<SagaCompletionWatchdogTickEvent>))]
-// SagaCompletionAbandonedEvent — bare + envelope. Emitted by
-// BaseSagaService.TryRecoverViaWatchdogTickAsync when the WatchdogBackoff
-// schedule exhausts. Same publish path as the watchdog tick, so the same
-// pair of registrations is needed for publish + transport-consume.
-[JsonSerializable(typeof(SagaCompletionAbandonedEvent))]
-[JsonSerializable(typeof(MessageEnvelope<SagaCompletionAbandonedEvent>))]
+// SagaCompletionStalledEvent: bare + envelope. Emitted by
+// BaseSagaService.TryRecoverViaWatchdogTickAsync when the stall limit is
+// reached. Same publish path as the watchdog tick, so the same pair of
+// registrations is needed for publish + transport-consume.
+[JsonSerializable(typeof(SagaCompletionStalledEvent))]
+[JsonSerializable(typeof(MessageEnvelope<SagaCompletionStalledEvent>))]
 // SagaContinuationRequestedEvent — bare + envelope. Emitted by
 // BaseSagaService.CompleteSagaAsync for each declared continuation whose trigger
 // matches the final status. The request crosses the transport like any other
@@ -54,6 +54,15 @@ namespace Whizbang.Sagas.Generated;
 [JsonSerializable(typeof(MessageEnvelope<SagaClosedEvent>))]
 [JsonSerializable(typeof(SagaCanceledEvent))]
 [JsonSerializable(typeof(MessageEnvelope<SagaCanceledEvent>))]
+[JsonSerializable(typeof(SagaAbandonedEvent))]
+[JsonSerializable(typeof(MessageEnvelope<SagaAbandonedEvent>))]
+[JsonSerializable(typeof(SagaAbandonDeadlineEvent))]
+[JsonSerializable(typeof(MessageEnvelope<SagaAbandonDeadlineEvent>))]
+// The cross-service cancel and its answer (#2694) cross the outbox, the transport and the inbox.
+[JsonSerializable(typeof(CancelSagaCommand))]
+[JsonSerializable(typeof(MessageEnvelope<CancelSagaCommand>))]
+[JsonSerializable(typeof(SagaCancelAccepted))]
+[JsonSerializable(typeof(MessageEnvelope<SagaCancelAccepted>))]
 [JsonSourceGenerationOptions(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 public partial class SagasJsonContext : JsonSerializerContext;

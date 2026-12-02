@@ -75,6 +75,14 @@ public class SagaClosedEvent : SagaEventBase, ISagaEvent {
 
   /// <summary>How many failed items <see cref="Failures"/> does not name.</summary>
   public int FailuresOmitted { get; set; }
+
+  /// <summary>
+  /// The abandon timeframe the run was held to, when its saga declares one: beside the run's age it shows whether a
+  /// declared timeframe is too short.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:Deadline_RunWithNoOutcome_IsAbandonedRolledBackAndClosedAsync</tests>
+  public TimeSpan? AbandonAfter { get; set; }
 }
 
 /// <summary>One failed item named on a <see cref="SagaClosedEvent"/>.</summary>

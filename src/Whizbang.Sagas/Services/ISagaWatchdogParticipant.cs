@@ -35,6 +35,25 @@ public interface ISagaWatchdogParticipant {
       SagaCompletionWatchdogTickEvent tick,
       CancellationToken cancellationToken);
 
+  /// <summary>Abandons the run a delivered abandon deadline names, when it is still not final.</summary>
+  /// <param name="deadline">The delivered deadline.</param>
+  /// <param name="cancellationToken">Cancels the attempt.</param>
+  /// <returns><see langword="true"/> when this call abandoned the run.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:DeadlineRouter_DeliversADeadlineToTheSagaThatArmedItAsync</tests>
+  Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// Cancels a run on another service's request: answers <see cref="SagaCancelAccepted"/> when the run is canceled (now
+  /// or by an earlier cancel), and refuses with <see cref="SagaRunClosedException"/> when another ending won first.
+  /// </summary>
+  /// <param name="command">The delivered command.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns>The answer the sender receives.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-from-another-service</docs>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaCancelCommandTests.cs:CancelCommand_HandWrittenSaga_RoutesThroughTheParticipantAsync</tests>
+  Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken);
+
   /// <summary>
   /// Arms one watchdog tick for each of this saga's incomplete sagas whose chain has ended.
   /// </summary>
