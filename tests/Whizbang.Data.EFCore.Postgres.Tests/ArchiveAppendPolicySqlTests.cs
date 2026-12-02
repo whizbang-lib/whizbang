@@ -273,6 +273,42 @@ public class ArchiveAppendPolicySqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task InboxAppend_ARepairChildOfAStreamArchivedUnderRefuse_IsSettledAsRefused_NotDeadLetteredAsync() {
+    await using var dbContext = CreateDbContext();
+    var archived = (Guid)TrackedGuid.New();
+    await _receiveAsync(dbContext, _received(archived));
+    await _archiveWholeAsync(archived);
+    // #2722: a redelivery repair asked for. The stream cannot take it, and no later delivery of the same answer can.
+    var child = _received(archived) with { RestoreIfMissing = true };
+
+    var conn = await _receiveAsync(dbContext, child);
+
+    await Assert.That(await _storedCountAsync(conn, archived)).IsEqualTo(0L);
+    await Assert.That(await _deadLetterAsync(conn, child.MessageId)).IsNull()
+      .Because("a repair answer the archived stream refuses is an answer, not a failure for an operator to review");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_inbox_state WHERE message_id = @id AND processed_at IS NOT NULL AND error = 'repair refused: stream archived'",
+        ("id", child.MessageId)))
+      .IsEqualTo(1L).Because("the refusal is settled on receipt with its reason, which the answer record reads");
+  }
+
+  [Test]
+  public async Task InboxAppend_ARepairChildOfAStreamArchivedUnderAutoRestore_StillQueuesTheRestoreAsync() {
+    await using var dbContext = CreateDbContext();
+    var archived = (Guid)TrackedGuid.New();
+    var first = await _receiveAsync(dbContext, _received(archived));
+    await _setPolicyAsync(first, await _streamTypeAsync(first, archived), "AutoRestore");
+    await _archiveWholeAsync(archived);
+    var child = _received(archived) with { RestoreIfMissing = true };
+
+    var conn = await _receiveAsync(dbContext, child);
+
+    await Assert.That((await _deadLetterAsync(conn, child.MessageId))!.FailureReason).IsEqualTo(AWAITING_RESTORE_REASON)
+      .Because("a type that restores on append takes the repair once its stream is back, as any other append");
+    await Assert.That(await _requestStateAsync(conn, archived)).IsEqualTo("Pending");
+  }
+
+  [Test]
   public async Task InboxAppend_AutoRestore_DeadLettersAwaitingRestore_AndQueuesTheRequestAsync() {
     await using var dbContext = CreateDbContext();
     var archived = (Guid)TrackedGuid.New();

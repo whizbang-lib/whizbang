@@ -167,14 +167,16 @@ public class RebuildCommandRoutingTests {
 
   [Test]
   public async Task BlueGreen_WithAQueue_IsQueuedAndTheHandlerDoesNotRunItAsync() {
-    var queue = new RebuildBackgroundQueue();
+    var ledger = new Operations.RecordingLedgerStore();
+    var queue = new RebuildBackgroundQueue(ledger);
     var (receptor, rebuilder, store) = _receptor(queue: queue);
 
     await receptor.HandleAsync(new RebuildPerspectiveCommand([PERSPECTIVE], RebuildMode.BlueGreen));
 
     await Assert.That(rebuilder.Rebuilds).IsEmpty()
       .Because("a whole-perspective rebuild runs off the inbox handler's budget, so the handler only queues it");
-    await Assert.That(queue.Pending).IsEqualTo(1);
+    await Assert.That(ledger.Requests.Single().Start).IsEqualTo(Whizbang.Data.Postgres.Operations.OperationStart.Queued)
+      .Because("the queue is the operations ledger: the rebuild is recorded for the background worker to claim");
     await Assert.That(store.Recorded).IsEmpty().Because("blue-green builds and swaps one table, so it stays one coordinated job");
   }
 

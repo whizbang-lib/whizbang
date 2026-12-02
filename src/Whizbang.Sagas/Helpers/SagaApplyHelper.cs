@@ -152,6 +152,49 @@ public static class SagaApplyHelper {
   }
 
   /// <summary>
+  /// Applies a run's <see cref="SagaCanceledEvent"/> to its projection: <see cref="SagaStatus.Canceled"/>, from an open
+  /// or stalled run. Call it from the perspective's <c>Apply</c> for the cancel.
+  /// </summary>
+  /// <remarks>
+  /// Idempotent, and a run that already ended keeps its ending. The run's books are recorded later, from its
+  /// <see cref="SagaClosedEvent"/>, once its in-flight items are quiet.
+  /// </remarks>
+  /// <param name="saga">The run's projection.</param>
+  /// <param name="canceled">The run's cancel.</param>
+  /// <returns><see langword="true"/> when this apply recorded the cancel.</returns>
+  /// <exception cref="ArgumentNullException"><paramref name="saga"/> or <paramref name="canceled"/> is null.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackCanceled_RecordsTheCancelFromAnOpenRunOnlyAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackCanceled_WithNoSagaOrEvent_SaysWhichArgumentAsync</tests>
+  public static bool TrackCanceled(BaseSagaModel saga, SagaCanceledEvent canceled) {
+    ArgumentNullException.ThrowIfNull(saga);
+    ArgumentNullException.ThrowIfNull(canceled);
+    return saga.TryCancel(canceled.RequestedAt);
+  }
+
+  /// <summary>
+  /// Applies a run's <see cref="SagaClosedEvent"/> to its projection: the run's books, and
+  /// <see cref="BaseSagaModel.ClosedAt"/>. Call it from the perspective's <c>Apply</c> for the closing event.
+  /// </summary>
+  /// <remarks>
+  /// Idempotent: a re-applied closing event changes nothing. The closing event is the whole record of a
+  /// closed run, so a projection rebuilt from it alone, after the run's progress was reclaimed, equals the
+  /// live closed row.
+  /// </remarks>
+  /// <param name="saga">The run's projection.</param>
+  /// <param name="closed">The run's closing event.</param>
+  /// <returns><see langword="true"/> when this apply recorded the closure.</returns>
+  /// <exception cref="ArgumentNullException"><paramref name="saga"/> or <paramref name="closed"/> is null.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackClosed_Twice_RecordsItOnceAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackClosed_WithNoSagaOrEvent_SaysWhichArgumentAsync</tests>
+  public static bool TrackClosed(BaseSagaModel saga, SagaClosedEvent closed) {
+    ArgumentNullException.ThrowIfNull(saga);
+    return saga.TryClose(closed);
+  }
+
+  /// <summary>
   /// Record the run's commit-or-rollback outcome, from the perspective that applies
   /// <c>SagaCommittedEvent</c> and <c>SagaRolledBackEvent</c>.
   /// </summary>

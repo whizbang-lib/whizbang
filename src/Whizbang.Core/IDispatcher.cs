@@ -437,6 +437,35 @@ public interface IDispatcher {
   Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// <see cref="PublishOnceAsync{TEvent}(string, TEvent, CancellationToken)"/>, recording
+  /// <paramref name="claimedById"/> as the claim's holder.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// For a key several kinds of emission compete for, where the caller that loses must later tell which
+  /// kind won: it names each kind by its own holder id and reads the winner back through
+  /// <see cref="IClaimedEmissionStore.GetClaimedByAsync"/>. The saga framework names a run's ending this
+  /// way on the run's one finality claim.
+  /// </para>
+  /// <para>
+  /// The default publishes through <see cref="PublishOnceAsync{TEvent}(string, TEvent, CancellationToken)"/>
+  /// without recording the holder, for a dispatcher written before holders existed; the claim is then
+  /// held under an id nobody chose, which a reader treats as "cannot tell".
+  /// </para>
+  /// </remarks>
+  /// <typeparam name="TEvent">The event type.</typeparam>
+  /// <param name="claimKey">Caller-chosen idempotency key, unique within the caller's domain.</param>
+  /// <param name="eventData">The event to publish if the claim is won.</param>
+  /// <param name="claimedById">The holder recorded with the claim.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns><c>true</c> if this caller won the claim and the event was published.</returns>
+  /// <docs>fundamentals/dispatcher/publish-once#claim-holders</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherPublishOnceTests.cs:PublishOnceAsync_WithAHolder_ClaimsUnderThatHolderAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherDefaultInterfaceMethodTests.cs:PublishOnceAsync_WithAHolder_Default_PublishesOnceWithoutTheHolderAsync</tests>
+  Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid claimedById, CancellationToken cancellationToken = default)
+    => PublishOnceAsync(claimKey, eventData, cancellationToken);
+
+  /// <summary>
   /// Cascades a message (event or command) with explicit routing mode.
   /// Called by <see cref="IEventCascader"/> after resolving routing from wrappers and attributes.
   /// </summary>

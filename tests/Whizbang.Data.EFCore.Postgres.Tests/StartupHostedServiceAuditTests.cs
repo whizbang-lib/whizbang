@@ -100,6 +100,8 @@ public sealed class StartupHostedServiceAuditTests {
     ["ScheduleWorker"] = ACCEPT_COMMANDS,
     ["SubscriptionExpansionWorker"] = ACCEPT_COMMANDS,
     ["TransportDeadLetterDrainWorker"] = ACCEPT_COMMANDS,
+    // Claims queued rebuilds from the operations ledger at start (#2724).
+    ["RebuildBackgroundWorker"] = ACCEPT_COMMANDS,
   };
 
   /// <summary>Schema initialization and the machinery that drives and reports the stages.</summary>
@@ -134,8 +136,6 @@ public sealed class StartupHostedServiceAuditTests {
     "PgWorkNotificationListener", "MultiStreamCommandSubscriber", "PartitionAssignmentSubscriber",
     // In-process state, or the transport's management plane rather than the database.
     "RecentlyProcessedEventCacheSweepWorker", "BacklogAgeWorker", "InProcessTrackerSweepWorker",
-    // Fed only by a command receptor, and dispatch is deferred until the schema-ready gate opens.
-    "RebuildBackgroundWorker",
     // The health-check publisher runs checks only for a publisher the application registers; the framework registers
     // none, and a check the application asks for is the application's to time.
     "HealthCheckPublisherHostedService",

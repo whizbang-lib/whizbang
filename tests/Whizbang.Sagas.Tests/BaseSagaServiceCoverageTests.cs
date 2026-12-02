@@ -49,7 +49,7 @@ public class BaseSagaServiceCoverageTests {
 
     await svc.FailItemAsync(ctx, "b", errorMessage: "boom-b", errorDetails: null, displayName: null, CancellationToken.None);
 
-    await Assert.That(emitter.PublishedOnce.Count).IsEqualTo(1)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent)).IsEqualTo(1)
       .Because("both items are now terminal (failed); the tracker's failed count must reach Total exactly like completions would");
     var completed = (TestCompletedEvent)emitter.PublishedOnce[0].evt;
     await Assert.That(completed.FinalStatus).IsEqualTo(SagaStatus.CompletedWithFailures);
@@ -113,7 +113,7 @@ public class BaseSagaServiceCoverageTests {
     await Assert.That(watchdog.SagaName).IsEqualTo(svc.ExposedSagaName)
       .Because("the watchdog tick the framework arms is routed by saga name — a subclass reading a different name would arm ticks the receptor never matches");
 
-    await Assert.That(emitter.PublishedOnce.Single().claimKey)
+    await Assert.That(emitter.PublishedOnce.Single(p => p.evt is not SagaClosedEvent).claimKey)
       .IsEqualTo(SagaCompletionGuard.ClaimKey(svc.ExposedSagaName, _sagaId))
       .Because("the completion claim key is derived from the same name, so a subclass that claims with the accessor's value collapses onto the framework's claim instead of publishing a second completion");
   }

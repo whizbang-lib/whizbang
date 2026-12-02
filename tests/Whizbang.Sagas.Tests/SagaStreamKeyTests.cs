@@ -48,7 +48,10 @@ public class SagaStreamKeyTests {
     await saga.UpdateItemAsync(ctx, "a", SagaItemState.Completed, "Item a", CancellationToken.None);
     await saga.FailItemAsync(ctx, "b", "boom", null, "Item b", CancellationToken.None);
     await saga.TryRunHookAsync(ctx, sagaProjection: null, "notify", null, _ => Task.CompletedTask, CancellationToken.None);
-    await saga.TryRecoverViaWatchdogTickAsync(new SagaCompletionWatchdogTickEvent {
+    // A tick handled by another instance, which has not seen the run close (this claim store cannot be read
+    // back), reaches the stall limit and abandons: the abandon event belongs on the saga's stream too.
+    var otherInstance = new GeneratorTestDefaultSaga.Service(emitter, NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
+    await otherInstance.TryRecoverViaWatchdogTickAsync(new SagaCompletionWatchdogTickEvent {
       StreamId = _sagaId,
       SagaName = GeneratorTestDefaultSaga.SagaName,
       EntityId = _entityId,
@@ -64,7 +67,7 @@ public class SagaStreamKeyTests {
       nameof(GeneratorTestDefaultSaga.ResetEvent), nameof(GeneratorTestDefaultSaga.ItemCompletedEvent),
       nameof(GeneratorTestDefaultSaga.ItemFailedEvent), nameof(GeneratorTestDefaultSaga.CompletedEvent),
       nameof(GeneratorTestDefaultSaga.HookStartedEvent), nameof(GeneratorTestDefaultSaga.HookCompletedEvent),
-      nameof(SagaCompletionAbandonedEvent),
+      nameof(SagaCompletionAbandonedEvent), nameof(SagaClosedEvent),
     ]).Because("the precondition: every kind of event the saga emits was published");
     foreach (var row in rows) {
       await Assert.That(row.Message.StreamId).IsEqualTo(_sagaId)

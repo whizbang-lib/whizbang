@@ -102,6 +102,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private readonly TimeProvider _clock;
   private int _containerReady;
   private long _lastSweepTicks = long.MinValue;
+  // #2708: where the position read-back's walk continues; null starts it over. One reference, swapped whole.
+  private IndexCursor? _indexAfter;
+
+  private sealed record IndexCursor(Guid Stream, long FirstVersion);
 
   // Reads, restores and deletes look the configured location up and never create it; a write creates it.
   private const bool CREATE = true;
@@ -617,33 +621,64 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// such an event or not, so it is read once. Only objects of <see cref="ConfiguredLocation"/> are read; a database that
   /// never wrote there reads nothing. An object a restore or delete removed meanwhile records nothing and is not counted.
   /// </summary>
+  /// <remarks>
+  /// The calls walk the unindexed objects in order from where the previous call stopped, and start over once a call reaches
+  /// the end (#2708). An object that cannot be read or fails its check (storage lost or altered it) is logged, counted on
+  /// <see cref="ArchiveSweepMetrics.PositionIndexObjectsUnreadable"/> and never marked indexed: the walk passes it, so it
+  /// never holds back the objects after it, and reads it again on the next lap. A read that fails while
+  /// <paramref name="cancellationToken"/> is canceled stops the call and is not counted.
+  /// </remarks>
   /// <param name="maxObjects">The most objects this call reads.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>How many objects were indexed.</returns>
   /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs</tests>
-  public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) {
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AnUnreadableObject_IsCounted_NotMarkedIndexed_DoesNotHoldBackTheRest_AndIsReadAgainNextLapAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AFailedReadUnderShutdown_IsNotCounted_AndStopsTheCycleAsync</tests>
+  public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) =>
+    (await IndexArchivedPositionsBatchAsync(maxObjects, cancellationToken).ConfigureAwait(false)).Indexed;
+
+  // One read of the walk: how many objects it indexed, and whether it reached the end of the pass (the walk starts over on
+  // the next read). The maintenance step reads batches until a pass ends or its time budget is spent (#2708).
+  internal async Task<(int Indexed, bool PassEnded)> IndexArchivedPositionsBatchAsync(int maxObjects, CancellationToken cancellationToken) {
     ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
     var due = new List<(Guid Stream, ManifestRow Row)>();
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
-        return 0;
+        return (0, true);
       }
+      var after = _indexAfter;
       await using var command = new NpgsqlCommand(
         "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256 " +
         $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND NOT positions_indexed " +
+        (after is null ? string.Empty : "AND (stream_id, first_version) > ($3, $4) ") +
         "ORDER BY stream_id, first_version LIMIT $2", connection);
       command.Parameters.AddWithValue(location);
       command.Parameters.AddWithValue(maxObjects);
+      if (after is not null) {
+        command.Parameters.AddWithValue(after.Stream);
+        command.Parameters.AddWithValue(after.FirstVersion);
+      }
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         due.Add((reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
           reader.GetInt64(5), reader.GetString(6), location, Recorded: null)));
       }
     }
+    // The walk's next start: past the last object listed, or the beginning once the listing reached the end.
+    var passEnded = due.Count < maxObjects;
+    _indexAfter = passEnded ? null : new IndexCursor(due[^1].Stream, due[^1].Row.FirstVersion);
     var indexed = 0;
     foreach (var (stream, row) in due) {
-      var written = (await _downloadAsync(stream, row, cancellationToken).ConfigureAwait(false))
+      IReadOnlyList<ArchiveChunkLine> lines;
+      try {
+        lines = await _downloadAsync(stream, row, cancellationToken).ConfigureAwait(false);
+      } catch (Exception ex) when (!cancellationToken.IsCancellationRequested) {
+        Metrics?.PositionIndexObjectsUnreadable.Add(1);
+        LogPositionIndexUnreadable(_logger, row.RelativePath, stream, ex);
+        continue;
+      }
+      var written = lines
         .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
         .ToList();
       await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
@@ -659,7 +694,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
         indexed++;
       }
     }
-    return indexed;
+    return (indexed, passEnded);
   }
 
 
@@ -1032,6 +1067,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   [LoggerMessage(
     Message = "Deleting {Count} queued archive object(s) recorded at another location from the configured location ({Configured}): the archive's LocationMismatch setting is {Handling}")]
   static partial void LogQueuedElsewhere(ILogger logger, LogLevel level, int count, ArchiveLocation configured, ArchiveLocationMismatchHandling handling);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Could not read archived object '{RelativePath}' of stream {StreamId} to record the positions of the events it holds; it stays unindexed and is read again on the next lap (#2708)")]
+  static partial void LogPositionIndexUnreadable(ILogger logger, string? relativePath, Guid streamId, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Archive location {FromLocationId} repointed by an operator to {Configured}; its records now name location {LocationId}")]

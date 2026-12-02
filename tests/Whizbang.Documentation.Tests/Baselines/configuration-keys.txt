@@ -221,6 +221,7 @@ Whizbang:OperationalRetention:RecheckRuns
 Whizbang:OperationalRetention:RepairLedger
 Whizbang:OperationalRetention:Reports
 Whizbang:OperationalRetention:RewriteLog
+Whizbang:Operations:FinishedRetention
 Whizbang:OrderedStreamProcessor:ParallelizeStreams
 Whizbang:PerspectiveRowRetention:AutoAcknowledge
 Whizbang:PerspectiveRowRetention:Enabled
@@ -293,10 +294,13 @@ Whizbang:Routing:PoisonMessages:MaxDeliveryAttempts
 Whizbang:Routing:PoisonMessages:MaxDurableObservations
 Whizbang:Routing:RetireSharedInbox
 Whizbang:Routing:RouteAllCommandNamespacesToInbox
+Whizbang:Sagas:CanceledRunQuietPeriod
 Whizbang:Sagas:ClaimRetention
+Whizbang:Sagas:ClosingSummaryFailureLimit
 Whizbang:Sagas:MaxConsecutiveStalls
 Whizbang:Sagas:MaxWatchdogDelay
 Whizbang:Sagas:MinWatchdogDelay
+Whizbang:Sagas:RunStateCacheTtl
 Whizbang:Sagas:StallBackoffMultiplier
 Whizbang:Sagas:StrandedSagaIdleGuard
 Whizbang:Sagas:StrandedSagaRearmInterval
@@ -370,6 +374,8 @@ Whizbang:Storage:AzureBlob:Offloads:ProviderName
 Whizbang:Storage:AzureBlob:Offloads:ServiceUri
 Whizbang:Storage:AzureBlob:ServiceUri
 Whizbang:StreamIdOrderingViolationSeverity
+Whizbang:StreamIntegrity:ArchivedPositionIndex:BatchSize
+Whizbang:StreamIntegrity:ArchivedPositionIndex:MaxCycleDuration
 Whizbang:StreamIntegrity:AuditEnabled
 Whizbang:StreamIntegrity:AuditIntervalMinutes
 Whizbang:StreamIntegrity:AuditOnStartup

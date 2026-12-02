@@ -57,7 +57,7 @@ public class SagaClaimPruneStepTests {
 
     await new SagaClaimPruneStep(NullLogger<SagaClaimPruneStep>.Instance).RunAsync(services, CancellationToken.None);
 
-    await Assert.That(store.Pruned.Select(p => p.Prefix)).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:"]);
+    await Assert.That(store.Pruned.Select(p => p.Prefix)).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:"]);
     await Assert.That(store.Pruned.All(p => p.Before == _now - new SagaOptions().ClaimRetention)).IsTrue()
       .Because("a claim is pruned only once it is older than the retention window");
     await Assert.That(store.Pruned.Any(p => SagaAbandonGuard.ClaimKey("AnySaga", Guid.Empty).StartsWith(p.Prefix, StringComparison.Ordinal))).IsFalse()
@@ -187,8 +187,82 @@ public class SagaClaimPruneStepTests {
       .Where(d => d.ServiceType == typeof(RetainedClaimKeyPrefix))
       .Select(d => ((RetainedClaimKeyPrefix)d.ImplementationInstance!).KeyPrefix)
       .ToList();
-    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-abandoned:"]);
+    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-abandoned:", "saga-closed:"]);
     await Assert.That(SagaAbandonGuard.ClaimKey("S", Guid.Empty)).StartsWith(SagaClaimPruneStep.ABANDONED_CLAIM_PREFIX);
+  }
+
+  /// <summary>
+  /// The outcome claim is owned by the saga framework like the completion claim: it is kept out of the
+  /// general expiry prune and pruned by this step on <see cref="SagaOptions.ClaimRetention"/> (#2688).
+  /// </summary>
+  [Test]
+  public async Task OwnedClaimPrefixes_IncludeTheOutcomePrefixAsync() {
+    var outcomeKey = SagaOutcomeGuard.ClaimKey("S", Guid.CreateVersion7());
+
+    await Assert.That(SagaClaimPruneStep.OwnedClaimPrefixes.Any(p => outcomeKey.StartsWith(p, StringComparison.Ordinal))).IsTrue()
+      .Because("a prefix the saga framework does not own is pruned by the general prune a day after its 30-minute expiry");
+    await Assert.That(SagaClaimPruneStep.SpentClaimPrefixes).Contains("saga-outcome:")
+      .Because("the outcome claim is taken only when the run ended, so it is spent on the same retention as the completion claim");
+  }
+
+  /// <summary>
+  /// An outcome claim survives the general expiry prune, which used to delete it about a day after it was
+  /// taken and let a re-driven, rolled-back run publish a commit (#2688), and goes only once it is older
+  /// than <see cref="SagaOptions.ClaimRetention"/>. Both prunes run as the host registers them.
+  /// </summary>
+  [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
+  public async Task OutcomeClaims_AreRetainedPastTheGeneralPrune_AndPrunedAfterClaimRetentionAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var clock = new ManualClock(_now);
+    var claims = new ClaimTable(clock);
+    var services = new ServiceCollection();
+    services.AddWhizbangSagas();
+    services.AddSingleton<IClaimedEmissionStore>(claims);
+    services.AddSingleton<TimeProvider>(clock);
+    await using var provider = services.BuildServiceProvider();
+    provider.GetRequiredService<SagaOptions>().TimeProvider = clock;
+    var outcomeKey = SagaOutcomeGuard.ClaimKey("S", Guid.CreateVersion7());
+    await claims.TryClaimAsync(outcomeKey, Guid.CreateVersion7(), CancellationToken.None);
+    var generalPrune = new ClaimedEmissionPruneStep(NullLogger<ClaimedEmissionPruneStep>.Instance, clock);
+    var sagaPrune = new SagaClaimPruneStep(NullLogger<SagaClaimPruneStep>.Instance);
+
+    clock.Advance(ClaimTable.Expiry + ClaimedEmissionPruneStep.Grace + TimeSpan.FromHours(1));
+    await generalPrune.RunAsync(provider, CancellationToken.None);
+    await sagaPrune.RunAsync(provider, CancellationToken.None);
+    await Assert.That(claims.IsHeld(outcomeKey)).IsTrue()
+      .Because("past its expiry and the general prune's grace, the outcome claim is still what refuses a second outcome");
+
+    clock.Advance(new SagaOptions().ClaimRetention);
+    await sagaPrune.RunAsync(provider, CancellationToken.None);
+    await Assert.That(claims.IsHeld(outcomeKey)).IsFalse()
+      .Because("once older than the claim retention it is spent and the saga prune removes it");
+  }
+
+  /// <summary>
+  /// The closed claim is the run's durable closed marker, what recovery reads first and what cleanup is
+  /// gated on (#2690): neither prune ever removes it, however old it is.
+  /// </summary>
+  [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
+  public async Task ClosedClaims_AreNeverPrunedAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var clock = new ManualClock(_now);
+    var claims = new ClaimTable(clock);
+    var services = new ServiceCollection();
+    services.AddWhizbangSagas();
+    services.AddSingleton<IClaimedEmissionStore>(claims);
+    await using var provider = services.BuildServiceProvider();
+    provider.GetRequiredService<SagaOptions>().TimeProvider = clock;
+    var closedKey = SagaClosedGuard.ClaimKey("S", Guid.CreateVersion7());
+    await claims.TryClaimAsync(closedKey, Guid.CreateVersion7(), CancellationToken.None);
+
+    clock.Advance(TimeSpan.FromDays(3650));
+    await new ClaimedEmissionPruneStep(NullLogger<ClaimedEmissionPruneStep>.Instance, clock).RunAsync(provider, CancellationToken.None);
+    await new SagaClaimPruneStep(NullLogger<SagaClaimPruneStep>.Instance).RunAsync(provider, CancellationToken.None);
+
+    await Assert.That(claims.IsHeld(closedKey)).IsTrue();
+    await Assert.That(SagaClaimPruneStep.SpentClaimPrefixes.Any(p => closedKey.StartsWith(p, StringComparison.Ordinal))).IsFalse();
   }
 
   [Test]

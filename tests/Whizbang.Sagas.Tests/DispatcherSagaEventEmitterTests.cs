@@ -203,8 +203,56 @@ public class DispatcherSagaEventEmitterTests {
     await Assert.That(await noStore.ReleaseClaimAsync("k", CancellationToken.None)).IsFalse();
   }
 
+  /// <summary>
+  /// A publish that names its holder goes through the dispatcher's holder overload, and the holder is read
+  /// back from the claim store; with no store, or one that cannot tell, there is no holder to read.
+  /// </summary>
+  [Test]
+  public async Task PublishOnceWithAHolder_AndGetClaimHolder_GoThroughTheDispatcherAndTheStoreAsync() {
+    var dispatcher = new RecordingDispatcher();
+    var holder = Guid.CreateVersion7();
+    var claims = new Claims { Holders = { ["held"] = holder } };
+    var emitter = new DispatcherSagaEventEmitter(dispatcher, claims);
+
+    var won = await emitter.PublishOnceAsync("saga-completed:s:1", new TestEvent(), holder, CancellationToken.None);
+
+    await Assert.That(won).IsTrue();
+    await Assert.That(dispatcher.PublishOnceHolders["saga-completed:s:1"]).IsEqualTo(holder);
+    await Assert.That(await emitter.GetClaimHolderAsync("held", CancellationToken.None)).IsEqualTo((Guid?)holder);
+    await Assert.That(await new DispatcherSagaEventEmitter(dispatcher).GetClaimHolderAsync("held", CancellationToken.None)).IsNull();
+    await Assert.That(await new DispatcherSagaEventEmitter(dispatcher, new ClaimOnlyStore()).GetClaimHolderAsync("held", CancellationToken.None)).IsNull();
+  }
+
+  /// <summary>
+  /// An emitter written before holders existed still publishes once when asked with a holder, through its
+  /// own once-only publish, and names no holder when asked for one.
+  /// </summary>
+  [Test]
+  public async Task EmitterDefaults_HolderPublishDelegates_AndNoHolderIsReadAsync() {
+    var minimal = new OnceOnlyEmitter();
+    ISagaEventEmitter emitter = minimal;
+
+    var won = await emitter.PublishOnceAsync("k", new TestEvent(), Guid.CreateVersion7(), CancellationToken.None);
+
+    await Assert.That(won).IsTrue();
+    await Assert.That(minimal.Keys).IsEquivalentTo(["k"]);
+    await Assert.That(await emitter.GetClaimHolderAsync("k", CancellationToken.None)).IsNull();
+  }
+
+  private sealed class OnceOnlyEmitter : ISagaEventEmitter {
+    public List<string> Keys { get; } = [];
+    public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent => Task.CompletedTask;
+    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent {
+      Keys.Add(claimKey);
+      return Task.FromResult(true);
+    }
+  }
+
   private sealed class Claims : IClaimedEmissionStore {
     public HashSet<string> Held { get; } = [];
+    public Dictionary<string, Guid> Holders { get; } = new(StringComparer.Ordinal);
+    public Task<Guid?> GetClaimedByAsync(string claimKey, CancellationToken cancellationToken)
+      => Task.FromResult(Holders.TryGetValue(claimKey, out var holder) ? holder : (Guid?)null);
     public Task<bool> TryClaimAsync(string claimKey, Guid claimedByEventId, CancellationToken cancellationToken)
       => Task.FromResult(Held.Add(claimKey));
     public Task<IReadOnlySet<string>?> FindClaimedAsync(IReadOnlyCollection<string> claimKeys, CancellationToken cancellationToken)

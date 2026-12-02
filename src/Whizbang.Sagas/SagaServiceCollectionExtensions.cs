@@ -71,7 +71,11 @@ public static class SagaServiceCollectionExtensions {
     // Whizbang:Sagas binds over the code values when the options first resolve, so the watchdog and
     // the stranded-saga sweep can be tuned at deploy time (#1014). A key that is absent leaves the
     // code value alone.
-    services.AddSingleton(sp => _bindFromConfiguration(sp.GetService<IConfiguration>(), opts));
+    services.AddSingleton(sp => {
+      // The host's saga metrics reach every saga service given these options; a host with no metrics counts nothing.
+      opts.Metrics = sp.GetService<WhizbangMetrics>() is null ? null : sp.GetRequiredService<SagaMetrics>();
+      return _bindFromConfiguration(sp.GetService<IConfiguration>(), opts);
+    });
     services.AddSingleton<SagaMetrics>(sp => new SagaMetrics(sp.GetRequiredService<WhizbangMetrics>()));
     // Derives under the options this container serves, so the deriver and the saga services agree on the namespace.
     services.TryAddSingleton<ISagaItemStreamIdDeriver>(sp => new SagaItemStreamIdDeriver(sp.GetRequiredService<SagaOptions>()));
@@ -172,6 +176,9 @@ internal sealed class SagaConfigurationSection {
   public TimeSpan? StrandedSagaIdleGuard { get; set; }
   public TimeSpan? StrandedSagaRearmInterval { get; set; }
   public TimeSpan? ClaimRetention { get; set; }
+  public int? ClosingSummaryFailureLimit { get; set; }
+  public TimeSpan? RunStateCacheTtl { get; set; }
+  public TimeSpan? CanceledRunQuietPeriod { get; set; }
 
   public void ApplyTo(SagaOptions options) {
     options.MinWatchdogDelay = MinWatchdogDelay ?? options.MinWatchdogDelay;
@@ -182,5 +189,8 @@ internal sealed class SagaConfigurationSection {
     options.StrandedSagaIdleGuard = StrandedSagaIdleGuard ?? options.StrandedSagaIdleGuard;
     options.StrandedSagaRearmInterval = StrandedSagaRearmInterval ?? options.StrandedSagaRearmInterval;
     options.ClaimRetention = ClaimRetention ?? options.ClaimRetention;
+    options.ClosingSummaryFailureLimit = ClosingSummaryFailureLimit ?? options.ClosingSummaryFailureLimit;
+    options.RunStateCacheTtl = RunStateCacheTtl ?? options.RunStateCacheTtl;
+    options.CanceledRunQuietPeriod = CanceledRunQuietPeriod ?? options.CanceledRunQuietPeriod;
   }
 }

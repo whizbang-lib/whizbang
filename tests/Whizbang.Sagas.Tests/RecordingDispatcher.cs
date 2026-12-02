@@ -25,6 +25,9 @@ internal sealed class RecordingDispatcher : IDispatcher {
   public Whizbang.Core.Lenses.PerspectiveScope? LastPublishOnceScope { get; private set; }
   public List<(string ClaimKey, object? Event, Whizbang.Core.Lenses.PerspectiveScope? Scope)> PublishOnceCalls { get; } = [];
 
+  /// <summary>The holder of each <c>PublishOnceAsync</c> that named one, by claim key.</summary>
+  public Dictionary<string, Guid> PublishOnceHolders { get; } = new(StringComparer.Ordinal);
+
   private static DeliveryReceipt _noopReceipt() =>
     DeliveryReceipt.Accepted(Whizbang.Core.ValueObjects.MessageId.New(), destination: "test");
 
@@ -45,6 +48,11 @@ internal sealed class RecordingDispatcher : IDispatcher {
     LastPublishOnceScope = Whizbang.Core.Security.ScopeContextAccessor.CurrentContext?.Scope;
     PublishOnceCalls.Add((claimKey, eventData, LastPublishOnceScope));
     return Task.FromResult(true);
+  }
+
+  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid claimedById, CancellationToken cancellationToken = default) {
+    PublishOnceHolders[claimKey] = claimedById;
+    return PublishOnceAsync(claimKey, eventData, cancellationToken);
   }
 
   // Everything else — throws if exercised.

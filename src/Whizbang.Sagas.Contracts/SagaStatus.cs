@@ -46,4 +46,12 @@ public enum SagaStatus {
   /// still re-drive it explicitly, through the reset path.
   /// </remarks>
   Abandoned = 6,
+
+  /// <summary>
+  /// A caller canceled the run (<c>CancelSagaAsync</c>) before it reached its end. Final: the run is rolled back and
+  /// refuses new work, and it closes once its in-flight items are quiet.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:Cancel_SignalsRollbackImmediately_AndClosesOnlyAfterTheQuietPeriodAsync</tests>
+  Canceled = 7,
 }

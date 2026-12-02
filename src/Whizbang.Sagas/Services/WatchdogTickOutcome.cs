@@ -44,4 +44,13 @@ public enum WatchdogTickOutcome {
   /// re-arming.
   /// </summary>
   SagaNotFound = 5,
+
+  /// <summary>
+  /// The run's ending was decided but not finished, and the claim store cannot say which ending won, so
+  /// the tick left the run for an operator (logged at Warning) rather than guess between commit and
+  /// rollback. The chain ends.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#repairing-a-crashed-winner</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:FinalUnclosedRun_StoreCannotReadHolders_TickLogsAndLeavesItAsync</tests>
+  AwaitingOperator = 6,
 }

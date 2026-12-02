@@ -9,6 +9,7 @@ using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -290,6 +291,60 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
     await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300, stopping.Token))
       .Throws<OperationCanceledException>();
   }
+
+  [Test]
+  public async Task IntegrityStoredDigestsMatch_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_stored_digests_match");
+
+    var flags = await ((IWorkCoordinator)_build(ctx)).IntegrityStoredDigestsMatchAsync(_originId, [_storedDigest()]);
+
+    await Assert.That(flags).IsNull().Because("a failed read proves nothing; the rows stay for the next re-check");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityStoredDigestsMatch_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityStoredDigestsMatchAsync(_originId, [_storedDigest()], stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityRearmTypeLanesForWindow_WithTheLedgerUnavailable_ReArmsNothingAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_rearm_type_lanes_for_window");
+
+    var rearmed = await ((IWorkCoordinator)_build(ctx)).IntegrityRearmTypeLanesForWindowAsync(
+      _originId, [new IntegrityRepairLedger.DivergenceKey(_originId, null, "OrderCreated", Guid.Empty)], 0, 300, 8, _fixedNow);
+
+    await Assert.That(rearmed).IsEqualTo(0).Because("the row keeps its window until the next comparison reports the other one");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityRearmTypeLanesForWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityRearmTypeLanesForWindowAsync(
+        _originId, [new IntegrityRepairLedger.DivergenceKey(_originId, null, "OrderCreated", Guid.Empty)], 0, 300, 8,
+        _fixedNow, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  private static StreamDigest _storedDigest() => new() {
+    TenantScope = "tenant-a",
+    EventType = "OrderCreated",
+    StreamId = TrackedGuid.New().Value,
+    DigestLo = 1,
+    DigestHi = 2,
+    EventCount = 1,
+  };
 
   [Test]
   public async Task IntegrityHealBucketsAbsentOnBothSides_WithTheLedgerUnavailable_ReturnsNullAsync() {

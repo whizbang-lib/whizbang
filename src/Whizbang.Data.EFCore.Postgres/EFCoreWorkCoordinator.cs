@@ -66,6 +66,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_EVENT_IDS = "p_event_ids";
   private const string P_IDS = "p_ids";
   private const string P_KEY = "p_key";
+  private const string P_TENANT_SCOPES = "p_tenant_scopes";
   private const string P_FLOOR_KEY = "p_floor_key";
   private const string P_FLOOR = "p_floor";
   private const string P_LIMIT = "p_limit";
@@ -860,7 +861,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       Npgsql.NpgsqlCommand cmd, Guid originServiceId,
       IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys) {
     cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
       Value = keys.Select(k => k.TenantScope).ToArray()
     });
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -920,7 +921,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // Arguments bind in the order they are added.
     _integrityLedgerBoolArrayAsync("wh_integrity_report_divergences_counted", cmd => {
       cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
         Value = observations.Select(o => o.Key.TenantScope).ToArray()
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -1759,6 +1760,118 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_stored_digests_match</c> (migration 855), which reads <c>wh_stream_digests</c>
+  /// by primary key. Null on any failure (logged): nothing is proven, and the rows stay for the next re-check.</remarks>
+  public async Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+      Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originDigests);
+    if (originDigests.Count == 0) {
+      return [];
+    }
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<bool>?>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_stored_digests_match")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_origin_los,@p_origin_his)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = originDigests.Select(d => d.TenantScope ?? string.Empty).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = originDigests.Select(d => d.EventType).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream_ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = originDigests.Select(d => d.StreamId).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = originDigests.Select(d => d.DigestLo).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = originDigests.Select(d => d.DigestHi).ToArray()
+        });
+        return (bool[])(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the rows stay for the next re-check.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_stored_digests_match failed for origin {OriginServiceId}; nothing is proven by the stored digests, and the rows stay for the next re-check.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_rearm_type_lanes_for_window</c> (migration 856); each lifted unhealable mark is
+  /// counted as a reopened bucket. 0 on any failure (logged): the row keeps the window it held until the next comparison
+  /// reports the other one again.</remarks>
+  public async Task<int> IntegrityRearmTypeLanesForWindowAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
+      int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(typeKeys);
+    if (typeKeys.Count == 0) {
+      return 0;
+    }
+    try {
+      var (rearmed, reopened) = await _withCoordinatorCommandAsync(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT rearmed, reopened FROM {BuildSchemaQualifiedName(schema, "wh_integrity_rearm_type_lanes_for_window")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_window_from,@p_window_until,@p_max_attempts,@p_now)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = typeKeys.Select(k => k.TenantScope ?? string.Empty).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = typeKeys.Select(k => k.EventType).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX_ATTEMPTS, NpgsqlTypes.NpgsqlDbType.Integer) { Value = maxRepairAttempts });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return (reader.GetInt32(0), reader.GetInt32(1));
+      }, cancellationToken).ConfigureAwait(false);
+      _recordOpened(reopened, Whizbang.Core.Observability.StreamIntegrityMetrics.OPENED_REOPENED);
+      return rearmed;
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next comparison reports the window again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_rearm_type_lanes_for_window failed for origin {OriginServiceId}; its type lanes keep the window they held until the next comparison.",
+        originServiceId);
+#pragma warning restore CA1848
+      return 0;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_claim_type_lane_recheck</c> (migration 856). A failure propagates: the re-check
+  /// worker logs it and retries next tick. The keys speak the caller's form, an absent tenant as null.</remarks>
+  public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
+      IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originIds);
+    return _withCoordinatorCommandAsync<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(async (cmd, schema) => {
+      cmd.CommandText = $"SELECT origin_service_id, tenant_scope, event_type FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_type_lane_recheck")}(@p_origin_ids,@p_rechecked_before,@p_max_attempts,@p_now,@p_limit)";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = originIds.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rechecked_before", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = recheckedBefore });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX_ATTEMPTS, NpgsqlTypes.NpgsqlDbType.Integer) { Value = maxRepairAttempts });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LIMIT, NpgsqlTypes.NpgsqlDbType.Integer) { Value = limit });
+      var keys = new List<IntegrityRepairLedger.DivergenceKey>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var tenant = reader.GetString(1);
+        keys.Add(new IntegrityRepairLedger.DivergenceKey(
+          reader.GetGuid(0), tenant.Length == 0 ? null : tenant, reader.GetString(2), Guid.Empty));
+      }
+      return keys;
+    }, cancellationToken);
+  }
+
   /// <summary>
   /// Reads a counted heal's (age_seconds, was_open) rows: each removed row's age, with the rows that were still open
   /// recorded as closed by a heal (#2256: a row a mark had already closed is not closed again).
@@ -1785,7 +1898,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_types_counted")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant_scopes", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = typeKeys.Select(k => k.TenantScope).ToArray()
         });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -2194,7 +2307,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// #2311), and, for a bundle that names its answer, only once every bundle of the answer has committed, and only for an
   /// answer to a whole-type request (530, #2340, #2341). A row compared over the whole history whose local fold already
   /// equals the origin's is removed as healed instead of marked (798, #2699): returned in
-  /// <see cref="IntegrityBundleAnswer.Healed"/>, and each one still open counted as a close.</remarks>
+  /// <see cref="IntegrityBundleAnswer.Healed"/>, and each one still open counted as a close. A per-stream row of a bucket
+  /// whose redelivered event the receive refused because the stream is archived here is removed as healed when this
+  /// service's stored digest of the whole stream equals the origin digest the row recorded, window or not (855, #2722).</remarks>
   public async Task<IntegrityBundleAnswer?> IntegrityRecordBundleAnswerAsync(
       Guid originServiceId, IReadOnlyList<Guid> eventIds, IReadOnlyList<long?> commitSequences,
       RedeliveryAnswerWindow? answeredWindow, DateTimeOffset now, CancellationToken cancellationToken = default) {
@@ -2206,7 +2321,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     try {
       using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
-      var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_with_heals");
+      var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_healing_archived");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
@@ -2241,7 +2356,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } catch (Exception ex) {
 #pragma warning disable CA1848 // Rare error path; the reconcile judges the bundle as before.
       _log.LogWarning(ex,
-        "Integrity ledger wh_integrity_record_bundle_answer_with_heals failed for origin {OriginServiceId}; the reconcile judges the bundle without the commit's view.",
+        "Integrity ledger wh_integrity_record_bundle_answer_healing_archived failed for origin {OriginServiceId}; the reconcile judges the bundle without the commit's view.",
         originServiceId);
 #pragma warning restore CA1848
       return null;
@@ -5481,12 +5596,23 @@ public class EFCoreWorkCoordinator<TDbContext>(
     TimeSpan settleWindow,
     int maxGaps,
     CancellationToken cancellationToken = default) =>
+    GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after: null, cancellationToken);
+
+  /// <inheritdoc />
+  public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<PerspectiveCoverageGap>>(async (cmd, schema) => {
       // A gap = settled non-ephemeral events + a registered perspective association + NO cursor for
       // that (stream, perspective) + no pending work item — the pipeline is not on it, and never was.
       cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, Math.Max(1, maxGaps)));
+      // The empty uuid and the empty name order before every pair: a walk from the beginning.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", after?.StreamId ?? Guid.Empty));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", after?.PerspectiveName ?? string.Empty));
 
       var results = new List<PerspectiveCoverageGap>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
