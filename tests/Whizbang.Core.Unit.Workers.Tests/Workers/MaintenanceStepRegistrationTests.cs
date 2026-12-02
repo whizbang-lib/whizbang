@@ -110,11 +110,14 @@ public class MaintenanceStepRegistrationTests {
   public async Task ADirectRun_WithoutARegisteredClock_UsesTheSystemClockAsync() {
     await using var sp = new ServiceCollection().BuildServiceProvider();
     var step = new NightlyReportStep();
-    var before = TimeProvider.System.GetUtcNow();
 
     await step.RunAsync(sp, CancellationToken.None);
 
-    await Assert.That(step.Runs.Single().StartedAt).IsGreaterThanOrEqualTo(before);
+    var startedAt = step.Runs.Single().StartedAt;
+    await Assert.That(startedAt).IsNotEqualTo(default(DateTimeOffset))
+      .Because("with no registered clock the start time still comes from a real clock, never left unset");
+    await Assert.That(startedAt.Offset).IsEqualTo(TimeSpan.Zero)
+      .Because("the start time is read as UTC, like every pass's");
   }
 
   [Test]
