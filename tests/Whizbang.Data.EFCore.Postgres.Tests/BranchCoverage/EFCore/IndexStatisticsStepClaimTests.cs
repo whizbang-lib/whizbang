@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
@@ -29,10 +30,11 @@ public class IndexStatisticsStepClaimTests {
   public async Task ClaimKey_NamesTheModelSchemaAndTheInjectedClocksWindowAsync() {
     var clock = new FakeTimeProvider(new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero));
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var unmapped = await _claimKeyAsync(
-      new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(UNUSED_CONNECTION).Options), typeof(BareContext), clock);
+      new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(UNUSED_CONNECTION).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options), typeof(BareContext), clock);
     var scoped = await _claimKeyAsync(
-      new ScopedContext(new DbContextOptionsBuilder<ScopedContext>().UseNpgsql(UNUSED_CONNECTION).Options), typeof(ScopedContext), clock);
+      new ScopedContext(new DbContextOptionsBuilder<ScopedContext>().UseNpgsql(UNUSED_CONNECTION).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options), typeof(ScopedContext), clock);
 
     await Assert.That(unmapped).IsEqualTo(_expected("public", clock.GetUtcNow()))
       .Because("a model with no framework entity has no schema, so the step claims for public");
@@ -43,8 +45,9 @@ public class IndexStatisticsStepClaimTests {
   [Test]
   public async Task ClaimKey_WithoutAnInjectedClock_UsesTheSystemClockAsync() {
     var before = DateTimeOffset.UtcNow;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var key = await _claimKeyAsync(
-      new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(UNUSED_CONNECTION).Options), typeof(BareContext), timeProvider: null);
+      new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(UNUSED_CONNECTION).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options), typeof(BareContext), timeProvider: null);
     var after = DateTimeOffset.UtcNow;
 
     string[] windowKeys = [_expected("public", before), _expected("public", after)];

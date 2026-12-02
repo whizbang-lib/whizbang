@@ -7,6 +7,7 @@ using HotChocolate.Execution;
 using HotChocolate.Types;
 using HotChocolate.Types.Descriptors;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -119,9 +120,10 @@ public class WhizbangIdFilterTranslationTests {
   private static readonly GraphQLOrderId _second = GraphQLOrderId.New();
 
   private static async Task<string> _sqlAsync(string document) {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var services = new ServiceCollection()
       .AddSingleton<CapturedSql>()
-      .AddDbContext<IdFilterDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused"));
+      .AddDbContext<IdFilterDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services
       .AddGraphQL()
       .AddQueryType<IdFilterQuery>()

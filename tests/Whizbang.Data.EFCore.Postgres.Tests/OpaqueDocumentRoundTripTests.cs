@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Enums;
@@ -154,9 +155,11 @@ public class OpaqueDocumentRoundTripTests {
     }
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private OpaqueContext _context() =>
     new(new DbContextOptionsBuilder<OpaqueContext>()
       .UseNpgsql(_dataSource, npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   private static OpaqueDocument _document(Guid id) => new() {

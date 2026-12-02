@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,8 +29,9 @@ public class PerspectiveRowTablesTests {
 
   [Test]
   public async Task TableOf_ASharedRow_IsItsTable_AndAnyOtherRow_ItsMappedTableAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new SharedVectorDbContext(new DbContextOptionsBuilder<SharedVectorDbContext>()
-      .UseNpgsql("Host=unused", o => o.UseVector()).Options);
+      .UseNpgsql("Host=unused", o => o.UseVector()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
     var shared = context.Model.FindEntityType(typeof(PerspectiveRow<SharedVectorDocument>))!;
     var inline = context.Model.FindEntityType(typeof(PerspectiveRow<InlineVectorDocument>))!;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -25,7 +26,8 @@ public class NotificationFallbackConnectionLayerTests {
     const string connectionString = "Host=layer-two.local;Database=db;Username=svc;Password=secret";
     await using var connection = new NpgsqlConnection(connectionString);
 
-    var result = await _resolveAsync(o => o.UseNpgsql(connection));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var result = await _resolveAsync(o => o.UseNpgsql(connection).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     await Assert.That(result).Contains("Password=secret")
       .Because("before the connection is opened its string still carries the password the listener needs");
@@ -35,7 +37,8 @@ public class NotificationFallbackConnectionLayerTests {
   public async Task ConfiguredConnection_WithoutAString_FallsThroughToTheLastResortAsync() {
     await using var connection = new NpgsqlConnection();
 
-    var result = await _resolveAsync(o => o.UseNpgsql(connection));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var result = await _resolveAsync(o => o.UseNpgsql(connection).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     await Assert.That(string.IsNullOrEmpty(result)).IsTrue()
       .Because("an empty connection supplies no credentials, so nothing usable comes back");
@@ -43,7 +46,8 @@ public class NotificationFallbackConnectionLayerTests {
 
   [Test]
   public async Task NonRelationalProvider_HasNoConnection_AndYieldsNothingAsync() {
-    var result = await _resolveAsync(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var result = await _resolveAsync(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     await Assert.That(result).IsNull()
       .Because("a provider with no relational options has no connection to recover from");

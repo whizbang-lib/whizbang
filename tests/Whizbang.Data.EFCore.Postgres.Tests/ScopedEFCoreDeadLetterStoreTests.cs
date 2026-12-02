@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -52,7 +53,8 @@ public class ScopedEFCoreDeadLetterStoreTests : EFCoreTestBase {
     // adapter that resolves the consumer's DbContext from a fresh scope per
     // MoveAsync. End-to-end proof that the row moves into wh_dead_letters.
     var services = new ServiceCollection();
-    services.AddDbContext<WorkCoordinationDbContext>(opts => opts.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(opts => opts.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     var adapter = new ScopedEFCoreDeadLetterStore(

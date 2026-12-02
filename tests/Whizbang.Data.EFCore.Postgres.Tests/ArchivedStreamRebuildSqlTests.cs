@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -137,7 +138,8 @@ public class ArchivedStreamRebuildSqlTests : EFCoreTestBase {
     await Assert.That((await _archive().WriteAsync(ArchiveBatch.WholeStream(whole))).Status).IsEqualTo(ArchiveStatus.ARCHIVED);
     var services = new ServiceCollection();
     services.AddLogging();
-    services.AddDbContext<ArchiveRegistrationDbContext>(options => options.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<ArchiveRegistrationDbContext>(options => options.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create(ConnectionString));
     var selector = new Whizbang.Core.Perspectives.WhizbangPerspectiveBuilder(services).WithEFCore<ArchiveRegistrationDbContext>();
     _ = selector.WithDriver.Postgres;
@@ -153,7 +155,8 @@ public class ArchivedStreamRebuildSqlTests : EFCoreTestBase {
   public async Task TheDriver_RegistersTheCollectiveSnapshotFence_OnItsArchiveConnectionAsync() {
     var services = new ServiceCollection();
     services.AddLogging();
-    services.AddDbContext<ArchiveRegistrationDbContext>(options => options.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<ArchiveRegistrationDbContext>(options => options.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create(ConnectionString));
     var selector = new Whizbang.Core.Perspectives.WhizbangPerspectiveBuilder(services).WithEFCore<ArchiveRegistrationDbContext>();
     _ = selector.WithDriver.Postgres;

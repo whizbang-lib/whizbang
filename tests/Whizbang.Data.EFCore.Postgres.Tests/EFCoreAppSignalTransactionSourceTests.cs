@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -29,7 +30,8 @@ public class EFCoreAppSignalTransactionSourceTests {
     var services = new ServiceCollection();
     services.AddLogging();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -47,8 +49,9 @@ public class EFCoreAppSignalTransactionSourceTests {
   public async Task Register_OneSourceForEveryContext_AndAContextOnceAsync() {
     var services = new ServiceCollection();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     EFCoreAppSignalTransactionSource.Register(services, typeof(DriverSelectorTestDbContext));
     EFCoreAppSignalTransactionSource.Register(services, typeof(WorkCoordinationDbContext));

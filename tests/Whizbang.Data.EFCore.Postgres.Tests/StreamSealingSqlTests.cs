@@ -4,6 +4,7 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
@@ -491,7 +492,8 @@ public class StreamSealingSqlTests : EFCoreTestBase {
     await _emitOutboxAsync(conn, _t0, (stream, EVENT_TYPE, 0));
     var services = new ServiceCollection();
     services.AddLogging();
-    services.AddDbContext<FinalizerRegistrationDbContext>(options => options.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<FinalizerRegistrationDbContext>(options => options.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create(ConnectionString));
     services.AddSingleton<TimeProvider>(new FakeTimeProvider(_t0.AddMinutes(30)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<FinalizerRegistrationDbContext>().WithDriver.Postgres;

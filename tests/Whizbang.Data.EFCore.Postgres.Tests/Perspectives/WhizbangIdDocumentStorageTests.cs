@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Enums;
@@ -142,7 +143,8 @@ public class WhizbangIdDocumentStorageTests {
     }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {
-      optionsBuilder.UseNpgsql(dataSource);
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+      optionsBuilder.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
       WhizbangIdConvention.Configure(optionsBuilder);
     }
   }
@@ -835,9 +837,10 @@ public class WhizbangIdDocumentStorageTests {
   public async Task Configure_LeavesOptionsWithAPostprocessorOrFrozen_AsTheyAreAsync() {
     static int replaced(DbContextOptions options) =>
       options.FindExtension<Microsoft.EntityFrameworkCore.Infrastructure.CoreOptionsExtension>()?.ReplacedServices?.Count ?? 0;
-    var plain = new DbContextOptionsBuilder().UseNpgsql("Host=unused");
-    var withExtension = new DbContextOptionsBuilder().UseNpgsql("Host=unused", n => n.UseWhizbangFunctions());
-    var frozen = new DbContextOptionsBuilder().UseNpgsql("Host=unused").Options;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var plain = new DbContextOptionsBuilder().UseNpgsql("Host=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+    var withExtension = new DbContextOptionsBuilder().UseNpgsql("Host=unused", n => n.UseWhizbangFunctions()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+    var frozen = new DbContextOptionsBuilder().UseNpgsql("Host=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     frozen.Freeze();
     var (extensionBefore, frozenBuilder) = (replaced(withExtension.Options), new DbContextOptionsBuilder(frozen));
 

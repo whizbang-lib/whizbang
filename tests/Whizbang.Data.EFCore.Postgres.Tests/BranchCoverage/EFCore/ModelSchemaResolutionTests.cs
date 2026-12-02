@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
@@ -157,11 +158,13 @@ public class ModelSchemaResolutionTests : EFCoreTestBase {
     return conn;
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private BareContext _bareContext() =>
-    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).Options);
+    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private ExplicitPublicContext _explicitPublicContext() =>
-    new(new DbContextOptionsBuilder<ExplicitPublicContext>().UseNpgsql(ConnectionString).Options);
+    new(new DbContextOptionsBuilder<ExplicitPublicContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   /// <summary>Records the claim key it was asked for and refuses it, so the step stops there.</summary>
   private sealed class RefusingClaims : IClaimedEmissionStore {

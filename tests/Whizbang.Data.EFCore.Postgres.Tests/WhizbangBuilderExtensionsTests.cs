@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -82,8 +83,9 @@ public class WhizbangBuilderExtensionsTests {
   public async Task AddWhizbang_WithEFCore_InMemory_FullChainAsync() {
     // Arrange
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<WhizbangBuilderExtensionsTestDbContext>(options =>
-        options.UseInMemoryDatabase("TestDb"));
+        options.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     // Act - full unified API chain
     _ = services
@@ -99,8 +101,9 @@ public class WhizbangBuilderExtensionsTests {
   public async Task AddWhizbang_WithEFCore_Postgres_FullChainAsync() {
     // Arrange
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<WhizbangBuilderExtensionsTestDbContext>(options =>
-        options.UseInMemoryDatabase("TestDb"));
+        options.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     // Act - full unified API chain with Postgres driver
     _ = services

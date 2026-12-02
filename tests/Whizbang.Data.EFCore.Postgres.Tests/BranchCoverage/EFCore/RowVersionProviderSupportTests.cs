@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -18,10 +19,11 @@ public class RowVersionProviderSupportTests {
 
   [Test]
   public async Task Supports_TrueForNpgsql_FalseForAnotherProviderAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var npgsql = new ProviderContext(
-      new DbContextOptionsBuilder<ProviderContext>().UseNpgsql("Host=localhost;Database=never_opened").Options);
+      new DbContextOptionsBuilder<ProviderContext>().UseNpgsql("Host=localhost;Database=never_opened").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     await using var inMemory = new ProviderContext(
-      new DbContextOptionsBuilder<ProviderContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+      new DbContextOptionsBuilder<ProviderContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
     await Assert.That(PerspectiveRowVersionSql.Supports(npgsql)).IsTrue();
     await Assert.That(PerspectiveRowVersionSql.Supports(inMemory)).IsFalse()

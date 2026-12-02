@@ -3,6 +3,7 @@
 
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -373,8 +374,10 @@ public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task Upsert_WithACheckedVersion_OnANonPostgresProvider_IsNotCheckedAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<InMemoryRowContext>()
       .UseInMemoryDatabase($"row-version-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     await using var context = new InMemoryRowContext(options);
     var store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, TABLE);

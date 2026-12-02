@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -702,8 +703,9 @@ public partial class SetBasedPerspectiveWriteSinkTests : EFCoreTestBase {
       new ActionTestModel { Id = id, Name = name, Value = value }, _meta(commitSequence, null), new PerspectiveScope());
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static ProviderOnlyContext _inMemoryContext() =>
-    new(new DbContextOptionsBuilder<ProviderOnlyContext>().UseInMemoryDatabase(Guid.CreateVersion7().ToString()).Options);
+    new(new DbContextOptionsBuilder<ProviderOnlyContext>().UseInMemoryDatabase(Guid.CreateVersion7().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   /// <summary>A context on a provider other than Npgsql, with nothing mapped: only its provider is under test.</summary>
   private sealed class ProviderOnlyContext(DbContextOptions<ProviderOnlyContext> options) : DbContext(options);

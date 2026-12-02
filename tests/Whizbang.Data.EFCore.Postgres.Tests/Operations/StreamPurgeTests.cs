@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using NpgsqlTypes;
@@ -283,7 +284,8 @@ public class StreamPurgeTests : EFCoreTestBase {
     services.TryAddWhizbangDefaults();
     // The driver reads the model's default schema to qualify the purge tables, so the context's model must
     // build: an empty model with a schema does, and nothing connects.
-    services.AddDbContext<PurgeRegistrationDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PurgeRegistrationDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create("Host=localhost;Database=unused"));
     var selector = new WhizbangPerspectiveBuilder(services).WithEFCore<PurgeRegistrationDbContext>();
     _ = selector.WithDriver.Postgres;

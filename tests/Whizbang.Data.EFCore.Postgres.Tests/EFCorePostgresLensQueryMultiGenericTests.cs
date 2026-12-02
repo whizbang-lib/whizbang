@@ -4,6 +4,7 @@
 #pragma warning disable CS0618
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -83,8 +84,10 @@ public class EFCorePostgresLensQueryMultiGenericTests {
   #region Helper Methods
 
   private MultiModelDbContext CreateInMemoryDbContext() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<MultiModelDbContext>()
         .UseInMemoryDatabase(databaseName: _idProvider.NewGuid().ToString())
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
 
     return new MultiModelDbContext(options);

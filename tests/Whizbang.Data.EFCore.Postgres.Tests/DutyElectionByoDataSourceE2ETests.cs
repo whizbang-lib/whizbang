@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -65,7 +66,8 @@ public class DutyElectionByoDataSourceE2ETests : EFCoreTestBase {
     services.AddLogging();
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection([]).Build());
     services.AddSingleton<IServiceInstanceProvider>(pod);
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(applicationDataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(applicationDataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     await using var provider = services.BuildServiceProvider();
 

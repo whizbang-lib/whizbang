@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql;
@@ -134,9 +135,11 @@ public class CanonicalTemporalConventionTests {
   }
 
   /// <summary>The context as a generated registration configures it: the functions extension and nothing else.</summary>
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static ConventionContext _context(string connectionString) =>
     new(new DbContextOptionsBuilder<ConventionContext>()
       .UseNpgsql(connectionString, npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   /// <summary>Every temporal property of a complex type, with its converter, keyed by path.</summary>
@@ -281,8 +284,10 @@ public class CanonicalTemporalConventionTests {
   /// </remarks>
   [Test]
   public async Task AGeneratedContextConvertsWithoutTheOptionsExtensionAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new WorkCoordinationDbContext(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
     var row = context.Model.FindEntityType(typeof(PerspectiveRow<Order>))!;
@@ -312,8 +317,10 @@ public class CanonicalTemporalConventionTests {
   [Test]
   public async Task ATemporalCollectionElementIsConvertedOnTheModelBuilderPathAsync() {
     // No functions extension: the plugin is absent, so only Apply(ModelBuilder) runs.
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new ElementApplyContext(new DbContextOptionsBuilder<ElementApplyContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
     var data = context.Model.FindEntityType(typeof(PerspectiveRow<ElementModel>))!

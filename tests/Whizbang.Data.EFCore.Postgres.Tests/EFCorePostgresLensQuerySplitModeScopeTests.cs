@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -107,9 +108,11 @@ public class EFCorePostgresLensQuerySplitModeScopeTests {
         }
       });
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new SplitScopeDbContext(
       new DbContextOptionsBuilder<SplitScopeDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString())
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options);
 
     await _seedAsync(context, "mine", tenantId: "tenant-1");

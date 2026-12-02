@@ -3,6 +3,7 @@
 
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -174,7 +175,8 @@ public class StreamDispositionSqlTests : EFCoreTestBase {
   [Test]
   public async Task ThePostgresDriver_RegistersTheLedgerAndTheStep_AsAMaintenanceStepAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("stream-disposition-registration"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("stream-disposition-registration").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new Whizbang.Core.Perspectives.WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     await using var registered = services.BuildServiceProvider();
     using var scope = registered.CreateScope();

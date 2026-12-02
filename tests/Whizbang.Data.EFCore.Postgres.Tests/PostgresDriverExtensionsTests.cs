@@ -3,6 +3,7 @@
 
 #nullable disable
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -56,8 +57,9 @@ public class PostgresDriverExtensionsTests {
   public async Task Postgres_WithValidEFCoreSelector_ReturnsWhizbangPerspectiveBuilderAsync() {
     // Arrange
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<PostgresTestDbContext>(options =>
-        options.UseInMemoryDatabase("TestDb"));
+        options.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<PostgresTestDbContext>();
@@ -74,8 +76,9 @@ public class PostgresDriverExtensionsTests {
   public async Task Postgres_ReturnedBuilder_HasSameServicesAsync() {
     // Arrange
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<PostgresTestDbContext>(options =>
-        options.UseInMemoryDatabase("TestDb"));
+        options.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<PostgresTestDbContext>();
@@ -91,7 +94,8 @@ public class PostgresDriverExtensionsTests {
   public async Task Postgres_AHostThatDeclaresAFanOut_GetsTheCollectiveDispatcher_WithNothingToAddAsync() {
     // #2620: a fan-out is applied by the collective dispatcher, so the driver registers it when the host declares one.
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("FanOutTurnkey"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("FanOutTurnkey").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton<TurnkeyFanOuts>().AddPerspectiveFanOutRegistryContribution<TurnkeyFanOuts>();
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -103,7 +107,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_AHostWithNoFanOut_GetsNoCollectiveDispatcherFromTheDriverAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("NoFanOutTurnkey"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("NoFanOutTurnkey").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
 
@@ -141,7 +146,8 @@ public class PostgresDriverExtensionsTests {
     // covered by DbContextNotificationConnectionStringFallbackTests — here we just
     // verify the singleton lands in DI with the right concrete type.
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     _ = builder.WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -160,7 +166,8 @@ public class PostgresDriverExtensionsTests {
     await Whizbang.Testing.Containers.SharedPostgresContainer.InitializeAsync();
     var services = new ServiceCollection();
     services.AddLogging();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var dataSource = NpgsqlDataSource.Create(Whizbang.Testing.Containers.SharedPostgresContainer.ConnectionString);
     services.AddSingleton(dataSource);
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>("orders-db").WithDriver.Postgres;
@@ -213,7 +220,8 @@ public class PostgresDriverExtensionsTests {
     services.AddLogging();
     services.AddSingleton<Whizbang.Core.Capabilities.ICapabilityRegistry>(registry);
     // A context with no entities: resolving the statistics builds its model to read the default schema.
-    services.AddDbContext<StatisticsWiringDbContext>(o => o.UseInMemoryDatabase("StatisticsWiring"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<StatisticsWiringDbContext>(o => o.UseInMemoryDatabase("StatisticsWiring").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
     services.AddSingleton(dataSource);
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<StatisticsWiringDbContext>("orders-db").WithDriver.Postgres;
@@ -239,7 +247,8 @@ public class PostgresDriverExtensionsTests {
     // saga completion (a production saga regression). With this in place, .WithDriver.Postgres
     // is genuinely turnkey for the dispatcher's exactly-once primitive.
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     _ = builder.WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -266,7 +275,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheClaimPruneStep_OnceAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -286,7 +296,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheAuditBodyConversionStep_OnceAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -305,7 +316,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheStrongIdRewriteStep_ForItsContextAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
 
@@ -322,7 +334,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheVectorPackingGateStep_Once_AfterTheTrimGateAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -338,7 +351,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheSharedVectorMaintenanceStep_OnceAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -353,7 +367,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheStoredVectorConversionStep_Once_AfterThePackingGateAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -370,7 +385,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheStoredVectorReadersStartupStep_OnceAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -383,7 +399,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersTheMetadataHistoryConversionStep_OnceAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -402,7 +419,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_TheClaimPruneStepLogsThroughTheHostsLoggerAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     var hostLogger = new CapturingPruneLogger();
     services.AddSingleton<ILogger<Whizbang.Core.Workers.ClaimedEmissionPruneStep>>(hostLogger);
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
@@ -429,7 +447,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_TheClaimPruneStepWorksInAHostWithoutLoggingAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     services.RemoveAll(typeof(ILogger<>));
     services.RemoveAll<ILoggerFactory>();
@@ -479,7 +498,8 @@ public class PostgresDriverExtensionsTests {
     // (e.g. a Dapper-backed override) keep their implementation when .WithDriver.Postgres
     // runs. Otherwise upgrading Whizbang versions would silently replace consumer overrides.
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddScoped<IClaimedEmissionStore, NoOpClaimedEmissionStore>();
 
     var builder = new WhizbangPerspectiveBuilder(services);
@@ -519,7 +539,8 @@ public class PostgresDriverExtensionsTests {
   [Test]
   public async Task Postgres_RegistersAnEventStoreHealthSourceWiredToTheDriversProbeAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("HealthDb"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("HealthDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     _ = builder.WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;

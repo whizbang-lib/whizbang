@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -171,8 +172,9 @@ public partial class PerspectivePrepareCompleteIntegrationTests {
         .Because("a redirected flow reads its shadow table row by row, as the per-stream read does");
     }
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<InMemoryRowContext>()
-      .UseInMemoryDatabase($"state-source-{Guid.NewGuid():N}").Options;
+      .UseInMemoryDatabase($"state-source-{Guid.NewGuid():N}").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     await using var inMemory = new InMemoryRowContext(options);
     IPerspectiveStore<ActionTestModel> other = new EFCorePostgresPerspectiveStore<ActionTestModel>(inMemory, ACTION_TABLE);
     await Assert.That(await other.ReadForApplyManyAsync([Guid.CreateVersion7()])).IsNull()

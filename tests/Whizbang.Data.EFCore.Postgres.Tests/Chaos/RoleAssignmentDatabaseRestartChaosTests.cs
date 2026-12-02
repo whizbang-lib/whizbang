@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using Pgvector;
@@ -39,8 +40,9 @@ public class RoleAssignmentDatabaseRestartChaosTests {
   public async Task DatabaseRestart_TheAssignmentSurvives_AndTheHolderKeepsItsEpochAsync(CancellationToken cancellationToken) {
     await using var server = await DedicatedPostgresServer.StartAsync(cancellationToken);
     await using var dataSource = _dataSource(server.ConnectionString);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<WorkCoordinationDbContext>()
-      .UseNpgsql(dataSource, npgsql => npgsql.UseWhizbangFunctions()).Options;
+      .UseNpgsql(dataSource, npgsql => npgsql.UseWhizbangFunctions()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     await using (var init = new WorkCoordinationDbContext(options)) {
       await init.EnsureWhizbangDatabaseInitializedAsync(cancellationToken: cancellationToken);
     }

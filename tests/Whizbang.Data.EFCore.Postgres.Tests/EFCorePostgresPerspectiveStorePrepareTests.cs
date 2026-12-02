@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -55,7 +56,8 @@ public class EFCorePostgresPerspectiveStorePrepareTests : EFCoreTestBase {
 
   [Test]
   public async Task PrepareWrite_OnAnotherProvider_DeclinesAsync() {
-    var options = new DbContextOptionsBuilder<InMemoryContext>().UseInMemoryDatabase($"prepare-{Guid.NewGuid()}").Options;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var options = new DbContextOptionsBuilder<InMemoryContext>().UseInMemoryDatabase($"prepare-{Guid.NewGuid()}").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     await using var context = new InMemoryContext(options);
     IPerspectiveStore<ActionTestModel> store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, TABLE);
 
@@ -83,7 +85,8 @@ public class EFCorePostgresPerspectiveStorePrepareTests : EFCoreTestBase {
 
   [Test]
   public async Task PreparePurge_OnAnotherProvider_DeclinesAsync() {
-    var options = new DbContextOptionsBuilder<InMemoryContext>().UseInMemoryDatabase($"prepare-{Guid.NewGuid()}").Options;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var options = new DbContextOptionsBuilder<InMemoryContext>().UseInMemoryDatabase($"prepare-{Guid.NewGuid()}").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     await using var context = new InMemoryContext(options);
     IPerspectiveStore<ActionTestModel> store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, TABLE);
 

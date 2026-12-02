@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -56,7 +57,8 @@ public class UnsequencedDigestCompactionStepTests : EFCoreTestBase {
     var step = new UnsequencedDigestCompactionStep(typeof(BareContext));
 
     var services = new ServiceCollection();
-    services.AddScoped(_ => new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).Options));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddScoped(_ => new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options));
     await using var provider = services.BuildServiceProvider();
     await using var scope = provider.CreateAsyncScope();
     await step.RunAsync(scope.ServiceProvider, CancellationToken.None);

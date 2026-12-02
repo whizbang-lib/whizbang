@@ -5,6 +5,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -111,8 +112,10 @@ public class EFCorePostgresLensQueryHighArityTests {
   }
 
   private HighArityDbContext CreateInMemoryDbContext() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<HighArityDbContext>()
         .UseInMemoryDatabase(databaseName: _idProvider.NewGuid().ToString())
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
     return new HighArityDbContext(options);
   }
