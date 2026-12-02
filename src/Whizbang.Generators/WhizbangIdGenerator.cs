@@ -863,11 +863,11 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
   private static string _deriveFrom(WhizbangIdInfo id) {
     var snippet = TemplateUtilities.ExtractSnippet(
         typeof(WhizbangIdGenerator).Assembly,
-        "WhizbangIdSnippets.cs",
+        SNIPPETS_FILE,
         id.PinnedId is null ? "DERIVE_FROM_UNPINNED" : "DERIVE_FROM_PINNED");
     if (id.PinnedId is not null && !id.AcceptAnyVersion && (id.Versions & UuidVersionMask.V7) == 0) {
       snippet += "\n\n" + TemplateUtilities.ExtractSnippet(
-          typeof(WhizbangIdGenerator).Assembly, "WhizbangIdSnippets.cs", "DERIVE_FROM_REFUSED_VERSION")
+          typeof(WhizbangIdGenerator).Assembly, SNIPPETS_FILE, "DERIVE_FROM_REFUSED_VERSION")
         .Replace("__ACCEPTED__", UuidVersionMask.Describe(id.Versions));
     }
     var code = snippet.Replace(TYPE_NAME_TOKEN, id.TypeName).Replace("__PINNED_ID__", id.PinnedId ?? string.Empty);
@@ -897,6 +897,9 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
     sb.AppendLine("    return new(TrackedGuid.FromExternal(value));");
     sb.AppendLine("  }");
   }
+
+  /// <summary>The snippet file holding a generated id's members.</summary>
+  private const string SNIPPETS_FILE = "WhizbangIdSnippets.cs";
 
   private const string RULE_SNIPPETS_FILE = "WhizbangIdRuleSnippets.cs";
 
@@ -1200,12 +1203,12 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
       // Load snippets
       var nonNullableSnippet = TemplateUtilities.ExtractSnippet(
           assembly,
-          "WhizbangIdSnippets.cs",
+          SNIPPETS_FILE,
           "WHIZBANGID_TYPE_CHECK");
 
       var nullableSnippet = TemplateUtilities.ExtractSnippet(
           assembly,
-          "WhizbangIdSnippets.cs",
+          SNIPPETS_FILE,
           "WHIZBANGID_NULLABLE_TYPE_CHECK");
 
       typeChecks.AppendLine("// Check for discovered WhizbangId types");

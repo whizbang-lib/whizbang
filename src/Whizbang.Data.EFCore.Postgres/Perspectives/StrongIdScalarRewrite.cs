@@ -70,6 +70,7 @@ public static class StrongIdScalarRewrite {
 
   private const string JSONB = "jsonb";
   private const string END_IF = "  END IF;\n";
+  private const string RETURN = "    RETURN;\n";
 
   /// <summary>The rewrites for every perspective table in a model that stores a strongly-typed id, in table order.</summary>
   /// <param name="model">The context's model.</param>
@@ -189,7 +190,7 @@ public static class StrongIdScalarRewrite {
     sb.Append(CultureInfo.InvariantCulture, $"  IF to_regclass({SqlText.Literal(journal)}) IS NULL THEN\n");
     sb.Append(CultureInfo.InvariantCulture,
       $"    RAISE NOTICE USING MESSAGE = format('%s: strong ids: no journal yet, nothing to convert', {tableLiteral});\n");
-    sb.Append("    RETURN;\n");
+    sb.Append(RETURN);
     sb.Append(END_IF);
     sb.Append(CultureInfo.InvariantCulture,
       $"  INSERT INTO {journal} (name, table_name, kind) VALUES ({name}, {tableLiteral}, {SqlText.Literal(KIND)}) ON CONFLICT (name) DO NOTHING;\n");
@@ -197,13 +198,13 @@ public static class StrongIdScalarRewrite {
     sb.Append(CultureInfo.InvariantCulture,
       $"  SELECT settled_at, resume_key, pass_rows_converted INTO v_settled, v_resume, v_pass FROM {journal} {row} FOR UPDATE;\n");
     sb.Append("  IF v_settled IS NOT NULL THEN\n");
-    sb.Append("    RETURN;\n");
+    sb.Append(RETURN);
     sb.Append(END_IF);
     sb.Append(CultureInfo.InvariantCulture, $"  IF to_regclass({SqlText.Literal(qualifiedTable)}) IS NULL THEN\n");
     // A table this release has not created yet holds no row in the old form.
     sb.Append(CultureInfo.InvariantCulture,
       $"    UPDATE {journal} SET first_applied_at = coalesce(first_applied_at, now()), last_applied_at = now(), settled_at = now(), resume_key = NULL {row};\n");
-    sb.Append("    RETURN;\n");
+    sb.Append(RETURN);
     sb.Append(END_IF);
     sb.Append(CultureInfo.InvariantCulture, $"  v_last := v_resume::{keyType};\n");
     sb.Append(CultureInfo.InvariantCulture,
@@ -221,7 +222,7 @@ public static class StrongIdScalarRewrite {
     sb.Append(CultureInfo.InvariantCulture,
       $"      RAISE NOTICE USING MESSAGE = format('%s: strong ids: a pass converted %s row(s); another checks for rows written meanwhile', {tableLiteral}, v_pass);\n");
     sb.Append("    END IF;\n");
-    sb.Append("    RETURN;\n");
+    sb.Append(RETURN);
     sb.Append(END_IF);
     sb.Append(CultureInfo.InvariantCulture,
       $"  UPDATE {qualifiedTable} SET {string.Join(", ", rewrites.Select(r => $"{r.Column} = {r.Rewritten}"))}\n");
