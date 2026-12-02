@@ -39,6 +39,7 @@
 -- Dependencies: 060 (wh_unique_emission_claims), 180/463 (wh_purge_streams, wh_stream_purge_markers), 266
 --               (wh_finalize_stream), 460 (wh_truncate_stream_prefix), wh_settings (debug_mode)
 -- Objects: wh_reclaim_closed_saga_run
+-- Reversal: reversible (the down file drops the function; it holds no data, and nothing an earlier version runs calls it)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 -- <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
