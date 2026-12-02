@@ -298,9 +298,14 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("    InitiatedEvent, ItemsDispatchedEvent, ItemStartedEvent, ItemCompletedEvent,");
     sb.AppendLine("    ItemFailedEvent, CompletedEvent, ResetEvent, HookStartedEvent, HookCompletedEvent> {");
     sb.AppendLine();
+    // The one constructor takes the host's registered options, so the container builds every instance from them: their
+    // Whizbang:Sagas settings, the host's saga metrics and the run-state memory all of the host's saga services share.
+    // Options are required, never defaulted, so a generated service cannot quietly run on settings of its own (#2736).
     sb.AppendLine("    public Service(global::Whizbang.Sagas.Services.ISagaEventEmitter emitter,");
+    sb.AppendLine("                   global::Whizbang.Sagas.SagaOptions options,");
     sb.AppendLine("                   global::Microsoft.Extensions.Logging.ILogger<Service> logger)");
-    sb.Append("      : base(").Append(info.ClassName).AppendLine(".SagaName, emitter, logger) { }");
+    sb.Append("      : base(").Append(info.ClassName).AppendLine(".SagaName, emitter, itemRepository: null, terminalReader: null,");
+    sb.AppendLine("             options ?? throw new global::System.ArgumentNullException(nameof(options)), logger) { }");
     sb.AppendLine();
     sb.AppendLine("    protected override InitiatedEvent BuildInitiatedEvent(global::Whizbang.Sagas.SagaContext ctx, global::System.Collections.Generic.IReadOnlyList<string> itemIdentifiers, global::System.Collections.Generic.IReadOnlyList<string>? hookNames, global::System.DateTimeOffset sentAt) =>");
     sb.AppendLine("      new() { EntityId = ctx.EntityId, SagaId = ctx.SagaId, ItemIdentifiers = itemIdentifiers, TotalItems = itemIdentifiers.Count, HookNames = hookNames };");

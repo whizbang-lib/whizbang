@@ -43,6 +43,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<ISagaEventEmitter, NoOpSagaEventEmitter>();
+    services.AddSingleton(new SagaOptions());
     services.AddGeneratorTestDefaultSaga();
     services.AddGeneratorTestCustomBaseSaga();
     global::Whizbang.Sagas.Tests.Generated.DispatcherRegistrations.AddReceptors(services);

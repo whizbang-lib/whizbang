@@ -38,7 +38,7 @@ public class SagaStreamKeyTests {
   public async Task EveryEventAGeneratedSagaEmits_IsStoredOnTheSagasStream_WhenTheEntityIdDiffersAsync() {
     await using var host = CapturedOutboxHost.Create();
     var emitter = new DispatcherSagaEventEmitter(host.Dispatcher, host.Claims);
-    var saga = new GeneratorTestDefaultSaga.Service(emitter, NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
+    var saga = new GeneratorTestDefaultSaga.Service(emitter, new SagaOptions(), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
     var ctx = new SagaContext(_sagaId, _entityId);
 
     await saga.InitiateSagaAsync(ctx, ["a", "b"], hookNames: ["notify"], CancellationToken.None);
@@ -50,7 +50,7 @@ public class SagaStreamKeyTests {
     await saga.TryRunHookAsync(ctx, sagaProjection: null, "notify", null, _ => Task.CompletedTask, CancellationToken.None);
     // A tick handled by another instance, which has not seen the run close (this claim store cannot be read
     // back), reaches the stall limit and abandons: the abandon event belongs on the saga's stream too.
-    var otherInstance = new GeneratorTestDefaultSaga.Service(emitter, NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
+    var otherInstance = new GeneratorTestDefaultSaga.Service(emitter, new SagaOptions(), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
     await otherInstance.TryRecoverViaWatchdogTickAsync(new SagaCompletionWatchdogTickEvent {
       StreamId = _sagaId,
       SagaName = GeneratorTestDefaultSaga.SagaName,
@@ -79,7 +79,7 @@ public class SagaStreamKeyTests {
   [Test]
   public async Task GeneratedSagaEvents_CarryBothIdsAsync() {
     await using var host = CapturedOutboxHost.Create();
-    var saga = new GeneratorTestDefaultSaga.Service(new DispatcherSagaEventEmitter(host.Dispatcher), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
+    var saga = new GeneratorTestDefaultSaga.Service(new DispatcherSagaEventEmitter(host.Dispatcher), new SagaOptions(), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
 
     await saga.InitiateSagaAsync(new SagaContext(_sagaId, _entityId), ["a"], hookNames: null, CancellationToken.None);
 
