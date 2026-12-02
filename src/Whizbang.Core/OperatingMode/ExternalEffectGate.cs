@@ -85,7 +85,7 @@ public sealed partial class ExternalEffectGate : IExternalEffectGate {
           await effect(cancellationToken).ConfigureAwait(false));
       case ExternalEffectResult.Substituted when _substituteOf(capability) is { } substitute:
         var value = await substitute.RunAsync(target, cancellationToken).ConfigureAwait(false);
-        _substituted?.Add(1, new KeyValuePair<string, object?>("capability", capability));
+        RecordSubstituted(capability);
         return new ExternalEffectOutcome<T>(ExternalEffectResult.Substituted, capability, CapabilityOutcome.Substitute,
           value is T typed ? typed : default);
       default:
@@ -144,6 +144,14 @@ public sealed partial class ExternalEffectGate : IExternalEffectGate {
     _suppressed?.Add(1, new KeyValuePair<string, object?>("capability", capability));
     LogSuppressed(_logger, capability, target, state.Mode);
   }
+
+  /// <summary>
+  /// Counts a substituted effect under <see cref="SUBSTITUTED_COUNTER"/>: the gate's own path, and a
+  /// <c>[RequiresCapability]</c> receptor whose substitute ran in its place.
+  /// </summary>
+  /// <param name="capability">The capability.</param>
+  internal void RecordSubstituted(string capability) =>
+    _substituted?.Add(1, new KeyValuePair<string, object?>("capability", capability));
 
   private ExternalEffectOutcome<T> _suppress<T>(string capability, string target) {
     RecordSuppressed(capability, target);

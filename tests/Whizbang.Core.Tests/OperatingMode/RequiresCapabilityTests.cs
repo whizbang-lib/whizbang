@@ -1,6 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.Metrics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -43,8 +46,8 @@ public class RequiresCapabilityTests {
   }
 
   private static (RequiresCapabilityInterceptor Interceptor, ExternalEffectGateTests.CapturingLedger Ledger) _build(
-      CapabilityOutcome isolated, CountingSubstitute? substitute = null) {
-    var (gate, ledger, _) = ExternalEffectGateTests.Build(isolated, substitutes: substitute is null ? [] : [substitute]);
+      CapabilityOutcome isolated, CountingSubstitute? substitute = null, IMeterFactory? meters = null) {
+    var (gate, ledger, _) = ExternalEffectGateTests.Build(isolated, meters: meters, substitutes: substitute is null ? [] : [substitute]);
     return (new RequiresCapabilityInterceptor(gate, substitute is null ? [] : [substitute]), ledger);
   }
 
@@ -111,6 +114,24 @@ public class RequiresCapabilityTests {
     await Assert.That(ledger.Entries).IsEmpty();
     await Assert.That(suppressed.OnDenied).IsEqualTo(DeniedAction.DropQuiet);
     await Assert.That(otherLedger.Entries).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task RequiresCapability_Substitute_CountsTheSubstitution_AsTheGateDoesAsync() {
+    var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var meters = services.GetRequiredService<IMeterFactory>();
+    using var substituted = new MetricCollector<long>(
+      meters, OperatingStateEngine.METER_NAME, ExternalEffectGate.SUBSTITUTED_COUNTER);
+    var (interceptor, _) = _build(CapabilityOutcome.Substitute, new CountingSubstitute(), meters);
+    var (withoutSubstitute, _) = _build(CapabilityOutcome.Substitute, meters: meters);
+
+    _ = await interceptor.CanInvokeAsync(typeof(SendsInvoiceEmail), _envelope, null);
+    // Suppressed for want of a substitute: not a substitution.
+    _ = await withoutSubstitute.CanInvokeAsync(typeof(SendsInvoiceEmail), _envelope, null);
+
+    var measurement = substituted.GetMeasurementSnapshot().Single();
+    await Assert.That(measurement.Value).IsEqualTo(1);
+    await Assert.That(measurement.Tags["capability"]).IsEqualTo("billing.email");
   }
 
   [Test]

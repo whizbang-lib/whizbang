@@ -100,9 +100,10 @@ public sealed class RequiresCapabilityInterceptor(ExternalEffectGate gate, IEnum
     return ValueTask.FromResult(InterceptorResult.Deny(DeniedAction.DropQuiet, capability + " is suppressed in the current operating mode"));
   }
 
-  private static async ValueTask<InterceptorResult> _substituteAsync(
+  private async ValueTask<InterceptorResult> _substituteAsync(
       IExternalEffectSubstitute substitute, string capability, string target, CancellationToken cancellationToken) {
     _ = await substitute.RunAsync(target, cancellationToken).ConfigureAwait(false);
+    _gate.RecordSubstituted(capability);
     return InterceptorResult.Deny(DeniedAction.DropQuiet, capability + " is substituted in the current operating mode");
   }
 }
