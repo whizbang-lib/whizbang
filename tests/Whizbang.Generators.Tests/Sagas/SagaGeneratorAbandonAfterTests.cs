@@ -143,7 +143,11 @@ namespace Whizbang.Sagas {
 
     await Assert.That(result.Diagnostics).IsEmpty();
     var import = GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.ImportSaga.g.cs")!;
-    await Assert.That(import).Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]");
+    // The registration itself is the module initializer, not merely beside one: other registrations in the same file
+    // carry the attribute too.
+    var registration = import.IndexOf("internal static void RegisterAbandonAfter()", StringComparison.Ordinal);
+    await Assert.That(registration).IsGreaterThan(0);
+    await Assert.That(import[..registration].TrimEnd()).EndsWith("[global::System.Runtime.CompilerServices.ModuleInitializer]");
     await Assert.That(import).Contains(
       "global::Whizbang.Sagas.SagaAbandonRegistry.Register(\"Import\", global::System.TimeSpan.FromTicks(" + TimeSpan.FromDays(2).Ticks + "L));");
     await Assert.That(import).DoesNotContain("class Service").Because("GenerateService = false still registers the timeframe");
