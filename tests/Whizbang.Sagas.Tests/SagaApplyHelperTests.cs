@@ -364,6 +364,35 @@ public class SagaApplyHelperTests {
     await Assert.That(saga.Status).IsEqualTo(SagaStatus.Completed);
   }
 
+  /// <summary>
+  /// A cancel records the run as canceled, from an open or stalled status, once; a run that already ended keeps its
+  /// ending.
+  /// </summary>
+  /// <param name="from">The status the run held.</param>
+  /// <param name="records">Whether the cancel is recorded.</param>
+  [Test]
+  [Arguments(SagaStatus.Pending, true)]
+  [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Abandoned, true)]
+  [Arguments(SagaStatus.Completed, false)]
+  [Arguments(SagaStatus.Canceled, false)]
+  public async Task TrackCanceled_RecordsTheCancelFromAnOpenRunOnlyAsync(SagaStatus from, bool records) {
+    var saga = new BaseSagaModel { Status = from, UpdatedAt = _ts };
+
+    var recorded = SagaApplyHelper.TrackCanceled(saga, new SagaCanceledEvent { StreamId = _sagaId, RequestedAt = _ts.AddMinutes(1), Reason = "stop" });
+
+    await Assert.That(recorded).IsEqualTo(records);
+    await Assert.That(saga.Status).IsEqualTo(records ? SagaStatus.Canceled : from);
+    await Assert.That(saga.UpdatedAt).IsEqualTo(records ? _ts.AddMinutes(1) : _ts)
+      .Because("the cancel's time is the run's last change, which the quiet period is measured from");
+  }
+
+  [Test]
+  public async Task TrackCanceled_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
+    await Assert.That(() => SagaApplyHelper.TrackCanceled(null!, new SagaCanceledEvent())).Throws<ArgumentNullException>();
+    await Assert.That(() => SagaApplyHelper.TrackCanceled(new BaseSagaModel(), null!)).Throws<ArgumentNullException>();
+  }
+
   [Test]
   public async Task TrackClosed_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
     await Assert.That(() => SagaApplyHelper.TrackClosed(null!, new SagaClosedEvent())).Throws<ArgumentNullException>();

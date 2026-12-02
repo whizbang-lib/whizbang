@@ -499,6 +499,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     if ((trigger & 1) != 0) { names.Add("Completed"); }
     if ((trigger & 2) != 0) { names.Add("CompletedWithFailures"); }
     if ((trigger & 4) != 0) { names.Add("Failed"); }
+    if ((trigger & 8) != 0) { names.Add("Canceled"); }
     if (names.Count == 0) { names.Add("None"); }
 
     return string.Join(" | ", names.Select(static n => "global::Whizbang.Sagas.SagaContinuationTriggers." + n));

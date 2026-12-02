@@ -45,6 +45,8 @@ public static class SagasJsonContextInitializer {
     // The closing event crosses the same boundaries; a closing event that does not resolve on arrival is a
     // run whose books no projection records.
     _registerEventRoutes<SagaClosedEvent>("Whizbang.Sagas.SagaClosedEvent");
+    // The cancel decides a run's ending on its stream; a projection that cannot resolve it never records the cancel.
+    _registerEventRoutes<SagaCanceledEvent>("Whizbang.Sagas.SagaCanceledEvent");
   }
 
   /// <summary>

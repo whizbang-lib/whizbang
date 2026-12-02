@@ -51,6 +51,14 @@ public sealed class SagaMetrics {
   /// <summary>Items reset via a <c>SagaResetEvent</c>. Tagged <c>saga_name</c>.</summary>
   public PassiveCounter<long> ItemsReset { get; }
 
+  /// <summary>
+  /// Items that reported (started, completed or failed) after their run was final, and were refused. Tagged
+  /// <c>saga_name</c>.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:LateItem_AfterCancel_IsCountedAndLoggedAsync</tests>
+  public PassiveCounter<long> ItemsAfterFinal { get; }
+
   /// <summary>Initializes a new instance using the shared <see cref="WhizbangMetrics"/> factory.</summary>
   public SagaMetrics(WhizbangMetrics whizbangMetrics) {
     var meter = whizbangMetrics.MeterFactory.Create(METER_NAME);
@@ -64,5 +72,6 @@ public sealed class SagaMetrics {
     HooksCompleted = meter.CreatePassiveCounter<long>("whizbang.sagas.hooks_completed", description: "Saga hooks that succeeded");
     HooksFailed = meter.CreatePassiveCounter<long>("whizbang.sagas.hooks_failed", description: "Saga hooks that failed");
     ItemsReset = meter.CreatePassiveCounter<long>("whizbang.sagas.items_reset", description: "Saga items reset via SagaResetEvent");
+    ItemsAfterFinal = meter.CreatePassiveCounter<long>("whizbang.sagas.items_after_final", description: "Saga items that reported after their run was final, and were refused");
   }
 }

@@ -41,6 +41,14 @@ public enum SagaContinuationTriggers {
   Failed = 4,
 
   /// <summary>
+  /// Start when a caller canceled the saga (<see cref="SagaStatus.Canceled"/>). Outside the default: a canceled run
+  /// was stopped partway and left a half-written set. The compensating case after a cancel.
+  /// </summary>
+  /// <docs>fundamentals/sagas/continuations#triggers</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaContinuationTests.cs:Continuation_CanceledParent_StartsOnlyWhenTheTriggerNamesCanceledAsync</tests>
+  Canceled = 8,
+
+  /// <summary>
   /// Start whenever the saga ran to the end, succeeded outright or not. The default, because a
   /// partially failed run still produced the state the follow-on work applies to, while an abandoned
   /// one did not.

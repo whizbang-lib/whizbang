@@ -46,6 +46,7 @@ public class SagaOptionsConfigurationBindingTests {
       ["Whizbang:Sagas:ClaimRetention"] = "3.00:00:00",
       ["Whizbang:Sagas:ClosingSummaryFailureLimit"] = "25",
       ["Whizbang:Sagas:RunStateCacheTtl"] = "00:00:07",
+      ["Whizbang:Sagas:CanceledRunQuietPeriod"] = "00:01:30",
     });
 
     var options = provider.GetRequiredService<SagaOptions>();
@@ -60,6 +61,27 @@ public class SagaOptionsConfigurationBindingTests {
     await Assert.That(options.ClaimRetention).IsEqualTo(TimeSpan.FromDays(3));
     await Assert.That(options.ClosingSummaryFailureLimit).IsEqualTo(25);
     await Assert.That(options.RunStateCacheTtl).IsEqualTo(TimeSpan.FromSeconds(7));
+    await Assert.That(options.CanceledRunQuietPeriod).IsEqualTo(TimeSpan.FromSeconds(90));
+    await Assert.That(options.Metrics).IsNotNull().Because("the host's saga metrics reach the services given its options");
+  }
+
+  /// <summary>A canceled run closes after 30 quiet seconds by default; zero is allowed and a negative period is refused.</summary>
+  [Test]
+  public async Task CanceledRunQuietPeriod_DefaultsToThirtySeconds_AndMustNotBeNegativeAsync() {
+    await Assert.That(new SagaOptions().CanceledRunQuietPeriod).IsEqualTo(TimeSpan.FromSeconds(30));
+    await Assert.That(new SagaOptions { CanceledRunQuietPeriod = TimeSpan.Zero }.CanceledRunQuietPeriod).IsEqualTo(TimeSpan.Zero);
+    await Assert.That(() => new SagaOptions { CanceledRunQuietPeriod = TimeSpan.FromTicks(-1) }).ThrowsExactly<ArgumentOutOfRangeException>();
+  }
+
+  /// <summary>A host with no metrics registered still resolves its saga options, without metrics.</summary>
+  [Test]
+  public async Task NoMetricsRegistered_OptionsResolveWithoutThemAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var services = new ServiceCollection();
+    services.AddWhizbangSagas();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<SagaOptions>().Metrics).IsNull();
   }
 
   /// <summary>

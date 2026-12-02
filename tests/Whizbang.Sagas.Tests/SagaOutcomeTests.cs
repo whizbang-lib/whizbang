@@ -45,6 +45,7 @@ public class SagaOutcomeTests {
   [Arguments(SagaStatus.Completed, SagaOutcome.Commit)]
   [Arguments(SagaStatus.Failed, SagaOutcome.Rollback)]
   [Arguments(SagaStatus.Abandoned, SagaOutcome.Rollback)]
+  [Arguments(SagaStatus.Canceled, SagaOutcome.Rollback)]
   public async Task EveryTerminalStatusHasAnOutcomeAsync(SagaStatus status, SagaOutcome expected) {
     await Assert.That(SagaOutcomePolicy.Default.OutcomeFor(status)).IsEqualTo(expected);
   }
@@ -246,47 +247,50 @@ public class SagaOutcomeTests {
     await Assert.That(won).IsTrue();
   }
 
-  // ── Explicit rollback ────────────────────────────────────────────────
+  // ── Cancel ───────────────────────────────────────────────────────────
 
-  /// <summary>A cancel rolls the run back, with the caller's reason, before it reaches a status.</summary>
+  /// <summary>
+  /// A cancel rolls the run back, with the caller's reason, and the signal names the status the run ended in:
+  /// <see cref="SagaStatus.Canceled"/>.
+  /// </summary>
   [Test]
-  public async Task AnExplicitRollbackSignalsRollbackWithTheReasonAsync() {
+  public async Task ACancelSignalsRollbackWithTheReasonAsync() {
     const string NAME = "OutcomeTestsExplicit";
     SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService(NAME, emitter);
 
-    var won = await service.RollbackSagaAsync(_ctx(), "canceled by an operator", CancellationToken.None);
+    var result = await service.CancelSagaAsync(_ctx(), "canceled by an operator", CancellationToken.None);
 
-    await Assert.That(won).IsTrue();
+    await Assert.That(result.Status).IsEqualTo(SagaCancelStatus.Canceled);
     var rolledBack = emitter.Published.OfType<SagaRolledBackEvent>().Single();
     await Assert.That(rolledBack.Reason).IsEqualTo("canceled by an operator");
-    await Assert.That(rolledBack.FinalStatus).IsNull()
-      .Because("the run had not ended; a status here would claim it had");
+    await Assert.That(rolledBack.FinalStatus).IsEqualTo((SagaStatus?)SagaStatus.Canceled)
+      .Because("a cancel is how the run ended, so the signal says so");
     await Assert.That(rolledBack.StreamId).IsEqualTo(_sagaId);
   }
 
-  /// <summary>An explicit rollback is honored for a saga that did not opt in.</summary>
+  /// <summary>A cancel rolls back a saga that did not opt in.</summary>
   /// <remarks>
-  /// Opting in decides whether completion signals on its own. A caller asking for a rollback by name
-  /// has made the decision already, and silently doing nothing would leave it believing it had.
+  /// Opting in decides whether completion signals on its own. A caller canceling has made the decision already, and
+  /// silently doing nothing would leave it believing it had.
   /// </remarks>
   [Test]
-  public async Task AnExplicitRollbackWorksWithoutOptingInAsync() {
+  public async Task ACancelRollsBackWithoutOptingInAsync() {
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService("OutcomeTestsExplicitNotOptedIn", emitter);
 
-    await service.RollbackSagaAsync(_ctx(), "canceled", CancellationToken.None);
+    await service.CancelSagaAsync(_ctx(), "canceled", CancellationToken.None);
 
     await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Count()).IsEqualTo(1);
   }
 
   /// <summary>A blank reason is refused: a rollback nobody can explain is one nobody can audit.</summary>
   [Test]
-  public async Task AnExplicitRollbackNeedsAReasonAsync() {
+  public async Task ACancelNeedsAReasonAsync() {
     var service = new OutcomeTestSagaService("OutcomeTestsNoReason", new ClaimingEmitter());
 
-    await Assert.That(async () => await service.RollbackSagaAsync(_ctx(), " ", CancellationToken.None))
+    await Assert.That(async () => await service.CancelSagaAsync(_ctx(), " ", CancellationToken.None))
       .Throws<ArgumentException>();
   }
 
@@ -300,7 +304,7 @@ public class SagaOutcomeTests {
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService(NAME, emitter);
 
-    await service.RollbackSagaAsync(_ctx(), "canceled", CancellationToken.None);
+    await service.CancelSagaAsync(_ctx(), "canceled", CancellationToken.None);
     await service.CompleteSagaAsync(_ctx(), SagaStatus.Completed, "item-1", 1, 0, 1, CancellationToken.None);
 
     await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Count()).IsEqualTo(1);
@@ -308,16 +312,16 @@ public class SagaOutcomeTests {
       .Because("both outcomes share one claim, so the first asked for is the outcome");
   }
 
-  /// <summary>A second explicit rollback reports that it was not the one that signaled.</summary>
+  /// <summary>A second cancel reports that it was not the one that decided, and signals nothing.</summary>
   [Test]
-  public async Task ASecondRollbackIsNotSignaledAgainAsync() {
+  public async Task ASecondCancelIsNotSignaledAgainAsync() {
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService("OutcomeTestsTwice", emitter);
 
-    await service.RollbackSagaAsync(_ctx(), "first", CancellationToken.None);
-    var second = await service.RollbackSagaAsync(_ctx(), "second", CancellationToken.None);
+    await service.CancelSagaAsync(_ctx(), "first", CancellationToken.None);
+    var second = await service.CancelSagaAsync(_ctx(), "second", CancellationToken.None);
 
-    await Assert.That(second).IsFalse();
+    await Assert.That(second.Status).IsNotEqualTo(SagaCancelStatus.Canceled);
     await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Single().Reason).IsEqualTo("first");
   }
 

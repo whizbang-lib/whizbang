@@ -210,6 +210,29 @@ public class BaseSagaModel {
   }
 
   /// <summary>
+  /// Records that a caller canceled the run. Returns <c>true</c> iff the transition fired.
+  /// </summary>
+  /// <remarks>
+  /// Guarded to the statuses a run can be canceled from: open (<see cref="SagaStatus.Pending"/>,
+  /// <see cref="SagaStatus.Running"/>) or stalled by the watchdog (<see cref="SagaStatus.Abandoned"/>). A run that
+  /// already ended keeps its ending, and a re-applied cancel records nothing new. The cancel's time becomes the run's
+  /// last change, which a canceled run's quiet period is measured from when no item repository is wired.
+  /// </remarks>
+  /// <param name="timestamp">When the cancel was asked for.</param>
+  /// <returns>Whether this call was the one that recorded it.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackCanceled_RecordsTheCancelFromAnOpenRunOnlyAsync</tests>
+  public bool TryCancel(DateTimeOffset timestamp) {
+    if (Status is not (SagaStatus.Pending or SagaStatus.Running or SagaStatus.Abandoned)) {
+      return false;
+    }
+
+    Status = SagaStatus.Canceled;
+    UpdatedAt = timestamp;
+    return true;
+  }
+
+  /// <summary>
   /// Records the run's books from its closing event, once: everything a closed row carries, so a rebuild
   /// that folds the closing event alone (after the run's progress was reclaimed) yields the same closed row
   /// the live chain of events built.
