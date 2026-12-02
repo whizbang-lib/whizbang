@@ -317,7 +317,7 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
       }
       _takeWaiting(batch, target);
     }
-    // A wait cancelled by the window reports nothing about what is queued, so an item that arrived inside the window
+    // A wait canceled by the window reports nothing about what is queued, so an item that arrived inside the window
     // can still be waiting here when the window closed before the flusher looked again. It joins this batch.
     _takeWaiting(batch, target);
     return batch;
