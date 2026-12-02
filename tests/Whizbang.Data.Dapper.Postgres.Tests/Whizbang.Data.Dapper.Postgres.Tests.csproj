@@ -41,6 +41,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The closed-run reclaim's scenarios (#2695), shared with the EF Core driver's tests so both engines run the same ones. -->
+    <Compile Include="../Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimScenarios.cs" Link="Shared/Sagas/ClosedRunReclaimScenarios.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The ledger hashes published releases recorded (#2125), read at run time from the output directory. -->
     <None Include="Fixtures/LegacyMigrationLedgers/**/*.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
