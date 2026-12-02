@@ -29,5 +29,6 @@ public interface ISagaInitiatedEvent : ISagaEvent {
   /// </remarks>
   /// <docs>fundamentals/sagas/closing-the-books#starting-over</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaStartOverGeneratorTests.cs:Generator_InitiatedEvent_CarriesPredecessorSagaIdAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaStartOverTests.cs:PredecessorSagaId_EventThatDoesNotImplementIt_IsNullAsync</tests>
   Guid? PredecessorSagaId => null;
 }

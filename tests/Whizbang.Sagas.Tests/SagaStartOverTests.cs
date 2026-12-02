@@ -108,10 +108,31 @@ public class SagaStartOverTests {
     await Assert.That(initiated.PredecessorSagaId).IsNull();
   }
 
+  /// <summary>
+  /// An initiation event written before start-over existed does not implement the predecessor link, and the contract's
+  /// default reads it as a fresh run, so those events need no change.
+  /// </summary>
+  [Test]
+  public async Task PredecessorSagaId_EventThatDoesNotImplementIt_IsNullAsync() {
+    ISagaInitiatedEvent legacy = new LegacyInitiatedEvent();
+
+    await Assert.That(legacy.PredecessorSagaId).IsNull()
+      .Because("an initiation event that predates start-over names no predecessor");
+  }
+
   private static (ClosingSagaService Service, ClaimTableEmitter Emitter) _build() {
     var clock = new ManualClock(_start);
     var emitter = new ClaimTableEmitter(new ClaimTable(clock));
     var options = new SagaOptions { TimeProvider = clock };
     return (new ClosingSagaService($"StartOver-{Guid.CreateVersion7():N}", emitter, null, (BaseSagaModel?)null, options, null), emitter);
+  }
+
+  /// <summary>An initiation event shaped as it was before start-over existed: no predecessor member of its own.</summary>
+  private sealed class LegacyInitiatedEvent : ISagaInitiatedEvent {
+    public string SagaName => "Legacy";
+    public Guid EntityId { get; } = Guid.CreateVersion7();
+    public IReadOnlyList<string> ItemIdentifiers => ["a"];
+    public int TotalItems => 1;
+    public IReadOnlyList<string>? HookNames => null;
   }
 }
