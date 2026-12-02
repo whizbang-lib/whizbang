@@ -86,12 +86,34 @@ public class LedgerRecheckWorkerTests {
     await Assert.That(request.Recheck).IsTrue().Because("a re-check is a compare, never a drill-down or a repair");
     await Assert.That(request.KnownOriginGeneration).IsEqualTo(12L);
     await Assert.That(transport.Published.Single().Envelope.Target).IsEqualTo("origin-svc");
-    var (recheckedBefore, maxAttempts, _, limit) = coordinator.TypeLaneClaims.Single();
+    var (recheckedBefore, rearm, _, limit) = coordinator.TypeLaneClaims.Single();
     await Assert.That(recheckedBefore).IsEqualTo(_fixedNow.AddMinutes(-90));
-    await Assert.That(maxAttempts).IsEqualTo(6);
+    await Assert.That(rearm.MaxRepairAttempts).IsEqualTo(6);
     await Assert.That(limit).IsEqualTo(7);
     await Assert.That(metrics.Rechecked).IsEqualTo(3L).Because("each claimed type lane is a re-checked row");
   }
+
+  // #2742: a row repair gave up on was re-checked and left given up for good; both claims now re-arm it on a back-off,
+  // and the back-off and the attempt budget come from the options.
+  [Test]
+  public async Task RecheckTick_ClaimsReArmRowsRepairGaveUpOn_OnTheConfiguredBackOffAsync() {
+    var origin = TrackedGuid.New().Value;
+    var options = new StreamIntegrityOptions { MaxRepairAttemptsPerBucket = 5, GivenUpRearmAfterMinutes = 30, GivenUpRearmMaxMinutes = 600 };
+    var (worker, coordinator, _, _) = _build(options, origin);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    var expected = new IntegrityGivenUpRearm(5, TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(600));
+    await Assert.That(coordinator.Rearms.Single()).IsEqualTo(expected)
+      .Because("the stream-level claim re-arms a given-up row once the configured wait has passed");
+    await Assert.That(coordinator.TypeLaneClaims.Single().Rearm).IsEqualTo(expected)
+      .Because("and so does the type-lane claim, on the same back-off");
+    await Assert.That(IntegrityGivenUpRearm.From(options)).IsEqualTo(expected);
+  }
+
+  [Test]
+  public async Task GivenUpRearm_FromNoOptions_IsRefusedAsync() =>
+    await Assert.That(() => IntegrityGivenUpRearm.From(null!)).Throws<ArgumentNullException>();
 
   [Test]
   public async Task RecheckTick_StaleRowsAndTypeLanes_AreEachAskedForAsync() {
@@ -497,10 +519,14 @@ public class LedgerRecheckWorkerTests {
     /// <summary>Completes once this many claims have been recorded, so a loop test waits on the effect, not a clock.</summary>
     public TaskCompletionSource SecondClaim { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>#2742: the re-arm each stream-level claim was given.</summary>
+    public List<IntegrityGivenUpRearm> Rearms { get; } = [];
+
     public Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
-        IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit,
+        IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit, IntegrityGivenUpRearm rearm,
         CancellationToken cancellationToken = default) {
       lock (Claims) {
+        Rearms.Add(rearm);
         if (ThrowOnClaim.TryDequeue(out var failure)) {
           Claims.Add((originIds, reportedBefore, now, limit));
           throw failure;
@@ -519,12 +545,12 @@ public class LedgerRecheckWorkerTests {
 
     /// <summary>#2723: the type lanes repair gave up on, and each claim of them.</summary>
     public List<IntegrityRepairLedger.DivergenceKey> TypeLanes { get; } = [];
-    public List<(DateTimeOffset RecheckedBefore, int MaxAttempts, DateTimeOffset Now, int Limit)> TypeLaneClaims { get; } = [];
+    public List<(DateTimeOffset RecheckedBefore, IntegrityGivenUpRearm Rearm, DateTimeOffset Now, int Limit)> TypeLaneClaims { get; } = [];
 
     public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
-        IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+        IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, IntegrityGivenUpRearm rearm, DateTimeOffset now, int limit,
         CancellationToken cancellationToken = default) {
-      TypeLaneClaims.Add((recheckedBefore, maxRepairAttempts, now, limit));
+      TypeLaneClaims.Add((recheckedBefore, rearm, now, limit));
       return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(
         [.. TypeLanes.Where(k => originIds.Contains(k.OriginServiceId)).Take(limit)]);
     }

@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.DependencyInjection;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Startup;
 using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 
@@ -126,7 +129,13 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
   public async Task PublishAsync(
       IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null,
       ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
-    await _requireAsync(OperatingCapabilities.MESSAGING_RELAY, cancellationToken).ConfigureAwait(false);
+    // #2713: an operating-mode control message on the control topic passes the messaging Hold, judged by its payload's
+    // own type; anything else on that topic, or that message anywhere else, is relayed like any other.
+    if (_isControlTopic(destination) && _isControlMessage(envelope, envelopeType)) {
+      await _requireControlPlaneAsync(cancellationToken).ConfigureAwait(false);
+    } else {
+      await _requireAsync(OperatingCapabilities.MESSAGING_RELAY, cancellationToken).ConfigureAwait(false);
+    }
     await Inner.PublishAsync(envelope, destination, envelopeType, preSerializedBytes, cancellationToken).ConfigureAwait(false);
   }
 
@@ -149,7 +158,12 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
   public async Task<ISubscription> SubscribeBatchAsync(
       Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination,
       TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) {
-    await _requireAsync(OperatingCapabilities.MESSAGING_CONSUME, cancellationToken).ConfigureAwait(false);
+    // #2713: the control topic is consumed while messaging is held, unless the broker belongs to another environment.
+    if (_isControlTopic(destination)) {
+      await _requireControlPlaneAsync(cancellationToken).ConfigureAwait(false);
+    } else {
+      await _requireAsync(OperatingCapabilities.MESSAGING_CONSUME, cancellationToken).ConfigureAwait(false);
+    }
     return await Inner.SubscribeBatchAsync(batchHandler, destination, batchOptions, cancellationToken).ConfigureAwait(false);
   }
 
@@ -192,6 +206,33 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
     }
   }
 
+  private static bool _isControlMessage(IMessageEnvelope? envelope, string? envelopeType) =>
+    envelope is not null && Fleet.OperatingModeControlTopic.IsControlMessage(envelope, envelopeType);
+
+  private static bool _isControlTopic(TransportDestination destination) =>
+    string.Equals(destination.Address, Fleet.OperatingModeControlTopic.NAME, StringComparison.Ordinal);
+
+  /// <summary>
+  /// Requires the control plane (#2713): resolves the state first, then refuses only when the broker belongs to another
+  /// environment.
+  /// </summary>
+  private async Task _requireControlPlaneAsync(CancellationToken cancellationToken) {
+    var state = _state.Current;
+    if (!state.ControlPlaneAllowed && !state.IsResolved) {
+      try {
+        state = await _state.EnsureResolvedAsync(cancellationToken).ConfigureAwait(false);
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        throw new CapabilityHeldException(
+          "The operating-mode control topic is held: the operating state is not resolved yet (" + ex.Message + "); nothing reached the broker", ex);
+      }
+    }
+    if (!state.ControlPlaneAllowed) {
+      throw new CapabilityHeldException(
+        "The operating-mode control topic is closed: the broker belongs to another environment (operating mode " + state.Mode
+        + ", " + state.Reason + "); nothing reached the broker");
+    }
+  }
+
   private async Task _requireAsync(string capability, CancellationToken cancellationToken) {
     var state = _state.Current;
     if (state.Can(capability)) {
@@ -229,7 +270,46 @@ public static class TransportRegistration {
     ArgumentNullException.ThrowIfNull(factory);
     services.AddWhizbangOperatingState();
     services.AddSingleton<ITransport>(sp => new OperatingModeTransportGuard(factory(sp), sp.GetRequiredService<IOperatingState>()));
+    // #2713: every service with a transport is on the operating-mode control topic, with no application wiring: fleet
+    // requests go out on it, this instance's events are published on it, and the service subscribes to it.
+    services.TryAddSingleton(static sp => new Fleet.OperatingModeControlTopicChannel(
+      sp.GetRequiredService<ITransport>(),
+      sp.GetService<Messaging.IEnvelopeSerializer>() ?? new Messaging.EnvelopeSerializer(),
+      _identityOf(sp),
+      _instanceOf(sp),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System,
+      sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicChannel>()));
+    services.TryAddSingleton<Fleet.IOperatingModeControlChannel>(static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicChannel>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Fleet.IOperatingModeEventSink, Fleet.OperatingModeControlTopicChannel>(
+      static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicChannel>()));
+    services.TryAddSingleton(static sp => new Fleet.OperatingModeControlTopicWorker(
+      sp.GetRequiredService<ITransport>(),
+      sp.GetRequiredService<OperatingStateEngine>(),
+      sp.GetRequiredService<Fleet.IOperatingFleetStore>(),
+      sp.GetService<Messaging.IEnvelopeSerializer>() ?? new Messaging.EnvelopeSerializer(),
+      _identityOf(sp),
+      // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
+      sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() ?? new Whizbang.Core.RunControl.WhizbangRunPermit(),
+      sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicWorker>()));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IOperatingModeGate, Fleet.OperatingModeControlTopicWorker>(
+      static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicWorker>()));
+    services.AddHostedServiceAtStage(Startup.StartupStage.Coordinate, static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicWorker>());
     return services;
+  }
+
+  private static Func<Fleet.OperatingModeIdentity> _identityOf(IServiceProvider sp) =>
+    () => OperatingModeServiceCollectionExtensions._identityOf(sp);
+
+  /// <summary>
+  /// The instance a control-topic message's hop names: the registered provider, or, when the application registers none,
+  /// one naming the same unnamed service its operating-mode events report, so the channel always holds one.
+  /// </summary>
+  private static IServiceInstanceProvider _instanceOf(IServiceProvider sp) {
+    if (sp.GetService<IServiceInstanceProvider>() is { } provider) {
+      return provider;
+    }
+    var identity = OperatingModeServiceCollectionExtensions._identityOf(sp);
+    return new ServiceInstanceProvider(identity.Instance, identity.Service, Environment.MachineName, Environment.ProcessId);
   }
 
   /// <summary>

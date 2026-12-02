@@ -2,7 +2,10 @@
 <!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
 <!-- #2605: breaks against the 0.4521.0 baseline that reached develop while package validation could not fail a run
      (the pack ended in `|| true`). Each was a deliberate pre-1.0 change; the owner reviewed and accepted all of them on
-     2026-11-27, and from then on a break that is not recorded here fails the run. Here: the pipeline behavior types and their audit behavior were removed, the partition assignment store moved to a published partition map with handover (new interface members, the old PublishAsync gone), the repair progress reading and its percent helper were replaced, schedules gained cancel-by-key and overdue claims (members added to IScheduleManager and IScheduleClaimer), and constructors and positional records of the work coordinator strategies, integrity, capability and flush types changed shape as their dependencies changed. -->
+     2026-11-27, and from then on a break that is not recorded here fails the run. Here: the pipeline behavior types and their audit behavior were removed, the partition assignment store moved to a published partition map with handover (new interface members, the old PublishAsync gone), the repair progress reading and its percent helper were replaced, schedules gained cancel-by-key and overdue claims (members added to IScheduleManager and IScheduleClaimer), and constructors and positional records of the work coordinator strategies, integrity, capability and flush types changed shape as their dependencies changed.
+     #2742 (2026-12-02, pre-1.0 break under the owner's standing rule): the idle ledger re-check's claim,
+     IntegrityClaimLedgerRecheckAsync, takes the re-arm (IntegrityGivenUpRearm) that lets it ask again for a row repair gave
+     up on, so the old signature is gone. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
@@ -161,6 +164,13 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.IDeferredOutboxChannel,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.IntegrityClaimLedgerRecheckAsync(System.Collections.Generic.IReadOnlyList{System.Guid},System.DateTimeOffset,System.DateTimeOffset,System.Int32,System.Threading.CancellationToken)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -336,6 +346,13 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.IDeferredOutboxChannel,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.IntegrityClaimLedgerRecheckAsync(System.Collections.Generic.IReadOnlyList{System.Guid},System.DateTimeOffset,System.DateTimeOffset,System.Int32,System.Threading.CancellationToken)</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

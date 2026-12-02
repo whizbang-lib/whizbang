@@ -40,6 +40,12 @@ internal static class PgSignalWire {
   /// <summary>The persisted runtime operating state changed (#2712); the payload is its new sequence.</summary>
   internal const string OPERATING_STATE_CHANNEL = "wh_operating_state";
 
+  /// <summary>A lock holding was released and its key handed off (#2714); the payload is the token.</summary>
+  internal const string LOCK_RELEASED_CHANNEL = "wh_lock_released";
+
+  /// <summary>A message was parked on a lock (#2714); the payload is its stream.</summary>
+  internal const string LOCK_WAITERS_CHANNEL = "wh_lock_waiters";
+
   /// <summary>One signal type's channel and its rebuild from a payload.</summary>
   /// <param name="SignalType">The signal type.</param>
   /// <param name="Channel">The channel it travels on.</param>
@@ -53,6 +59,8 @@ internal static class PgSignalWire {
     _payload<PartitionAssignmentPublishedSignal>(PARTITION_ASSIGNMENT_CHANNEL),
     _doorbell<MultiStreamWorkSignal>(MULTI_STREAM_WORK_CHANNEL),
     _payload<Whizbang.Core.OperatingMode.OperatingStateChangedSignal>(OPERATING_STATE_CHANNEL),
+    _payload<Whizbang.Core.Locks.LockReleasedSignal>(LOCK_RELEASED_CHANNEL),
+    _payload<Whizbang.Core.Locks.LockWaiterParkedSignal>(LOCK_WAITERS_CHANNEL),
   ];
 
   /// <summary>The binding for <paramref name="signalType"/>, or null when it travels on the bus's own channels.</summary>

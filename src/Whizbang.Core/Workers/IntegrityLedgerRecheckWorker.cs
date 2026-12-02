@@ -148,12 +148,15 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     }
 
     var threshold = now - TimeSpan.FromMinutes(_options.LedgerRecheckAfterMinutes);
+    // #2742: a claimed row repair gave up on is re-armed on a back-off (a fresh ladder, so the origin is asked again),
+    // and a given-up row on a stream archived here whose stored digest equals the origin's is healed by the claim.
+    var rearm = IntegrityGivenUpRearm.From(_options);
     var claimed = await coordinator.IntegrityClaimLedgerRecheckAsync(
-      [.. origins.Select(o => o.OriginServiceId)], threshold, now, _options.LedgerRecheckRowsPerTick, cancellationToken)
+      [.. origins.Select(o => o.OriginServiceId)], threshold, now, _options.LedgerRecheckRowsPerTick, rearm, cancellationToken)
       .ConfigureAwait(false);
     // #2723: and the type lanes repair gave up on, once per interval: their heal is a proof over the type's whole history.
     var typeLanes = await coordinator.IntegrityClaimTypeLaneRecheckAsync(
-      [.. origins.Select(o => o.OriginServiceId)], threshold, _options.MaxRepairAttemptsPerBucket, now,
+      [.. origins.Select(o => o.OriginServiceId)], threshold, rearm, now,
       _options.LedgerRecheckRowsPerTick, cancellationToken).ConfigureAwait(false);
     if (claimed.Count == 0 && typeLanes.Count == 0) {
       return;   // no row is older than the threshold: the re-check has caught up.

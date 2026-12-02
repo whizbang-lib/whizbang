@@ -916,7 +916,7 @@ public class WorkCoordinatorDefaultsTests {
   public async Task IntegrityClaimLedgerRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
-    var claimed = await coordinator.IntegrityClaimLedgerRecheckAsync([Guid.NewGuid()], DateTimeOffset.MinValue, DateTimeOffset.MinValue, 10);
+    var claimed = await coordinator.IntegrityClaimLedgerRecheckAsync([Guid.NewGuid()], DateTimeOffset.MinValue, DateTimeOffset.MinValue, 10, default);
 
     await Assert.That(claimed).IsEmpty().Because("#2115: an engine without the ledger has nothing to re-check");
   }
@@ -1361,7 +1361,7 @@ public class WorkCoordinatorDefaultsTests {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
     var at = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
 
-    var claimed = await coordinator.IntegrityClaimTypeLaneRecheckAsync([Guid.Empty], at, 8, at, 10);
+    var claimed = await coordinator.IntegrityClaimTypeLaneRecheckAsync([Guid.Empty], at, new IntegrityGivenUpRearm(8, TimeSpan.FromHours(1), TimeSpan.FromDays(1)), at, 10);
 
     await Assert.That(claimed).IsEmpty()
       .Because("#2723: an engine with no ledger has no type lane repair gave up on to recheck");

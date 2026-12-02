@@ -276,6 +276,48 @@
       ]
     },
     {
+      "pinnedId": "58d0a7e3-1f4b-4c92-a6e8-9c2b5d7f0a31",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.EnvironmentRebound",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "c3e56b28-7a91-4f0d-9d4e-0b8a2f71c6e5",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.EnvironmentRestoreDetected",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "71b4d0c9-2e6f-4a35-8c81-5d97e3a0f6b2",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRejected",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "2c7e9a14-5b36-4d80-9f1e-8a43c6d2b507",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRequested",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "e4a81f37-9d20-4c6b-8b5a-1f6d3c9e7a02",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChanged",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6f1d3a52-8c47-4e09-b2d1-7a5e9c0f3b84",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "d4e8c1a6-9b03-4f27-8a5e-1c7b2d9e6f04",
       "clrTypeName": "Whizbang.Core.Perspectives.Compacted",
       "kind": "event",

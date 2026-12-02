@@ -147,7 +147,8 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
   // Through the interface, as the re-check worker calls it.
   private static Task<IReadOnlyList<IntegrityRepairDrainItem>> _claimAsync(
       IWorkCoordinator coordinator, Guid origin, DateTimeOffset now, int limit) =>
-    coordinator.IntegrityClaimLedgerRecheckAsync([origin], now - _threshold, now, limit);
+    coordinator.IntegrityClaimLedgerRecheckAsync([origin], now - _threshold, now, limit,
+      new IntegrityGivenUpRearm(8, TimeSpan.FromDays(3650), TimeSpan.FromDays(3650)));
 
   /// <summary>Reports one deficit bucket of a new stream at <paramref name="reportedAt"/> and returns its key.</summary>
   private static async Task<IntegrityRepairLedger.DivergenceKey> _reportAsync(

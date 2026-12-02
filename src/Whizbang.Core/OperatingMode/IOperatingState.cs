@@ -123,6 +123,39 @@ public interface IOperatingModeController {
   /// <returns>The effective state after the rebind.</returns>
   /// <exception cref="InvalidOperationException">No environment fence is registered.</exception>
   Task<OperatingStateSnapshot> RebindEnvironmentAsync(string reason, string actor, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Requests <paramref name="mode"/> for every service in <paramref name="scope"/> (#2713): publishes
+  /// <see cref="Fleet.RequestOperatingModeChange"/> on the control topic every service subscribes to, under a fleet
+  /// sequence newer than any this service has seen. Each receiving service (this one included) authorizes and applies
+  /// it under the same precedence as a runtime request. With no transport registered it is applied to this service
+  /// alone.
+  /// </summary>
+  /// <param name="mode">The mode to request; Normal releases what an earlier runtime or fleet request imposed.</param>
+  /// <param name="scope">Which services it is for.</param>
+  /// <param name="reason">Why; required, recorded by every receiving service.</param>
+  /// <param name="actor">Who; required, recorded by every receiving service.</param>
+  /// <param name="expiresAt">When set, the request releases itself at that time.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The request's id and sequence, and whether it was published or applied here alone.</returns>
+  /// <exception cref="ArgumentException">The mode is unknown or reserved.</exception>
+  Task<Fleet.OperatingModeFleetRequestResult> RequestFleetAsync(
+      string mode, Fleet.OperatingModeScope scope, string reason, string actor, DateTimeOffset? expiresAt,
+      CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Requests <paramref name="mode"/> for every service in <paramref name="scope"/>, with no expiry (#2713); see
+  /// <see cref="RequestFleetAsync(string, Fleet.OperatingModeScope, string, string, DateTimeOffset?, CancellationToken)"/>.
+  /// </summary>
+  /// <param name="mode">The mode to request.</param>
+  /// <param name="scope">Which services it is for.</param>
+  /// <param name="reason">Why; required.</param>
+  /// <param name="actor">Who; required.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The request's id and sequence, and whether it was published or applied here alone.</returns>
+  Task<Fleet.OperatingModeFleetRequestResult> RequestFleetAsync(
+      string mode, Fleet.OperatingModeScope scope, string reason, string actor, CancellationToken cancellationToken = default) =>
+    RequestFleetAsync(mode, scope, reason, actor, null, cancellationToken);
 }
 
 /// <summary>The answer to a runtime mode request or release.</summary>
@@ -208,7 +241,22 @@ public interface IOperatingModeGate {
 /// <docs>operations/operating-mode/changing-the-mode#runtime-api</docs>
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateEngineTests.cs</tests>
 public sealed record PersistedOperatingState(
-    string Mode, string Reason, string Actor, long Sequence, DateTimeOffset ChangedAt, Guid? BindingId, Guid RequestId);
+    string Mode, string Reason, string Actor, long Sequence, DateTimeOffset ChangedAt, Guid? BindingId, Guid RequestId) {
+  /// <summary>Which source wrote it: a runtime request on this service, or a fleet request (#2713).</summary>
+  public OperatingStateSource Source { get; init; } = OperatingStateSource.Runtime;
+
+  /// <summary>
+  /// The highest fleet sequence this service has applied (#2713): the fencing token a fleet request must exceed. Kept
+  /// whatever a runtime request writes over the row.
+  /// </summary>
+  public long FleetSequence { get; init; }
+
+  /// <summary>The last fleet request applied (#2713); a delivery of it again is a duplicate.</summary>
+  public Guid? FleetRequestId { get; init; }
+
+  /// <summary>When the request in force releases itself (#2713); null when it does not.</summary>
+  public DateTimeOffset? ExpiresAt { get; init; }
+}
 
 /// <summary>
 /// Where the runtime source is persisted (a single row) with its append-only history. The Postgres drivers register one;
@@ -244,4 +292,17 @@ public interface IOperatingStateStore {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the row is written.</returns>
   Task RecordAsync(OperatingStateSource source, string fromMode, string toMode, string reason, string actor, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// Persists a fleet request (#2713) as the runtime row (source Fleet), appends its history row and announces it, in
+  /// one transaction, only when its fleet sequence is higher than the row's: the database decides between two instances
+  /// that received the same request, or a late one.
+  /// </summary>
+  /// <param name="request">The request.</param>
+  /// <param name="mode">Its mode, canonical.</param>
+  /// <param name="bindingId">The current environment binding, or null when no fence runs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The row as persisted, or null when a request at least as new was applied first.</returns>
+  Task<PersistedOperatingState?> WriteFleetAsync(
+      Fleet.RequestOperatingModeChange request, string mode, Guid? bindingId, CancellationToken cancellationToken);
 }

@@ -709,6 +709,31 @@ public sealed class StreamIntegrityOptions {
   public int MaxRepairAttemptsPerBucket { get; set; } = 8;
 
   /// <summary>
+  /// #2742: minutes after repair gives up on a ledger row (marked unhealable or exhausted, or at
+  /// <see cref="MaxRepairAttemptsPerBucket"/>) before the idle ledger re-check gives it a fresh repair ladder, so the
+  /// origin is asked again (default 60). Each re-arm the row has already had doubles the wait, up to
+  /// <see cref="GivenUpRearmMaxMinutes"/>, so a row that keeps giving up is asked less and less often instead of
+  /// bouncing between asking and giving up. A row still being repaired is never re-armed. Must be at least 1; host start
+  /// fails otherwise.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckTick_ClaimsReArmRowsRepairGaveUpOn_OnTheConfiguredBackOffAsync</tests>
+  public int GivenUpRearmAfterMinutes { get; set; } = 60;
+
+  /// <summary>
+  /// #2742: the longest wait, in minutes, between repair giving up on a ledger row and the idle ledger re-check
+  /// re-arming it, however often it was re-armed before (default 1440, one day). A gap that stays unrepairable is
+  /// asked for at most this often, and one that becomes repairable (a release fixed the reason, or the origin can now
+  /// answer) is asked for within this long. Must be at least <see cref="GivenUpRearmAfterMinutes"/>; host start fails
+  /// otherwise.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckTick_ClaimsReArmRowsRepairGaveUpOn_OnTheConfiguredBackOffAsync</tests>
+  public int GivenUpRearmMaxMinutes { get; set; } = 1440;
+
+  /// <summary>
   /// How long a requested bucket waits for its answer before it may be asked for again, in minutes (default 180).
   /// A request is answered by a redelivery bundle; the bucket is not requested while the answer is on the way, and a
   /// bundle that lands for it stops the asking until the next comparison decides (#2029). The answer can wait in the

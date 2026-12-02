@@ -4,7 +4,10 @@
      (the pack ended in `|| true`). Each was a deliberate pre-1.0 change; the owner reviewed and accepted all of them on
      2026-11-27, and from then on a break that is not recorded here fails the run. Here: the event store, work coordinator and startup assessor constructors changed with their dependencies.
      #2663 (2026-11-30, pre-1.0 break accepted by the owner's standing rule): SplitDocumentRegistry.Register and WithColumns take
-     the promoted columns as one typed object instead of object?[], which the PostgreSQL provider could not type over jsonb. -->
+     the promoted columns as one typed object instead of object?[], which the PostgreSQL provider could not type over jsonb.
+     #2742 (2026-12-02, pre-1.0 break under the owner's standing rule): the idle ledger re-check's claim,
+     IntegrityClaimLedgerRecheckAsync, takes the re-arm (IntegrityGivenUpRearm) that lets it ask again for a row repair gave
+     up on, so the old signature is gone. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -72,6 +75,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.WithColumns``1(``0,System.Object[])</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator`1.IntegrityClaimLedgerRecheckAsync(System.Collections.Generic.IReadOnlyList{System.Guid},System.DateTimeOffset,System.DateTimeOffset,System.Int32,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator`1.IntegrityClaimLedgerRecheckAsync(System.Collections.Generic.IReadOnlyList{System.Guid},System.DateTimeOffset,System.DateTimeOffset,System.Int32,System.Threading.CancellationToken)</Target>
     <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

@@ -24,7 +24,8 @@ namespace Whizbang.Data.Postgres.OperatingMode;
 /// </remarks>
 /// <docs>operations/operating-mode/environment-fence</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingStateSqlTests.cs</tests>
-public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBindingStore {
+public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBindingStore {
+  private const string REQUEST_ID_PARAMETER = "request_id";
   private const string BINDING_COLUMNS = "binding_id, db_host, db_name, broker_namespace, environment_id, bound_at, bound_by";
 
   private readonly WhizbangNotificationOptions _options;
@@ -64,7 +65,8 @@ public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBi
   public async Task<PersistedOperatingState?> ReadAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var cmd = new NpgsqlCommand(
-      "SELECT mode, reason, actor, sequence, changed_at, binding_id, request_id FROM wh_operating_state WHERE id = 1", conn);
+      "SELECT mode, reason, actor, sequence, changed_at, binding_id, request_id, source, fleet_sequence, fleet_request_id, expires_at "
+      + "FROM wh_operating_state WHERE id = 1", conn);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
@@ -73,7 +75,42 @@ public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBi
       reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3),
       reader.GetFieldValue<DateTimeOffset>(4),
       await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(5),
-      reader.GetGuid(6));
+      reader.GetGuid(6)) {
+      // #2713: who wrote it, the fencing token, and the expiry.
+      Source = string.Equals(reader.GetString(7), nameof(OperatingStateSource.Fleet), StringComparison.Ordinal)
+        ? OperatingStateSource.Fleet : OperatingStateSource.Runtime,
+      FleetSequence = reader.GetInt64(8),
+      FleetRequestId = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(9),
+      ExpiresAt = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<DateTimeOffset>(10),
+    };
+  }
+
+  /// <inheritdoc />
+  public async Task<PersistedOperatingState?> WriteFleetAsync(
+      Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange request, string mode, Guid? bindingId, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(request);
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new NpgsqlCommand(
+      "SELECT sequence, changed_at FROM wh_request_fleet_operating_mode(@mode, @request_id, @reason, @actor, @binding_id, @fleet_sequence, @expires_at)",
+      conn);
+    cmd.Parameters.AddWithValue(nameof(mode), mode);
+    cmd.Parameters.AddWithValue(REQUEST_ID_PARAMETER, request.RequestId);
+    cmd.Parameters.AddWithValue("reason", request.Reason);
+    cmd.Parameters.AddWithValue("actor", request.Actor);
+    cmd.Parameters.Add(new NpgsqlParameter("binding_id", NpgsqlDbType.Uuid) { Value = (object?)bindingId ?? DBNull.Value });
+    cmd.Parameters.AddWithValue("fleet_sequence", request.FleetSequence);
+    cmd.Parameters.Add(new NpgsqlParameter("expires_at", NpgsqlDbType.TimestampTz) { Value = (object?)request.ExpiresAt ?? DBNull.Value });
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      return null;
+    }
+    return new PersistedOperatingState(
+      mode, request.Reason, request.Actor, reader.GetInt64(0), reader.GetFieldValue<DateTimeOffset>(1), bindingId, request.RequestId) {
+      Source = OperatingStateSource.Fleet,
+      FleetSequence = request.FleetSequence,
+      FleetRequestId = request.RequestId,
+      ExpiresAt = request.ExpiresAt,
+    };
   }
 
   /// <inheritdoc />
@@ -83,7 +120,7 @@ public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBi
     await using var cmd = new NpgsqlCommand(
       "SELECT sequence, changed_at FROM wh_request_operating_mode(@mode, @request_id, @reason, @actor, @binding_id)", conn);
     cmd.Parameters.AddWithValue(nameof(mode), mode);
-    cmd.Parameters.AddWithValue("request_id", requestId);
+    cmd.Parameters.AddWithValue(REQUEST_ID_PARAMETER, requestId);
     cmd.Parameters.AddWithValue(nameof(reason), reason);
     cmd.Parameters.AddWithValue(nameof(actor), actor);
     cmd.Parameters.Add(new NpgsqlParameter("binding_id", NpgsqlDbType.Uuid) { Value = (object?)bindingId ?? DBNull.Value });
@@ -203,6 +240,11 @@ public sealed class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBi
       reader.GetFieldValue<DateTimeOffset>(5),
       reader.GetString(6));
   }
+
+  /// <summary>Opens a connection the way every other write of the store does (#2714: the dry-run ledger's writer).</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The open connection.</returns>
+  internal Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken) => _openAsync(cancellationToken);
 
   private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback()).WithAppliedSearchPath();
