@@ -227,6 +227,9 @@ public partial class CoordinationSourceGuardTests {
     ["src/Whizbang.Data.EFCore.Postgres/ManagedSchemaReconcileStep.cs"] = MAINTENANCE_STEP,
     ["src/Whizbang.Data.EFCore.Postgres/PhysicalColumnFillMaintenanceStep.cs"] = MAINTENANCE_STEP,
     ["src/Whizbang.Core/Dispatcher.cs"] = "claims an emission key while handling a message it already holds: deduplication, not work taken",
+    ["src/Whizbang.Sagas/Services/DispatcherSagaEventEmitter.cs"] = "claims an emission key so a saga run's abandon "
+      + "deadline is published once (#2693): deduplication of an emission made inside work the caller already holds "
+      + "(an initiation, a delivered tick, the maintenance sweep), not work taken",
     ["src/Whizbang.Core/Fingerprint/TypeDefinitionReconciler.cs"] = "a startup reconcile, once per window, before the instance takes work",
     ["src/Whizbang.Testing/Workers/WorkCoordinatorPumpAdapter.cs"] = "a test harness's manual pump, never hosted",
   };

@@ -50,6 +50,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// WHIZ038: a saga that declares no abandon timeframe, or one that is not a positive duration. An error from the
   /// start, with no default: how long a run may go without an outcome is a property of the domain.
   /// </summary>
+  /// <docs>operations/diagnostics/whiz038</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_SagaWithoutAbandonAfter_ReportsTheErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfterNotADuration_ReportsTheErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfterZeroOrNegative_ReportsTheErrorAsync</tests>
   private static readonly DiagnosticDescriptor _whiz038NoAbandonTimeframe = new(
     id: "WHIZ038",
     title: "Saga declares no abandon timeframe",
