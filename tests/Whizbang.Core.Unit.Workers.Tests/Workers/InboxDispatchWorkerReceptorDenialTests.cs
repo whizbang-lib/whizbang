@@ -145,7 +145,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
   [Test]
   public async Task Dispatch_AWaitCommandWhoseLockIsHeld_IsParked_AndAFreeOneRunsAsync() {
     var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-    var store = new Whizbang.Core.Locks.InMemoryNamedLockStore(time);
+    var store = new Whizbang.Core.Locks.InMemoryNamedLockStore(time) { CanPark = true };
     var named = new Whizbang.Core.Locks.NamedLocks(store, new Whizbang.Core.Locks.LockOptions(), time, Guid.NewGuid, () => null,
       new NoLockEvents(), NullLogger<Whizbang.Core.Locks.NamedLocks>.Instance);
     _ = await named.AcquireAsync<InboxWaitLock>("held", Guid.NewGuid());

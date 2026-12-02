@@ -158,6 +158,7 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
     var returned = await store.RedispatchParkedAsync(10, default);
     var reentered = await store.AcquireAsync(_call(op, _request(definition)), default);
 
+    await Assert.That(store.CanPark).IsTrue();
     await Assert.That(parked.RequestSeq.HasValue).IsTrue();
     await Assert.That(inboxWhileParked).IsEqualTo(0L);
     await Assert.That(waiter.Parked).IsTrue();

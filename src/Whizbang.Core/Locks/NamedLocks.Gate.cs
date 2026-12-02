@@ -139,7 +139,7 @@ public sealed partial class NamedLocks {
   /// <summary>
   /// On the inbox path, a command whose locks resolve to Wait is parked when they are not free (D10): its inbox row moves
   /// onto the waiter of the first blocked key, and on grant it returns to the inbox, re-entering its holding. A free key is
-  /// acquired here and re-entered by the receptor.
+  /// acquired here and re-entered by the receptor. A store that cannot park leaves the command to wait in its receptor.
   /// </summary>
   /// <param name="message">The command.</param>
   /// <param name="envelope">Its envelope (the inbox row's message id).</param>
@@ -150,7 +150,7 @@ public sealed partial class NamedLocks {
   public async Task<bool> TryParkAsync(object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(message);
     ArgumentNullException.ThrowIfNull(envelope);
-    if (LockUseRegistry.For(message.GetType()) is not { Takes.Count: > 0 } uses) {
+    if (!_store.CanPark || LockUseRegistry.For(message.GetType()) is not { Takes.Count: > 0 } uses) {
       return false;
     }
     var messageId = envelope.MessageId.Value;

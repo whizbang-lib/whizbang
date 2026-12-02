@@ -707,5 +707,9 @@ Choices the plan and D1 to D15 did not settle, made in the plan's spirit:
 13. **An inbox Wait command is parked before its PreInbox stage** (`InboxDispatchWorker`, after admission): a free key is
     acquired there and re-entered by the receptor, so the parked path never runs a receptor it would have to undo.
 
+14. **Only a store that keeps the inbox parks** (`INamedLockStore.CanPark`: the Postgres store yes, the in-memory one
+    no by default), so a host without a database lets a Wait command wait in its receptor instead of parking it where
+    nothing would return it.
+
 Remaining (not in this PR): slice 6 (saga lifetime and step-range locks, watchdog renewal, OnLost rollback, and the
 generator's saga order checks), and slice 11 (perspective rebuild integration, later by the plan).

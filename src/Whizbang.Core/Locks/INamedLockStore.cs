@@ -64,6 +64,12 @@ public interface INamedLockStore {
   Task<LockEnqueueResult> EnqueueAsync(LockWaitCall wait, CancellationToken cancellationToken);
 
   /// <summary>
+  /// Whether <see cref="ParkAsync"/> can park an inbox command: only a store that keeps the inbox can move its row onto a
+  /// waiter and return it on grant. Without it, a Wait command waits in its receptor instead.
+  /// </summary>
+  bool CanPark { get; }
+
+  /// <summary>
   /// Parks a claimed inbox command as a waiter (D10): its inbox row moves onto the waiter, and on grant the command's
   /// operation holds the key and the row returns to the inbox.
   /// </summary>

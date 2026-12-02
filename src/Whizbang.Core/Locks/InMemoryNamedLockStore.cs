@@ -38,6 +38,12 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   /// </summary>
   public Func<long, DateTimeOffset, bool>? CarriedBy { get; set; }
 
+  /// <summary>
+  /// Whether it parks inbox commands (false by default: it keeps no inbox, so a parked command would come back only through
+  /// <see cref="TakeGrantedParked"/>, which a host must then re-dispatch itself).
+  /// </summary>
+  public bool CanPark { get; set; }
+
   /// <summary>Whether a session holder's instance is alive; null: every instance is.</summary>
   public Func<Guid, bool>? InstanceAlive { get; set; }
 

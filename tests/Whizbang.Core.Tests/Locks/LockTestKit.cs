@@ -85,7 +85,7 @@ internal sealed class RecordingLockEventSink : ILockEventSink {
 internal sealed class LockTestKit {
   public LockTestKit(LockOptions? options = null, INamedLockStore? store = null) {
     Time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-    Memory = new InMemoryNamedLockStore(Time);
+    Memory = new InMemoryNamedLockStore(Time) { CanPark = true };
     Store = store ?? Memory;
     Sink = new RecordingLockEventSink();
     Options = options ?? new LockOptions();
@@ -145,6 +145,7 @@ internal sealed class FaultingLockStore(INamedLockStore inner) : INamedLockStore
   public Task<int> RenewOperationAsync(Guid operationId, CancellationToken cancellationToken) => inner.RenewOperationAsync(operationId, cancellationToken);
   public Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken) => inner.IsHeldAsync(token, cancellationToken);
   public Task<LockEnqueueResult> EnqueueAsync(LockWaitCall wait, CancellationToken cancellationToken) => inner.EnqueueAsync(wait, cancellationToken);
+  public bool CanPark => inner.CanPark;
   public Task<LockEnqueueResult> ParkAsync(Guid messageId, LockWaitCall wait, CancellationToken cancellationToken) => inner.ParkAsync(messageId, wait, cancellationToken);
   public Task<LockPickup> PickupAsync(long requestSeq, CancellationToken cancellationToken) => inner.PickupAsync(requestSeq, cancellationToken);
   public Task<bool> AbandonWaitAsync(long requestSeq, string reason, CancellationToken cancellationToken) => inner.AbandonWaitAsync(requestSeq, reason, cancellationToken);

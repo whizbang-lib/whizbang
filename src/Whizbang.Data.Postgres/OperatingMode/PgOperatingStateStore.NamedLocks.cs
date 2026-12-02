@@ -158,6 +158,10 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   }
 
   /// <inheritdoc />
+  /// <remarks>Always: the inbox row moves onto the waiter and 871's re-dispatcher returns it on grant.</remarks>
+  public bool CanPark => true;
+
+  /// <inheritdoc />
   public async Task<LockEnqueueResult> ParkAsync(Guid messageId, LockWaitCall wait, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(wait);
     wait.Request.Validate();

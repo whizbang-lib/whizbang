@@ -175,6 +175,18 @@ public sealed class LockGateTests {
   }
 
   [Test]
+  public async Task Park_AStoreThatCannotPark_LeavesTheCommandToWaitInItsReceptorAsync() {
+    var kit = new LockTestKit(store: new InMemoryNamedLockStore(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch)));
+    var held = new TakeWaiting("held", Guid.NewGuid());
+    _ = await kit.Locks.AcquireAsync<TestWaitingLock>("held", Guid.NewGuid());
+
+    var parked = await kit.Locks.TryParkAsync(held, LockTestKit.Envelope(held), default);
+
+    await Assert.That(parked).IsFalse();
+    await Assert.That(await kit.Store.WaitersAsync(LockFilter.All, default)).IsEmpty();
+  }
+
+  [Test]
   public async Task Park_AsADeadlocksVictim_TheCommandIsDroppedAndRefusedAsync() {
     var kit = new LockTestKit();
     var older = Guid.NewGuid();
