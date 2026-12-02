@@ -57,7 +57,10 @@ public sealed class OperatingModeHttpMessageHandlerBuilderFilter(ExternalEffectG
 /// <docs>operations/operating-mode/app-hooks#http-egress-filter</docs>
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
 public sealed class OperatingModeHttpHandler : DelegatingHandler {
-  /// <summary>The header a request the operating state did not send carries in its synthetic response: the effective mode.</summary>
+  /// <summary>
+  /// The header a request the operating state did not send carries in its synthetic response: the capability's outcome
+  /// that stopped it (for example <c>Suppress</c>), not the operating mode's name.
+  /// </summary>
   public const string HEADER = "X-Whizbang-Operating-Mode";
 
   private readonly IExternalEffectGate _gate;

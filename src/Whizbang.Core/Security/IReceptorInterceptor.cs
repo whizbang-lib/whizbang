@@ -82,7 +82,8 @@ public sealed record InterceptorResult(
   /// <see cref="DeniedAction.Throw"/>.
   /// </summary>
   /// <docs>operations/operating-mode/app-hooks#requires-capability</docs>
-  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/RequiresCapabilityTests.cs:RequiresCapability_Hold_LeavesTheMessageInTheInbox_UntilTheCapabilityReturnsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/RequiresCapabilityTests.cs:RequiresCapability_Hold_NamesTheHeldCapability_SoTheInboxCanParkItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerReceptorDenialTests.cs:Dispatch_HeldCapability_ParksTheMessage_WithNoFailureCompletionOrDeadLetterAsync</tests>
   public string? HeldCapability { get; init; }
 
   /// <summary>Convenience: a permissive result.</summary>
