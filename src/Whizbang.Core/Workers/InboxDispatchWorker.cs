@@ -708,11 +708,25 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // domain triggers).
       var stateOnly = work.Envelope.StateOnly;
 
+      // #2714: a message of a stream with a message parked on an operating-mode hold parks behind it, so the stream keeps
+      // its order; the parked streams are known in this process, so any other message costs no database read.
+      var locks = scope.ServiceProvider.GetService<Whizbang.Core.OperatingMode.OperatingModeLocks>();
+      if (!stateOnly && locks is not null && await locks.ParkBehindAsync(work.MessageId, work.StreamId, ct)) {
+        _releaseTerminal(work.MessageId);
+        return;
+      }
+
       // The receptor interceptors are asked before the row is completed (#1996), so a denied message can still be
       // dead-lettered or retried. A host with no interceptor returns at once.
       if (!stateOnly && typedEnvelope is not null && receptorInvoker is not null) {
         var admission = await receptorInvoker.EvaluateAdmissionAsync(typedEnvelope, ReceptorDenial.InboxHandlingStages, ct);
         if (!admission.Allow) {
+          // #2714: a capability on Hold parks the message on its lock in place of its completion: no attempt is spent and
+          // nothing is dead-lettered; it returns to the inbox when the capability does.
+          if (admission.HeldCapability is { } held && locks is not null && await locks.ParkAsync(work.MessageId, held, work.StreamId, ct)) {
+            _releaseTerminal(work.MessageId);
+            return;
+          }
           await _handleReceptorDenialAsync(work, admission, ct);
           return;
         }

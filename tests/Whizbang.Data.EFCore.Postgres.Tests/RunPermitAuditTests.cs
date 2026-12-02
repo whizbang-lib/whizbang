@@ -106,6 +106,9 @@ public sealed class RunPermitAuditTests {
     "DefaultBackupTickRegistrar", "IdleActivityTouchHookBinder", "IntegritySweepScheduler",
     // Operator-driven or fleet-wide recovery: it returns dead letters to the queues for every instance; this instance
     // takes them back only through the claim worker and the consumer, which obey the permit.
+    // The operating mode's locks (#2714): opens and releases holdings as the operating state changes and hands parked
+    // messages back to the inbox, where only the claim worker, which obeys the permit, takes them.
+    "OperatingModeLocks",
     "DeadLetterRecoveryWorker", "TransportDeadLetterDrainWorker", "SubscriptionExpansionWorker",
   };
 

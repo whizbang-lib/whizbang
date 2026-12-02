@@ -305,6 +305,7 @@
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.0, )",
           "Microsoft.Extensions.FileSystemGlobbing": "[11.0.0, )",
           "Microsoft.Extensions.Hosting": "[11.0.0, )",
+          "Microsoft.Extensions.Http": "[11.0.0, )",
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
       },
@@ -354,6 +355,16 @@
           "Microsoft.Extensions.Logging.Debug": "11.0.0",
           "Microsoft.Extensions.Logging.EventLog": "11.0.0",
           "Microsoft.Extensions.Logging.EventSource": "11.0.0"
+        }
+      },
+      "Microsoft.Extensions.Http": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.0, )",
+        "resolved": "11.0.0",
+        "contentHash": "Pa5xJYtE5weFzv8sRwei1yvqCc05PareJABDtUSigzyj0xmrnG7ZU5VBy0hf5tgh7HN3/psGiOQouw5PLaQD8w==",
+        "dependencies": {
+          "Microsoft.Extensions.Diagnostics": "11.0.0",
+          "Microsoft.Extensions.Logging": "11.0.0"
         }
       },
       "TUnit.Assertions": {

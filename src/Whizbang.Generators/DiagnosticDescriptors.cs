@@ -1237,6 +1237,45 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
+  // WHIZ181: A [RequiresCapability] receptor the generator cannot register
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ181: Error - a class carries [RequiresCapability] but generated code cannot name it, so the operating state
+  /// would not be applied to it (#2714).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz181</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/RequiresCapabilityRegistryGeneratorTests.cs:Generator_AnUnnameableReceptor_IsReportedNotRegisteredAsync</tests>
+  public static readonly DiagnosticDescriptor RequiresCapabilityNotRegistrable = new(
+      id: "WHIZ181",
+      title: "A [RequiresCapability] receptor cannot be registered",
+      messageFormat: "{0} carries [RequiresCapability], but generated code cannot name it, so its capability would never be checked. Make it a non-generic internal or public class.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The operating state is applied to a receptor from a registry the generator fills at module load, because Whizbang.Core reads no attribute by reflection. A private or protected nested class, or an open generic one, cannot be named from the generated registration, and a receptor whose external effect is never gated must not build."
+  );
+
+  // ==========================================================================
+  // WHIZ182: An external-effect decorator the generator cannot write
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ182: Error - <c>AddExternalEffect&lt;T&gt;</c> names a type the generator cannot decorate (#2714).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz182</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ExternalEffectDecoratorGeneratorTests.cs:Generator_AnUndecoratableType_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor ExternalEffectNotDecoratable = new(
+      id: "WHIZ182",
+      title: "An external-effect decorator cannot be generated",
+      messageFormat: "AddExternalEffect<{0}> cannot gate {0}: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "AddExternalEffect<T> routes every call on T through the external-effect gate with a decorator generated at compile time. T must be an interface generated code can name, and every member must be a method without ref, out or in parameters or returns and without type parameters, a property, or an event."
+  );
+
+  // ==========================================================================
   // WHIZ900: Perspective sync in receptor safety
   // ==========================================================================
 

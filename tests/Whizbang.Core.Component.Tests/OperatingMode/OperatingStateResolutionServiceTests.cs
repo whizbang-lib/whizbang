@@ -150,4 +150,35 @@ public class OperatingStateResolutionServiceTests {
     await Assert.That(state.Attempts).IsEqualTo(1);
     await Assert.That(service.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
   }
+
+  private sealed class SignalingSink : Whizbang.Core.OperatingMode.Fleet.IOperatingModeEventSink {
+    public TaskCompletionSource<Whizbang.Core.OperatingMode.Fleet.IOperatingModeEvent> First { get; } =
+      new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public ValueTask OnEventAsync(Whizbang.Core.OperatingMode.Fleet.IOperatingModeEvent operatingModeEvent, CancellationToken cancellationToken) {
+      First.TrySetResult(operatingModeEvent);
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  [Test]
+  public async Task OnceResolved_TheStateIsReportedOnce_SoAFreshFleetReportsWithoutBeingAskedAsync() {
+    var sink = new SignalingSink();
+    using var engine = new OperatingStateEngine(
+      new Microsoft.Extensions.Options.OptionsMonitor<OperatingModeOptions>(
+        new Microsoft.Extensions.Options.OptionsFactory<OperatingModeOptions>([], []), [], new Microsoft.Extensions.Options.OptionsCache<OperatingModeOptions>()),
+      [], null, null, [], null, null, null, null, null, null) {
+      EventSinks = () => [sink],
+      Identity = () => new Whizbang.Core.OperatingMode.Fleet.OperatingModeIdentity("billing", Guid.Empty),
+    };
+    using var service = new OperatingStateResolutionService(engine, null, new FakeTimeProvider(), TimeSpan.FromSeconds(5), null);
+
+    await service.StartAsync(CancellationToken.None);
+    var reported = (Whizbang.Core.OperatingMode.Fleet.OperatingModeChanged)await sink.First.Task;
+    await service.StopAsync(CancellationToken.None);
+
+    await Assert.That(reported.From).IsNull();
+    await Assert.That(reported.To).IsEqualTo(OperatingModes.NORMAL);
+    await Assert.That(reported.Service).IsEqualTo("billing");
+  }
 }

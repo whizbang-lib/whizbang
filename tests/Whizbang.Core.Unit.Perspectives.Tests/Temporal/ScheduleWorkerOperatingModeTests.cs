@@ -121,5 +121,8 @@ public class ScheduleWorkerOperatingModeTests {
       throw new NotSupportedException();
     public Task RecordAsync(OperatingStateSource source, string fromMode, string toMode, string reason, string actor, CancellationToken cancellationToken) =>
       Task.CompletedTask;
+    public Task<PersistedOperatingState?> WriteFleetAsync(
+        Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange request, string mode, Guid? bindingId, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
   }
 }

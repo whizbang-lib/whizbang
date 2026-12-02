@@ -129,11 +129,17 @@ public sealed class DbMechanism {
   /// </summary>
   public static readonly DbMechanism Rebuild = new("rebuild");
 
+  /// <summary>
+  /// The operating mode's locks (#2714): holdings opened and released as capabilities change, messages parked on a held
+  /// capability, and their hand-off back to the inbox.
+  /// </summary>
+  public static readonly DbMechanism Locks = new("locks");
+
   /// <summary>Every mechanism, <see cref="Untagged"/> included: the complete set of tag values.</summary>
   public static IReadOnlyList<DbMechanism> All { get; } = [
     Untagged, Claim, Heartbeat, Perspective, CompletionFlush, Lease, Inbox, Outbox, Maintenance, Coalesce,
     IntegrityCheckpoint, IntegrityAudit, IntegrityRepair, IntegrityRecheck, IntegrityDelivery, OriginReattribution,
     Subscription, TableStatistics, Schedule, Standby, TypeRegistry, NotifyStatistics, Role, Lifecycle, DeadLetter,
-    MultiStream, CommitOrder, Signals, Startup, Rebuild,
+    MultiStream, CommitOrder, Signals, Startup, Rebuild, Locks,
   ];
 }
