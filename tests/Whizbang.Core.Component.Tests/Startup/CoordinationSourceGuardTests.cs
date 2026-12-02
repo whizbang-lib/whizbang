@@ -125,6 +125,9 @@ public partial class CoordinationSourceGuardTests {
     ["wh_claim_multi_stream_work"] = "the partition assignment's lease, as claim_work reads it",
     ["wh_partition_map_is_valid"] = "the published map's lease, and past it every member judged by the one liveness rule "
       + "(wh_live_instance_ids, #2554)",
+    ["_wh_lock_void_reason"] = "a named lock's own lease (#1390): an operation's holding outlives its instance by design; a "
+      + "session holding is also judged by the one liveness rule (wh_instance_is_live)",
+    ["wh_lock_renew_operation"] = "renews only a named-lock holding whose own lease has not run out (#1390); it judges no instance",
   };
 
   /// <summary>SQL functions (by their last definition) that may take a SESSION advisory lock.</summary>

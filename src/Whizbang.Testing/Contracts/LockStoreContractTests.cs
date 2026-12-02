@@ -107,7 +107,7 @@ public abstract class LockStoreContractTests {
     await Assert.That(again.IsGranted).IsTrue();
     await Assert.That(again.Grants[0].Token).IsEqualTo(first.Grants[0].Token);
     await Assert.That(again.Grants[0].Reentered).IsTrue();
-    await Assert.That((await store.ListHoldingsAsync(new LockFilter(definition.Name), default)).Count).IsEqualTo(1);
+    await Assert.That((await store.HoldingsAsync(new LockFilter(definition.Name), default)).Count).IsEqualTo(1);
   }
 
   [Test]
@@ -184,7 +184,7 @@ public abstract class LockStoreContractTests {
     await Assert.That(two.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
     await Assert.That(one.IsGranted).IsTrue();
     await Assert.That(another.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
-    var holdings = await store.ListHoldingsAsync(new LockFilter(definition.Name), default);
+    var holdings = await store.HoldingsAsync(new LockFilter(definition.Name), default);
     await Assert.That(holdings.Sum(h => h.Permits)).IsEqualTo(4);
   }
 
@@ -199,7 +199,7 @@ public abstract class LockStoreContractTests {
     var both = await store.AcquireAsync(_call(op, _request(a), _request(b)), default);
 
     await Assert.That(both.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
-    await Assert.That(await store.ListHoldingsAsync(new LockFilter(OperationId: op), default)).IsEmpty();
+    await Assert.That(await store.HoldingsAsync(new LockFilter(OperationId: op), default)).IsEmpty();
     var free = await store.AcquireAsync(_call(Guid.NewGuid(), _request(a)), default);
     await Assert.That(free.IsGranted).IsTrue();
   }
@@ -328,7 +328,7 @@ public abstract class LockStoreContractTests {
     await Assert.That(queued.GrantedToken).IsNull();
     await Assert.That(newcomer.Outcome).IsEqualTo(LockAcquireOutcome.Contended);
     await Assert.That(pickup.State).IsEqualTo(LockPickupState.Granted);
-    var holding = (await store.ListHoldingsAsync(new LockFilter(definition.Name), default)).Single();
+    var holding = (await store.HoldingsAsync(new LockFilter(definition.Name), default)).Single();
     await Assert.That(holding.Token).IsEqualTo(pickup.Token!.Value);
     await Assert.That(holding.OperationId).IsEqualTo(waiter);
     await Assert.That(again.State).IsEqualTo(LockPickupState.Gone);
@@ -443,7 +443,7 @@ public abstract class LockStoreContractTests {
     await Assert.That(abandonedPending).IsTrue();
     await Assert.That(abandonedGranted).IsTrue();
     await Assert.That(abandonedAgain).IsFalse();
-    await Assert.That(await store.ListHoldingsAsync(new LockFilter(definition.Name), default)).IsEmpty();
+    await Assert.That(await store.HoldingsAsync(new LockFilter(definition.Name), default)).IsEmpty();
   }
 
   [Test]
@@ -455,7 +455,7 @@ public abstract class LockStoreContractTests {
     _ = await store.EnqueueAsync(_wait(op, _request(definition)), default);
 
     var canceled = await store.CancelWaitsAsync(op, default);
-    var waiters = await store.ListWaitersAsync(new LockFilter(definition.Name), default);
+    var waiters = await store.WaitersAsync(new LockFilter(definition.Name), default);
 
     await Assert.That(canceled.Single().Reason).IsEqualTo(LockReasons.CANCELED);
     await Assert.That(waiters).IsEmpty();
@@ -541,7 +541,7 @@ public abstract class LockStoreContractTests {
     var definition = _exclusive();
     var live = (await store.AcquireAsync(_call(Guid.NewGuid(), _request(definition)), default)).Grants[0];
     await AgeAsync(store, TimeSpan.FromMinutes(1));
-    var aged = (await store.ListHoldingsAsync(new LockFilter(definition.Name), default)).Single().LeaseExpiresAt;
+    var aged = (await store.HoldingsAsync(new LockFilter(definition.Name), default)).Single().LeaseExpiresAt;
     var renewed = await store.RenewAsync([live.Token], default);
     await AgeAsync(store, _lease + TimeSpan.FromSeconds(1));
 
@@ -597,7 +597,7 @@ public abstract class LockStoreContractTests {
     await Assert.That(failed.FailedOver).IsTrue();
     await Assert.That(failed.Suspects.Select(s => s.Token)).Contains(before);
     await Assert.That(after - before).IsGreaterThan(1000L);
-    var holding = (await store.ListHoldingsAsync(new LockFilter(definition.Name, Key: "k1"), default)).Single();
+    var holding = (await store.HoldingsAsync(new LockFilter(definition.Name, Key: "k1"), default)).Single();
     await Assert.That(holding.FailoverSuspect).IsTrue();
   }
 
@@ -612,7 +612,7 @@ public abstract class LockStoreContractTests {
 
     var drift = await store.DefinitionDriftAsync([narrow], default);
     var refused = await store.AcquireAsync(_call(Guid.NewGuid(), _request(narrow)), default);
-    var holdings = await store.ListHoldingsAsync(new LockFilter(name), default);
+    var holdings = await store.HoldingsAsync(new LockFilter(name), default);
     var settled = await store.DefinitionDriftAsync([narrow], default);
 
     await Assert.That(drift.Single().StoredPermits).IsEqualTo(3);
@@ -631,10 +631,10 @@ public abstract class LockStoreContractTests {
     var waiter = Guid.NewGuid();
     _ = await store.EnqueueAsync(_wait(waiter, _request(definition), WorkBucket.Idle), default);
 
-    var byOp = await store.ListHoldingsAsync(new LockFilter(OperationId: op), default);
-    var byKey = await store.ListHoldingsAsync(new LockFilter(definition.Name, SCOPE, "k1"), default);
-    var otherKey = await store.ListHoldingsAsync(new LockFilter(definition.Name, SCOPE, "nope"), default);
-    var waiters = await store.ListWaitersAsync(new LockFilter(definition.Name), default);
+    var byOp = await store.HoldingsAsync(new LockFilter(OperationId: op), default);
+    var byKey = await store.HoldingsAsync(new LockFilter(definition.Name, SCOPE, "k1"), default);
+    var otherKey = await store.HoldingsAsync(new LockFilter(definition.Name, SCOPE, "nope"), default);
+    var waiters = await store.WaitersAsync(new LockFilter(definition.Name), default);
 
     await Assert.That(byOp.Single().Priority).IsEqualTo(WorkBucket.Background);
     await Assert.That(byOp.Single().Order).IsEqualTo(10);

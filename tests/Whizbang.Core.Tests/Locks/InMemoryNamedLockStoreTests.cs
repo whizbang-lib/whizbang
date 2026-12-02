@@ -74,7 +74,7 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
     _ = await store.AcquireAsync(new LockAcquireCall([_request(definition)], holder, LockHolderKind.Operation, null), default);
     var parked = await store.ParkAsync(command, new LockWaitCall(_request(definition), op, LockHolderKind.Operation, null,
       WorkBucket.Standard, null, TimeSpan.FromMinutes(1)), default);
-    var waiters = await store.ListWaitersAsync(LockFilter.All, default);
+    var waiters = await store.WaitersAsync(LockFilter.All, default);
 
     var beforeRelease = store.TakeGrantedParked();
     _ = await store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);

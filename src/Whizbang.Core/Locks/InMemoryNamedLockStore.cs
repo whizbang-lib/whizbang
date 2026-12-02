@@ -363,7 +363,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   }
 
   /// <inheritdoc />
-  public Task<IReadOnlyList<LockHoldingInfo>> ListHoldingsAsync(LockFilter filter, CancellationToken cancellationToken) {
+  public Task<IReadOnlyList<LockHoldingInfo>> HoldingsAsync(LockFilter filter, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(filter);
     lock (_gate) {
       return Task.FromResult<IReadOnlyList<LockHoldingInfo>>([.. _holdings.Values
@@ -372,7 +372,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   }
 
   /// <inheritdoc />
-  public Task<IReadOnlyList<LockWaiterInfo>> ListWaitersAsync(LockFilter filter, CancellationToken cancellationToken) {
+  public Task<IReadOnlyList<LockWaiterInfo>> WaitersAsync(LockFilter filter, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(filter);
     lock (_gate) {
       return Task.FromResult<IReadOnlyList<LockWaiterInfo>>([.. _waiters.Values

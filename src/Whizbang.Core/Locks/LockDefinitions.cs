@@ -35,7 +35,7 @@ public enum LockScope {
 
 /// <summary>What a requester does when the key is not free.</summary>
 /// <docs>fundamentals/locks/named-locks#contention</docs>
-/// <tests>tests/Whizbang.Core.Tests/Locks/LockContentionPolicyTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Tests/Locks/LockSupportTests.cs</tests>
 public enum LockContention {
   /// <summary>Not said here: the next source in the precedence decides (use, definition, service default, Reject).</summary>
   Unspecified = 0,

@@ -112,13 +112,13 @@ public interface INamedLockStore {
   /// <param name="filter">The filter.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The holdings.</returns>
-  Task<IReadOnlyList<LockHoldingInfo>> ListHoldingsAsync(LockFilter filter, CancellationToken cancellationToken);
+  Task<IReadOnlyList<LockHoldingInfo>> HoldingsAsync(LockFilter filter, CancellationToken cancellationToken);
 
   /// <summary>The waiters <paramref name="filter"/> matches, in request order.</summary>
   /// <param name="filter">The filter.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The waiters.</returns>
-  Task<IReadOnlyList<LockWaiterInfo>> ListWaitersAsync(LockFilter filter, CancellationToken cancellationToken);
+  Task<IReadOnlyList<LockWaiterInfo>> WaitersAsync(LockFilter filter, CancellationToken cancellationToken);
 
   /// <summary>Deletes history older than <paramref name="historyRetention"/> and idle key rows; tokens never repeat.</summary>
   /// <param name="historyRetention">How long history is kept.</param>
@@ -143,4 +143,14 @@ public interface INamedLockStore {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The drift, by lock.</returns>
   Task<IReadOnlyList<LockDefinitionDrift>> DefinitionDriftAsync(IReadOnlyList<LockDefinition> definitions, CancellationToken cancellationToken);
+}
+
+/// <summary>The database's current timeline, as the failover check compares it (11.2); a driver registers one.</summary>
+/// <docs>operations/locks/lock-operations#failover</docs>
+/// <tests>tests/Whizbang.Core.Tests/Locks/LockSupportTests.cs</tests>
+public interface ILockStoreEpochSource {
+  /// <summary>The timeline the database reports now.</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>An opaque text that changes when the database fails over.</returns>
+  Task<string> CurrentEpochAsync(CancellationToken cancellationToken);
 }
