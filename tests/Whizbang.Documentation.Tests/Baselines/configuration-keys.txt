@@ -405,6 +405,8 @@ Whizbang:StreamIntegrity:FullHistoryCompare:Schedule
 Whizbang:StreamIntegrity:FullSweepCron
 Whizbang:StreamIntegrity:FullSweepEveryNthAudit
 Whizbang:StreamIntegrity:GapDetectionEnabled
+Whizbang:StreamIntegrity:GivenUpRearmAfterMinutes
+Whizbang:StreamIntegrity:GivenUpRearmMaxMinutes
 Whizbang:StreamIntegrity:IdlePollCeilingSeconds
 Whizbang:StreamIntegrity:IntegrityDeliveryBatchSize
 Whizbang:StreamIntegrity:IntegrityDeliveryIntervalSeconds

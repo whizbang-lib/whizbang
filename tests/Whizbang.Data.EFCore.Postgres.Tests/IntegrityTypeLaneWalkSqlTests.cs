@@ -34,6 +34,8 @@ public class IntegrityTypeLaneWalkSqlTests : EFCoreTestBase {
   private static readonly TimeSpan _backoff = TimeSpan.FromSeconds(300);
   private static readonly TimeSpan _cooldown = TimeSpan.FromMinutes(60);
   private static readonly TimeSpan _answerTimeout = TimeSpan.FromMinutes(180);
+  // #2742: a back-off no claim here reaches, so the claim's re-check is seen alone.
+  private static readonly IntegrityGivenUpRearm _neverRearm = new(MAX_ATTEMPTS, TimeSpan.FromDays(3650), TimeSpan.FromDays(3650));
 
   private readonly List<WorkCoordinationDbContext> _contexts = [];
 
@@ -182,10 +184,10 @@ public class IntegrityTypeLaneWalkSqlTests : EFCoreTestBase {
     var threshold = TimeSpan.FromHours(6);
     var first = _t0 + threshold + TimeSpan.FromMinutes(1);
 
-    var asked = await coordinator.IntegrityClaimLedgerRecheckAsync([origin], first - threshold, first, 10);
-    var soon = await coordinator.IntegrityClaimLedgerRecheckAsync([origin], first.AddHours(1) - threshold, first.AddHours(1), 10);
+    var asked = await coordinator.IntegrityClaimLedgerRecheckAsync([origin], first - threshold, first, 10, _neverRearm);
+    var soon = await coordinator.IntegrityClaimLedgerRecheckAsync([origin], first.AddHours(1) - threshold, first.AddHours(1), 10, _neverRearm);
     var again = await coordinator.IntegrityClaimLedgerRecheckAsync(
-      [origin], first + threshold + TimeSpan.FromMinutes(1) - threshold, first + threshold + TimeSpan.FromMinutes(1), 10);
+      [origin], first + threshold + TimeSpan.FromMinutes(1) - threshold, first + threshold + TimeSpan.FromMinutes(1), 10, _neverRearm);
 
     await Assert.That(asked.Select(c => c.StreamId)).IsEquivalentTo([bucket.StreamId]).Because("precondition: re-checked once");
     await Assert.That(soon.Count).IsEqualTo(0).Because("a re-check just asked waits out its threshold");
