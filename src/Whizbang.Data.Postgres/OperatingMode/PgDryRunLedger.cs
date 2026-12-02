@@ -10,7 +10,7 @@ using Whizbang.Core.OperatingMode;
 namespace Whizbang.Data.Postgres.OperatingMode;
 
 /// <summary>
-/// The dry-run ledger in this database (#2714, migration 861): <see cref="Record"/> queues the entry and returns, and
+/// The dry-run ledger in this database (#2714, migration 871): <see cref="Record"/> queues the entry and returns, and
 /// one writer appends the queued entries to <c>wh_operating_dry_run_ledger</c> in batches, so a suppressed effect never
 /// waits on the database. An entry that cannot be written is logged with what it was.
 /// </summary>

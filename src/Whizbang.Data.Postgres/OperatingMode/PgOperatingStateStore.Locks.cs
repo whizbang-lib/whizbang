@@ -7,7 +7,7 @@ using Whizbang.Core.Locks;
 
 namespace Whizbang.Data.Postgres.OperatingMode;
 
-/// <summary>The lock tables as the operating mode uses them (#2714, migration 861), in this database.</summary>
+/// <summary>The lock tables as the operating mode uses them (#2714, migration 871), in this database.</summary>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LockSqlTests.cs</tests>
 public sealed partial class PgOperatingStateStore : ILockStore {

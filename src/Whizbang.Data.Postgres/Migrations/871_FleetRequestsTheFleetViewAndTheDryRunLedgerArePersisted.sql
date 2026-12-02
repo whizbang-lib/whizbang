@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.sql
+-- Migration: 871_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.sql
 -- Date: 2026-12-01
 -- Description: Fleet-wide operating-mode requests (#2713), the fleet-state view, and the dry-run ledger of suppressed
 --              external effects (#2714) are persisted.
@@ -9,7 +9,7 @@
 --              1. wh_operating_state gains the source that wrote it (Runtime or Fleet), the highest fleet sequence the
 --                 service has applied and the fleet request it belongs to (the fencing token, kept whatever a runtime
 --                 request writes over the row), and when the request in force releases itself.
---              2. wh_request_operating_mode is redefined whole (same signature, so a build before 861 keeps calling it):
+--              2. wh_request_operating_mode is redefined whole (same signature, so a build before 871 keeps calling it):
 --                 a runtime request marks the row Runtime and clears an expiry, and keeps the fleet sequence.
 --              3. wh_request_fleet_operating_mode writes a fleet request only when its fleet sequence is higher than the
 --                 row's, under the row lock, with its history row and announcement, so two instances that received the
@@ -34,7 +34,7 @@
 --                 plan); a granted parked message returns to the inbox as it was, each stream's run in request order,
 --                 one re-dispatcher per run (SKIP LOCKED on the run's first waiter). Nothing expires. The claim SQL is
 --                 not touched.
---              Number 861: the next free number after the ones taken on develop and in open pull requests.
+--              Number 871: the next free number after the ones taken on develop (870) and in open pull requests.
 --
 -- Reversal: lossy
 -- Dependencies: 330 (wh_publish_signal), 860 (wh_operating_state, wh_operating_state_history, wh_request_operating_mode)
@@ -51,10 +51,10 @@ ALTER TABLE __SCHEMA__.wh_operating_state ADD COLUMN IF NOT EXISTS fleet_request
 ALTER TABLE __SCHEMA__.wh_operating_state ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NULL;
 
 COMMENT ON COLUMN __SCHEMA__.wh_operating_state.fleet_sequence IS
-  '861 (#2713): the highest fleet sequence this service applied: a fleet request is applied only above it.';
+  '871 (#2713): the highest fleet sequence this service applied: a fleet request is applied only above it.';
 
 -- ---------------------------------------------------------------------------------------------
--- wh_request_operating_mode: 860's, whole, with the 861 delta: a runtime request marks the row Runtime and clears an
+-- wh_request_operating_mode: 860's, whole, with the 871 delta: a runtime request marks the row Runtime and clears an
 -- expiry, and keeps the fleet sequence and request.
 -- ---------------------------------------------------------------------------------------------
 -- <docs>operations/operating-mode/changing-the-mode#runtime-api</docs>
@@ -103,7 +103,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_request_operating_mode(TEXT, UUID, TEXT, TEXT, UUID) IS
-  '861 (#2712, #2713): persists a runtime operating-mode request (or its release, as Normal), appends its history row and '
+  '871 (#2712, #2713): persists a runtime operating-mode request (or its release, as Normal), appends its history row and '
   'announces the new sequence on wh_operating_state, all in the caller''s transaction; the fleet sequence is kept.';
 
 -- ---------------------------------------------------------------------------------------------
@@ -162,7 +162,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_request_fleet_operating_mode(TEXT, UUID, TEXT, TEXT, UUID, BIGINT, TIMESTAMPTZ) IS
-  '861 (#2713): persists a fleet operating-mode request when its fleet sequence is higher than the row''s, with its '
+  '871 (#2713): persists a fleet operating-mode request when its fleet sequence is higher than the row''s, with its '
   'history row and announcement; returns no row when a request at least as new was applied first.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_fleet_instances (
@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_fleet_instances (
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_operating_fleet_instances IS
-  '861 (#2713): the fleet-state view: each service instance''s operating mode as it last reported it; an older report '
+  '871 (#2713): the fleet-state view: each service instance''s operating mode as it last reported it; an older report '
   'never overwrites a newer one.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_fleet_requests (
@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_fleet_requests (
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_operating_fleet_requests IS
-  '861 (#2713): every fleet request a service reported receiving; a row with no sequence is one only answered so far.';
+  '871 (#2713): every fleet request a service reported receiving; a row with no sequence is one only answered so far.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_fleet_answers (
   request_id UUID NOT NULL,
@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_fleet_answers (
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_operating_fleet_answers IS
-  '861 (#2713): each instance''s answer to a fleet request: applied, or rejected for its whole service.';
+  '871 (#2713): each instance''s answer to a fleet request: applied, or rejected for its whole service.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_operating_dry_run_ledger (
   id BIGSERIAL PRIMARY KEY,
@@ -219,7 +219,7 @@ CREATE INDEX IF NOT EXISTS ix_wh_operating_dry_run_ledger_recorded_at
   ON __SCHEMA__.wh_operating_dry_run_ledger (recorded_at);
 
 COMMENT ON TABLE __SCHEMA__.wh_operating_dry_run_ledger IS
-  '861 (#2714): one row per external effect the operating state suppressed or an allowlist refused: what would have '
+  '871 (#2714): one row per external effect the operating state suppressed or an allowlist refused: what would have '
   'left, by count and kind. Never a payload, an address or other personal data.';
 
 -- ---------------------------------------------------------------------------------------------
@@ -232,7 +232,7 @@ COMMENT ON TABLE __SCHEMA__.wh_operating_dry_run_ledger IS
 CREATE SEQUENCE IF NOT EXISTS __SCHEMA__.wh_lock_tokens;
 
 COMMENT ON SEQUENCE __SCHEMA__.wh_lock_tokens IS
-  '861 (#2714, #1390): fencing tokens and request order, never reused.';
+  '871 (#2714, #1390): fencing tokens and request order, never reused.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_locks (
   lock_name TEXT NOT NULL,
@@ -248,7 +248,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_locks (
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_locks IS
-  '861 (#2714, #1390): one row per locked key, the serialization point every acquire, release and grant locks.';
+  '871 (#2714, #1390): one row per locked key, the serialization point every acquire, release and grant locks.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_lock_holdings (
   token BIGINT PRIMARY KEY,
@@ -278,7 +278,7 @@ CREATE INDEX IF NOT EXISTS ix_wh_lock_holdings_lease_expires_at ON __SCHEMA__.wh
 CREATE INDEX IF NOT EXISTS ix_wh_lock_holdings_holder_kind ON __SCHEMA__.wh_lock_holdings (holder_kind);
 
 COMMENT ON TABLE __SCHEMA__.wh_lock_holdings IS
-  '861 (#2714, #1390): one row per holder. An operating-mode holding (holder_kind 3) has no lease: its '
+  '871 (#2714, #1390): one row per holder. An operating-mode holding (holder_kind 3) has no lease: its '
   'lease_expires_at is infinity, and only the operating mode releases it.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_lock_waiters (
@@ -313,7 +313,7 @@ CREATE INDEX IF NOT EXISTS ix_wh_lock_waiters_granted
   ON __SCHEMA__.wh_lock_waiters (request_seq) WHERE granted_token IS NOT NULL AND waiter_kind = 1;
 
 COMMENT ON TABLE __SCHEMA__.wh_lock_waiters IS
-  '861 (#2714, #1390): FIFO waiters by request_seq. A parked waiter (waiter_kind 1) carries the message it parked '
+  '871 (#2714, #1390): FIFO waiters by request_seq. A parked waiter (waiter_kind 1) carries the message it parked '
   '(its envelope, and for an inbox message the inbox and work-state rows as they were); it never expires.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_lock_history (
@@ -332,7 +332,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_lock_history (
 CREATE INDEX IF NOT EXISTS ix_wh_lock_history_vacated_at ON __SCHEMA__.wh_lock_history (vacated_at);
 
 COMMENT ON TABLE __SCHEMA__.wh_lock_history IS
-  '861 (#2714, #1390): vacated holdings, for status and audit: who held which key, when it was vacated, why and by whom.';
+  '871 (#2714, #1390): vacated holdings, for status and audit: who held which key, when it was vacated, why and by whom.';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_lock_hold_acquire: an exclusive holding with no lease (the operating mode's), or the one already held.
@@ -372,7 +372,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_lock_hold_acquire(TEXT, TEXT, TEXT, SMALLINT, UUID) IS
-  '861 (#2714): an exclusive holding without a lease on a key, or the key''s exclusive holding when it has one.';
+  '871 (#2714): an exclusive holding without a lease on a key, or the key''s exclusive holding when it has one.';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_lock_release_token: releases a holding (history row), then hands off to the key's waiters (8.2).
@@ -431,7 +431,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_lock_release_token(BIGINT, TEXT, TEXT) IS
-  '861 (#2714, #1390): releases a holding with its reason and actor in wh_lock_history and hands off to the key''s '
+  '871 (#2714, #1390): releases a holding with its reason and actor in wh_lock_history and hands off to the key''s '
   'compatible waiters in request order; a stale token is a no-op (false).';
 
 -- ---------------------------------------------------------------------------------------------
@@ -527,7 +527,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_lock_park_inbox_message(UUID, TEXT, TEXT, TEXT, SMALLINT, UUID) IS
-  '861 (#2714): parks a claimed inbox message as a shared waiter on a key (a NULL key parks it behind its stream''s '
+  '871 (#2714): parks a claimed inbox message as a shared waiter on a key (a NULL key parks it behind its stream''s '
   'last parked message; a holder kind holds the key first when nobody does), keeping its inbox and work-state rows '
   'and refunding the claim''s attempt; its request_seq, '
   'or NULL when the row is gone or a follower''s stream has nothing parked.';
@@ -585,7 +585,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_lock_redispatch_parked(INTEGER) IS
-  '861 (#2714): returns up to p_max_runs runs of granted parked inbox messages to the inbox as they were, each '
+  '871 (#2714): returns up to p_max_runs runs of granted parked inbox messages to the inbox as they were, each '
   'stream''s run in request order and taken by one re-dispatcher; idempotent by message id.';
 
 -- ---------------------------------------------------------------------------------------------
@@ -611,5 +611,5 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_lock_status(TEXT) IS
-  '861 (#2714, #1390): every holding (of one lock, or all when NULL) with its key''s waiter count and oldest waiter.';
+  '871 (#2714, #1390): every holding (of one lock, or all when NULL) with its key''s waiter count and oldest waiter.';
 

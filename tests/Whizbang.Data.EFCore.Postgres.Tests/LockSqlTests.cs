@@ -20,7 +20,7 @@ using Whizbang.Data.Postgres.OperatingMode;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #2714: the lock tables as the operating mode uses them (migration 861). A held capability is an exclusive holding
+/// #2714: the lock tables as the operating mode uses them (migration 871). A held capability is an exclusive holding
 /// with no lease; a message that needs it parks on the key in place of its completion (its inbox row kept whole, the
 /// claim's attempt refunded), a later message of its stream parks behind it, and a release hands the key to the
 /// waiters, whose messages return to the inbox in order, each stream's run taken by one re-dispatcher.
@@ -352,8 +352,8 @@ public class LockSqlTests : EFCoreTestBase {
     var messageId = await _claimedAsync((Guid)TrackedGuid.New(), attempts: 2);
     _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.reverse", null, _instance, CancellationToken.None);
     var down = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly.GetManifestResourceStream(
-      "Whizbang.Data.Postgres.MigrationReversals.861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.down.sql")
-      ?? throw new InvalidOperationException("861 ships its reverse");
+      "Whizbang.Data.Postgres.MigrationReversals.871_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.down.sql")
+      ?? throw new InvalidOperationException("871 ships its reverse");
     using var reader = new StreamReader(down);
     var sql = Whizbang.Data.Postgres.MigrationConstants.Apply(
       (await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal));

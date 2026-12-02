@@ -17,7 +17,7 @@ using Whizbang.Data.Postgres.OperatingMode;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #2713, #2714: the database side of fleet-wide requests (migration 861): a fleet request is written only above the
+/// #2713, #2714: the database side of fleet-wide requests (migration 871): a fleet request is written only above the
 /// fleet sequence the row holds; a runtime request keeps that sequence and clears an expiry; the fleet-state view keeps
 /// each instance's newest report and every answer; the dry-run ledger appends each suppressed effect without a payload.
 /// </summary>

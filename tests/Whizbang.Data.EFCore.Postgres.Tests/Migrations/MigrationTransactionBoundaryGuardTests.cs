@@ -95,7 +95,7 @@ public partial class MigrationTransactionBoundaryGuardTests {
       + "partition_number, error, processed_at, lease_expiry, instance_id and the new derivation_scheme are read from "
       + "wh_inbox_state (alias ist); wh_inbox supplies the message, its priority and its arrival_position, none of which moved",
     ["wh_lock_park_inbox_message"] =
-      "861 (#2714): reads attempts, instance_id and lease_expiry from wh_inbox_state (alias s) to refund the claim's "
+      "871 (#2714): reads attempts, instance_id and lease_expiry from wh_inbox_state (alias s) to refund the claim's "
       + "attempt; wh_inbox supplies the message by message_id and its stream_id, message_type, body, priority and "
       + "arrival_position, none of which moved",
     ["wh_reconcile_redelivered_bundle_by_first_hop"] =

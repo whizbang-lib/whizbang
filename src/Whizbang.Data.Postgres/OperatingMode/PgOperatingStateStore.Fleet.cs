@@ -8,7 +8,7 @@ using Whizbang.Core.OperatingMode.Fleet;
 
 namespace Whizbang.Data.Postgres.OperatingMode;
 
-/// <summary>The fleet-state view in this database (#2713, migration 861), shared by every instance of the service.</summary>
+/// <summary>The fleet-state view in this database (#2713, migration 871), shared by every instance of the service.</summary>
 /// <docs>operations/operating-mode/system-commands-and-events#fleet-state</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingFleetSqlTests.cs</tests>
 public sealed partial class PgOperatingStateStore : IOperatingFleetStore {

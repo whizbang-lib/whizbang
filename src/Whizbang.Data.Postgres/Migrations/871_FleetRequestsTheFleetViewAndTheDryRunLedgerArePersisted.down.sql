@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.sql (#2713, #2714): the lock tables (their
+-- The reverse of 871_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.sql (#2713, #2714): the lock tables (their
 -- parked inbox messages returned to the inbox first), the fleet request's function, the fleet-state view and the dry-run ledger go, and wh_request_operating_mode returns to 860's. Lossy: the
 -- view, the ledger and the fleet sequence are gone, so a fleet request after the reversal is applied above none.
 
