@@ -161,6 +161,27 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   // ── Factory methods (consumer or generator fills in) ─────────────────
 
   protected abstract TInit BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt);
+
+  /// <summary>
+  /// Builds the initiation event of a run that starts over <paramref name="predecessorSagaId"/>, or of a fresh run when
+  /// it is <see langword="null"/>.
+  /// </summary>
+  /// <remarks>
+  /// The default builds the event as <see cref="BuildInitiatedEvent(SagaContext, IReadOnlyList{string}, IReadOnlyList{string}?, DateTimeOffset)"/>
+  /// does and so records no link. The service a <c>[Saga]</c> declaration generates overrides it to set
+  /// <see cref="ISagaInitiatedEvent.PredecessorSagaId"/>; a hand-written service whose initiation event carries the link
+  /// overrides it the same way.
+  /// </remarks>
+  /// <param name="ctx">The new run.</param>
+  /// <param name="itemIdentifiers">The items the new run tracks.</param>
+  /// <param name="hookNames">The hooks the new run runs.</param>
+  /// <param name="predecessorSagaId">The run this one starts over, or <see langword="null"/>.</param>
+  /// <param name="sentAt">When the event is sent.</param>
+  /// <returns>The initiation event.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#starting-over</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaStartOverTests.cs:StartOver_ClosedRun_InitiatesANewRunLinkedToItAsync</tests>
+  protected virtual TInit BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, Guid? predecessorSagaId, DateTimeOffset sentAt)
+    => BuildInitiatedEvent(ctx, itemIdentifiers, hookNames, sentAt);
   protected abstract TItemsDispatched BuildItemsDispatchedEvent(SagaContext ctx, int totalItems, int successfullyDispatched, int failedToDispatch, DateTimeOffset sentAt);
   protected abstract TItemStarted BuildItemStartedEvent(SagaContext ctx, string itemIdentifier, string? displayName, DateTimeOffset sentAt);
   protected abstract TItemCompleted BuildItemCompletedEvent(SagaContext ctx, string itemIdentifier, string? displayName, DateTimeOffset sentAt);
@@ -172,10 +193,31 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   // ── Lifecycle methods ────────────────────────────────────────────────
 
+  /// <summary>
+  /// Starts a run: records its items, publishes its initiation event and arms its completion watchdog.
+  /// </summary>
+  /// <remarks>
+  /// A run id that is already final or closed is refused with <see cref="SagaRunClosedException"/>: a run's ending is
+  /// decided once, and starting over is a new run (<see cref="StartOverAsync"/>).
+  /// </remarks>
+  /// <param name="ctx">The run.</param>
+  /// <param name="itemIdentifiers">The items the run tracks.</param>
+  /// <param name="hookNames">The hooks the run runs.</param>
+  /// <param name="cancellationToken">Cancels the start.</param>
+  /// <returns>A task that completes once the run is started.</returns>
+  /// <exception cref="SagaRunClosedException">The run is final or closed.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#refusing-new-work</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:Initiate_ExistingClosedId_IsRefusedAsync</tests>
   public async Task InitiateSagaAsync(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(itemIdentifiers);
     cancellationToken.ThrowIfCancellationRequested();
+    await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
+    await _initiateAsync(ctx, itemIdentifiers, hookNames, predecessorSagaId: null).ConfigureAwait(false);
+  }
 
+  /// <summary>Starts a run that the gate already let through.</summary>
+  private async Task _initiateAsync(
+      SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, Guid? predecessorSagaId) {
     // Register the saga with the in-memory completion tracker before any item events fire.
     lock (_completionLock) {
       _completionTrackers[ctx.SagaId] = new SagaCompletionTracker {
@@ -185,7 +227,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       };
     }
 
-    var evt = BuildInitiatedEvent(ctx, itemIdentifiers, hookNames, DateTimeOffset.UtcNow);
+    var evt = BuildInitiatedEvent(ctx, itemIdentifiers, hookNames, predecessorSagaId, DateTimeOffset.UtcNow);
     await _emitter.PublishAsync(evt).ConfigureAwait(false);
 
     // Framework-managed completion: arm a watchdog tick so the saga has a guaranteed
@@ -209,6 +251,50 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     await _emitter.PublishAsync(watchdog, DateTimeOffset.UtcNow + watchdogBudget).ConfigureAwait(false);
   }
 
+  /// <summary>Starts a closed run over as a new run of the same entity, linked to it.</summary>
+  /// <remarks>
+  /// <para>
+  /// A closed run is never revived: its compensators may already have discarded what a later commit would apply. The
+  /// legitimate way to try again is a new run, which this starts with a new time-ordered id, the closed run's entity
+  /// (and account), the items the operator chooses (typically the failed items the closing event names), and an
+  /// initiation event whose <see cref="ISagaInitiatedEvent.PredecessorSagaId"/> names the closed run. The new run is
+  /// watched from its own initiation.
+  /// </para>
+  /// <para>
+  /// A run that is not closed (open, stalled, or final with its books still to close) is refused with
+  /// <see cref="SagaRunOpenException"/>, so two runs of the same work never overlap.
+  /// </para>
+  /// </remarks>
+  /// <param name="closedRun">The closed run.</param>
+  /// <param name="itemIdentifiers">The items the new run tracks.</param>
+  /// <param name="hookNames">The hooks the new run runs.</param>
+  /// <param name="reason">Why the run is started over, for the log. Required.</param>
+  /// <param name="cancellationToken">Cancels the start.</param>
+  /// <returns>The new run.</returns>
+  /// <exception cref="ArgumentException"><paramref name="reason"/> is blank.</exception>
+  /// <exception cref="SagaRunOpenException">The run is not closed.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#starting-over</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaStartOverTests.cs:StartOver_ClosedRun_InitiatesANewRunLinkedToItAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaStartOverTests.cs:StartOver_OpenRun_IsRefusedAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaStartOverTests.cs:StartOver_NoItemsOrBlankReason_ThrowsAsync</tests>
+  public async Task<SagaContext> StartOverAsync(
+      SagaContext closedRun, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, string reason,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(itemIdentifiers);
+    ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+    cancellationToken.ThrowIfCancellationRequested();
+    var state = await GetRunStateAsync(closedRun, cancellationToken).ConfigureAwait(false);
+    if (state != SagaRunState.Closed) {
+      throw new SagaRunOpenException(_sagaName, closedRun.SagaId, state);
+    }
+
+    // A fresh id cannot be final or closed, so the new run needs no gate read.
+    var next = closedRun with { SagaId = Whizbang.Core.ValueObjects.TrackedGuid.New() };
+    await _initiateAsync(next, itemIdentifiers, hookNames, closedRun.SagaId).ConfigureAwait(false);
+    LogStartedOver(_logger, _sagaName, closedRun.SagaId, next.SagaId, reason, null);
+    return next;
+  }
+
   /// <summary>
   /// Initial watchdog delay heuristic. Returns the time-from-now the first watchdog tick
   /// should fire at, given the saga's item count. <c>30s + (TotalItems * 100ms)</c> is a
@@ -220,15 +306,45 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     return TimeSpan.FromSeconds(30) + TimeSpan.FromMilliseconds(100L * totalItems);
   }
 
+  /// <summary>Records how many of the run's items were dispatched.</summary>
+  /// <param name="ctx">The run.</param>
+  /// <param name="totalItems">The items the run has.</param>
+  /// <param name="successfullyDispatched">The items dispatched.</param>
+  /// <param name="failedToDispatch">The items that could not be dispatched.</param>
+  /// <param name="cancellationToken">Cancels the publish.</param>
+  /// <returns>A task that completes once the record is published.</returns>
+  /// <exception cref="SagaRunClosedException">The run is final or closed.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#refusing-new-work</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:Operation_FinalOrClosedRun_IsRefusedAndPublishesNothingAsync</tests>
   public async Task ItemsDispatchedAsync(SagaContext ctx, int totalItems, int successfullyDispatched, int failedToDispatch, CancellationToken cancellationToken) {
     cancellationToken.ThrowIfCancellationRequested();
+    await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
     var evt = BuildItemsDispatchedEvent(ctx, totalItems, successfullyDispatched, failedToDispatch, DateTimeOffset.UtcNow);
     await _emitter.PublishAsync(evt).ConfigureAwait(false);
   }
 
+  /// <summary>Records an item starting (<see cref="SagaItemState.Running"/>) or completing (<see cref="SagaItemState.Completed"/>).</summary>
+  /// <remarks>
+  /// Refused with <see cref="SagaRunClosedException"/> once the run is final or closed. Inside an item's receptor that is
+  /// a refusal of the item's command: no retry, no dead letter, and what the receptor queued before it is dropped.
+  /// </remarks>
+  /// <param name="ctx">The run.</param>
+  /// <param name="itemIdentifier">The item.</param>
+  /// <param name="newStatus">Running or Completed.</param>
+  /// <param name="displayName">The item's display name.</param>
+  /// <param name="cancellationToken">Cancels the publish.</param>
+  /// <returns>A task that completes once the item event is published.</returns>
+  /// <exception cref="SagaRunClosedException">The run is final or closed.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#refusing-new-work</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:Operation_FinalOrClosedRun_IsRefusedAndPublishesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaRefusalTests.cs:ItemStart_AfterFinality_IsRefusedWithoutRetryOrDeadLetterAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaRefusalTests.cs:ItemCompleted_AfterFinality_DropsTheItemsQueuedWorkAsync</tests>
   public async Task UpdateItemAsync(SagaContext ctx, string itemIdentifier, SagaItemState newStatus, string? displayName, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(itemIdentifier);
     cancellationToken.ThrowIfCancellationRequested();
+    if (newStatus is SagaItemState.Running or SagaItemState.Completed) {
+      await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
+    }
     var now = DateTimeOffset.UtcNow;
     switch (newStatus) {
       case SagaItemState.Running:
@@ -247,10 +363,22 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     }
   }
 
+  /// <summary>Records an item failing, with its error.</summary>
+  /// <param name="ctx">The run.</param>
+  /// <param name="itemIdentifier">The item.</param>
+  /// <param name="errorMessage">What went wrong.</param>
+  /// <param name="errorDetails">The error's details.</param>
+  /// <param name="displayName">The item's display name.</param>
+  /// <param name="cancellationToken">Cancels the publish.</param>
+  /// <returns>A task that completes once the item event is published.</returns>
+  /// <exception cref="SagaRunClosedException">The run is final or closed.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#refusing-new-work</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:Operation_FinalOrClosedRun_IsRefusedAndPublishesNothingAsync</tests>
   public async Task FailItemAsync(SagaContext ctx, string itemIdentifier, string errorMessage, string? errorDetails, string? displayName, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(itemIdentifier);
     ArgumentException.ThrowIfNullOrWhiteSpace(errorMessage);
     cancellationToken.ThrowIfCancellationRequested();
+    await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
     await _emitter.PublishAsync(
       BuildItemFailedEvent(ctx, itemIdentifier, errorMessage, errorDetails, displayName, DateTimeOffset.UtcNow))
       .ConfigureAwait(false);
@@ -610,8 +738,11 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// <docs>fundamentals/sagas/completion-orchestration#abandoned-sagas</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:ReDrive_AbandonedSaga_ReleasesTheClaimAndArmsAFreshTickAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:ReDrive_SagaNotAbandoned_ArmsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:Operation_FinalOrClosedRun_IsRefusedAndPublishesNothingAsync</tests>
+  /// <exception cref="SagaRunClosedException">The run is final or closed: its ending is decided and a re-drive cannot undo it.</exception>
   public async Task<bool> ReDriveAbandonedSagaAsync(SagaContext ctx, CancellationToken cancellationToken) {
     cancellationToken.ThrowIfCancellationRequested();
+    await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
     if (!await _emitter.ReleaseClaimAsync(SagaAbandonGuard.ClaimKey(_sagaName, ctx.SagaId), cancellationToken).ConfigureAwait(false)) {
       return false;
     }
@@ -1120,6 +1251,44 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   }
 
   /// <summary>
+  /// The refusal gate: throws <see cref="SagaRunClosedException"/> when the run is final or closed.
+  /// </summary>
+  private async Task _refuseIfFinalAsync(SagaContext ctx, CancellationToken cancellationToken) {
+    var state = await _finalityAsync(ctx.SagaId, cancellationToken).ConfigureAwait(false);
+    if (state >= SagaRunState.Final) {
+      throw new SagaRunClosedException(_sagaName, ctx.SagaId, isClosed: state == SagaRunState.Closed);
+    }
+  }
+
+  /// <summary>
+  /// Whether the run is open, final or closed: from the gate's memory when it has a current answer, otherwise from one
+  /// read of the run's finality and closed claims, which it then remembers (an open answer for
+  /// <see cref="SagaOptions.RunStateCacheTtl"/>, a final or closed one for good).
+  /// </summary>
+  private async Task<SagaRunState> _finalityAsync(Guid sagaId, CancellationToken cancellationToken) {
+    var now = _options.TimeProvider.GetUtcNow();
+    if (_options.RunStateCache.TryGet(_sagaName, sagaId, now) is { } remembered) {
+      return remembered;
+    }
+    var finalityKey = SagaFinalityGuard.ClaimKey(_sagaName, sagaId);
+    var closedKey = SagaClosedGuard.ClaimKey(_sagaName, sagaId);
+    var held = await _emitter.FindClaimedAsync([finalityKey, closedKey], cancellationToken).ConfigureAwait(false);
+    if (held.Contains(closedKey)) {
+      _remember(sagaId, SagaRunState.Closed);
+      return SagaRunState.Closed;
+    }
+    if (held.Contains(finalityKey)) {
+      _remember(sagaId, SagaRunState.Final);
+      return SagaRunState.Final;
+    }
+    _options.RunStateCache.Set(_sagaName, sagaId, SagaRunState.Open, now + _options.RunStateCacheTtl);
+    return SagaRunState.Open;
+  }
+
+  /// <summary>Remembers, for good, that the run is final or closed.</summary>
+  private void _remember(Guid sagaId, SagaRunState state) => _options.RunStateCache.Set(_sagaName, sagaId, state, until: null);
+
+  /// <summary>
   /// Where a run stands, from its claims: <see cref="SagaRunState.Closed"/>, <see cref="SagaRunState.Final"/>,
   /// <see cref="SagaRunState.Stalled"/> or <see cref="SagaRunState.Open"/>.
   /// </summary>
@@ -1210,6 +1379,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       }
       ending = decided;
     }
+    _remember(ctx.SagaId, SagaRunState.Final);
 
     if (await _runFollowUpsAsync(ctx, ending, cancellationToken).ConfigureAwait(false)) {
       try {
@@ -1367,6 +1537,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// without a read. A run this instance never tracked gains no entry.
   /// </summary>
   private void _markClosedHere(Guid sagaId) {
+    _remember(sagaId, SagaRunState.Closed);
     lock (_completionLock) {
       if (_completionTrackers.TryGetValue(sagaId, out var tracker)) {
         tracker.Closed = true;
@@ -1544,9 +1715,23 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     return allRequested;
   }
 
+  /// <summary>Puts an item back so it can run again.</summary>
+  /// <remarks>
+  /// Refused with <see cref="SagaRunClosedException"/> once the run is final or closed: a finished run cannot take an
+  /// item back (its completion was decided once); start it over instead (<see cref="StartOverAsync"/>).
+  /// </remarks>
+  /// <param name="ctx">The run.</param>
+  /// <param name="itemIdentifier">The item.</param>
+  /// <param name="previousStatus">The state the item is reset from.</param>
+  /// <param name="cancellationToken">Cancels the publish.</param>
+  /// <returns>A task that completes once the reset is published.</returns>
+  /// <exception cref="SagaRunClosedException">The run is final or closed.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#refusing-new-work</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:ResetItem_ClosedRun_IsRefusedAsync</tests>
   public async Task ResetItemAsync(SagaContext ctx, string itemIdentifier, SagaItemState previousStatus, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(itemIdentifier);
     cancellationToken.ThrowIfCancellationRequested();
+    await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
     var evt = BuildResetEvent(ctx, itemIdentifier, previousStatus, DateTimeOffset.UtcNow);
     await _emitter.PublishAsync(evt).ConfigureAwait(false);
   }
@@ -1622,6 +1807,9 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   [LoggerMessage(EventId = 10, Level = LogLevel.Error, Message = "Could not close the books of {SagaName} {SagaId} after it ended {FinalStatus}; the run still ended, and the next watchdog tick closes it")]
   private static partial void LogCloseFailed(ILogger logger, string SagaName, Guid SagaId, SagaStatus FinalStatus, Exception exception);
+
+  [LoggerMessage(EventId = 11, Level = LogLevel.Information, Message = "Started {SagaName} {SagaId} over as run {NewSagaId}: {Reason}")]
+  private static partial void LogStartedOver(ILogger logger, string SagaName, Guid SagaId, Guid NewSagaId, string Reason, Exception? exception);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Hook {HookName} already terminal on saga {SagaName} {SagaId} — skip")]
   private static partial void LogHookSkipped(ILogger logger, string HookName, string SagaName, Guid SagaId, Exception? exception);

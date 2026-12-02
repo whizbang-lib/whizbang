@@ -45,6 +45,7 @@ public class SagaOptionsConfigurationBindingTests {
       ["Whizbang:Sagas:StrandedSagaRearmInterval"] = "00:20:00",
       ["Whizbang:Sagas:ClaimRetention"] = "3.00:00:00",
       ["Whizbang:Sagas:ClosingSummaryFailureLimit"] = "25",
+      ["Whizbang:Sagas:RunStateCacheTtl"] = "00:00:07",
     });
 
     var options = provider.GetRequiredService<SagaOptions>();
@@ -58,6 +59,18 @@ public class SagaOptionsConfigurationBindingTests {
     await Assert.That(options.StrandedSagaRearmInterval).IsEqualTo(TimeSpan.FromMinutes(20));
     await Assert.That(options.ClaimRetention).IsEqualTo(TimeSpan.FromDays(3));
     await Assert.That(options.ClosingSummaryFailureLimit).IsEqualTo(25);
+    await Assert.That(options.RunStateCacheTtl).IsEqualTo(TimeSpan.FromSeconds(7));
+  }
+
+  /// <summary>
+  /// The refusal gate trusts an open answer for 2 seconds by default; zero is allowed (read every call) and a negative
+  /// duration is refused.
+  /// </summary>
+  [Test]
+  public async Task RunStateCacheTtl_DefaultsToTwoSeconds_AndMustNotBeNegativeAsync() {
+    await Assert.That(new SagaOptions().RunStateCacheTtl).IsEqualTo(TimeSpan.FromSeconds(2));
+    await Assert.That(new SagaOptions { RunStateCacheTtl = TimeSpan.Zero }.RunStateCacheTtl).IsEqualTo(TimeSpan.Zero);
+    await Assert.That(() => new SagaOptions { RunStateCacheTtl = TimeSpan.FromTicks(-1) }).ThrowsExactly<ArgumentOutOfRangeException>();
   }
 
   /// <summary>

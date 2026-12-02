@@ -173,6 +173,7 @@ internal sealed class SagaConfigurationSection {
   public TimeSpan? StrandedSagaRearmInterval { get; set; }
   public TimeSpan? ClaimRetention { get; set; }
   public int? ClosingSummaryFailureLimit { get; set; }
+  public TimeSpan? RunStateCacheTtl { get; set; }
 
   public void ApplyTo(SagaOptions options) {
     options.MinWatchdogDelay = MinWatchdogDelay ?? options.MinWatchdogDelay;
@@ -184,5 +185,6 @@ internal sealed class SagaConfigurationSection {
     options.StrandedSagaRearmInterval = StrandedSagaRearmInterval ?? options.StrandedSagaRearmInterval;
     options.ClaimRetention = ClaimRetention ?? options.ClaimRetention;
     options.ClosingSummaryFailureLimit = ClosingSummaryFailureLimit ?? options.ClosingSummaryFailureLimit;
+    options.RunStateCacheTtl = RunStateCacheTtl ?? options.RunStateCacheTtl;
   }
 }

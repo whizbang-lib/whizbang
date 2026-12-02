@@ -18,4 +18,16 @@ public interface ISagaInitiatedEvent : ISagaEvent {
 
   /// <summary>Names of lifecycle hooks the saga will run. Each name turns into a pair of bookend events when <c>TryRunHookAsync</c> fires.</summary>
   IReadOnlyList<string>? HookNames { get; }
+
+  /// <summary>
+  /// The run this one starts over, when it was started with <c>StartOverAsync</c>; <see langword="null"/> for a run
+  /// started fresh.
+  /// </summary>
+  /// <remarks>
+  /// The default is <see langword="null"/>, so an initiation event written before start-over existed needs no change.
+  /// The events a <c>[Saga]</c> declaration generates carry it; a hand-written event implements it to record the link.
+  /// </remarks>
+  /// <docs>fundamentals/sagas/closing-the-books#starting-over</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaStartOverGeneratorTests.cs:Generator_InitiatedEvent_CarriesPredecessorSagaIdAsync</tests>
+  Guid? PredecessorSagaId => null;
 }
