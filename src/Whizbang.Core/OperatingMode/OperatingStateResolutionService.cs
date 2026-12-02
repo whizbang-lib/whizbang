@@ -43,12 +43,16 @@ public sealed partial class OperatingStateResolutionService : BackgroundService,
   /// <summary>Its statements (the fence and the persisted state) are startup work.</summary>
   public Whizbang.Core.Observability.DbMechanism DbMechanism => Whizbang.Core.Observability.DbMechanism.Startup;
 
-  /// <summary>Raised after each failed attempt, before the retry delay: the signal a test waits on.</summary>
+  /// <summary>
+  /// Raised after each failed attempt, once the retry is waiting on the clock (its delay is already scheduled, so a test
+  /// that advances a fake clock on this signal always releases the retry): the signal a test waits on.
+  /// </summary>
   public event Action<Exception>? AttemptFailed;
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     while (!stoppingToken.IsCancellationRequested) {
+      Exception failure;
       try {
         _ = await _state.EnsureResolvedAsync(stoppingToken).ConfigureAwait(false);
         // #2713: the resolved state is reported once, so a fleet that just started reports its state without being asked.
@@ -67,10 +71,13 @@ public sealed partial class OperatingStateResolutionService : BackgroundService,
         return;
       } catch (Exception ex) {
         LogAttemptFailed(_logger, ex, _retryDelay.TotalSeconds);
-        AttemptFailed?.Invoke(ex);
+        failure = ex;
       }
+      // The delay is scheduled before the failure is reported, so whoever hears it finds the retry already waiting.
+      var delay = Task.Delay(_retryDelay, _time, stoppingToken);
+      AttemptFailed?.Invoke(failure);
       try {
-        await Task.Delay(_retryDelay, _time, stoppingToken).ConfigureAwait(false);
+        await delay.ConfigureAwait(false);
       } catch (OperationCanceledException) {
         return;
       }
