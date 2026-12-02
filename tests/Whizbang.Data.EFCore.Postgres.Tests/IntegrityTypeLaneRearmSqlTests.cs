@@ -31,6 +31,8 @@ public class IntegrityTypeLaneRearmSqlTests : EFCoreTestBase {
   private const string OPENED = "whizbang.stream_integrity.ledger_buckets_opened";
   private const int MAX_ATTEMPTS = 8;
   private static readonly DateTimeOffset _t0 = new(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+  // #2742: a back-off no claim here reaches, so the claim's re-check is seen alone.
+  private static readonly IntegrityGivenUpRearm _neverRearm = new(MAX_ATTEMPTS, TimeSpan.FromDays(3650), TimeSpan.FromDays(3650));
   private readonly List<WorkCoordinationDbContext> _contexts = [];
   private readonly List<NpgsqlConnection> _connections = [];
 
@@ -151,11 +153,11 @@ public class IntegrityTypeLaneRearmSqlTests : EFCoreTestBase {
     await _execAsync(conn, "UPDATE wh_integrity_ledger SET repair_attempts = $1 WHERE event_type = 'Contracts.TypeB'", MAX_ATTEMPTS);
 
     var first = await ((IWorkCoordinator)coordinator).IntegrityClaimTypeLaneRecheckAsync(
-      [origin], _t0.AddHours(1), MAX_ATTEMPTS, _t0.AddHours(2), 10);
+      [origin], _t0.AddHours(1), _neverRearm, _t0.AddHours(2), 10);
     var again = await ((IWorkCoordinator)coordinator).IntegrityClaimTypeLaneRecheckAsync(
-      [origin], _t0.AddHours(1), MAX_ATTEMPTS, _t0.AddHours(3), 10);
+      [origin], _t0.AddHours(1), _neverRearm, _t0.AddHours(3), 10);
     var later = await ((IWorkCoordinator)coordinator).IntegrityClaimTypeLaneRecheckAsync(
-      [origin], _t0.AddHours(4), MAX_ATTEMPTS, _t0.AddHours(5), 1);
+      [origin], _t0.AddHours(4), _neverRearm, _t0.AddHours(5), 1);
 
     await Assert.That(first).IsEquivalentTo([unhealable, exhausted, spent])
       .Because("only this origin's type lanes repair gave up on: not one still being repaired, nor a per-stream row");

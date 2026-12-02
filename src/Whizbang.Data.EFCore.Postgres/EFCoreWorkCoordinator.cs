@@ -1625,11 +1625,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
     };
 
   /// <inheritdoc />
-  /// <remarks>The claim (<c>wh_integrity_claim_ledger_recheck</c>, migration 375) returns a row with a stamped window
-  /// with both bounds, and a row with no window (compared over the whole history) with neither (#2208). A failure
-  /// propagates: the re-check worker logs it and retries next tick.</remarks>
+  /// <remarks>The claim (<c>wh_integrity_claim_ledger_recheck_rearming</c>, migration 881; 404's claim with the #2742
+  /// delta) returns a row with a stamped window with both bounds, and a row with no window (compared over the whole
+  /// history) with neither (#2208). A row it healed by its stored digest is counted closed (when still open) and left out,
+  /// since nothing is left to ask; a lifted unhealable mark is counted reopened. A failure propagates: the re-check worker
+  /// logs it and retries next tick.</remarks>
   public async Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
-      IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit,
+      IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit, IntegrityGivenUpRearm rearm,
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(originIds);
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
@@ -1643,20 +1645,39 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.AddWithValue("p_reported_before", reportedBefore);
     cmd.Parameters.AddWithValue(P_NOW, now);
     cmd.Parameters.AddWithValue(P_LIMIT, limit);
+    _bindRearm(cmd, rearm);
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
     cmd.CommandText =
-      "SELECT origin_service_id, tenant_scope, event_type, stream_id, window_from, window_until " +
-      $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_ledger_recheck")}(@p_origin_ids, @p_reported_before, @p_now, @p_limit)";
+      "SELECT origin_service_id, tenant_scope, event_type, stream_id, window_from, window_until, healed, was_open, rearmed, reopened " +
+      $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_ledger_recheck_rearming")}(@p_origin_ids, @p_reported_before, @p_now, @p_limit, @p_max_attempts, @p_rearm_first, @p_rearm_max)";
 #pragma warning restore S2077
     var items = new List<IntegrityRepairDrainItem>();
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      items.Add(new IntegrityRepairDrainItem(
-        reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetGuid(3),
-        await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(4),
-        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5)));
+    var closed = 0;
+    var reopened = 0;
+    await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        reopened += reader.GetBoolean(9) ? 1 : 0;
+        if (reader.GetBoolean(6)) {
+          // #2742: healed by its stored digest on a stream archived here; a row a mark had already closed is not closed again.
+          closed += reader.GetBoolean(7) ? 1 : 0;
+          continue;
+        }
+        items.Add(new IntegrityRepairDrainItem(
+          reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetGuid(3),
+          await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(4),
+          await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5)));
+      }
     }
+    _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
+    _recordOpened(reopened, Whizbang.Core.Observability.StreamIntegrityMetrics.OPENED_REOPENED);
     return items;
+  }
+
+  /// <summary>#2742: binds a re-check claim's re-arm: the attempt budget and the back-off's first and longest wait.</summary>
+  private static void _bindRearm(System.Data.Common.DbCommand cmd, IntegrityGivenUpRearm rearm) {
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX_ATTEMPTS, NpgsqlTypes.NpgsqlDbType.Integer) { Value = rearm.MaxRepairAttempts });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rearm_first", NpgsqlTypes.NpgsqlDbType.Interval) { Value = rearm.FirstWait });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rearm_max", NpgsqlTypes.NpgsqlDbType.Interval) { Value = rearm.MaxWait });
   }
 
   /// <inheritdoc />
@@ -1846,30 +1867,35 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call to <c>wh_integrity_claim_type_lane_recheck</c> (migration 856). A failure propagates: the re-check
-  /// worker logs it and retries next tick. The keys speak the caller's form, an absent tenant as null.</remarks>
-  public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
-      IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+  /// <remarks>One call to <c>wh_integrity_claim_type_lane_recheck_rearming</c> (migration 881; 856's claim with the #2742
+  /// re-arm); each lifted unhealable mark is counted as a reopened bucket. A failure propagates: the re-check worker logs
+  /// it and retries next tick. The keys speak the caller's form, an absent tenant as null.</remarks>
+  public async Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
+      IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, IntegrityGivenUpRearm rearm, DateTimeOffset now, int limit,
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(originIds);
-    return _withCoordinatorCommandAsync<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT origin_service_id, tenant_scope, event_type FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_type_lane_recheck")}(@p_origin_ids,@p_rechecked_before,@p_max_attempts,@p_now,@p_limit)";
+    var (keys, reopened) = await _withCoordinatorCommandAsync<(List<IntegrityRepairLedger.DivergenceKey>, int)>(async (cmd, schema) => {
+      cmd.CommandText = $"SELECT origin_service_id, tenant_scope, event_type, reopened FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_type_lane_recheck_rearming")}(@p_origin_ids,@p_rechecked_before,@p_max_attempts,@p_now,@p_limit,@p_rearm_first,@p_rearm_max)";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = originIds.ToArray()
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rechecked_before", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = recheckedBefore });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX_ATTEMPTS, NpgsqlTypes.NpgsqlDbType.Integer) { Value = maxRepairAttempts });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LIMIT, NpgsqlTypes.NpgsqlDbType.Integer) { Value = limit });
-      var keys = new List<IntegrityRepairLedger.DivergenceKey>();
+      _bindRearm(cmd, rearm);
+      var claimed = new List<IntegrityRepairLedger.DivergenceKey>();
+      var lifted = 0;
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         var tenant = reader.GetString(1);
-        keys.Add(new IntegrityRepairLedger.DivergenceKey(
+        claimed.Add(new IntegrityRepairLedger.DivergenceKey(
           reader.GetGuid(0), tenant.Length == 0 ? null : tenant, reader.GetString(2), Guid.Empty));
+        lifted += reader.GetBoolean(3) ? 1 : 0;
       }
-      return keys;
-    }, cancellationToken);
+      return (claimed, lifted);
+    }, cancellationToken).ConfigureAwait(false);
+    _recordOpened(reopened, Whizbang.Core.Observability.StreamIntegrityMetrics.OPENED_REOPENED);
+    return keys;
   }
 
   /// <summary>

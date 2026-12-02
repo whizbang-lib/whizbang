@@ -2705,11 +2705,17 @@ public interface IWorkCoordinator {
   /// <param name="reportedBefore">Only rows last reported before this instant (the re-check threshold).</param>
   /// <param name="now">The instant the claim marks the rows looked at.</param>
   /// <param name="limit">The most rows to claim.</param>
+  /// <param name="rearm">#2742: when a claimed row repair gave up on is given a fresh repair ladder. A given-up row whose
+  /// back-off has passed is re-armed by the claim itself, so the origin is asked again; a given-up row on a stream
+  /// archived here whose stored whole-stream digest equals the origin digest it recorded is removed as healed instead,
+  /// and is not returned. A row still being repaired, or still in its back-off, keeps its ladder.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity#idle-ledger-recheck</docs>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerRecheckSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs</tests>
   Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
-    IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit,
+    IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit, IntegrityGivenUpRearm rearm,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<IntegrityRepairDrainItem>>([]);
 
@@ -3678,23 +3684,26 @@ public interface IWorkCoordinator {
 
   /// <summary>
   /// #2723: claims up to <paramref name="limit"/> type-lane rows (the empty stream) of <paramref name="originIds"/> that
-  /// repair gave up on (marked unhealable, exhausted, or at <paramref name="maxRepairAttempts"/>) and that were not
+  /// repair gave up on (marked unhealable, exhausted, or at the attempt budget <paramref name="rearm"/> names) and that were not
   /// re-checked since <paramref name="recheckedBefore"/>, least recently re-checked first, stamping each as re-checked at
   /// <paramref name="now"/>. The idle re-check asks each one's origin for its type's roll-up over the whole history; a
   /// roll-up that matches heals the row, whatever the seal and the other types. Default none (no ledger).
   /// </summary>
   /// <param name="originIds">The origins whose request topic is known.</param>
   /// <param name="recheckedBefore">A row re-checked at or after this is not claimed.</param>
-  /// <param name="maxRepairAttempts">A row at this many repair attempts counts as exhausted.</param>
+  /// <param name="rearm">The attempt budget (a row at this many repair attempts counts as exhausted) and, #2742, the
+  /// back-off after which the claim gives a claimed row a fresh repair ladder, so its origin is asked again.</param>
   /// <param name="now">The tick's clock, stamped on each claimed row.</param>
   /// <param name="limit">The most rows claimed.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The claimed type lanes, each keyed with the empty stream.</returns>
   /// <docs>resilience/stream-integrity#a-type-lane-repair-gave-up-on-is-rechecked-over-the-whole-history</docs>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync</tests>
   Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
-    IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, int maxRepairAttempts, DateTimeOffset now, int limit,
+    IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, IntegrityGivenUpRearm rearm, DateTimeOffset now, int limit,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
 
