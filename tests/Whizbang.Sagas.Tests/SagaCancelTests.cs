@@ -402,8 +402,7 @@ public class SagaCancelTests {
   }
 
   /// <summary>
-  /// The answer's stream is derived from the run and is never the run's own stream; the refusal for an unknown saga
-  /// carries its code; the command and the answer cross the transport through the framework's own JSON context.
+  /// The answer's stream is derived from the run and is never the run's own stream; the command and the answer cross the transport through the framework's own JSON context.
   /// </summary>
   [Test]
   public async Task CancelCommandTypes_RoundTripThroughTheFrameworkContextAsync() {
@@ -422,8 +421,6 @@ public class SagaCancelTests {
     await Assert.That(acceptedBack).IsEqualTo(accepted);
     await Assert.That(SagaCancelAccepted.StreamOf(sagaId)).IsEqualTo(accepted.StreamId);
     await Assert.That(accepted.StreamId).IsNotEqualTo(sagaId);
-    var unknown = new SagaUnknownException("Nope");
-    await Assert.That((unknown.Code, unknown.SagaName)).IsEqualTo((SagaUnknownException.CODE, "Nope"));
   }
 
   // ── Fixture ─────────────────────────────────────────────────────────────

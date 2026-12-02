@@ -3,6 +3,8 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
 
@@ -62,7 +64,9 @@ public sealed class SagaWatchdogTickRouterRegistrar(
     registry.Register(new SagaAbandonDeadlineRouter(scopeFactory), LifecycleStage.PreInboxInline);
     // A cancel sent by another service is received at the same stage, so a refusal is captured with the row's
     // completion and the sender is told.
-    registry.Register(new SagaCancelRouter(scopeFactory), LifecycleStage.PreInboxInline);
+    registry.Register(
+      new SagaCancelRouter(scopeFactory, services.GetService<ILogger<SagaCancelRouter>>() ?? NullLogger<SagaCancelRouter>.Instance),
+      LifecycleStage.PreInboxInline);
     return Task.CompletedTask;
   }
 
