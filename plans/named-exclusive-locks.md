@@ -1,6 +1,6 @@
 # Named locks held across a multi-step operation (#1390)
 
-Status: **design, phase 1 (documentation-first). No code, no SQL.** Revision 3 (2026-12-01): per-use contention override (3.1); the tables in 4.6 are created first by the operating-mode PR (whizbang#2713/#2714), whose capability hold is an `operating-mode` holder kind with parked waiters, which also settles D10 as park. Revision 2 (2026-11-20). The owner
+Status: **implementation in progress (2026-12-02), one PR for all of 1.0; see section 17 for progress and section 18 for the worker's decisions.** Earlier status: design, phase 1 (documentation-first). Revision 3 (2026-12-01): per-use contention override (3.1); the tables in 4.6 are created first by the operating-mode PR (whizbang#2713/#2714), whose capability hold is an `operating-mode` holder kind with parked waiters, which also settles D10 as park. Revision 2 (2026-11-20). The owner
 asked for the full feature set: five lock kinds, saga locks, Wait mode in 1.0, deadlock detection, and
 a defined response to every fault. Awaiting review of the remaining decisions in section 16 before
 implementation. Board #1 (1.0 scope, decided 2026-10-20; start confirmed by the owner 2026-11-20).
@@ -644,3 +644,68 @@ next free number after 543 when it is written, and renumbers if another bundle m
 Delivery (owner, 2026-12-02): **one PR for all of 1.0** (slices 0-10 plus weighted permits and cascade
 propagation), with its docs PR. The tables of migration 871 are reused; new SQL goes in the next free
 migration number at the time of writing.
+
+## 17. Progress (implementation, 2026-12-02)
+
+| Slice | State | Where |
+|---|---|---|
+| 1 Definitions, contracts, in-memory engine, contract suite | Done | `src/Whizbang.Core/Locks/` (`LockDefinitions.cs`, `NamedLockModel.cs`, `INamedLockStore.cs`, `InMemoryNamedLockStore.cs`), `src/Whizbang.Testing/Contracts/LockStoreContractTests.cs` |
+| 2 SQL engine and Postgres store | Done | migration **882** `882_NamedLocksAreAcquiredWaitedForAndReaped.sql` (+ down), `PgOperatingStateStore.NamedLocks.cs`; contract suite and `PgNamedLockSqlTests` |
+| 3 Generator and diagnostics | Done | `LockDiscoveryGenerator` (definitions, `[TakesLock]`, `[ReleasesLock]`, `[RequiresLock]`), WHIZ183 to WHIZ191 |
+| 4 Dispatcher integration | Done | receptor gate in `ReceptorInvoker` (inbox and lifecycle paths) and `Dispatcher.AdmitReceptorAsync` + `EnterReceptorLocks` (generated local paths); refusal is a command refusal (D9); compensation (D6); endings at PostLifecycleInline (D7); grant propagation through hop metadata (D4); sync receptors refused |
+| 5 Expiry, loss, events, admin, metrics | Done | `LockMaintenanceStep` (reap with passive renewal D3, deadlock scan, purge, failover), events, `LockAdministration` (`ILockAdmin` grown), `LockMetrics` |
+| 6 Sagas | Not done | see section 18 |
+| 7 Wait | Done | local waits (`NamedLocks._waitAsync`, woken by `LockReleasedSignal`, polled as backstop), parked inbox commands (`TryParkAsync`, re-dispatched by the operating mode's existing re-dispatcher), FIFO hand-off with pickup window |
+| 8 Deadlock | Done (run time) | runtime order rule, enqueue cycle check, periodic scan, victim rule (D15); build-time order checks for fenced steps (WHIZ191); saga order checks wait for slice 6 |
+| 9 Session kind | Done | `AcquireSessionAsync`, keepalive at a third of the lease, local deadline, `Lost`, instance liveness through `_role_void_reason` |
+| 10 Failover | Done | `ILockStoreEpochSource` (Postgres: checkpoint timeline, else server start time), `wh_lock_failover_check`, `LockStoreFailedOver` |
+| D12 weighted permits | Done | `LockRequest.Weight`, `[TakesLock(Permits = N)]`, FIFO with no barging |
+
+EXPLAIN ANALYZE of the passive-renewal lookup (`_wh_lock_carried`), 300,000 rows each in wh_inbox, wh_outbox and
+wh_event_body (one in fifty carrying a grant), a holding acquired ten minutes earlier, worst case (no row carries it):
+inbox 0.14 ms (`idx_inbox_received_at`, 590 rows filtered), outbox 6.5 ms (`idx_outbox_status_created_at` on its second
+column, 595 rows filtered), event bodies 0.13 ms (primary key range from the v7 lower bound, 598 rows filtered). Every
+probe is bounded by the rows that arrived since the holding was acquired and stops at the first match; it runs only for a
+holding whose lease ran out, on the maintainer's cycle or at a takeover, never on the claim or inbox path. No index was
+added and no write is added anywhere.
+
+## 18. Worker decisions (2026-12-02)
+
+Choices the plan and D1 to D15 did not settle, made in the plan's spirit:
+
+1. **A multi-lock Wait waits key by key.** It waits on the first blocked key; once granted it retries the whole acquire
+   (re-entering what it holds) and waits on the next blocked key. If the call then fails (timeout, cancellation, refusal)
+   it gives back every key it waited for. A parked command does the same (one waiter row per parked message, as 871
+   requires). A request holding part of its set while waiting is covered by the deadlock checks.
+2. **`[TakesLock]` without `OperationId` uses the command's message id** as the operation, so a redelivery re-enters; the
+   endings of such an operation release by the grants their cascade carries (D4).
+3. **Session re-entry is not counted in process**: a second `AcquireSessionAsync` of a held key contends like any other
+   request (share the handle instead). The plan's counted re-entry was dropped as an unneeded second ownership model.
+4. **The grant travels in hop metadata** (`whizbang.locks`: `[{t, l, o}]`), stamped by the dispatcher's one hop-metadata
+   writer from the running body's grants and the source envelope's, and read back from the latest hop that carries any.
+5. **Keys are locked in (name, scope, key) order** by every acquire and release, not in `Order` order, so two statements
+   never wait on each other's key rows in opposite orders; `Order` decides only the run-time order rule. The reaper and
+   the deadlock victim's releases never wait on a key (SKIP LOCKED); a key they skip is handed off by the next sweep.
+6. **A wait removed before its deadline** (an operator's cancel or the scan's victim) is reported to a local waiter as a
+   deadlock refusal (`LockDeadlockException`, a `LockContendedException`), since the poll cannot tell the two apart.
+7. **A definition's lease is per request**, so a multi-lock acquire can hold its keys with their own leases.
+8. **`ILockStore` no longer extends `ILockAdmin`**: the operator's surface is `LockAdministration` over the named-lock
+   engine, which routes an operating-mode holding to `OperatingModeLocks.ForceReleaseAsync` (still refusing a capability
+   that holds). `ILockStore` keeps its two operator members for the operating mode.
+9. **The generator treats an unspecified contention as distinct from Reject** for the mixed-policy warning (WHIZ189),
+   because the service default (D2) is unknown at build time.
+10. **Sagas (slice 6) are not in this PR**: lifetime and step-range locks need the saga generator and `BaseSagaService`
+    hooks (initiation acquire, terminal-event release, watchdog renewal, OnLost rollback). The engine already supports them
+    (`HolderKind.Saga`, `SagaName`/`SagaId` on the holding, `RenewOperationAsync` for the watchdog); the declarations are
+    the remaining work.
+11. **The definition-change report (D13) runs on the lock maintenance step's first cycle** in each process (a warning per
+    lock whose stored keys carry an older kind or permit count), not as a hosted service of its own, so the engine adds no
+    hosted service.
+12. **A session holding's liveness is the one liveness rule** (`wh_instance_is_live`) plus the eviction tombstone, not
+    `_role_void_reason` as section 4.5 says: the coordination guard marks `_role_void_reason` as 173's retired phase-1
+    helper, and a second liveness rule is what #2027 removed.
+13. **An inbox Wait command is parked before its PreInbox stage** (`InboxDispatchWorker`, after admission): a free key is
+    acquired there and re-entered by the receptor, so the parked path never runs a receptor it would have to undo.
+
+Remaining (not in this PR): slice 6 (saga lifetime and step-range locks, watchdog renewal, OnLost rollback, and the
+generator's saga order checks), and slice 11 (perspective rebuild integration, later by the plan).
