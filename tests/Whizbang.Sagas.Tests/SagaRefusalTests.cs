@@ -254,7 +254,7 @@ public class SagaRefusalTests {
     await Assert.That(cache.TryGet("S", sagaId, _start)).IsEqualTo(SagaRunState.Closed);
   }
 
-  private static Task _runAsync(SagaClosingTests.ClosingSagaService svc, SagaContext ctx, string operation) => operation switch {
+  private static Task _runAsync(ClosingSagaService svc, SagaContext ctx, string operation) => operation switch {
     "initiate" => svc.InitiateSagaAsync(ctx, ["a"], null, CancellationToken.None),
     "dispatched" => svc.ItemsDispatchedAsync(ctx, 1, 1, 0, CancellationToken.None),
     "started" => svc.UpdateItemAsync(ctx, "a", SagaItemState.Running, null, CancellationToken.None),
@@ -264,7 +264,7 @@ public class SagaRefusalTests {
     _ => svc.ReDriveAbandonedSagaAsync(ctx, CancellationToken.None),
   };
 
-  private static (SagaClosingTests.ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(TimeSpan? ttl = null) {
+  private static (ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(TimeSpan? ttl = null) {
     var clock = new ManualClock(_start);
     var emitter = new ClaimTableEmitter(new ClaimTable(clock));
     var options = new SagaOptions { TimeProvider = clock };
@@ -272,6 +272,6 @@ public class SagaRefusalTests {
       options.RunStateCacheTtl = t;
     }
     var name = $"Refusal-{Guid.CreateVersion7():N}";
-    return (new SagaClosingTests.ClosingSagaService(name, emitter, itemRepository: null, projection: null, options, logger: null), emitter, clock);
+    return (new ClosingSagaService(name, emitter, itemRepository: null, projection: null, options, logger: null), emitter, clock);
   }
 }

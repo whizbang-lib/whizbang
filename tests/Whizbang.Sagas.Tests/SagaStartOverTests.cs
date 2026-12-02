@@ -108,10 +108,10 @@ public class SagaStartOverTests {
     await Assert.That(initiated.PredecessorSagaId).IsNull();
   }
 
-  private static (SagaClosingTests.ClosingSagaService Service, ClaimTableEmitter Emitter) _build() {
+  private static (ClosingSagaService Service, ClaimTableEmitter Emitter) _build() {
     var clock = new ManualClock(_start);
     var emitter = new ClaimTableEmitter(new ClaimTable(clock));
     var options = new SagaOptions { TimeProvider = clock };
-    return (new SagaClosingTests.ClosingSagaService($"StartOver-{Guid.CreateVersion7():N}", emitter, null, (BaseSagaModel?)null, options, null), emitter);
+    return (new ClosingSagaService($"StartOver-{Guid.CreateVersion7():N}", emitter, null, (BaseSagaModel?)null, options, null), emitter);
   }
 }

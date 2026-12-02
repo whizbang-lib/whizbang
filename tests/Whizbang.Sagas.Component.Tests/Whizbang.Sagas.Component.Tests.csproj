@@ -40,5 +40,6 @@
     <Compile Include="../Whizbang.Sagas.Tests/ProbeSaga.cs" Link="Shared/ProbeSaga.cs" />
     <Compile Include="../Whizbang.Sagas.Tests/ClaimTable.cs" Link="Shared/ClaimTable.cs" />
     <Compile Include="../Whizbang.Sagas.Tests/ClaimTableEmitter.cs" Link="Shared/ClaimTableEmitter.cs" />
+    <Compile Include="../Whizbang.Sagas.Tests/ClosingSagaService.cs" Link="Shared/ClosingSagaService.cs" />
   </ItemGroup>
 </Project>

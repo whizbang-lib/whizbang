@@ -18,7 +18,7 @@ namespace Whizbang.Sagas.Tests;
 /// </summary>
 /// <code-under-test>src/Whizbang.Sagas/Services/BaseSagaService.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Sagas/Helpers/SagaFinalityGuard.cs</code-under-test>
-[Category("Unit")]
+[Category("Component")]
 [Category("Saga")]
 public class SagaFinalityTests {
   private static readonly DateTimeOffset _start = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
@@ -37,7 +37,7 @@ public class SagaFinalityTests {
     var emitter = new HoldingEmitter(new ClaimTableEmitter(claims), held);
     var name = $"Race-{Guid.CreateVersion7():N}";
     SagaOutcomeRegistry.Register(name, SagaOutcomePolicy.Default);
-    var svc = new SagaClosingTests.ClosingSagaService(name, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var svc = new ClosingSagaService(name, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
     var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
 
     // The held path starts and stops at the claim; the other path then runs to its end.
@@ -83,7 +83,7 @@ public class SagaFinalityTests {
     var claims = new ClaimTable(new ManualClock(_start));
     var emitter = new ClaimTableEmitter(claims);
     var name = $"Older-{Guid.CreateVersion7():N}";
-    var svc = new SagaClosingTests.ClosingSagaService(name, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var svc = new ClosingSagaService(name, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
     var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
     await svc.CancelSagaAsync(ctx, "stop", CancellationToken.None);
     var before = emitter.Published.Count;

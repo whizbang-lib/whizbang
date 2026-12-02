@@ -350,7 +350,7 @@ public class SagaCancelTests {
   /// </summary>
   [Test]
   public async Task RollbackSagaAsync_IsObsoleteAsAnErrorAsync() {
-    var method = typeof(SagaClosingTests.ClosingSagaService).GetMethod("RollbackSagaAsync", BindingFlags.Public | BindingFlags.Instance)!;
+    var method = typeof(ClosingSagaService).GetMethod("RollbackSagaAsync", BindingFlags.Public | BindingFlags.Instance)!;
     var obsolete = method.GetCustomAttribute<ObsoleteAttribute>();
 
     await Assert.That(obsolete).IsNotNull();
@@ -380,13 +380,13 @@ public class SagaCancelTests {
 
   // ── Fixture ─────────────────────────────────────────────────────────────
 
-  private static (SagaClosingTests.ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(
+  private static (ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(
       ISagaItemRepository? itemRepository = null, BaseSagaModel? projection = null, ILogger? logger = null, SagaMetrics? metrics = null) {
     var clock = new ManualClock(_start);
     var emitter = new ClaimTableEmitter(new ClaimTable(clock));
     var options = new SagaOptions { TimeProvider = clock, Metrics = metrics };
     var name = $"Cancel-{Guid.CreateVersion7():N}";
-    return (new SagaClosingTests.ClosingSagaService(name, emitter, itemRepository, projection, options, logger), emitter, clock);
+    return (new ClosingSagaService(name, emitter, itemRepository, projection, options, logger), emitter, clock);
   }
 
   private static SagaItemModel _item(string id, SagaItemState state) => new() { ItemIdentifier = id, State = state };

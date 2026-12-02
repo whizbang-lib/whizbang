@@ -122,7 +122,7 @@ public class SagaContinuationTests {
     SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledCleanup", SagaContinuationTriggers.Canceled));
     var claims = new ClaimTable(new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)));
     var emitter = new ClaimTableEmitter(claims);
-    var svc = new SagaClosingTests.ClosingSagaService(parent, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var svc = new ClosingSagaService(parent, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
     var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
 
     await svc.CancelSagaAsync(ctx, "stop", CancellationToken.None);

@@ -1628,8 +1628,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:Cancel_FinalOrClosedRun_ReportsHowItStandsAndPublishesNothingAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:Cancel_SagaWithoutSignalsOutcome_StillSignalsRollbackAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:Cancel_SignalFails_IsLoggedAndTheCancelStandsAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Tests/SagaFinalityTests.cs:CancelAndCompletionRace_ExactlyOneWins_AndALoserPublishesNothingAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Tests/SagaFinalityTests.cs:OlderReleaseCompleter_LosesToACancelOnTheSameKeyAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaFinalityTests.cs:CancelAndCompletionRace_ExactlyOneWins_AndALoserPublishesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaFinalityTests.cs:OlderReleaseCompleter_LosesToACancelOnTheSameKeyAsync</tests>
   public async Task<SagaCancelResult> CancelSagaAsync(SagaContext ctx, string reason, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(reason);
     cancellationToken.ThrowIfCancellationRequested();
