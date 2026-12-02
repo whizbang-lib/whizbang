@@ -447,7 +447,7 @@ internal static class ClosedRunReclaimScenarios {
       if (waiting) {
         return;
       }
-      await Task.Delay(TimeSpan.FromMilliseconds(10), giveUp.Token);
+      await Task.Delay(TimeSpan.FromMilliseconds(10), giveUp.Token); // review-checks:allow: Postgres has no notification for a lock wait starting; a bounded read of pg_stat_activity
     }
   }
 
