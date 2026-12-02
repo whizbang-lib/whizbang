@@ -412,6 +412,15 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   // Closes a generated recovery receptor's HandleAsync.
   private const string RECEPTOR_METHOD_END = "    }";
 
+  // The framework receptors received at the pre-inbox stage (the tick, the deadline, the cancel and the reclaim) carry this.
+  private const string PRE_INBOX_FIRE_AT = "  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]";
+
+  // Opens each generated registration class.
+  private const string INTERNAL_STATIC_CLASS = "internal static class ";
+
+  // Marks each generated registration's initializer, so it runs when the assembly loads.
+  private const string MODULE_INITIALIZER = "  [global::System.Runtime.CompilerServices.ModuleInitializer]";
+
   /// <summary>
   /// Emits the six recovery receptors that bridge per-item terminal events,
   /// the auto-armed watchdog tick and the run's abandon deadline to the framework-owned recovery path
@@ -456,7 +465,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     // whichever service published it, where the post-inbox default skips a tick this same service
     // published, which is nearly every tick a saga has. It also keeps the receiver off the publish path,
     // so an unscheduled tick is handled on the receiving side like any other.
-    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine(PRE_INBOX_FIRE_AT);
     sb.AppendLine("  public sealed class SagaCompletionWatchdogTickHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaCompletionWatchdogTickEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaCompletionWatchdogTickEvent @event, global::System.Threading.CancellationToken ct) {");
     sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
@@ -468,7 +477,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     // reasons the tick is.
     sb.AppendLine();
     sb.AppendLine("  /// <summary>Abandons a run of this saga when its abandon deadline arrives and it is still not final.</summary>");
-    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine(PRE_INBOX_FIRE_AT);
     sb.AppendLine("  public sealed class SagaAbandonDeadlineHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaAbandonDeadlineEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaAbandonDeadlineEvent @event, global::System.Threading.CancellationToken ct) {");
     sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
@@ -480,7 +489,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     // it, at the pre-inbox stage for the reasons the tick is.
     sb.AppendLine();
     sb.AppendLine("  /// <summary>Tries to reclaim a closed run of this saga when its reclaim trigger arrives; the run's bookkeeping decides.</summary>");
-    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine(PRE_INBOX_FIRE_AT);
     sb.AppendLine("  public sealed class SagaReclaimDueHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaReclaimDueEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaReclaimDueEvent @event, global::System.Threading.CancellationToken ct) {");
     sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
@@ -492,7 +501,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     // name, since every saga in the service receives it; the service answers or refuses the sender.
     sb.AppendLine();
     sb.AppendLine("  /// <summary>Cancels a run of this saga on another service's request: the cross-service form of CancelSagaAsync.</summary>");
-    sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
+    sb.AppendLine(PRE_INBOX_FIRE_AT);
     sb.AppendLine("  public sealed class SagaCancelHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.CancelSagaCommand> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.CancelSagaCommand @event, global::System.Threading.CancellationToken ct) {");
     sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
@@ -539,8 +548,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// </remarks>
   private static void _emitContinuationRegistration(StringBuilder sb, SagaInfo info) {
     sb.AppendLine();
-    sb.Append("internal static class ").Append(info.ClassName).AppendLine("ContinuationRegistration {");
-    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("ContinuationRegistration {");
+    sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterContinuations() {");
 
     foreach (var continuation in info.Continuations) {
@@ -580,8 +589,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   private static void _emitOutcomeRegistration(StringBuilder sb, SagaInfo info, int onCompletedWithFailures) {
     var outcome = onCompletedWithFailures == OUTCOME_COMMIT ? "Commit" : "Rollback";
     sb.AppendLine();
-    sb.Append("internal static class ").Append(info.ClassName).AppendLine("OutcomeRegistration {");
-    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("OutcomeRegistration {");
+    sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterOutcome() {");
     sb.AppendLine("    global::Whizbang.Sagas.SagaOutcomeRegistry.Register(");
     sb.Append("      \"").Append(info.SagaName).AppendLine("\",");
@@ -599,8 +608,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// </remarks>
   private static void _emitAbandonRegistration(StringBuilder sb, SagaInfo info, long abandonAfterTicks) {
     sb.AppendLine();
-    sb.Append("internal static class ").Append(info.ClassName).AppendLine("AbandonRegistration {");
-    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("AbandonRegistration {");
+    sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterAbandonAfter() {");
     sb.Append("    global::Whizbang.Sagas.SagaAbandonRegistry.Register(\"").Append(info.SagaName)
       .Append("\", global::System.TimeSpan.FromTicks(").Append(abandonAfterTicks.ToString(CultureInfo.InvariantCulture)).AppendLine("L));");
@@ -619,8 +628,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   private static void _emitProgressRegistration(StringBuilder sb, SagaInfo info) {
     var disposition = info.Progress == PROGRESS_ARCHIVE ? "Archive" : "Keep";
     sb.AppendLine();
-    sb.Append("internal static class ").Append(info.ClassName).AppendLine("ProgressRegistration {");
-    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("ProgressRegistration {");
+    sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterProgress() {");
     sb.Append("    global::Whizbang.Sagas.SagaProgressRegistry.Register(\"").Append(info.SagaName)
       .Append("\", global::Whizbang.Sagas.SagaProgressDisposition.").Append(disposition).AppendLine(");");
