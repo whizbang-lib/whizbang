@@ -37,6 +37,7 @@ public static class OperatingModeServiceCollectionExtensions {
       return services;
     }
     services.AddOptions<OperatingModeOptions>();
+    services.AddOptions<OperatingModeHttpOptions>();
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<OperatingModeOptions>, ConfigureOperatingModeOptions>(
       static sp => new ConfigureOperatingModeOptions(sp.GetService<IConfiguration>())));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IOptionsChangeTokenSource<OperatingModeOptions>, OperatingModeOptionsChangeTokenSource>(
@@ -53,7 +54,40 @@ public static class OperatingModeServiceCollectionExtensions {
       sp.GetService<WhizbangRunPermit>(),
       sp.GetService<TimeProvider>(),
       sp.GetLoggerOrNullLogger<OperatingStateEngine>(),
+      sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()) {
+      // #2713: the fleet request's authorizer, the control topic it travels on, the sinks every event goes to, and the
+      // service and instance the events name; each resolved when first used, so registering the state builds nothing.
+      Authorizer = () => sp.GetService<Fleet.IOperatingModeChangeAuthorizer>(),
+      ControlChannel = () => sp.GetService<Fleet.IOperatingModeControlChannel>(),
+      EventSinks = () => sp.GetServices<Fleet.IOperatingModeEventSink>(),
+      Identity = () => _identityOf(sp),
+    });
+    // #2713: the default authorizer (tighten yes, loosen no) and the fleet-state view, kept in this process unless a
+    // database driver registers a shared store. The view records this instance's own events as they are emitted.
+    services.TryAddSingleton<Fleet.IOperatingModeChangeAuthorizer, Fleet.DefaultOperatingModeChangeAuthorizer>();
+    services.TryAddSingleton<Fleet.IOperatingFleetStore, Fleet.InMemoryOperatingFleetStore>();
+    services.TryAddSingleton(static sp => new Fleet.OperatingFleetState(sp.GetRequiredService<Fleet.IOperatingFleetStore>()));
+    services.TryAddSingleton<Fleet.IOperatingFleetState>(static sp => sp.GetRequiredService<Fleet.OperatingFleetState>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Fleet.IOperatingModeEventSink, Fleet.OperatingFleetState>(
+      static sp => sp.GetRequiredService<Fleet.OperatingFleetState>()));
+    // #2714: the application hooks. The external-effect gate (with the dry-run ledger, logged unless a database driver
+    // registers its table), [RequiresCapability] on every receptor invocation path, and the filter that gates every
+    // IHttpClientFactory client: all registered here, so none depends on an application remembering it.
+    services.TryAddSingleton<IDryRunLedger>(static sp => new LoggingDryRunLedger(sp.GetLoggerOrNullLogger<LoggingDryRunLedger>()));
+    services.TryAddSingleton(static sp => new ExternalEffectGate(
+      sp.GetRequiredService<IOperatingState>(),
+      sp.GetRequiredService<IDryRunLedger>(),
+      sp.GetServices<IExternalEffectSubstitute>(),
+      () => _identityOf(sp),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System,
+      sp.GetLoggerOrNullLogger<ExternalEffectGate>(),
       sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    services.TryAddSingleton<IExternalEffectGate>(static sp => sp.GetRequiredService<ExternalEffectGate>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Security.IReceptorInterceptor, RequiresCapabilityInterceptor>(
+      static sp => new RequiresCapabilityInterceptor(sp.GetRequiredService<ExternalEffectGate>(), sp.GetServices<IExternalEffectSubstitute>())));
+    // By type, so a guard test can see that it is the operating state's filter.
+    services.TryAddEnumerable(
+      ServiceDescriptor.Singleton<Microsoft.Extensions.Http.IHttpMessageHandlerBuilderFilter, OperatingModeHttpMessageHandlerBuilderFilter>());
     services.TryAddSingleton<IOperatingState>(static sp => sp.GetRequiredService<OperatingStateEngine>());
     services.TryAddSingleton<IOperatingModeController>(static sp => sp.GetRequiredService<OperatingStateEngine>());
     services.TryAddSingleton(static sp => new OperatingStateResolutionService(
@@ -103,6 +137,12 @@ public static class OperatingModeServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IOperatingModeParticipant, TParticipant>());
     return services.AddWhizbangOperatingState();
   }
+
+  /// <summary>The service and instance this process runs as; an unnamed one when no instance provider is registered.</summary>
+  internal static Fleet.OperatingModeIdentity _identityOf(IServiceProvider sp) =>
+    sp.GetService<IServiceInstanceProvider>() is { } provider
+      ? new Fleet.OperatingModeIdentity(provider.ServiceName, provider.InstanceId)
+      : new Fleet.OperatingModeIdentity("unnamed", Guid.Empty);
 
   private static EnvironmentFence? _fenceOf(IServiceProvider sp) {
     if (sp.GetService<IEnvironmentBindingStore>() is not { } store) {
