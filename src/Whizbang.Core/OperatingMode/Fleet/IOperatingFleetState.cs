@@ -144,7 +144,7 @@ public interface IOperatingModeEventSink {
 
 /// <summary>Sends a fleet request on the control topic (#2713). The transport registration provides it.</summary>
 /// <docs>operations/operating-mode/system-commands-and-events#request-operating-mode-change</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/Fleet/OperatingModeControlChannelTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/Fleet/OperatingModeControlChannelTests.cs</tests>
 public interface IOperatingModeControlChannel {
   /// <summary>Publishes <paramref name="request"/> on the control topic.</summary>
   /// <param name="request">The request.</param>

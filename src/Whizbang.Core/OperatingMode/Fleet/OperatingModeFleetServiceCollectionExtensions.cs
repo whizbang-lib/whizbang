@@ -9,7 +9,7 @@ namespace Whizbang.Core.OperatingMode.Fleet;
 
 /// <summary>DI wiring for fleet-wide operating-mode changes (#2713).</summary>
 /// <docs>operations/operating-mode/system-commands-and-events#authorization</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/Fleet/OperatingModeFleetRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/Fleet/OperatingModeFleetRegistrationTests.cs</tests>
 public static class OperatingModeFleetServiceCollectionExtensions {
   /// <summary>
   /// Registers the application's authorizer for fleet requests in place of the default (which allows tightening and

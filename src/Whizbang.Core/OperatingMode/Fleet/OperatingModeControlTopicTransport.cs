@@ -19,7 +19,7 @@ namespace Whizbang.Core.OperatingMode.Fleet;
 /// being resolved, and a publish waits for that resolution; a request is sent by a caller who wants to know it went.
 /// </summary>
 /// <docs>operations/operating-mode/system-commands-and-events#events</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/Fleet/OperatingModeControlChannelTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/Fleet/OperatingModeControlChannelTests.cs</tests>
 public sealed partial class OperatingModeControlTopicChannel : IOperatingModeControlChannel, IOperatingModeEventSink, IAsyncDisposable {
   private readonly ITransport _transport;
   private readonly IEnvelopeSerializer _serializer;
@@ -139,7 +139,7 @@ public sealed partial class OperatingModeControlTopicChannel : IOperatingModeCon
 /// not close and a broker that belongs to another environment does.
 /// </summary>
 /// <docs>operations/operating-mode/system-commands-and-events#control-topic-exemption</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/Fleet/OperatingModeControlTopicWorkerTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/Fleet/OperatingModeControlTopicWorkerTests.cs</tests>
 public sealed partial class OperatingModeControlTopicWorker : BackgroundService, IOperatingModeGate {
   private readonly ITransport _transport;
   private readonly OperatingStateEngine _state;

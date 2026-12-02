@@ -114,7 +114,9 @@ public class ExternalEffectDecoratorTests {
     await Assert.That(inner.Region).IsEqualTo("us");
     await Assert.That(client.Region).IsEqualTo("us");
     await Assert.That(client[2]).IsEqualTo("line 2");
-    static void handler(object? sender, EventArgs e) { }
+    static void handler(object? sender, EventArgs e) {
+      // Never raised: the test only subscribes and unsubscribes it through the decorator.
+    }
     client.Sent += handler;
     client.Sent -= handler;
     await Assert.That(provider.GetServices<ExternalEffectRegistration>().Single().ServiceType).IsEqualTo(typeof(IGatedMailClient));

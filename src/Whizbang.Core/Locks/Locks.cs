@@ -154,7 +154,7 @@ public interface ILockStore : ILockAdmin {
 /// <summary>A holding was released and its key handed to its waiters (#2714); the payload is the token.</summary>
 /// <param name="Token">The released token, as text.</param>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
 [WireName("lock-released")]
 public readonly record struct LockReleasedSignal(string Token) : IPayloadSignal<LockReleasedSignal> {
   /// <summary>A decision: recorded and replayed, so an instance that missed it re-dispatches anyway.</summary>
@@ -173,7 +173,7 @@ public readonly record struct LockReleasedSignal(string Token) : IPayloadSignal<
 /// <summary>A message was parked (#2714); the payload is its stream ('' when it has none).</summary>
 /// <param name="StreamId">The stream, as text.</param>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
 [WireName("lock-waiter-parked")]
 public readonly record struct LockWaiterParkedSignal(string StreamId) : IPayloadSignal<LockWaiterParkedSignal> {
   /// <summary>A decision: recorded and replayed.</summary>

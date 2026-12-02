@@ -23,7 +23,7 @@ namespace Whizbang.Testing.OperatingMode;
 /// </code>
 /// </example>
 /// <docs>operations/operating-mode/app-hooks#guard-test</docs>
-/// <tests>tests/Whizbang.Testing.Tests/OperatingMode/OperatingModeGuardTests.cs</tests>
+/// <tests>tests/Whizbang.Testing.Integration.Tests/OperatingMode/OperatingModeGuardTests.cs</tests>
 public static class OperatingModeGuard {
   /// <summary>
   /// The outbound clients <paramref name="services"/> registers without a gate: each declared outbound type that is not
@@ -62,7 +62,7 @@ public static class OperatingModeGuard {
 
 /// <summary>What a guard test declares: the outbound types to check, and the reviewed allowlist.</summary>
 /// <docs>operations/operating-mode/app-hooks#guard-test</docs>
-/// <tests>tests/Whizbang.Testing.Tests/OperatingMode/OperatingModeGuardTests.cs</tests>
+/// <tests>tests/Whizbang.Testing.Integration.Tests/OperatingMode/OperatingModeGuardTests.cs</tests>
 public sealed class OperatingModeGuardBuilder {
   internal List<Type> Outbound { get; } = [];
   internal Dictionary<Type, string> Allowed { get; } = [];

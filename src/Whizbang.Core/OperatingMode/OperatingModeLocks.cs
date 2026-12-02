@@ -30,7 +30,7 @@ namespace Whizbang.Core.OperatingMode;
 /// </para>
 /// </remarks>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
 public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource, ILockAdmin {
   /// <summary>The lock a held capability is an exclusive holding of; the key is the capability.</summary>
   public const string CAPABILITY_LOCK = "whizbang.capability";

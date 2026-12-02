@@ -22,6 +22,13 @@ namespace Whizbang.Core.Tests.OperatingMode;
 /// later message of its stream parks behind it with no database read for any other stream; a transition (and start)
 /// releases the holdings whose capability no longer holds and re-dispatches what was handed off.
 /// </summary>
+/// <summary>
+/// A receptor needing billing.email, so the generator records the capability in this assembly too: reconciliation opens
+/// a holding for each capability a receptor here declares.
+/// </summary>
+[RequiresCapability("billing.email")]
+internal sealed class SendsLockedEmail;
+
 [Category("OperatingMode")]
 public class OperatingModeLocksTests {
   private const string EMAIL = "billing.email";
