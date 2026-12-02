@@ -2138,6 +2138,22 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   [LoggerMessage(EventId = 12, Level = LogLevel.Warning, Message = "Item {ItemIdentifier} of {SagaName} {SagaId} reported after the run was {RunState}; it was refused, and anything it did outside its transaction may need compensating")]
   private static partial void LogLateItem(ILogger logger, string SagaName, Guid SagaId, string ItemIdentifier, SagaRunState RunState, Exception? exception);
 
+  // The closed-run reclaim (BaseSagaService.Reclaim.cs) logs through these: one partial declaration holds every [LoggerMessage].
+  [LoggerMessage(EventId = 14, Level = LogLevel.Information, Message = "Reclaimed the progress of closed run {SagaName} {SagaId}: {ItemStreams} item stream(s) and {EventsTruncated} saga stream event(s), disposition {Disposition}")]
+  private static partial void LogReclaimed(ILogger logger, string SagaName, Guid SagaId, long ItemStreams, long EventsTruncated, SagaProgressDisposition Disposition, Exception? exception);
+
+  [LoggerMessage(EventId = 15, Level = LogLevel.Information, Message = "The reclaim of closed run {SagaName} {SagaId} was deferred ({Status}); it is tried again in {Backoff}")]
+  private static partial void LogReclaimDeferred(ILogger logger, string SagaName, Guid SagaId, global::Whizbang.Core.Messaging.ClosedRunReclaimStatus Status, TimeSpan Backoff, Exception? exception);
+
+  [LoggerMessage(EventId = 16, Level = LogLevel.Warning, Message = "A reclaim reached {SagaName} {SagaId}, which has no closed claim; nothing was reclaimed and nothing more is scheduled")]
+  private static partial void LogReclaimNotClosed(ILogger logger, string SagaName, Guid SagaId, Exception? exception);
+
+  [LoggerMessage(EventId = 17, Level = LogLevel.Warning, Message = "Closed run {SagaName} {SagaId} has no closing event on its stream, so its progress cannot be truncated to it; nothing was reclaimed and nothing more is scheduled")]
+  private static partial void LogReclaimNoClosingEvent(ILogger logger, string SagaName, Guid SagaId, Exception? exception);
+
+  [LoggerMessage(EventId = 18, Level = LogLevel.Warning, Message = "Closed run {SagaName} {SagaId} is due to have its progress reclaimed, but no closed-run reclaimer is registered (a Postgres driver registers one); nothing was reclaimed")]
+  private static partial void LogReclaimUnsupported(ILogger logger, string SagaName, Guid SagaId, Exception? exception);
+
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Hook {HookName} already terminal on saga {SagaName} {SagaId} — skip")]
   private static partial void LogHookSkipped(ILogger logger, string HookName, string SagaName, Guid SagaId, Exception? exception);
 
