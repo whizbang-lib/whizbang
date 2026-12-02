@@ -9,7 +9,7 @@ namespace Whizbang.Core.Messaging;
 /// Rejects a <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/> below one, and a
 /// <see cref="StreamIntegrityOptions.RepairAnswerTimeoutMinutes"/> below one, and a re-attribution interval, batch size
 /// or batches-per-pass bound below one (#2008), a paced backfill setting below one (#2092), an audit window cap below one
-/// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), where the options are read,
+/// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a given-up re-arm wait below one minute or a cap below that wait (#2742), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), where the options are read,
 /// naming the configuration key.
 /// </summary>
 /// <remarks>
@@ -61,6 +61,13 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the ledger rows one re-check tick claims, and a bound below one re-checks nothing (#2115)");
     _atLeastOne(failures, "LedgerRecheckAfterMinutes", options.LedgerRecheckAfterMinutes,
       "it is how stale a row's report must be before it is re-checked, and below one minute a row just reported is asked again (#2115)");
+    _atLeastOne(failures, "GivenUpRearmAfterMinutes", options.GivenUpRearmAfterMinutes,
+      "it is how long a row repair gave up on waits before it is asked again, and below one minute it is asked again at once (#2742)");
+    if (options.GivenUpRearmMaxMinutes < options.GivenUpRearmAfterMinutes) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:GivenUpRearmMaxMinutes must be at least GivenUpRearmAfterMinutes ({options.GivenUpRearmAfterMinutes}; " +
+        $"was {options.GivenUpRearmMaxMinutes}); it caps a back-off that starts at GivenUpRearmAfterMinutes, and a lower cap would never let it grow (#2742).");
+    }
     _atLeastOne(failures, "UnownedTypeOriginSilenceDays", options.UnownedTypeOriginSilenceDays,
       "it is how long an origin may be silent before its ledger rows for a type no service owns are forgotten, and below a "
       + "day an origin between two checkpoints would read as silent (#2185)");

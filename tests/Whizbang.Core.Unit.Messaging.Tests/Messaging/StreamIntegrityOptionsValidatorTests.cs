@@ -217,6 +217,48 @@ public class StreamIntegrityOptionsValidatorTests {
       .Because("twice the settle window: a row reported more recently than that was compared over settled history already");
   }
 
+  // ── #2742: the back-off before a row repair gave up on is asked again ──
+
+  [Test]
+  public async Task GivenUpRearm_DefaultsToAnHourDoublingToADayAsync() {
+    var options = new StreamIntegrityOptions();
+
+    await Assert.That(options.GivenUpRearmAfterMinutes).IsEqualTo(60);
+    await Assert.That(options.GivenUpRearmMaxMinutes).IsEqualTo(1440)
+      .Because("a gap that becomes repairable is asked for again within a day, and one that never does at most once a day");
+    await Assert.That(new StreamIntegrityOptionsValidator().Validate(null, options).Succeeded).IsTrue();
+  }
+
+  [Test]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task Validate_AGivenUpRearmWaitBelowOneMinute_FailsNamingTheKeyAsync(int minutes) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { GivenUpRearmAfterMinutes = minutes });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("#2742: below a minute a row repair just gave up on is asked again at once, the loop the back-off exists to stop");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:GivenUpRearmAfterMinutes");
+  }
+
+  [Test]
+  public async Task Validate_AGivenUpRearmCapBelowTheFirstWait_FailsNamingTheKeyAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { GivenUpRearmAfterMinutes = 120, GivenUpRearmMaxMinutes = 119 });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("#2742: a cap below the first wait would make the first wait the longest, so the back-off never grows");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:GivenUpRearmMaxMinutes");
+  }
+
+  [Test]
+  public async Task Validate_AGivenUpRearmCapEqualToTheFirstWait_SucceedsAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { GivenUpRearmAfterMinutes = 120, GivenUpRearmMaxMinutes = 120 });
+
+    await Assert.That(result.Succeeded).IsTrue().Because("a fixed wait is a valid choice: every re-arm waits the same");
+  }
+
   // ── #2184: the outstanding repair-answer cap ──
 
   [Test]
