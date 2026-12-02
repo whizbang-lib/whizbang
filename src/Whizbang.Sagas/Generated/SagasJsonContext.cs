@@ -52,6 +52,8 @@ namespace Whizbang.Sagas.Generated;
 [JsonSerializable(typeof(MessageEnvelope<SagaRolledBackEvent>))]
 [JsonSerializable(typeof(SagaClosedEvent))]
 [JsonSerializable(typeof(MessageEnvelope<SagaClosedEvent>))]
+[JsonSerializable(typeof(SagaCanceledEvent))]
+[JsonSerializable(typeof(MessageEnvelope<SagaCanceledEvent>))]
 [JsonSourceGenerationOptions(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 public partial class SagasJsonContext : JsonSerializerContext;

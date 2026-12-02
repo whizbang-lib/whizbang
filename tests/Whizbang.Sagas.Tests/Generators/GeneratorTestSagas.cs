@@ -29,6 +29,11 @@ public partial class GeneratorTestCustomBaseSaga;
 [ContinuesWith("GeneratorTestCleanup", SagaContinuationTriggers.Failed)]
 public partial class GeneratorTestChainedSaga;
 
+/// <summary>A saga followed by cleanup only when a caller canceled it; no generated service, so no receptor to register.</summary>
+[Saga("GeneratorTestCanceledChain", GenerateService = false)]
+[ContinuesWith("GeneratorTestCanceledCleanup", SagaContinuationTriggers.Canceled)]
+public partial class GeneratorTestCanceledChainSaga;
+
 /// <summary>
 /// A saga whose steps must not outlive a failed run. No generated service, because a generated one
 /// brings a watchdog receptor every test host in this project would then have to register it for.

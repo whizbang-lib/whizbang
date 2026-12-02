@@ -151,6 +151,65 @@ public sealed class SagaOptions {
     }
   }
 
+  private TimeSpan _runStateCacheTtl = TimeSpan.FromSeconds(2);
+
+  /// <summary>
+  /// How long the refusal gate trusts an answer that a run is open before it reads the run's claims again. A final
+  /// or closed answer is kept for good, since finality never reverts. Default 2 seconds.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// Every call that would add work to a run (an item starting or finishing, a reset, a dispatch record, a re-drive)
+  /// first asks whether the run is final or closed, in one read of its finality and closed claims. Caching the open
+  /// answer keeps that to about one read per run per instance per interval rather than one per item: a run of 10,000
+  /// items at 1,000 items a second costs each instance about one read every 2 seconds.
+  /// </para>
+  /// <para>
+  /// The cost is the window: an instance can start an item up to this long after another instance canceled the run.
+  /// That item's terminal update is refused, as for an item already in flight at the cancel. Zero reads the claims on
+  /// every call. Bound from <c>Whizbang:Sagas:RunStateCacheTtl</c>.
+  /// </para>
+  /// </remarks>
+  /// <exception cref="ArgumentOutOfRangeException">Set to a negative duration.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#refusing-new-work</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRefusalTests.cs:GateRead_OpenRun_IsCachedForTheTtl_FinalRunForGoodAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaOptionsConfigurationBindingTests.cs:RunStateCacheTtl_DefaultsToTwoSeconds_AndMustNotBeNegativeAsync</tests>
+  public TimeSpan RunStateCacheTtl {
+    get => _runStateCacheTtl;
+    set {
+      ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+      _runStateCacheTtl = value;
+    }
+  }
+
+  private TimeSpan _canceledRunQuietPeriod = TimeSpan.FromSeconds(30);
+
+  /// <summary>
+  /// How long a canceled run's items must be still before its books close. Default 30 seconds.
+  /// </summary>
+  /// <remarks>
+  /// A cancel decides the run's ending and signals its rollback at once, then arms a watchdog tick this long ahead. A
+  /// tick that finds item activity inside the period looks again a period after it; one that finds none closes the
+  /// run. Zero closes at the first tick. Bound from <c>Whizbang:Sagas:CanceledRunQuietPeriod</c>.
+  /// </remarks>
+  /// <exception cref="ArgumentOutOfRangeException">Set to a negative duration.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:Cancel_SignalsRollbackImmediately_AndClosesOnlyAfterTheQuietPeriodAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaOptionsConfigurationBindingTests.cs:CanceledRunQuietPeriod_DefaultsToThirtySeconds_AndMustNotBeNegativeAsync</tests>
+  public TimeSpan CanceledRunQuietPeriod {
+    get => _canceledRunQuietPeriod;
+    set {
+      ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+      _canceledRunQuietPeriod = value;
+    }
+  }
+
+  /// <summary>The saga metrics of the host these options belong to, when it has them.</summary>
+  internal Observability.SagaMetrics? Metrics { get; set; }
+
+  /// <summary>What the refusal gate last learned about each run, shared by every saga service given these options.</summary>
+  internal SagaRunStateCache RunStateCache { get; } = new();
+
   private TimeSpan _claimRetention = TimeSpan.FromDays(7);
 
   /// <summary>

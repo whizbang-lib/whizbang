@@ -294,11 +294,13 @@ Whizbang:Routing:PoisonMessages:MaxDeliveryAttempts
 Whizbang:Routing:PoisonMessages:MaxDurableObservations
 Whizbang:Routing:RetireSharedInbox
 Whizbang:Routing:RouteAllCommandNamespacesToInbox
+Whizbang:Sagas:CanceledRunQuietPeriod
 Whizbang:Sagas:ClaimRetention
 Whizbang:Sagas:ClosingSummaryFailureLimit
 Whizbang:Sagas:MaxConsecutiveStalls
 Whizbang:Sagas:MaxWatchdogDelay
 Whizbang:Sagas:MinWatchdogDelay
+Whizbang:Sagas:RunStateCacheTtl
 Whizbang:Sagas:StallBackoffMultiplier
 Whizbang:Sagas:StrandedSagaIdleGuard
 Whizbang:Sagas:StrandedSagaRearmInterval

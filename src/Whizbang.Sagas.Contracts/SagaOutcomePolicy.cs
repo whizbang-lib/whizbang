@@ -9,7 +9,7 @@ namespace Whizbang.Sagas;
 /// <remarks>
 /// <para>
 /// The one place the mapping lives. <see cref="SagaStatus.Completed"/> commits;
-/// <see cref="SagaStatus.Failed"/> and <see cref="SagaStatus.Abandoned"/> roll back, because a saga that
+/// <see cref="SagaStatus.Failed"/>, <see cref="SagaStatus.Abandoned"/> and <see cref="SagaStatus.Canceled"/> roll back, because a saga that
 /// stopped partway left its earlier steps' effects behind with nothing to finish them.
 /// <see cref="SagaStatus.CompletedWithFailures"/> is the one a saga chooses, through
 /// <see cref="OnCompletedWithFailures"/>: a run where some items failed is a failure for a saga that
@@ -40,7 +40,7 @@ public sealed class SagaOutcomePolicy(SagaOutcome onCompletedWithFailures = Saga
   public SagaOutcome? OutcomeFor(SagaStatus finalStatus) => finalStatus switch {
     SagaStatus.Completed => SagaOutcome.Commit,
     SagaStatus.CompletedWithFailures => OnCompletedWithFailures,
-    SagaStatus.Failed or SagaStatus.Abandoned => SagaOutcome.Rollback,
+    SagaStatus.Failed or SagaStatus.Abandoned or SagaStatus.Canceled => SagaOutcome.Rollback,
     _ => null,
   };
 }

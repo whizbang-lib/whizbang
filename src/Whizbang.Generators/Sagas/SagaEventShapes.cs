@@ -52,6 +52,7 @@ internal static class SagaEventShapes {
   private const string NULLABLE_STRING = "string?";
   private const string INT = "int";
   private const string GUID = "global::System.Guid";
+  private const string NULLABLE_GUID = "global::System.Guid?";
   private const string STRING_LIST = "global::System.Collections.Generic.IReadOnlyList<string>";
   private const string NULLABLE_STRING_LIST = "global::System.Collections.Generic.IReadOnlyList<string>?";
   private const string SAGA_STATUS = "global::Whizbang.Sagas.SagaStatus";
@@ -89,6 +90,7 @@ internal static class SagaEventShapes {
       new("ItemIdentifiers", STRING_LIST, IsValueType: false),
       _totalItems(),
       new("HookNames", NULLABLE_STRING_LIST, IsValueType: false),
+      new("PredecessorSagaId", NULLABLE_GUID, IsValueType: true),
     ], IsHookEvent: false),
 
     new("ItemsDispatchedEvent", "Whizbang.Sagas.ISagaItemsDispatchedEvent", [

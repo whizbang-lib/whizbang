@@ -109,6 +109,30 @@ public class SagaContinuationTests {
     await Assert.That(continuation.StartsAfter(SagaStatus.Completed)).IsFalse();
   }
 
+  /// <summary>
+  /// A canceled run starts a continuation only when its trigger names <see cref="SagaContinuationTriggers.Canceled"/>:
+  /// a stopped run left a half-written set, so the default and the failure trigger do not cover it. Driven through a
+  /// real cancel, so the request is what the cancel actually publishes.
+  /// </summary>
+  [Test]
+  public async Task Continuation_CanceledParent_StartsOnlyWhenTheTriggerNamesCanceledAsync() {
+    var parent = $"ContinuationTestsCanceled-{Guid.CreateVersion7():N}";
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledFollowOnDefault"));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledFollowOnFailed", SagaContinuationTriggers.Failed));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledCleanup", SagaContinuationTriggers.Canceled));
+    var claims = new ClaimTable(new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)));
+    var emitter = new ClaimTableEmitter(claims);
+    var svc = new ClosingSagaService(parent, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    await svc.CancelSagaAsync(ctx, "stop", CancellationToken.None);
+
+    var requested = emitter.Published.OfType<SagaContinuationRequestedEvent>().ToList();
+    await Assert.That(requested.Select(r => r.SagaName)).IsEquivalentTo(["CanceledCleanup"]);
+    await Assert.That(requested[0].ParentFinalStatus).IsEqualTo(SagaStatus.Canceled);
+    await Assert.That(new SagaContinuation(CHILD).StartsAfter(SagaStatus.Canceled)).IsFalse();
+  }
+
   /// <summary>A non-terminal status never starts a continuation.</summary>
   /// <remarks>
   /// <see cref="SagaStatus.Reset"/> is a transition marker and <see cref="SagaStatus.Running"/> means
