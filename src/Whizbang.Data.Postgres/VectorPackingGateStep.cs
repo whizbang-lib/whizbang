@@ -60,8 +60,10 @@ public sealed partial class VectorPackingGateStep : IMaintenanceStep {
   public string Name => "vector-packing-gate";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    _ = await OpenAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await OpenAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Writes this service's vector paths, asks the gate to open, and says what it answered.</summary>
   /// <param name="services">The maintenance cycle's services; the database is reached through

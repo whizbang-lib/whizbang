@@ -40,9 +40,11 @@ public class MaintenanceRunContextTests {
   /// <summary>A step that keeps the context of every run it was given.</summary>
   public sealed class ContextRecordingStep : IMaintenanceStep {
     public List<MaintenanceRunContext> Runs { get; } = [];
+    public List<bool> ResolvedAScopedService { get; } = [];
     public string Name => "context-recording";
     public Task RunAsync(MaintenanceRunContext context) {
       Runs.Add(context);
+      ResolvedAScopedService.Add(context.Services.GetService<ScopeMarker>() is not null);
       return Task.CompletedTask;
     }
   }
@@ -52,7 +54,7 @@ public class MaintenanceRunContextTests {
     public Task RunAsync(MaintenanceRunContext context) => throw new InvalidOperationException("boom");
   }
 
-  private sealed class ScopeMarker;
+  public sealed class ScopeMarker;
 
   /// <summary>A coordinator whose settledness reading the test sets; null reads as not measured.</summary>
   private sealed class GatedCoordinator : IWorkCoordinator {
@@ -187,7 +189,7 @@ public class MaintenanceRunContextTests {
 
     var run = rig.Step.Runs.Single();
     await Assert.That(run.StartedAt).IsEqualTo(_start).Because("the pass starts on the host's clock");
-    await Assert.That(run.Services.GetService<ScopeMarker>()).IsNotNull()
+    await Assert.That(rig.Step.ResolvedAScopedService.Single()).IsTrue()
       .Because("a step resolves scoped services from the cycle's scope");
     await Assert.That(run.CancellationToken).IsEqualTo(cts.Token);
     await Assert.That(run.Interval).IsEqualTo(TimeSpan.FromMinutes(7));

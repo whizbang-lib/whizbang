@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
 namespace Whizbang.Core.Observability;
@@ -73,6 +74,22 @@ public sealed class MaintenanceMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs:TheStep_BehindAnIdleTransaction_GivesUp_NamesTheBlocker_CountsIt_AndLeavesNoLeftoverAsync</tests>
   public PassiveCounter<long> QueueIndexRebuildsGaveUp { get; }
 
+  /// <summary>Tag on <see cref="Passes"/>: what started the pass (<see cref="Whizbang.Core.Workers.MaintenanceRunTrigger"/>).</summary>
+  public const string TRIGGER_TAG = "trigger";
+
+  /// <summary>Tag on <see cref="Passes"/>: how the idle gate let the pass through (<see cref="Whizbang.Core.Workers.MaintenanceRunAdmission"/>).</summary>
+  public const string ADMISSION_TAG = "admission";
+
+  /// <summary>
+  /// Maintenance passes this process ran (#2752), tagged <see cref="TRIGGER_TAG"/> (<c>FirstAfterStart</c>,
+  /// <c>Interval</c>) and <see cref="ADMISSION_TAG"/> (<c>Settled</c>, <c>Unmeasured</c>, <c>ForcedAfterDeferrals</c>,
+  /// <c>Ungated</c>). A deferred tick is not a pass. A rising <c>ForcedAfterDeferrals</c> series means the service does
+  /// not settle between passes, so cleanup runs under load.
+  /// </summary>
+  /// <docs>fundamentals/workers/maintenance-steps#observing-a-pass</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
+  public PassiveCounter<long> Passes { get; }
+
   // The latest operational retention reading (#2354), replaced whole by each one.
   private IReadOnlyList<Whizbang.Core.Workers.OperationalRetentionSweepResult> _operational = [];
 
@@ -101,6 +118,17 @@ public sealed class MaintenanceMetrics {
     QueueIndexRebuildsGaveUp = meter.CreatePassiveCounter<long>(
       "whizbang.maintenance.queue_index_rebuild.gave_up",
       description: "Concurrent rebuilds of a queue index that gave up because a lock wait passed ReindexLockTimeout; tagged by index and table");
+    Passes = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.passes",
+      description: "Maintenance passes this process ran; tagged by trigger (FirstAfterStart, Interval) and admission (Settled, Unmeasured, ForcedAfterDeferrals, Ungated)");
+    // A cycle's pass is first-after-start or on the interval; a direct run is not a pass and is not counted.
+    Whizbang.Core.Workers.MaintenanceRunTrigger[] cycleTriggers =
+      [Whizbang.Core.Workers.MaintenanceRunTrigger.FirstAfterStart, Whizbang.Core.Workers.MaintenanceRunTrigger.Interval];
+    foreach (var trigger in cycleTriggers) {
+      foreach (var admission in Enum.GetValues<Whizbang.Core.Workers.MaintenanceRunAdmission>()) {
+        Passes.Touch(_passTags(trigger, admission));
+      }
+    }
     meter.CreateObservableGauge(
       "whizbang.maintenance.operational_rows",
       _observeOperationalRows,
@@ -229,6 +257,16 @@ public sealed class MaintenanceMetrics {
       yield return new Measurement<long>(remaining, new KeyValuePair<string, object?>("event_type", eventType));
     }
   }
+
+  /// <summary>Counts one maintenance pass by what started it and how the idle gate admitted it (#2752).</summary>
+  /// <param name="trigger">What started the pass.</param>
+  /// <param name="admission">How the idle gate let it through.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
+  public void RecordPass(Whizbang.Core.Workers.MaintenanceRunTrigger trigger, Whizbang.Core.Workers.MaintenanceRunAdmission admission) =>
+    Passes.Add(1, _passTags(trigger, admission));
+
+  private static TagList _passTags(Whizbang.Core.Workers.MaintenanceRunTrigger trigger, Whizbang.Core.Workers.MaintenanceRunAdmission admission) =>
+    new() { { TRIGGER_TAG, trigger.ToString() }, { ADMISSION_TAG, admission.ToString() } };
 
   /// <summary>Records one task's cycle outcome. Duration always records; rows only when &gt; 0.</summary>
   /// <param name="taskName">The maintenance task name (e.g. <c>reap_expired_perspective_rows</c>).</param>

@@ -39,7 +39,12 @@ public sealed class DapperPartitionMaintenanceStep(
   public string Name => "partition-maintenance";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     if (PartitionMaintenance.Plan(services) is not { } plan) {
       return;
