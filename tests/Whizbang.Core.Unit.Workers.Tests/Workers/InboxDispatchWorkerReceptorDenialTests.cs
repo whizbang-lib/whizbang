@@ -150,7 +150,8 @@ public class InboxDispatchWorkerReceptorDenialTests {
 
     public Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken) => Task.FromResult(true);
 
-    public Task<bool> ParkInboxMessageAsync(Guid messageId, string? lockName, string? lockKey, Guid instanceId, CancellationToken cancellationToken) {
+    public Task<bool> ParkInboxMessageAsync(Guid messageId, string? lockName, string? lockKey, Whizbang.Core.Locks.LockHolderKind? holdAs,
+        Guid instanceId, CancellationToken cancellationToken) {
       Parked.Enqueue((messageId, lockKey));
       return Task.FromResult(Parks);
     }

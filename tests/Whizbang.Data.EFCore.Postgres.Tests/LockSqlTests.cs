@@ -106,7 +106,7 @@ public class LockSqlTests : EFCoreTestBase {
     var token = await store.AcquireHoldAsync(LOCK, "", "cap.park", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
     var messageId = await _claimedAsync(stream, attempts: 3);
 
-    var parked = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.park", _instance, CancellationToken.None);
+    var parked = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.park", null, _instance, CancellationToken.None);
 
     await Assert.That(parked).IsTrue();
     await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_inbox WHERE message_id = @id", messageId)).IsEqualTo(0L);
@@ -144,11 +144,11 @@ public class LockSqlTests : EFCoreTestBase {
     var otherStream = await _claimedAsync((Guid)TrackedGuid.New());
     var noStream = await _claimedAsync(null);
 
-    _ = await store.ParkInboxMessageAsync(head, LOCK, "cap.follow", _instance, CancellationToken.None);
-    var behind = await store.ParkInboxMessageAsync(follower, null, null, _instance, CancellationToken.None);
-    var notBehindAnything = await store.ParkInboxMessageAsync(otherStream, null, null, _instance, CancellationToken.None);
-    var noStreamToFollow = await store.ParkInboxMessageAsync(noStream, null, null, _instance, CancellationToken.None);
-    var gone = await store.ParkInboxMessageAsync((Guid)TrackedGuid.New(), LOCK, "cap.follow", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(head, LOCK, "cap.follow", null, _instance, CancellationToken.None);
+    var behind = await store.ParkInboxMessageAsync(follower, null, null, null, _instance, CancellationToken.None);
+    var notBehindAnything = await store.ParkInboxMessageAsync(otherStream, null, null, null, _instance, CancellationToken.None);
+    var noStreamToFollow = await store.ParkInboxMessageAsync(noStream, null, null, null, _instance, CancellationToken.None);
+    var gone = await store.ParkInboxMessageAsync((Guid)TrackedGuid.New(), LOCK, "cap.follow", null, _instance, CancellationToken.None);
 
     await Assert.That(behind).IsTrue();
     await Assert.That(notBehindAnything).IsFalse();
@@ -171,8 +171,8 @@ public class LockSqlTests : EFCoreTestBase {
     var second = await store.AcquireHoldAsync(LOCK, "", "cap.second", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
     var onFirst = await _claimedAsync(stream);
     var onSecond = await _claimedAsync(stream);
-    _ = await store.ParkInboxMessageAsync(onFirst, LOCK, "cap.first", _instance, CancellationToken.None);
-    _ = await store.ParkInboxMessageAsync(onSecond, LOCK, "cap.second", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(onFirst, LOCK, "cap.first", null, _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(onSecond, LOCK, "cap.second", null, _instance, CancellationToken.None);
 
     // The later message's key is still held: the stream returns only as far as its first message.
     _ = await store.ReleaseAsync(first, "first returned", "operating-mode", CancellationToken.None);
@@ -191,12 +191,12 @@ public class LockSqlTests : EFCoreTestBase {
     var token = await store.AcquireHoldAsync(LOCK, "", "cap.handoff", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
     var before = await _claimedAsync(null);
     var after = await _claimedAsync(null);
-    _ = await store.ParkInboxMessageAsync(before, LOCK, "cap.handoff", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(before, LOCK, "cap.handoff", null, _instance, CancellationToken.None);
     // An exclusive waiter (a later slice's) queued between two shared ones: shared requests behind it wait (writer preference).
     _ = await _scalarAsync(
       "INSERT INTO wh_lock_waiters (request_seq, lock_name, scope_key, lock_key, mode, waiter_kind, priority, requested_at, deadline) "
       + $"VALUES (nextval('wh_lock_tokens'), '{LOCK}', '', 'cap.handoff', 1, 0, 0, now(), 'infinity') RETURNING 1");
-    _ = await store.ParkInboxMessageAsync(after, LOCK, "cap.handoff", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(after, LOCK, "cap.handoff", null, _instance, CancellationToken.None);
 
     _ = await store.ReleaseAsync(token, "returned", "operating-mode", CancellationToken.None);
 
@@ -213,7 +213,7 @@ public class LockSqlTests : EFCoreTestBase {
     var store = _store();
     var messageId = await _claimedAsync(null);
 
-    _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.unheld", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.unheld", null, _instance, CancellationToken.None);
 
     await Assert.That(await store.RedispatchParkedAsync(10, CancellationToken.None)).Contains(messageId);
   }
@@ -227,13 +227,13 @@ public class LockSqlTests : EFCoreTestBase {
     foreach (var stream in streams) {
       for (var i = 0; i < 3; i++) {
         var id = await _claimedAsync(stream);
-        _ = await store.ParkInboxMessageAsync(id, i == 0 ? LOCK : null, i == 0 ? "cap.race" : null, _instance, CancellationToken.None);
+        _ = await store.ParkInboxMessageAsync(id, i == 0 ? LOCK : null, i == 0 ? "cap.race" : null, null, _instance, CancellationToken.None);
         parked.Add((id, stream));
       }
     }
     for (var i = 0; i < 2; i++) {
       var id = await _claimedAsync(null);
-      _ = await store.ParkInboxMessageAsync(id, LOCK, "cap.race", _instance, CancellationToken.None);
+      _ = await store.ParkInboxMessageAsync(id, LOCK, "cap.race", null, _instance, CancellationToken.None);
       parked.Add((id, null));
     }
     _ = await store.ReleaseAsync(token, "returned", "operating-mode", CancellationToken.None);
@@ -259,8 +259,8 @@ public class LockSqlTests : EFCoreTestBase {
     var store = _store();
     var token = await store.AcquireHoldAsync(LOCK, "", "cap.status", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
     var idle = await store.AcquireHoldAsync(LOCK, "", "cap.idle", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
-    _ = await store.ParkInboxMessageAsync(await _claimedAsync(null), LOCK, "cap.status", _instance, CancellationToken.None);
-    _ = await store.ParkInboxMessageAsync(await _claimedAsync(null), LOCK, "cap.status", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(await _claimedAsync(null), LOCK, "cap.status", null, _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(await _claimedAsync(null), LOCK, "cap.status", null, _instance, CancellationToken.None);
     // A holding with no recorded instance (another kind's).
     _ = await _scalarAsync(
       "WITH k AS (INSERT INTO wh_locks (lock_name, scope_key, lock_key, kind, permits) VALUES ('other.lock', '', 'k', 0, 1) ON CONFLICT DO NOTHING RETURNING 1) "
@@ -315,7 +315,7 @@ public class LockSqlTests : EFCoreTestBase {
     await using var unnamed = anonymous.BuildServiceProvider();
 
     var locks = named.GetRequiredService<OperatingModeLocks>();
-    await Assert.That(named.GetRequiredService<ILockAdmin>()).IsTypeOf<PgOperatingStateStore>();
+    await Assert.That(named.GetRequiredService<ILockAdmin>()).IsSameReferenceAs(locks);
     await Assert.That(named.GetServices<IOperatingModeGate>()).Contains(locks);
     await Assert.That(named.GetServices<Whizbang.Core.Health.IWhizbangHealthSource>()).Contains(locks);
 
@@ -350,7 +350,7 @@ public class LockSqlTests : EFCoreTestBase {
     var store = _store();
     _ = await store.AcquireHoldAsync(LOCK, "", "cap.reverse", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
     var messageId = await _claimedAsync((Guid)TrackedGuid.New(), attempts: 2);
-    _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.reverse", _instance, CancellationToken.None);
+    _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.reverse", null, _instance, CancellationToken.None);
     var down = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly.GetManifestResourceStream(
       "Whizbang.Data.Postgres.MigrationReversals.861_FleetRequestsTheFleetViewAndTheDryRunLedgerArePersisted.down.sql")
       ?? throw new InvalidOperationException("861 ships its reverse");
@@ -383,10 +383,41 @@ public class LockSqlTests : EFCoreTestBase {
     var messageId = await _claimedAsync(null);
     _ = await _scalarAsync("DELETE FROM wh_inbox_state WHERE message_id = @id RETURNING 1", messageId);
 
-    var parked = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.stateless", _instance, CancellationToken.None);
+    var parked = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.stateless", null, _instance, CancellationToken.None);
 
     await Assert.That(parked).IsFalse();
     await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_inbox WHERE message_id = @id", messageId)).IsEqualTo(1L);
     await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_lock_waiters")).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task AForcedReleaseWhileTheCapabilityHolds_ReturnsAMessageOnce_AndItsNextParkHoldsTheKeyAgainAsync() {
+    var store = _store();
+    var stream = (Guid)TrackedGuid.New();
+    var token = await store.AcquireHoldAsync(LOCK, "", "cap.forced", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
+    var messageId = await _claimedAsync(stream);
+    _ = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.forced", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
+
+    // Released behind the operating mode's back (direct to the store): the key is handed off and the message returns.
+    _ = await store.ReleaseAsync(token, "released by hand", "operator-1", CancellationToken.None);
+    await Assert.That(await store.RedispatchParkedAsync(10, CancellationToken.None)).Contains(messageId);
+
+    // Delivered again while the capability still holds, it parks again: the park holds the key again in the same
+    // transaction, so the message waits (nothing to re-dispatch) instead of bouncing back to the inbox.
+    _ = await _scalarAsync("UPDATE wh_inbox_state SET attempts = attempts + 1, instance_id = @id WHERE message_id = @id RETURNING 1", messageId);
+    var parked = await store.ParkInboxMessageAsync(messageId, LOCK, "cap.forced", LockHolderKind.OperatingMode, _instance, CancellationToken.None);
+
+    await Assert.That(parked).IsTrue();
+    await Assert.That(await store.RedispatchParkedAsync(10, CancellationToken.None)).IsEmpty();
+    var holding = (await store.ListHoldingsAsync(LOCK, CancellationToken.None)).Single(h => h.LockKey == "cap.forced");
+    await Assert.That(holding.Token).IsNotEqualTo(token);
+    await Assert.That(holding.HolderKind).IsEqualTo(LockHolderKind.OperatingMode);
+    await Assert.That(holding.Waiters).IsEqualTo(1);
+
+    // A park that names no holder kind (another kind of waiter) on a key nobody holds is still granted at once.
+    _ = await store.ReleaseAsync(holding.Token, "returned", "operating-mode", CancellationToken.None);
+    var other = await _claimedAsync(null);
+    _ = await store.ParkInboxMessageAsync(other, LOCK, "cap.forced.other", null, _instance, CancellationToken.None);
+    await Assert.That(await store.RedispatchParkedAsync(10, CancellationToken.None)).Contains(other);
   }
 }

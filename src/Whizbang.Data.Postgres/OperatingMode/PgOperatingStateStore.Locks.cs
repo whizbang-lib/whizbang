@@ -44,14 +44,15 @@ public sealed partial class PgOperatingStateStore : ILockStore {
 
   /// <inheritdoc />
   public async Task<bool> ParkInboxMessageAsync(
-      Guid messageId, string? lockName, string? lockKey, Guid instanceId, CancellationToken cancellationToken) {
+      Guid messageId, string? lockName, string? lockKey, LockHolderKind? holdAs, Guid instanceId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var cmd = new NpgsqlCommand(
-      "SELECT wh_lock_park_inbox_message(@message_id, @lock_name, @scope_key, @lock_key, @instance_id)", conn);
+      "SELECT wh_lock_park_inbox_message(@message_id, @lock_name, @scope_key, @lock_key, @hold_as, @instance_id)", conn);
     cmd.Parameters.AddWithValue("message_id", messageId);
     cmd.Parameters.Add(_text("lock_name", lockName));
     cmd.Parameters.AddWithValue("scope_key", string.Empty);
     cmd.Parameters.Add(_text("lock_key", lockKey));
+    cmd.Parameters.Add(new NpgsqlParameter("hold_as", NpgsqlDbType.Smallint) { Value = holdAs is { } kind ? (short)kind : DBNull.Value });
     cmd.Parameters.AddWithValue("instance_id", instanceId);
     return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long;
   }

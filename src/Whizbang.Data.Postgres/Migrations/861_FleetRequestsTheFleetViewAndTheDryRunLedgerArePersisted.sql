@@ -440,11 +440,13 @@ COMMENT ON FUNCTION __SCHEMA__.wh_lock_release_token(BIGINT, TEXT, TEXT) IS
 -- <docs>operations/operating-mode/app-hooks#parked-messages</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LockSqlTests.cs:Park_KeepsTheRowAsItWas_RefundsTheAttempt_AndRedispatchRestoresItAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LockSqlTests.cs:ALaterMessageOfAParkedStream_ParksBehindIt_AndReturnsInOrderAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LockSqlTests.cs:AForcedReleaseWhileTheCapabilityHolds_ReturnsAMessageOnce_AndItsNextParkHoldsTheKeyAgainAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_lock_park_inbox_message(
   p_message_id UUID,
   p_lock_name TEXT,
   p_scope_key TEXT,
   p_lock_key TEXT,
+  p_hold_as SMALLINT,
   p_instance_id UUID
 ) RETURNS BIGINT
 LANGUAGE plpgsql
@@ -484,6 +486,11 @@ BEGIN
   VALUES (v_name, v_scope, v_key, 0, 1)
   ON CONFLICT (lock_name, scope_key, lock_key) DO NOTHING;
   PERFORM 1 FROM __SCHEMA__.wh_locks l WHERE l.lock_name = v_name AND l.scope_key = v_scope AND l.lock_key = v_key FOR UPDATE;
+  IF p_hold_as IS NOT NULL THEN
+    -- A park under a hold (the operating mode's) holds the key first when nobody does, in this transaction: a holding
+    -- released behind its holder's back is held again, so the message waits instead of returning only to park again.
+    PERFORM __SCHEMA__.wh_lock_hold_acquire(v_name, v_scope, v_key, p_hold_as, p_instance_id);
+  END IF;
 
   v_seq := nextval('__SCHEMA__.wh_lock_tokens');
   -- A key nobody holds exclusively, with no exclusive waiter queued, grants at once (it was released meanwhile).
@@ -519,9 +526,10 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_lock_park_inbox_message(UUID, TEXT, TEXT, TEXT, UUID) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_lock_park_inbox_message(UUID, TEXT, TEXT, TEXT, SMALLINT, UUID) IS
   '861 (#2714): parks a claimed inbox message as a shared waiter on a key (a NULL key parks it behind its stream''s '
-  'last parked message), keeping its inbox and work-state rows and refunding the claim''s attempt; its request_seq, '
+  'last parked message; a holder kind holds the key first when nobody does), keeping its inbox and work-state rows '
+  'and refunding the claim''s attempt; its request_seq, '
   'or NULL when the row is gone or a follower''s stream has nothing parked.';
 
 -- ---------------------------------------------------------------------------------------------

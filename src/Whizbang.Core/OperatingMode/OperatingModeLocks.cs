@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -32,7 +31,7 @@ namespace Whizbang.Core.OperatingMode;
 /// </remarks>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
-public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource {
+public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource, ILockAdmin {
   /// <summary>The lock a held capability is an exclusive holding of; the key is the capability.</summary>
   public const string CAPABILITY_LOCK = "whizbang.capability";
 
@@ -59,7 +58,6 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
   private readonly Func<ISignalBus?> _signalBus;
   private readonly TimeProvider _time;
   private readonly ILogger _logger;
-  private readonly ConcurrentDictionary<string, long> _held = new(StringComparer.OrdinalIgnoreCase);
   private readonly SemaphoreSlim _reconcile = new(1, 1);
   private volatile ParkedMessages _parked = ParkedMessages.None;
   private volatile HashSet<Guid> _streams = [];
@@ -118,8 +116,9 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
   public bool HasParked(Guid? streamId) => streamId is { } stream && _streams.Contains(stream);
 
   /// <summary>
-  /// Parks a claimed inbox message on <paramref name="capability"/>'s lock, in place of its completion, opening the
-  /// operating mode's holding of it when it is not held yet.
+  /// Parks a claimed inbox message on <paramref name="capability"/>'s lock, in place of its completion. The park holds
+  /// the key for the operating mode in the same transaction when nobody holds it, so the message waits even when the
+  /// holding was released behind the operating mode's back.
   /// </summary>
   /// <param name="messageId">The inbox message.</param>
   /// <param name="capability">The held capability its receptor needs.</param>
@@ -128,9 +127,8 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
   /// <returns>Whether it was parked.</returns>
   public async Task<bool> ParkAsync(Guid messageId, string capability, Guid? streamId, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(capability);
-    _ = await _holdAsync(capability, cancellationToken).ConfigureAwait(false);
-    var parked = await _store.ParkInboxMessageAsync(messageId, CAPABILITY_LOCK, capability, _instanceId(), cancellationToken)
-      .ConfigureAwait(false);
+    var parked = await _store.ParkInboxMessageAsync(
+      messageId, CAPABILITY_LOCK, capability, LockHolderKind.OperatingMode, _instanceId(), cancellationToken).ConfigureAwait(false);
     if (parked && streamId is { } stream) {
       _streams = [.. _streams, stream];
     }
@@ -149,7 +147,7 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
     if (!HasParked(streamId)) {
       return false;
     }
-    var parked = await _store.ParkInboxMessageAsync(messageId, null, null, _instanceId(), cancellationToken).ConfigureAwait(false);
+    var parked = await _store.ParkInboxMessageAsync(messageId, null, null, null, _instanceId(), cancellationToken).ConfigureAwait(false);
     LogParkedBehind(_logger, messageId, streamId!.Value, parked);
     return parked;
   }
@@ -170,22 +168,25 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
     ArgumentNullException.ThrowIfNull(state);
     await _reconcile.WaitAsync(cancellationToken).ConfigureAwait(false);
     try {
+      // The database's holdings, not a remembered token: a holding released behind the operating mode's back is opened
+      // again here, and one it no longer needs is released whoever opened it.
+      var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
       foreach (var holding in await _store.ListHoldingsAsync(CAPABILITY_LOCK, cancellationToken).ConfigureAwait(false)) {
         if (holding.HolderKind != LockHolderKind.OperatingMode) {
           continue;
         }
         if (_holds(state, holding.LockKey)) {
-          _held[holding.LockKey] = holding.Token;
+          _ = held.Add(holding.LockKey);
           continue;
         }
-        _ = _held.TryRemove(holding.LockKey, out _);
         var released = await _store.ReleaseAsync(holding.Token,
           holding.LockKey + " is " + state.Outcome(holding.LockKey) + " in operating mode " + state.Mode, ACTOR, cancellationToken)
           .ConfigureAwait(false);
         LogReleased(_logger, holding.LockKey, holding.Token, released);
       }
-      foreach (var capability in RequiredCapabilities.All.Where(c => _holds(state, c))) {
-        _ = await _holdAsync(capability, cancellationToken).ConfigureAwait(false);
+      foreach (var capability in RequiredCapabilities.All.Where(c => !held.Contains(c) && _holds(state, c))) {
+        _ = await _store.AcquireHoldAsync(CAPABILITY_LOCK, SCOPE, capability, LockHolderKind.OperatingMode, _instanceId(), cancellationToken)
+          .ConfigureAwait(false);
       }
       await RedispatchAsync(cancellationToken).ConfigureAwait(false);
     } finally {
@@ -287,14 +288,26 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
     }
   }
 
-  private async Task<long> _holdAsync(string capability, CancellationToken cancellationToken) {
-    if (_held.TryGetValue(capability, out var token)) {
-      return token;
+  /// <inheritdoc />
+  public Task<IReadOnlyList<LockHolding>> ListHoldingsAsync(string? lockName, CancellationToken cancellationToken) =>
+    _store.ListHoldingsAsync(lockName, cancellationToken);
+
+  /// <inheritdoc />
+  /// <exception cref="InvalidOperationException">
+  /// The holding is the operating mode's and its capability still resolves to Hold: what it parked would only be held
+  /// again, so the way to release it is to change the operating mode.
+  /// </exception>
+  public async Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken) {
+    var holding = (await _store.ListHoldingsAsync(CAPABILITY_LOCK, cancellationToken).ConfigureAwait(false))
+      .FirstOrDefault(h => h.Token == token && h.HolderKind == LockHolderKind.OperatingMode);
+    var state = _state.Current;
+    if (holding is not null && _holds(state, holding.LockKey)) {
+      throw new InvalidOperationException(
+        "Holding " + token + " is the operating mode's hold of capability " + holding.LockKey + ", which resolves to Hold in operating "
+        + "mode " + state.Mode + "; releasing it would return its parked messages only to hold them again. To release it, change "
+        + "the operating mode so that " + holding.LockKey + " no longer resolves to Hold.");
     }
-    token = await _store.AcquireHoldAsync(CAPABILITY_LOCK, SCOPE, capability, LockHolderKind.OperatingMode, _instanceId(), cancellationToken)
-      .ConfigureAwait(false);
-    _held[capability] = token;
-    return token;
+    return await _store.ForceReleaseAsync(token, actor, reason, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

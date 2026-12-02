@@ -79,7 +79,9 @@ public interface ILockAdmin {
 
   /// <summary>
   /// Releases the holding <paramref name="token"/> and hands its key to the waiters, recording who and why. A stale
-  /// token is a no-op.
+  /// token is a no-op. The operating mode's holding of a capability that still resolves to Hold is refused (an
+  /// <see cref="InvalidOperationException"/>): what it parked would be returned only to be held again; the way to release
+  /// it is to change the operating mode.
   /// </summary>
   /// <param name="token">The holding.</param>
   /// <param name="actor">Who; required.</param>
@@ -123,10 +125,16 @@ public interface ILockStore : ILockAdmin {
   /// <param name="messageId">The inbox message.</param>
   /// <param name="lockName">The lock; null with <paramref name="lockKey"/> to park behind the stream.</param>
   /// <param name="lockKey">The key; null to park behind the stream.</param>
+  /// <param name="holdAs">
+  /// When set, the key is held by this holder kind, in the same transaction, if nobody holds it exclusively, so the message
+  /// waits rather than being granted at once (a park under the operating mode's Hold always lands on a held key, even
+  /// after its holding was released behind its back); null parks on the key as it is.
+  /// </param>
   /// <param name="instanceId">The instance parking it.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Whether it was parked (false when the row is gone, or a follower's stream has nothing parked).</returns>
-  Task<bool> ParkInboxMessageAsync(Guid messageId, string? lockName, string? lockKey, Guid instanceId, CancellationToken cancellationToken);
+  Task<bool> ParkInboxMessageAsync(
+      Guid messageId, string? lockName, string? lockKey, LockHolderKind? holdAs, Guid instanceId, CancellationToken cancellationToken);
 
   /// <summary>
   /// Returns granted parked messages to the inbox as they were, each stream's run in request order, up to

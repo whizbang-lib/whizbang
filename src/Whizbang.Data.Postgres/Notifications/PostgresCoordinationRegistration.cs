@@ -56,7 +56,6 @@ internal static class PostgresCoordinationRegistration {
     // inbox worker finds the locks in its scope; they are also a gate, a health source and a hosted service.
     services.TryAddSingleton<Whizbang.Core.Locks.ILockStore>(
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
-    services.TryAddSingleton<Whizbang.Core.Locks.ILockAdmin>(static sp => sp.GetRequiredService<Whizbang.Core.Locks.ILockStore>());
     services.TryAddSingleton(static sp => new Whizbang.Core.OperatingMode.OperatingModeLocks(
       sp.GetRequiredService<Whizbang.Core.Locks.ILockStore>(),
       sp.GetRequiredService<Whizbang.Core.OperatingMode.IOperatingState>(),
@@ -66,6 +65,9 @@ internal static class PostgresCoordinationRegistration {
       sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Core.OperatingMode.OperatingModeLocks>>()
         ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Core.OperatingMode.OperatingModeLocks>.Instance,
       sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    // The operator's surface is the operating mode's: it refuses to release its own holding of a capability that still
+    // holds (changing the mode does that), and passes everything else to the store.
+    services.TryAddSingleton<Whizbang.Core.Locks.ILockAdmin>(static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IOperatingModeGate, Whizbang.Core.OperatingMode.OperatingModeLocks>(
       static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Health.IWhizbangHealthSource, Whizbang.Core.OperatingMode.OperatingModeLocks>(

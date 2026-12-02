@@ -53,11 +53,14 @@ public class OperatingModeLocksTests {
       return Task.FromResult(true);
     }
 
-    public Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken) =>
-      ReleaseAsync(token, reason, actor, cancellationToken);
+    public Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken) {
+      Calls.Add($"force:{token}:{reason}:{actor}");
+      return Task.FromResult(true);
+    }
 
-    public Task<bool> ParkInboxMessageAsync(Guid messageId, string? lockName, string? lockKey, Guid instanceId, CancellationToken cancellationToken) {
-      Calls.Add($"park:{lockKey ?? "behind"}");
+    public Task<bool> ParkInboxMessageAsync(Guid messageId, string? lockName, string? lockKey, LockHolderKind? holdAs, Guid instanceId,
+        CancellationToken cancellationToken) {
+      Calls.Add($"park:{lockKey ?? "behind"}:{holdAs}");
       return Task.FromResult(Parks);
     }
 
@@ -112,7 +115,7 @@ public class OperatingModeLocksTests {
   }
 
   [Test]
-  public async Task Park_OpensTheCapabilitysHoldingOnce_AndRemembersTheStreamAsync() {
+  public async Task Park_HoldsTheCapabilitysKeyInTheParkItself_AndRemembersTheStreamAsync() {
     var (locks, store, _, _) = _build();
     var stream = Guid.NewGuid();
 
@@ -121,7 +124,10 @@ public class OperatingModeLocksTests {
 
     await Assert.That(first).IsTrue();
     await Assert.That(second).IsTrue();
-    await Assert.That(store.Calls.Count(c => c == "acquire:" + EMAIL)).IsEqualTo(1);
+    // Each park holds the key in the same statement when nobody does (a holding released behind the operating mode's
+    // back is held again before the message waits), so no separate acquire is made and no token is remembered.
+    await Assert.That(store.Calls).IsEquivalentTo(["park:billing.email:OperatingMode", "park:billing.email:OperatingMode"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(locks.HasParked(stream)).IsTrue();
     await Assert.That(locks.HasParked(Guid.NewGuid())).IsFalse();
     await Assert.That(locks.HasParked(null)).IsFalse();
@@ -147,7 +153,7 @@ public class OperatingModeLocksTests {
     var behind = await locks.ParkBehindAsync(Guid.NewGuid(), stream, CancellationToken.None);
 
     await Assert.That(behind).IsTrue();
-    await Assert.That(store.Calls[^1]).IsEqualTo("park:behind");
+    await Assert.That(store.Calls[^1]).IsEqualTo("park:behind:");
   }
 
   [Test]
@@ -172,7 +178,8 @@ public class OperatingModeLocksTests {
     await Assert.That(locks.Parked.Messages).IsEqualTo(1);
     await Assert.That(reconciled).IsEqualTo(1);
 
-    // Isolated: billing.email resolves to Hold, so its holding is opened (and a held one is kept, not opened again).
+    // Isolated: billing.email resolves to Hold, so its holding is opened when the database has none (as after a release
+    // made behind the operating mode's back), and a held one is kept, not opened again.
     options.Set(new OperatingModeOptions { Mode = ISOLATED, EnvironmentId = "env-a" });
     store.Calls.Clear();
     store.Holdings.Clear();
@@ -184,6 +191,31 @@ public class OperatingModeLocksTests {
     await locks.ReconcileAsync(engine.Current, CancellationToken.None);
     await Assert.That(store.Calls.Any(c => c.StartsWith("acquire", StringComparison.Ordinal) || c.StartsWith("release", StringComparison.Ordinal))).IsFalse();
     await Assert.That(async () => await locks.ReconcileAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task ForceRelease_OfTheOperatingModesHolding_IsRefusedWhileItsCapabilityHolds_AndAnyOtherIsPassedOnAsync() {
+    var (locks, store, options, engine) = _build();
+    var at = DateTimeOffset.UnixEpoch;
+    store.Holdings.Add(new LockHolding(7, OperatingModeLocks.CAPABILITY_LOCK, "", EMAIL, LockMode.Exclusive, LockHolderKind.OperatingMode, null, at, 1, at));
+    store.Holdings.Add(new LockHolding(9, "orders.lock", "", "o-1", LockMode.Exclusive, LockHolderKind.Operation, null, at, 0, null));
+    _ = await engine.EnsureResolvedAsync();
+
+    // Isolated: billing.email holds, so releasing its holding by hand would return what it parked to be held again.
+    var refusal = await Assert.That(async () => await locks.ForceReleaseAsync(7, "operator-1", "drill", CancellationToken.None))
+      .Throws<InvalidOperationException>();
+    await Assert.That(refusal!.Message).Contains("billing.email");
+    await Assert.That(refusal.Message).Contains("change the operating mode");
+    // Another kind's holding, and a token that is no holding at all, are the store's to answer.
+    await Assert.That(await locks.ForceReleaseAsync(9, "operator-1", "stuck", CancellationToken.None)).IsTrue();
+    await Assert.That(await locks.ForceReleaseAsync(404, "operator-1", "gone", CancellationToken.None)).IsTrue();
+    await Assert.That(await locks.ListHoldingsAsync(null, CancellationToken.None)).Count().IsEqualTo(2);
+
+    // Normal: billing.email no longer holds, so its holding may be released by hand.
+    options.Set(new OperatingModeOptions { Mode = NORMAL, EnvironmentId = "env-a" });
+    await Assert.That(await locks.ForceReleaseAsync(7, "operator-1", "tidy", CancellationToken.None)).IsTrue();
+    await Assert.That(store.Calls.Where(c => c.StartsWith("force:", StringComparison.Ordinal))).IsEquivalentTo(
+      ["force:9:stuck:operator-1", "force:404:gone:operator-1", "force:7:tidy:operator-1"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
   [Test]
