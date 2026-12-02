@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -479,7 +480,8 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       return await _rejectFleetAsync(request, OperatingModeRejectionKind.Unauthorized, authorization.Reason ?? "not authorized",
         cancellationToken).ConfigureAwait(false);
     }
-    var stale = false;
+    // Set inside the transition, under its lock; a box so the read after it is not mistaken for a constant.
+    var stale = new StrongBox<bool>();
     var outcome = await _transitionAsync(
       inputs => inputs with { Runtime = _fleetRow(request, mode, inputs.Runtime, bindingId) },
       OperatingStateSource.Fleet,
@@ -491,12 +493,12 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
           // Without a database the instance itself decides, under the transition's lock.
           written = request.FleetSequence > (_inputs.Runtime?.FleetSequence ?? 0) ? inputs.Runtime : null;
         }
-        stale = written is null;
-        return stale ? _inputs : inputs with { Runtime = written };
+        stale.Value = written is null;
+        return stale.Value ? _inputs : inputs with { Runtime = written };
       },
       cancellationToken,
       cause: new Cause(request.Reason, request.Actor, request.RequestId, Report: true)).ConfigureAwait(false);
-    if (stale) {
+    if (stale.Value) {
       return await _rejectFleetAsync(request, OperatingModeRejectionKind.Stale,
         "a fleet request at least as new was applied first", cancellationToken).ConfigureAwait(false);
     }
