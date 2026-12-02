@@ -31,7 +31,8 @@ namespace Whizbang.Core.OperatingMode;
 /// </remarks>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
-public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource, ILockAdmin {
+public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource, ILockAdmin,
+    Whizbang.Core.Observability.IDbMechanismOwner {
   /// <summary>The lock a held capability is an exclusive holding of; the key is the capability.</summary>
   public const string CAPABILITY_LOCK = "whizbang.capability";
 
@@ -51,6 +52,9 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
   public const string OLDEST_AGE_GAUGE = "whizbang.locks.waiters.oldest_age";
 
   private const int RUNS_PER_CALL = 100;
+
+  /// <inheritdoc />
+  public Whizbang.Core.Observability.DbMechanism DbMechanism => Whizbang.Core.Observability.DbMechanism.Locks;
 
   private readonly ILockStore _store;
   private readonly IOperatingState _state;

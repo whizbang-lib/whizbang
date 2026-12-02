@@ -58,6 +58,9 @@ public static class FrameworkNonTimeOrderedIds {
       "The broker session and bundle stream of a stream-spanning repair answer; derived so every page agrees."),
     new("src/Whizbang.Core/Messaging/CollectiveOrdering.cs:StreamIdFor", 8, NonTimeOrderedIdUse.StreamId,
       "The stream of a collective ordering key; one stream per key (open item 1 on #2528)."),
+    new("src/Whizbang.Core/OperatingMode/Fleet/OperatingModeEvents.cs:For", 5, NonTimeOrderedIdUse.StreamId,
+      "The stream of one service's operating-mode events, derived from the service name so every instance appends to the "
+      + "same stream (#2713); the events' own message ids are minted."),
     new("src/Whizbang.Sagas/SagaItemStreams.cs:Of", 5, NonTimeOrderedIdUse.StreamId,
       "A saga item's stream, derived from the saga and the item (open item 1 on #2528)."),
     new("src/Whizbang.Core/ValueObjects/NameBasedGuid.cs:V5", 5, NonTimeOrderedIdUse.NotAMessageId,

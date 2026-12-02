@@ -4,6 +4,7 @@
 using System.Text;
 using Whizbang.Core.Commands.System;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.OperatingMode.Fleet;
 using Whizbang.Core.SystemEvents;
 using Whizbang.Core.Temporal;
 using Whizbang.Core.Validation;
@@ -73,6 +74,16 @@ public class FrameworkNonTimeOrderedIdsTests {
     await Assert.That(FrameworkNonTimeOrderedIds.All.All(e => e.Reason.Length > 20)).IsTrue()
       .Because("every entry says why its id is safe");
     await Assert.That(FrameworkNonTimeOrderedIds.All.Select(e => e.Site).Distinct().Count()).IsEqualTo(FrameworkNonTimeOrderedIds.All.Count);
+  }
+
+  [Test]
+  public async Task OperatingModeEventStream_IsTheVersion5IdOfTheService_AStreamIdAsync() {
+    var id = OperatingModeEventStreams.For("Orders");
+
+    await Assert.That(id).IsEqualTo(Guid.Parse("211f0904-0b91-5958-9cf3-f900efd6c6cf"));
+    await Assert.That(id.Version).IsEqualTo(5);
+    await Assert.That(_entry("src/Whizbang.Core/OperatingMode/Fleet/OperatingModeEvents.cs:For").Use)
+      .IsEqualTo(NonTimeOrderedIdUse.StreamId);
   }
 
   private sealed class UnusedScheduleManager : IScheduleManager {
