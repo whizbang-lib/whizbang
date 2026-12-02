@@ -3,6 +3,9 @@
 <!-- #2605: breaks against the 0.4521.0 baseline that reached develop while package validation could not fail a run
      (the pack ended in `|| true`). Each was a deliberate pre-1.0 change; the owner reviewed and accepted all of them on
      2026-11-27, and from then on a break that is not recorded here fails the run. Here: the event store and work coordinator constructors changed with their dependencies. -->
+<!-- #2752 (2026-12-02, pre-1.0 break under the owner's standing rule): IMaintenanceStep.RunAsync takes the
+     MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
+     old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -28,6 +31,76 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator.#ctor(System.String,System.Text.Json.JsonSerializerOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator},Whizbang.Core.Messaging.WorkCoordinatorGate,System.String)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperManagedSchemaReconcileStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperManagedSchemaReconcileStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPartitionMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPartitionMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPhysicalColumnFillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPhysicalColumnFillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperStreamLifecycleBackfillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperStreamLifecycleBackfillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperUnsequencedDigestCompactionStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperUnsequencedDigestCompactionStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
     <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
