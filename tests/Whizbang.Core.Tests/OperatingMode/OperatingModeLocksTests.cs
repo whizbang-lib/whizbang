@@ -330,8 +330,8 @@ public class OperatingModeLocksTests {
 
     var (_, store, _, engine) = _build();
     var log = NullLogger<OperatingModeLocks>.Instance;
-    Func<Guid> id = () => _instance;
-    Func<ISignalBus?> bus = () => null;
+    static Guid id() => _instance;
+    static ISignalBus? bus() => null;
     await Assert.That(() => new OperatingModeLocks(null!, engine, id, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();
     await Assert.That(() => new OperatingModeLocks(store, null!, id, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();
     await Assert.That(() => new OperatingModeLocks(store, engine, null!, bus, new FakeTimeProvider(DateTimeOffset.UnixEpoch), log, null)).Throws<ArgumentNullException>();

@@ -3,6 +3,7 @@
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using RabbitMQ.Client;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -10,7 +11,6 @@ using Whizbang.Core.Observability;
 using Whizbang.Core.OperatingMode;
 using Whizbang.Core.OperatingMode.Fleet;
 using Whizbang.Core.Serialization;
-using RabbitMQ.Client;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests;

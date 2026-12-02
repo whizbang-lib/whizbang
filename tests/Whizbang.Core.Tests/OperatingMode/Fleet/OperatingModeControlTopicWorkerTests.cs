@@ -1,17 +1,17 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
-using Whizbang.Core.RunControl;
 using Whizbang.Core.OperatingMode;
 using Whizbang.Core.OperatingMode.Fleet;
+using Whizbang.Core.RunControl;
 using Whizbang.Core.Transports;
 using Whizbang.Core.ValueObjects;
 using static Whizbang.Core.OperatingMode.OperatingModes;
@@ -93,7 +93,7 @@ public class OperatingModeControlTopicWorkerTests {
   private static Service _build(ITransport bus, string name, OperatingStateEngine? given = null, WhizbangRunPermit? permit = null,
       ILogger<OperatingModeControlTopicWorker>? logger = null) {
     var fleet = new SignalingFleetStore();
-    var identity = () => new OperatingModeIdentity(name, Engines.InstanceOf(name));
+    OperatingModeIdentity identity() => new(name, Engines.InstanceOf(name));
     OperatingModeControlTopicChannel? channel = null;
     var engine = given ?? Engines.Build(service: name, channel: new Deferred(() => channel!));
     var transport = new OperatingModeTransportGuard(bus, engine);
