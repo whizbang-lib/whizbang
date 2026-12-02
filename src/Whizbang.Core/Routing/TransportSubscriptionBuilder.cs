@@ -140,6 +140,14 @@ public sealed class TransportSubscriptionBuilder {
   }
 
   /// <summary>
+  /// The commands this host handles through receptors registered at startup (<see cref="IRuntimeCommandSubscription"/>),
+  /// which join the handled-message enumeration the inbox subscriptions are derived from. Empty by default.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/routing#runtime-command-subscriptions</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/RuntimeCommandSubscriptionTests.cs:BuildInboxDestinations_RuntimeCommand_IsInTheHandledMessagesTheStrategyReadsAsync</tests>
+  public IReadOnlyList<IRuntimeCommandSubscription> RuntimeCommandSubscriptions { get; init; } = [];
+
+  /// <summary>
   /// Builds one transport destination per inbox subscription returned by the strategy's
   /// plural <see cref="IInboxRoutingStrategy.GetSubscriptions"/> seam (topology arc
   /// phase 3). The strategy is resolved from DI when one was supplied, falling back to
@@ -160,7 +168,7 @@ public sealed class TransportSubscriptionBuilder {
     var context = new InboxSubscriptionContext(
         _serviceName,
         _routingOptions.OwnedDomains,
-        _receptorRegistry.GetHandledMessages()) {
+        RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(_receptorRegistry.GetHandledMessages(), RuntimeCommandSubscriptions)) {
       // Consumed event namespaces reuse EventSubscriptionDiscovery (perspectives + event
       // receptors + manual subscriptions) — the composite/raw-carry surface for strategies
       // computing "namespaces this service consumes ANY constituent from" (phase 5).
@@ -282,7 +290,9 @@ public static class TransportSubscriptionBuilderExtensions {
         sp.GetService<IInboxRoutingStrategy>(),
         sp.GetRequiredService<Messaging.IReceptorRegistryQuery>(),
         sp.GetService<IMessageTypeCatalog>(),
-        sp.GetService<ILogger<TransportSubscriptionBuilder>>()));
+        sp.GetService<ILogger<TransportSubscriptionBuilder>>()) {
+      RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
+    });
 
     TryAddTopologyManifest(services, _ => serviceName);
 
@@ -320,7 +330,8 @@ public static class TransportSubscriptionBuilderExtensions {
         var context = new InboxSubscriptionContext(
             serviceName,
             routingOptions.OwnedDomains,
-            registry.GetHandledMessages()) {
+            RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(
+              registry.GetHandledMessages(), sp.GetServices<IRuntimeCommandSubscription>())) {
           ConsumedEventNamespaces = discovery?.DiscoverEventNamespaces()
             ?? System.Collections.Frozen.FrozenSet<string>.Empty
         };
