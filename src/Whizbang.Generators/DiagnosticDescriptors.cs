@@ -256,12 +256,12 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
-  /// WHIZ047: Warning - A [WhizbangId] Versions list is narrowed by another [WhizbangId] for the same id (#2516).
+  /// WHIZ048: Warning - A [WhizbangId] Versions list is narrowed by another [WhizbangId] for the same id (#2516).
   /// </summary>
-  /// <docs>operations/diagnostics/whiz047</docs>
-  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:RoutesThatDisagree_TakeTheCommonVersionsAndReportWhiz047AtTheNarrowedListAsync</tests>
+  /// <docs>operations/diagnostics/whiz048</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:RoutesThatDisagree_TakeTheCommonVersionsAndReportWhiz048AtTheNarrowedListAsync</tests>
   public static readonly DiagnosticDescriptor WhizbangIdVersionsNarrowed = new(
-      id: "WHIZ047",
+      id: "WHIZ048",
       title: "WhizbangId Versions Narrowed",
       messageFormat: "The Versions on this [WhizbangId] are narrowed: the [WhizbangId] declarations for '{0}' list different versions, so the id accepts the ones they have in common, {1}. List the same Versions on every [WhizbangId] for this id.",
       category: CATEGORY,

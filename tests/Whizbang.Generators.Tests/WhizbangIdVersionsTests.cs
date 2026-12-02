@@ -15,7 +15,7 @@ namespace Whizbang.Generators.Tests;
 /// explicit cast and the JSON converter) take exactly the listed UUID versions (#2516). An id that leaves
 /// <c>Versions</c> at its default, or writes <c>Versions = UuidVersions.V7</c>, generates the same code as before.
 /// Writing <c>Versions</c> together with <c>AcceptAnyVersion = true</c> is WHIZ039; an empty list, or declarations
-/// with no version in common, is WHIZ043; a declaration whose list is narrowed by another is WHIZ047.
+/// with no version in common, is WHIZ043; a declaration whose list is narrowed by another is WHIZ048.
 /// </summary>
 /// <code-under-test>src/Whizbang.Generators/WhizbangIdGenerator.cs</code-under-test>
 [Category("SourceGenerators")]
@@ -302,7 +302,7 @@ public class WhizbangIdVersionsTests {
     var result = GeneratorTestHelper.RunGenerator<WhizbangIdGenerator>(source);
 
     await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ043")).Count().IsEqualTo(1);
-    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ047")).IsEmpty();
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ048")).IsEmpty();
   }
 
   /// <summary>
@@ -386,7 +386,7 @@ public class WhizbangIdVersionsTests {
 
   /// <summary>
   /// Two declarations of the same kind, found in source order, resolve the same either way round: the id takes the
-  /// common versions and WHIZ047 points at the list that was narrowed, whichever comes first.
+  /// common versions and WHIZ048 points at the list that was narrowed, whichever comes first.
   /// </summary>
   [Test]
   [RequiresAssemblyFiles()]
@@ -414,15 +414,15 @@ public class WhizbangIdVersionsTests {
 
     var result = GeneratorTestHelper.RunGenerator<WhizbangIdGenerator>(source);
     var generated = GeneratorTestHelper.GetGeneratedSource(result, "ProductId.g.cs");
-    var whiz047 = result.Diagnostics.Where(d => d.Id == "WHIZ047").ToList();
+    var whiz048 = result.Diagnostics.Where(d => d.Id == "WHIZ048").ToList();
 
     await Assert.That(generated).Contains(STRICT_FROM_GUARD);
-    await Assert.That(whiz047).Count().IsEqualTo(1);
-    await Assert.That(DiagnosticSourceText.Of(whiz047[0])).IsEqualTo("WhizbangId(Versions = UuidVersions.V7 | UuidVersions.V5)");
+    await Assert.That(whiz048).Count().IsEqualTo(1);
+    await Assert.That(DiagnosticSourceText.Of(whiz048[0])).IsEqualTo("WhizbangId(Versions = UuidVersions.V7 | UuidVersions.V5)");
   }
 
   // ========================================
-  // WHIZ047 / WHIZ029: declarations disagree; the id takes the versions they have in common
+  // WHIZ048 / WHIZ029: declarations disagree; the id takes the versions they have in common
   // ========================================
 
   [Test]
@@ -442,17 +442,17 @@ public class WhizbangIdVersionsTests {
     var result = GeneratorTestHelper.RunGenerator<WhizbangIdGenerator>(source);
     var generated = GeneratorTestHelper.GetGeneratedSource(result, "ProductId.g.cs");
 
-    await Assert.That(result.Diagnostics.Where(d => d.Id is "WHIZ047" or "WHIZ029" or "WHIZ043")).IsEmpty();
+    await Assert.That(result.Diagnostics.Where(d => d.Id is "WHIZ048" or "WHIZ029" or "WHIZ043")).IsEmpty();
     await Assert.That(generated).Contains(ALLOW_LIST_GUARD);
   }
 
   /// <summary>
   /// The type lists v7 and v5 and a property's attribute keeps the default: the id takes the strictest common set
-  /// (v7) whichever route is found first, and WHIZ047 points at the list that was narrowed.
+  /// (v7) whichever route is found first, and WHIZ048 points at the list that was narrowed.
   /// </summary>
   [Test]
   [RequiresAssemblyFiles()]
-  public async Task RoutesThatDisagree_TakeTheCommonVersionsAndReportWhiz047AtTheNarrowedListAsync() {
+  public async Task RoutesThatDisagree_TakeTheCommonVersionsAndReportWhiz048AtTheNarrowedListAsync() {
     const string source = """
       using Whizbang.Core;
       namespace MyApp.Domain;
@@ -466,14 +466,14 @@ public class WhizbangIdVersionsTests {
 
     var result = GeneratorTestHelper.RunGenerator<WhizbangIdGenerator>(source);
     var generated = GeneratorTestHelper.GetGeneratedSource(result, "ProductId.g.cs");
-    var whiz047 = result.Diagnostics.Where(d => d.Id == "WHIZ047").ToList();
+    var whiz048 = result.Diagnostics.Where(d => d.Id == "WHIZ048").ToList();
 
     await Assert.That(generated).Contains(STRICT_FROM_GUARD);
-    await Assert.That(whiz047).Count().IsEqualTo(1);
-    await Assert.That(whiz047[0].Severity).IsEqualTo(DiagnosticSeverity.Warning);
-    await Assert.That(whiz047[0].GetMessage(CultureInfo.InvariantCulture)).Contains("ProductId");
-    await Assert.That(whiz047[0].GetMessage(CultureInfo.InvariantCulture)).Contains("UUIDv7");
-    await Assert.That(DiagnosticSourceText.Of(whiz047[0]))
+    await Assert.That(whiz048).Count().IsEqualTo(1);
+    await Assert.That(whiz048[0].Severity).IsEqualTo(DiagnosticSeverity.Warning);
+    await Assert.That(whiz048[0].GetMessage(CultureInfo.InvariantCulture)).Contains("ProductId");
+    await Assert.That(whiz048[0].GetMessage(CultureInfo.InvariantCulture)).Contains("UUIDv7");
+    await Assert.That(DiagnosticSourceText.Of(whiz048[0]))
       .IsEqualTo("WhizbangId(Versions = UuidVersions.V7 | UuidVersions.V5)");
   }
 
@@ -499,6 +499,6 @@ public class WhizbangIdVersionsTests {
     await Assert.That(generated).Contains(ALLOW_LIST_GUARD);
     await Assert.That(whiz029).Count().IsEqualTo(1);
     await Assert.That(whiz029[0].GetMessage(CultureInfo.InvariantCulture)).Contains("UUIDv5 or UUIDv7");
-    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ047")).IsEmpty();
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ048")).IsEmpty();
   }
 }
