@@ -62,17 +62,15 @@ public class SagaItemStreamIdDeriverTests {
   }
 
   /// <summary>
-  /// Options a service built itself, and no options at all, keep the process-wide namespace the framework used before
+  /// Options a service built itself keep the process-wide namespace the framework used before
   /// derivation became host-scoped. Options made by hand carry the framework default unless set, and reading that as the
   /// host's namespace would move a service whose host configured one onto streams it never wrote.
   /// </summary>
   [Test]
-  public async Task For_OptionsNotRegisteredByAContainer_OrNone_UseTheProcessWideNamespaceAsync() {
+  public async Task For_OptionsNotRegisteredByAContainer_UseTheProcessWideNamespaceAsync() {
     var handMade = SagaItemStreamIdDeriver.For(new SagaOptions { MaxConsecutiveStalls = 9 });
-    var none = SagaItemStreamIdDeriver.For(null);
 
     await Assert.That(handMade).IsSameReferenceAs(SagaItemStreamIdDeriver.ProcessWide);
-    await Assert.That(none).IsSameReferenceAs(SagaItemStreamIdDeriver.ProcessWide);
   }
 
   /// <summary>

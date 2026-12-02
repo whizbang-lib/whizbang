@@ -224,7 +224,7 @@ public class BaseSagaServiceTests {
   private sealed class ProjectionSagaService(ISagaEventEmitter emitter, BaseSagaModel? projection)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<ProjectionSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<ProjectionSagaService>.Instance) {
 
     protected override Task<BaseSagaModel?> LoadProjectionAsync(Guid sagaId, CancellationToken cancellationToken)
       => Task.FromResult(projection);
@@ -319,7 +319,7 @@ public class BaseSagaServiceTests {
   private sealed class TestSagaService(ISagaEventEmitter emitter)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<TestSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<TestSagaService>.Instance) {
 
     protected override TestInitiatedEvent BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt) =>
       new() { EntityId = ctx.EntityId, ItemIdentifiers = itemIdentifiers, TotalItems = itemIdentifiers.Count, HookNames = hookNames };

@@ -295,7 +295,7 @@ public class CompletionOrchestrationGapTests {
   private sealed class GapTestSagaService(ISagaEventEmitter emitter)
     : BaseSagaService<GapInitiatedEvent, GapItemsDispatchedEvent, GapItemStartedEvent, GapItemCompletedEvent,
                       GapItemFailedEvent, GapCompletedEvent, GapResetEvent, GapHookStartedEvent, GapHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<GapTestSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<GapTestSagaService>.Instance) {
 
     /// <summary>Fake projection the test sets to drive the watchdog recovery slow path.</summary>
     internal BaseSagaModel? FakeProjection { get; set; }

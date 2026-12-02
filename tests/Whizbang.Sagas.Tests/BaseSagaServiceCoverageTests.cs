@@ -250,7 +250,7 @@ public class BaseSagaServiceCoverageTests {
   private class DefaultLoaderSagaService(ISagaEventEmitter emitter)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<DefaultLoaderSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<DefaultLoaderSagaService>.Instance) {
 
     /// <summary>Surfaces the protected <c>SagaName</c> accessor a consumer subclass would read.</summary>
     public string ExposedSagaName => SagaName;
