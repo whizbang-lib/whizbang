@@ -79,6 +79,9 @@ public class OperatingModeControlTopicWorkerTests {
   private sealed class WaitingLogger : ILogger<OperatingModeControlTopicWorker> {
     public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>Completes once the worker has caught a failed resolution and logged that it is pending.</summary>
+    public TaskCompletionSource ResolutionPending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
     public bool IsEnabled(LogLevel logLevel) => true;
@@ -86,6 +89,9 @@ public class OperatingModeControlTopicWorkerTests {
     public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
       if (eventId.Id == 1) {
         Waiting.TrySetResult();
+      }
+      if (eventId.Id == 4) {
+        ResolutionPending.TrySetResult();
       }
     }
   }
@@ -239,14 +245,15 @@ public class OperatingModeControlTopicWorkerTests {
   public async Task WhileTheStateCannotBeResolved_TheWorkerWaits_AndSubscribesOnceItIsAsync() {
     var bindings = new FakeBindingStore { AlwaysFail = new InvalidOperationException("database down") };
     var engine = Engines.Build(TestOptionsMonitor.Of(NORMAL, "env-a"), new FakeOperatingStateStore(), Engines.Fence(bindings, new FakeBrokerMarker()));
-    await using var billing = _build(new InProcessTransport(), "billing", engine);
+    var logger = new WaitingLogger();
+    await using var billing = _build(new InProcessTransport(), "billing", engine, logger: logger);
     var subscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     billing.Worker.Subscribed += () => subscribed.TrySetResult();
-    var failedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    bindings.OnRead = () => failedOnce.TrySetResult();
 
     await billing.Worker.StartAsync(CancellationToken.None);
-    await failedOnce.Task;
+    // The worker has caught the failed resolution. Waiting for a read to start instead let the test clear the failure
+    // before that read checked it, so the read succeeded and the worker never saw a failure.
+    await logger.ResolutionPending.Task;
     await Assert.That(billing.Worker.IsReceiving).IsFalse();
     bindings.AlwaysFail = null;
     _ = await engine.EnsureResolvedAsync();
