@@ -74,7 +74,7 @@ public sealed partial class PgOperatingStateStore : IOperatingFleetStore {
       "SELECT fleet_sequence, target_mode, services FROM wh_operating_fleet_requests WHERE request_id = @request_id; "
       + "SELECT service, instance_id, rejected FROM wh_operating_fleet_answers WHERE request_id = @request_id ORDER BY service, instance_id",
       conn);
-    cmd.Parameters.AddWithValue("request_id", requestId);
+    cmd.Parameters.AddWithValue(REQUEST_ID_PARAMETER, requestId);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     var heard = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     var sequence = heard ? reader.GetInt64(0) : long.MaxValue;
@@ -95,20 +95,20 @@ public sealed partial class PgOperatingStateStore : IOperatingFleetStore {
     new("mode", changed.To),
     new("source", changed.Source.ToString()),
     new("at", changed.OccurredAt),
-    new("request_id", NpgsqlDbType.Uuid) { Value = (object?)changed.RequestId ?? DBNull.Value },
+    new(REQUEST_ID_PARAMETER, NpgsqlDbType.Uuid) { Value = (object?)changed.RequestId ?? DBNull.Value },
     new("fleet_sequence", changed.FleetSequence),
     new("rejected", false),
   ];
 
   private static NpgsqlParameter[] _requested(OperatingModeChangeRequested requested) => [
-    new("request_id", requested.RequestId),
+    new(REQUEST_ID_PARAMETER, requested.RequestId),
     new("fleet_sequence", requested.FleetSequence),
     new("target_mode", requested.TargetMode),
     new("services", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = (object?)requested.Services?.ToArray() ?? DBNull.Value },
   ];
 
   private static NpgsqlParameter[] _answer(Guid requestId, string service, Guid instance, bool rejected) => [
-    new("request_id", requestId),
+    new(REQUEST_ID_PARAMETER, requestId),
     new(nameof(service), service),
     new("instance_id", instance),
     new(nameof(rejected), rejected),

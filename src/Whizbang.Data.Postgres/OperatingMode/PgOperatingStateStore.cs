@@ -25,6 +25,7 @@ namespace Whizbang.Data.Postgres.OperatingMode;
 /// <docs>operations/operating-mode/environment-fence</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingStateSqlTests.cs</tests>
 public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvironmentBindingStore {
+  private const string REQUEST_ID_PARAMETER = "request_id";
   private const string BINDING_COLUMNS = "binding_id, db_host, db_name, broker_namespace, environment_id, bound_at, bound_by";
 
   private readonly WhizbangNotificationOptions _options;
@@ -93,7 +94,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
       "SELECT sequence, changed_at FROM wh_request_fleet_operating_mode(@mode, @request_id, @reason, @actor, @binding_id, @fleet_sequence, @expires_at)",
       conn);
     cmd.Parameters.AddWithValue(nameof(mode), mode);
-    cmd.Parameters.AddWithValue("request_id", request.RequestId);
+    cmd.Parameters.AddWithValue(REQUEST_ID_PARAMETER, request.RequestId);
     cmd.Parameters.AddWithValue("reason", request.Reason);
     cmd.Parameters.AddWithValue("actor", request.Actor);
     cmd.Parameters.Add(new NpgsqlParameter("binding_id", NpgsqlDbType.Uuid) { Value = (object?)bindingId ?? DBNull.Value });
@@ -119,7 +120,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
     await using var cmd = new NpgsqlCommand(
       "SELECT sequence, changed_at FROM wh_request_operating_mode(@mode, @request_id, @reason, @actor, @binding_id)", conn);
     cmd.Parameters.AddWithValue(nameof(mode), mode);
-    cmd.Parameters.AddWithValue("request_id", requestId);
+    cmd.Parameters.AddWithValue(REQUEST_ID_PARAMETER, requestId);
     cmd.Parameters.AddWithValue(nameof(reason), reason);
     cmd.Parameters.AddWithValue(nameof(actor), actor);
     cmd.Parameters.Add(new NpgsqlParameter("binding_id", NpgsqlDbType.Uuid) { Value = (object?)bindingId ?? DBNull.Value });
