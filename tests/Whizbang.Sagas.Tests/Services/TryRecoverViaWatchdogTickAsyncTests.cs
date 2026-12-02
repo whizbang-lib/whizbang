@@ -180,6 +180,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// the chain ends, but the run's ending is not decided, no rollback is signaled and nothing is closed, so an operator
   /// may re-drive it until its deadline abandons it.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandonment-is-final</docs>
   [Test]
   public async Task StallLimit_RunIsStalledNotFinalAsync() {
     // ConsecutiveStallCount has reached MaxConsecutiveStalls-1 (3 with default 4). A FOURTH
@@ -957,6 +958,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// projection's counts, the item repository and the item streams are never consulted, so a missing
   /// terminal event can never read as "not terminal" and strand the tick.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closed-marker-is-a-claim</docs>
   [Test]
   public async Task ClosedRun_ItemProgressReclaimed_TickEndsTheChainWithoutReadingAnItemStreamAsync() {
     var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));
@@ -991,6 +993,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// finished by the next tick: it reads the finality claim's holder, runs that ending's follow-ups and
   /// closes the run, without deciding a second time.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-one-claim-decides-the-ending</docs>
   [Test]
   public async Task FinalUnclosedRun_TickReadsTheHolderAndFinishesThatDecisionAsync() {
     var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));

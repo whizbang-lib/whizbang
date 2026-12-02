@@ -89,6 +89,7 @@ public class SagaProjectionClosingAnalyzerTests {
   /// A saga projection that applies none of the three ends gets one warning per event, at the perspective, each naming
   /// the event, the model and the helper to call from its Apply.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-projection-warns</docs>
   [Test]
   [RequiresAssemblyFiles]
   [RequiresUnreferencedCode("Finds the analyzers by reflection.")]
@@ -255,6 +256,24 @@ public class SagaProjectionClosingAnalyzerTests {
 
     await Assert.That(reported.Length).IsEqualTo(1);
     await Assert.That(LocatedText(reported[0])).IsEqualTo("ImportRunProjection");
+  }
+
+  /// <summary>
+  /// Only a class is a perspective the runner constructs: a struct or an interface that implements a perspective
+  /// interface over a saga model is left to the perspective contract's own rules.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [RequiresUnreferencedCode("Finds the analyzers by reflection.")]
+  public async Task StructOrInterfaceOverASagaModel_IsNotReportedAsync() {
+    const string source = SAGA_TYPES + APP + """
+          public interface IImportRunPerspective : IPerspectiveFor<ImportRun, ImportStarted> { }
+          public struct ImportRunStructProjection : IPerspectiveFor<ImportRun, ImportStarted> {
+            public ImportRun Apply(ImportRun current, ImportStarted @event) => current;
+          }
+        """ + END;
+
+    await Assert.That(await ReportedAsync(source, ID)).IsEmpty();
   }
 
   /// <summary>

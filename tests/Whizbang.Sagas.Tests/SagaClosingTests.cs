@@ -88,6 +88,7 @@ public class SagaClosingTests {
   /// A run with more failures than <see cref="SagaOptions.ClosingSummaryFailureLimit"/> carries that many
   /// and counts the rest, so one event's body stays bounded however many items failed.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closing-event-is-the-books</docs>
   [Test]
   public async Task ClosingEvent_MoreFailuresThanTheLimit_CarriesTheLimitAndTheRestCountAsync() {
     var items = new ListedItems([.. Enumerable.Range(1, 5).Select(i => _failed($"f{i}", $"error {i}"))]);
@@ -299,6 +300,7 @@ public class SagaClosingTests {
   /// Meeting a run a newer instance already completed and closed, it publishes nothing, because the
   /// finality claim is the very key it completes under.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-one-claim-decides-the-ending</docs>
   [Test]
   public async Task OlderInstance_MeetsAClosedEventRow_DoesNotCompleteItSilentlyAsync() {
     var (svc, emitter, _) = _build();

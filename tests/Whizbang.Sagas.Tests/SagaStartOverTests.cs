@@ -26,6 +26,7 @@ public class SagaStartOverTests {
   /// Starting a closed run over initiates a new run: a new id, the same entity, its own watchdog, and an initiation
   /// event naming the closed run as its predecessor.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-start-over-never-revive</docs>
   [Test]
   public async Task StartOver_ClosedRun_InitiatesANewRunLinkedToItAsync() {
     var (svc, emitter) = _build();
@@ -57,6 +58,7 @@ public class SagaStartOverTests {
   /// </summary>
   /// <param name="held">The run's claims, comma-separated.</param>
   /// <param name="expected">The state the refusal reports.</param>
+  /// <docs>fundamentals/sagas/closing-the-books#design-start-over-never-revive</docs>
   [Test]
   [Arguments("", SagaRunState.Open)]
   [Arguments("stall", SagaRunState.Stalled)]

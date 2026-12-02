@@ -75,6 +75,7 @@ public class SagaWatchdogTickRoutingTests {
   }
 
   /// <summary>A run's abandon deadline reaches the hand-written saga service that armed it, and no other.</summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-deadline-is-an-event</docs>
   [Test]
   public async Task DeadlineRouter_DeliversADeadlineToTheSagaThatArmedItAsync() {
     var importer = new RecordingParticipant("Import");

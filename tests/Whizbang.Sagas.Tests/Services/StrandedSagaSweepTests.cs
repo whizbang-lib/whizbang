@@ -259,6 +259,7 @@ public class StrandedSagaSweepTests {
   /// keeps it out of the sweep, as does a projection that records the closure (#2690). The open run beside
   /// them is armed.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closed-marker-is-a-claim</docs>
   [Test]
   public async Task Sweep_ClosedRun_IsNotArmedAndIsReadInTheSameClaimCallAsTheStallClaimAsync() {
     var clock = new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero));
@@ -307,6 +308,7 @@ public class StrandedSagaSweepTests {
   /// An operator re-drives a stalled run before its deadline: its stall claim is released and it gets a fresh
   /// watchdog chain with its whole stall budget (#2693, decision 14).
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-start-over-never-revive</docs>
   [Test]
   public async Task ReDrive_StalledRunBeforeItsDeadline_IsAllowedAsync() {
     var sagaId = _id(54);
@@ -350,6 +352,7 @@ public class StrandedSagaSweepTests {
   /// A run its deadline abandoned is final: a re-drive is refused, and its stall claim stays held, so the run is not
   /// revived after its compensators ran.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-start-over-never-revive</docs>
   [Test]
   public async Task ReDrive_AbandonedRun_IsRefusedAsync() {
     var sagaId = _id(56);
@@ -370,6 +373,7 @@ public class StrandedSagaSweepTests {
   /// A re-drive does not move the deadline: the deadline claim stays held, no new deadline is armed, and the tick the
   /// re-drive armed arms none either. The timeframe says how long a run may take, not how long since someone looked.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-start-over-never-revive</docs>
   [Test]
   public async Task ReDrive_DoesNotMoveTheDeadlineAsync() {
     var sagaId = _id(57);

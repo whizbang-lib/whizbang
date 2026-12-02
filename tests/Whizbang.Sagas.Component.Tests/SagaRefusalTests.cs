@@ -89,6 +89,7 @@ public class SagaRefusalTests {
   /// An item starting after the run's ending was decided is refused: the invocation ends without an exception for a
   /// worker to retry or dead-letter, the sender is told why, and the saga records no start.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-final-run-refuses-new-work</docs>
   [Test]
   public async Task ItemStart_AfterFinality_IsRefusedWithoutRetryOrDeadLetterAsync() {
     var host = new SagaRefusalHost();
@@ -107,6 +108,7 @@ public class SagaRefusalTests {
   /// An item finishing after the run's ending was decided is refused, and the effect its handler queued before
   /// reporting never reaches the outbox: nothing it did lands after the compensators ran.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-final-run-refuses-new-work</docs>
   [Test]
   public async Task ItemCompleted_AfterFinality_DropsTheItemsQueuedWorkAsync() {
     var host = new SagaRefusalHost();

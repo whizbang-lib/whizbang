@@ -317,6 +317,7 @@ public class SagaApplyHelperTests {
   /// Reclaiming a closed run truncates its stream to the closing event, so a rebuild of its projection
   /// folds that one event alone: it must reconstruct the same closed row the live chain of events built.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closing-event-is-the-books</docs>
   [Test]
   public async Task ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync() {
     var entityId = Guid.Parse("22222222-2222-2222-2222-222222222222");
