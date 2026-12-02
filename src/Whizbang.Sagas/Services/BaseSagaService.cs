@@ -1776,16 +1776,23 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   /// <summary>A short account of a final status, for a signal that no caller gave a reason for.</summary>
   /// <remarks>
+  /// <para>
   /// Only a status <see cref="SagaOutcomePolicy.OutcomeFor"/> maps to an outcome reaches here, so the
   /// last arm is <see cref="SagaStatus.Abandoned"/>.
+  /// </para>
+  /// <para>
+  /// A cancel is answered before the switch, so the switch's jump table stays over the statuses next to each other
+  /// and has no slot for a status that never reaches here.
+  /// </para>
   /// </remarks>
-  private static string _reasonFor(SagaStatus finalStatus) => finalStatus switch {
-    SagaStatus.Completed => "Every item completed.",
-    SagaStatus.CompletedWithFailures => "The run reached the end with some items failed.",
-    SagaStatus.Failed => "The run failed before every item finished.",
-    SagaStatus.Canceled => "A caller canceled the run.",
-    _ => "The watchdog abandoned the run: it stopped making progress.",
-  };
+  private static string _reasonFor(SagaStatus finalStatus) => finalStatus == SagaStatus.Canceled
+    ? "A caller canceled the run."
+    : finalStatus switch {
+      SagaStatus.Completed => "Every item completed.",
+      SagaStatus.CompletedWithFailures => "The run reached the end with some items failed.",
+      SagaStatus.Failed => "The run failed before every item finished.",
+      _ => "The watchdog abandoned the run: it stopped making progress.",
+    };
 
   /// <summary>
   /// Asks for each declared continuation whose trigger matches the final status.

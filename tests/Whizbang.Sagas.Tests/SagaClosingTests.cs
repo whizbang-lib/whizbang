@@ -67,6 +67,24 @@ public class SagaClosingTests {
   }
 
   /// <summary>
+  /// The closing event says why the run ended in words that differ by ending, so a reader of the books can tell a fail
+  /// fast from a partly failed run without the status alone.
+  /// </summary>
+  [Test]
+  public async Task ClosingEvent_EachEnding_CarriesItsOwnReasonAsync() {
+    var reasons = new Dictionary<SagaStatus, string>();
+    foreach (var ending in new[] { SagaStatus.Completed, SagaStatus.CompletedWithFailures, SagaStatus.Failed }) {
+      var (svc, emitter, _) = _build();
+      var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+      await svc.CompleteSagaAsync(ctx, ending, "a", 1, ending == SagaStatus.Completed ? 0 : 1, 2, CancellationToken.None);
+      reasons[ending] = emitter.Published.OfType<SagaClosedEvent>().Single().Reason;
+    }
+
+    await Assert.That(reasons[SagaStatus.Failed]).Contains("failed before every item finished");
+    await Assert.That(reasons.Values.Distinct().Count()).IsEqualTo(3);
+  }
+
+  /// <summary>
   /// A run with more failures than <see cref="SagaOptions.ClosingSummaryFailureLimit"/> carries that many
   /// and counts the rest, so one event's body stays bounded however many items failed.
   /// </summary>
