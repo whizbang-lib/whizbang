@@ -138,6 +138,51 @@ public class InboxDispatchWorkerReceptorDenialTests {
     await Assert.That(h.DeadLetters.Moves).IsEmpty();
   }
 
+  /// <summary>
+  /// #1390 (D10): a command whose lock resolves to Wait and is held is parked on the lock in place of its completion: its
+  /// receptors do not run, nothing is committed, and its claim is released; a free key lets it run.
+  /// </summary>
+  [Test]
+  public async Task Dispatch_AWaitCommandWhoseLockIsHeld_IsParked_AndAFreeOneRunsAsync() {
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var store = new Whizbang.Core.Locks.InMemoryNamedLockStore(time);
+    var named = new Whizbang.Core.Locks.NamedLocks(store, new Whizbang.Core.Locks.LockOptions(), time, Guid.NewGuid, () => null,
+      new NoLockEvents(), NullLogger<Whizbang.Core.Locks.NamedLocks>.Instance);
+    _ = await named.AcquireAsync<InboxWaitLock>("held", Guid.NewGuid());
+    var heldInvoker = new AdmissionInvoker(InterceptorResult.Allowed);
+    var held = new Harness(heldInvoker, namedLocks: named);
+    var freeInvoker = new AdmissionInvoker(InterceptorResult.Allowed);
+    var free = new Harness(freeInvoker, namedLocks: named);
+    var parkedWork = _lockedWork("held");
+
+    await held.Worker.ProcessOneInnerAsync(parkedWork, CancellationToken.None);
+    await free.Worker.ProcessOneInnerAsync(_lockedWork("free"), CancellationToken.None);
+
+    await Assert.That(heldInvoker.Invocations).IsEqualTo(0);
+    await Assert.That(held.Commits.All).IsEmpty();
+    await Assert.That(held.Inbox.Released).Contains(parkedWork.MessageId);
+    await Assert.That((await store.WaitersAsync(Whizbang.Core.Locks.LockFilter.All, default)).Single().MessageId).IsEqualTo(parkedWork.MessageId);
+    await Assert.That(freeInvoker.Invocations).IsGreaterThan(0);
+  }
+
+  private static InboxWork _lockedWork(string key) {
+    var messageId = (Guid)TrackedGuid.New();
+    return _work() with {
+      MessageId = messageId,
+      Envelope = new MessageEnvelope<JsonElement> {
+        MessageId = MessageId.From(messageId),
+        Payload = JsonElement.Parse($$"""{"Key":"{{key}}","OperationId":"{{TrackedGuid.New()}}"}"""),
+        Hops = [],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Inbox },
+      },
+      MessageType = TypeNameFormatter.Format(typeof(InboxLockProbeCommand)),
+    };
+  }
+
+  private sealed class NoLockEvents : Whizbang.Core.Locks.ILockEventSink {
+    public ValueTask PublishAsync(Whizbang.Core.Locks.ILockEvent lockEvent, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+  }
+
   /// <summary>The lock tables in memory: records each park.</summary>
   private sealed class ParkingLockStore : Whizbang.Core.Locks.ILockStore {
     public bool Parks { get; set; } = true;
@@ -294,11 +339,15 @@ public class InboxDispatchWorkerReceptorDenialTests {
     public ReleasingInboxChannelWriter Inbox { get; } = new();
     public InboxDispatchWorker Worker { get; }
 
-    public Harness(IReceptorInvoker invoker, IDeadLetterStore? deadLetters = null, Whizbang.Core.OperatingMode.OperatingModeLocks? locks = null) {
+    public Harness(IReceptorInvoker invoker, IDeadLetterStore? deadLetters = null, Whizbang.Core.OperatingMode.OperatingModeLocks? locks = null,
+        Whizbang.Core.Locks.NamedLocks? namedLocks = null) {
       var services = new ServiceCollection();
       services.AddSingleton(invoker);
       if (locks is not null) {
         services.AddSingleton(locks);
+      }
+      if (namedLocks is not null) {
+        services.AddSingleton(namedLocks);
       }
       var sp = services.BuildServiceProvider();
       Worker = new InboxDispatchWorker(
@@ -372,3 +421,12 @@ public class InboxDispatchWorkerReceptorDenialTests {
 
 /// <summary>The inbox message the receptor denial tests deliver (outside the class for source generator discovery).</summary>
 public record InboxDenialProbeEvent([property: StreamId] Guid Id) : IEvent;
+
+/// <summary>A lock a queued command waits for (#1390).</summary>
+[Whizbang.Core.Locks.LockDefinition("inbox-wait", Order = 1, Scope = Whizbang.Core.Locks.LockScope.Global,
+  OnContention = Whizbang.Core.Locks.LockContention.Wait, WaitTimeout = "00:01:00")]
+public sealed partial class InboxWaitLock;
+
+/// <summary>An inbox command that takes <see cref="InboxWaitLock"/>.</summary>
+[Whizbang.Core.Locks.TakesLock<InboxWaitLock>(Key = nameof(Key), OperationId = nameof(OperationId))]
+public record InboxLockProbeCommand(string Key, Guid OperationId) : ICommand;

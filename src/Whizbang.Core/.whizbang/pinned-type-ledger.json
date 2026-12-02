@@ -172,6 +172,69 @@
       "formerNames": []
     },
     {
+      "pinnedId": "5b9e2d74-6c18-4f3a-a2d5-9e7b0c4f1a86",
+      "clrTypeName": "Whizbang.Core.Locks.LockAcquired",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "3d8f1a6c-2b94-4e07-95c3-8f0e2a7b1d64",
+      "clrTypeName": "Whizbang.Core.Locks.LockDeadlockDetected",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6a1d9e37-0c5b-4f82-a4e6-3b7d1c9f2e58",
+      "clrTypeName": "Whizbang.Core.Locks.LockExpired",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "1f5c8b3e-9a27-4d61-b7e0-4d2c9e6a8f13",
+      "clrTypeName": "Whizbang.Core.Locks.LockForceReleased",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "9e4b7c21-5d8a-4f36-b0e2-7c1a6d3f9b05",
+      "clrTypeName": "Whizbang.Core.Locks.LockLost",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "e8c3a1f6-4d92-4b57-9f0e-6a2d8c5b3e71",
+      "clrTypeName": "Whizbang.Core.Locks.LockReleased",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "b2f6c0d8-3e41-4a79-8c5d-1e9a7f2b6d40",
+      "clrTypeName": "Whizbang.Core.Locks.LockRequestRefused",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "c7a2e5f9-1d36-4b80-8e4f-2a9c6b1d7e30",
+      "clrTypeName": "Whizbang.Core.Locks.LockStoreFailedOver",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "2a7d5f90-8e13-4c46-b1a8-5f3e9d7c2b19",
+      "clrTypeName": "Whizbang.Core.Locks.LockWaitStarted",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "84fb00a5-2cc2-416b-88e2-132982c701f3",
       "clrTypeName": "Whizbang.Core.Messaging.BackfillWindowAnswer",
       "kind": "command",

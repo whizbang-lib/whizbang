@@ -86,6 +86,16 @@ public class FrameworkNonTimeOrderedIdsTests {
       .IsEqualTo(NonTimeOrderedIdUse.StreamId);
   }
 
+  [Test]
+  public async Task LockEventStreams_IsAV5OfTheKey_AndListedAsAStreamIdAsync() {
+    var id = Whizbang.Core.Locks.LockEventStreams.For("family-activation", "tenant-1", "F1");
+
+    await Assert.That(id).IsEqualTo(Guid.Parse("71f3ae8c-b5ed-55bc-85f1-2aa29ccc9a8c"));
+    await Assert.That(id.Version).IsEqualTo(5);
+    await Assert.That(Whizbang.Core.Locks.LockEventStreams.For("family-activation", "tenant-1", "F2")).IsNotEqualTo(id);
+    await Assert.That(_entry("src/Whizbang.Core/Locks/LockEvents.cs:For").Use).IsEqualTo(NonTimeOrderedIdUse.StreamId);
+  }
+
   private sealed class UnusedScheduleManager : IScheduleManager {
     public Task<ScheduleHandle> CreateAsync(ScheduleDefinition definition, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();

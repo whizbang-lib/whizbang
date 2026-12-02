@@ -64,12 +64,22 @@ public sealed record ParkedMessages(long Messages, DateTimeOffset? OldestParkedA
   public static ParkedMessages None { get; } = new(0, null, []);
 }
 
+/// <summary>A locked key as an operator sees it: its holdings, its queue, and who waits for whom (12).</summary>
+/// <param name="Holdings">The key's holdings.</param>
+/// <param name="Waiters">The key's queue, in request order.</param>
+/// <param name="WaitsFor">Each waiting operation and the operations it waits for (a holder, or a waiter queued ahead).</param>
+/// <docs>operations/locks/lock-operations#operator-api</docs>
+/// <tests>tests/Whizbang.Core.Tests/Locks/LockSupportTests.cs</tests>
+public sealed record LockExplanation(
+    IReadOnlyList<LockHoldingInfo> Holdings, IReadOnlyList<LockWaiterInfo> Waiters, IReadOnlyList<(Guid Waiter, Guid WaitsFor)> WaitsFor);
+
 /// <summary>
-/// An operator's read of the locks (#2714; the shape the named-lock engine's <c>ILockAdmin</c>, #1390, grows): every
-/// holding with its waiters, and a forced, audited release.
+/// An operator's view and controls of the locks (#2714, grown by the named-lock engine #1390): every holding with its
+/// waiters, the queues, an explanation of one key, and forced, audited releases and cancellations. Surfaced read-only on
+/// the diagnostics endpoint; mutation only through this API.
 /// </summary>
-/// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LockSqlTests.cs</tests>
+/// <docs>operations/locks/lock-operations#operator-api</docs>
+/// <tests>tests/Whizbang.Core.Tests/Locks/LockSupportTests.cs</tests>
 public interface ILockAdmin {
   /// <summary>Every holding, or those of one lock.</summary>
   /// <param name="lockName">The lock, or null for every lock.</param>
@@ -89,6 +99,36 @@ public interface ILockAdmin {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Whether it was held and is now released.</returns>
   Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken);
+
+  /// <summary>The waiters <paramref name="filter"/> matches, in request order.</summary>
+  /// <param name="filter">The filter.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The waiters.</returns>
+  Task<IReadOnlyList<LockWaiterInfo>> ListWaitersAsync(LockFilter filter, CancellationToken cancellationToken);
+
+  /// <summary>One key's holdings, queue and wait-for edges.</summary>
+  /// <param name="lockName">The lock.</param>
+  /// <param name="scopeKey">The scope.</param>
+  /// <param name="key">The key.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The explanation.</returns>
+  Task<LockExplanation> ExplainAsync(string lockName, string scopeKey, string key, CancellationToken cancellationToken);
+
+  /// <summary>Releases every holding of an operation (audited, each holder told through <see cref="LockLost"/>).</summary>
+  /// <param name="operationId">The operation.</param>
+  /// <param name="actor">Who; required.</param>
+  /// <param name="reason">Why; required.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many holdings were released.</returns>
+  Task<int> ForceReleaseOperationAsync(Guid operationId, string actor, string reason, CancellationToken cancellationToken);
+
+  /// <summary>Cancels an operation's pending waits; each parked command among them is refused with reason canceled.</summary>
+  /// <param name="operationId">The operation.</param>
+  /// <param name="actor">Who; required.</param>
+  /// <param name="reason">Why; required.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many waits were canceled.</returns>
+  Task<int> CancelWaitAsync(Guid operationId, string actor, string reason, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -98,7 +138,21 @@ public interface ILockAdmin {
 /// </summary>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LockSqlTests.cs</tests>
-public interface ILockStore : ILockAdmin {
+public interface ILockStore {
+  /// <summary>Every holding, or those of one lock, with each key's waiters.</summary>
+  /// <param name="lockName">The lock, or null for every lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The holdings, by token.</returns>
+  Task<IReadOnlyList<LockHolding>> ListHoldingsAsync(string? lockName, CancellationToken cancellationToken);
+
+  /// <summary>Releases a holding as an operator, recording who and why; a stale token is a no-op.</summary>
+  /// <param name="token">The holding.</param>
+  /// <param name="actor">Who; required.</param>
+  /// <param name="reason">Why; required.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether it was held and is now released.</returns>
+  Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken);
+
   /// <summary>An exclusive holding without a lease on the key, or the key's exclusive holding when it has one.</summary>
   /// <param name="lockName">The lock.</param>
   /// <param name="scopeKey">The scope.</param>

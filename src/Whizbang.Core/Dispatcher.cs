@@ -854,6 +854,8 @@ public abstract partial class Dispatcher(
   // The receptor interceptors (#1996) and admission recorders (#2470), resolved once: null when neither is
   // registered, so a receptor invocation then costs one null check and no service resolution
   private readonly Security.ReceptorInterceptorPipeline? _receptorInterceptors = Security.ReceptorInterceptorGate.ForInvocation(serviceProvider);
+  // #1390: the named-lock engine, resolved once: a message that takes or requires a lock is gated after admission
+  private readonly Locks.NamedLocks? _namedLocks = serviceProvider.GetService<Locks.NamedLocks>();
 
   /// <summary>Whether any receptor interceptor (#1996) or admission recorder (#2470) is registered, so receptor invocations pass the gate.</summary>
   internal bool HasReceptorInterceptors => _receptorInterceptors is not null;
@@ -4974,7 +4976,7 @@ public abstract partial class Dispatcher(
   /// </summary>
   private MessageEnvelope<TEvent> _createOutboxEnvelopeWithHop<TEvent>(TEvent eventData, Type eventType, MessageId messageId, IMessageEnvelope? sourceEnvelope, string? destination) {
     // Extract aggregate ID and add to hop metadata (for streamId extraction)
-    var hopMetadata = _createHopMetadata(eventData!, eventType);
+    var hopMetadata = _createHopMetadata(eventData!, eventType, sourceEnvelope);
 
     // Scope + identity are carried on the SOURCE HOP captured at the calling site — hop-FIRST — falling back to
     // ambient only when no source hop was threaded (see CascadeContext.ResolveHopFirstScope /
@@ -5137,7 +5139,7 @@ public abstract partial class Dispatcher(
 #pragma warning restore RS0030
 
       // Add hop with metadata and scope
-      var hopMetadata = _createHopMetadata(eventData, eventType);
+      var hopMetadata = _createHopMetadata(eventData, eventType, sourceEnvelope);
       _addOutboxHop(jsonEnvelope, destination, hopMetadata, sourceEnvelope, eventType);
 
       // Build and queue the outbox message
@@ -6494,7 +6496,7 @@ public abstract partial class Dispatcher(
     string? destination = eventStoreOnly ? null : _resolveDestination(eventData, eventType);
 
     // 2. Extract aggregate ID and add to hop metadata
-    var hopMetadata = _createHopMetadata(eventData!, eventType);
+    var hopMetadata = _createHopMetadata(eventData!, eventType, sourceEnvelope);
 
     // 3. Add hop indicating message is being deferred. Scope + identity ride the SOURCE HOP captured at the
     // calling site — hop-FIRST — via the SAME shared helpers as _createOutboxEnvelopeWithHop/_addOutboxHop, so the
@@ -6663,21 +6665,15 @@ public abstract partial class Dispatcher(
   }
 
   /// <summary>
-  /// Creates hop metadata with StreamId extracted from the message using [StreamId] attribute.
-  /// Returns null if no stream ID extractor is configured or no ID found.
+  /// Creates hop metadata with StreamId extracted from the message using [StreamId] attribute, and the lock grants the
+  /// message's cause holds or carries (#1390, D4: the running body's, and its source envelope's). Returns null when there
+  /// is neither.
   /// </summary>
-  private Dictionary<string, JsonElement>? _createHopMetadata(object message, Type messageType) {
-    if (_streamIdExtractor == null) {
-      return null;
-    }
-
-    var streamId = _streamIdExtractor.ExtractStreamId(message, messageType);
-    if (streamId == null) {
-      return null;
-    }
-
+  private Dictionary<string, JsonElement>? _createHopMetadata(object message, Type messageType, IMessageEnvelope? source = null) {
+    var streamId = _streamIdExtractor?.ExtractStreamId(message, messageType);
     // The one writer of the hop's stream key; StreamIdentity reads it back on every storing site (#1798).
-    return StreamIdentity.HopMetadata(streamId.Value);
+    var metadata = streamId is { } id ? StreamIdentity.HopMetadata(id) : null;
+    return Locks.LockGrantCarrier.StampFrom(metadata, source);
   }
 
   /// <summary>
@@ -6698,11 +6694,47 @@ public abstract partial class Dispatcher(
   /// <docs>fundamentals/security/security#receptor-permission-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Security/ReceptorInterceptorDispatchTests.cs</tests>
   protected ValueTask<bool> AdmitReceptorAsync<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider,
-      IMessageEnvelope? envelope, CancellationToken cancellationToken) where TMessage : notnull =>
-    _receptorInterceptors is null
+      IMessageEnvelope? envelope, CancellationToken cancellationToken) where TMessage : notnull {
+    var admitted = _receptorInterceptors is null
       ? new ValueTask<bool>(true)
       : Security.ReceptorInterceptorGate.AdmitAsync(_receptorInterceptors, receptorType, _envelopeForAdmission(message, envelope),
           Security.ReceptorInterceptorGate.ReceptorScopeContext(scopedProvider), scopedProvider, cancellationToken);
+    // #1390: a message that takes or requires a lock is gated once admitted (a denied one never acquires)
+    return _namedLocks is null || Locks.LockUseRegistry.For(message.GetType()) is null
+      ? admitted
+      : _admitAndLockAsync(admitted, message, scopedProvider, envelope, cancellationToken);
+  }
+
+  /// <summary>
+  /// After admission, acquires the locks the message takes (7.1) and checks the ones it requires (7.5), keeping what it
+  /// holds on the invocation's scope until <see cref="EnterReceptorLocks"/> runs the body under it. A refusal throws.
+  /// </summary>
+  private async ValueTask<bool> _admitAndLockAsync(ValueTask<bool> admitted, object message, IServiceProvider scopedProvider,
+      IMessageEnvelope? envelope, CancellationToken cancellationToken) {
+    if (!await admitted.ConfigureAwait(false)) {
+      return false;
+    }
+    var held = await _namedLocks!.EnterAsync(message, envelope ?? _envelopeRegistry?.TryGetEnvelope(message), cancellationToken).ConfigureAwait(false);
+    if (held is not null && scopedProvider.GetService<Locks.LockInvocationFrame>() is { } frame) {
+      frame.Held = held;
+    }
+    return true;
+  }
+
+  /// <summary>
+  /// Runs a locally invoked receptor's body under the locks its admission acquired (#1390): the generated invocation
+  /// enters it around the body and completes it when the body returns, so a body that throws gives back what was
+  /// acquired for it (acquire, then compensate), and what the body causes carries its grants (D4). With no lock in play
+  /// it is an empty scope that allocates nothing.
+  /// </summary>
+  /// <param name="scopedProvider">The invocation's scoped provider.</param>
+  /// <returns>The scope; complete it after the body, then dispose it.</returns>
+  /// <docs>fundamentals/locks/named-locks#acquire-then-compensate</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Locks/DispatcherLockGateTests.cs</tests>
+  protected Locks.ReceptorLockScope EnterReceptorLocks(IServiceProvider scopedProvider) =>
+    _namedLocks is not null && scopedProvider.GetService<Locks.LockInvocationFrame>() is { Held: not null } frame
+      ? new Locks.ReceptorLockScope(frame, _namedLocks)
+      : default;
 
   /// <summary>
   /// <see cref="AdmitReceptorAsync"/> for a synchronous receptor, which runs on the caller's thread: every interceptor
@@ -6715,10 +6747,19 @@ public abstract partial class Dispatcher(
   /// <returns>True to invoke the receptor; false when an interceptor dropped it quietly.</returns>
   /// <docs>fundamentals/security/security#receptor-permission-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Security/ReceptorInterceptorDispatchTests.cs:LocalInvoke_DeniedSyncReceptor_DoesNotRunAsync</tests>
-  protected bool AdmitReceptor<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider) where TMessage : notnull =>
-    _receptorInterceptors is null
+  /// <exception cref="InvalidOperationException">The message takes or requires a named lock (#1390): acquiring one waits on
+  /// the database, which a synchronous receptor on the caller's thread cannot; make the receptor asynchronous.</exception>
+  protected bool AdmitReceptor<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider) where TMessage : notnull {
+    if (_namedLocks is not null && Locks.LockUseRegistry.For(message.GetType()) is { } uses && (uses.Takes.Count > 0 || uses.Requires.Count > 0)) {
+      throw new InvalidOperationException(
+        TypeNameFormatter.DisplayName(receptorType) + " is a synchronous receptor of " + TypeNameFormatter.DisplayName(message.GetType())
+        + ", which takes or requires a named lock; acquiring one waits on the lock store, which a synchronous receptor cannot. "
+        + "Make the receptor asynchronous.");
+    }
+    return _receptorInterceptors is null
       || Security.ReceptorInterceptorGate.Admit(_receptorInterceptors, receptorType, _envelopeForAdmission(message, null),
           Security.ReceptorInterceptorGate.ReceptorScopeContext(scopedProvider), scopedProvider);
+  }
 
   /// <summary>
   /// The envelope an interceptor is shown: the one in hand when it carries this message, else the one the dispatcher
