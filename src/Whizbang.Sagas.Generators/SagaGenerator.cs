@@ -397,6 +397,13 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  }");
   }
 
+  // Every generated recovery receptor opens with this saga-name filter: the framework's types are shared by every saga
+  // in the service.
+  private const string RECEPTOR_SAGA_NAME_FILTER = "      if (@event.SagaName != SagaName) return;";
+
+  // Closes a generated recovery receptor's HandleAsync.
+  private const string RECEPTOR_METHOD_END = "    }";
+
   /// <summary>
   /// Emits the five recovery receptors that bridge per-item terminal events,
   /// the auto-armed watchdog tick and the run's abandon deadline to the framework-owned recovery path
@@ -417,10 +424,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PostAllPerspectivesInline)]");
     sb.AppendLine("  public sealed class SagaItemCompletedRecoveryHandler(Service _svc) : global::Whizbang.Core.IReceptor<ItemCompletedEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(ItemCompletedEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      var ctx = new global::Whizbang.Sagas.SagaContext(@event.SagaId, @event.EntityId);");
     sb.AppendLine("      await _svc.TryRecoverViaWatchdogAsync(ctx, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
     sb.AppendLine();
@@ -428,10 +435,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PostAllPerspectivesInline)]");
     sb.AppendLine("  public sealed class SagaItemFailedRecoveryHandler(Service _svc) : global::Whizbang.Core.IReceptor<ItemFailedEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(ItemFailedEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      var ctx = new global::Whizbang.Sagas.SagaContext(@event.SagaId, @event.EntityId);");
     sb.AppendLine("      await _svc.TryRecoverViaWatchdogAsync(ctx, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
     sb.AppendLine();
@@ -443,9 +450,9 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
     sb.AppendLine("  public sealed class SagaCompletionWatchdogTickHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaCompletionWatchdogTickEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaCompletionWatchdogTickEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      await _svc.TryRecoverViaWatchdogTickAsync(@event, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
     // A run's abandon deadline is scheduled by this saga's service and received by it, at the pre-inbox stage for the
@@ -455,9 +462,9 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
     sb.AppendLine("  public sealed class SagaAbandonDeadlineHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaAbandonDeadlineEvent> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.SagaAbandonDeadlineEvent @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      await _svc.AbandonAtDeadlineAsync(@event, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
 
     // Another service cancels a run of this saga by sending the framework's cancel command (#2694). Filtered by saga
@@ -467,9 +474,9 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  [global::Whizbang.Core.Messaging.FireAt(global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline)]");
     sb.AppendLine("  public sealed class SagaCancelHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.CancelSagaCommand> {");
     sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask HandleAsync(global::Whizbang.Sagas.CancelSagaCommand @event, global::System.Threading.CancellationToken ct) {");
-    sb.AppendLine("      if (@event.SagaName != SagaName) return;");
+    sb.AppendLine(RECEPTOR_SAGA_NAME_FILTER);
     sb.AppendLine("      await _svc.CancelAsync(@event, ct).ConfigureAwait(false);");
-    sb.AppendLine("    }");
+    sb.AppendLine(RECEPTOR_METHOD_END);
     sb.AppendLine("  }");
   }
 
