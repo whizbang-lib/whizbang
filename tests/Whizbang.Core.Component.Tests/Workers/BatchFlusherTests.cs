@@ -80,6 +80,63 @@ public class BatchFlusherTests {
 
   [Test]
   [Timeout(30000)]
+  public async Task AnItemWaitingWhenTheWindowCloses_JoinsTheBatchEvenIfTheFlusherHadNotLookedYetAsync(
+      CancellationToken cancellationToken) {
+    // The window closes before the flusher looks at the channel again, while the second item is already waiting. The
+    // item arrived inside the window, so it joins this batch instead of waiting for the next one (#2715's queue run
+    // lost this race once on a busy runner).
+    var firstBatch = new TaskCompletionSource<IReadOnlyList<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var clock = new WindowClosesBeforeTheNextLookClock(cancellationToken);
+    await using var flusher = new BatchFlusher<int>(
+      flush: (items, _) => {
+        firstBatch.TrySetResult([.. items]);
+        return Task.CompletedTask;
+      },
+      options: new BatchFlusherOptions { CoalesceWindowMs = 25, MaxBatchSize = 100, ImmediateFlushThreshold = 10 },
+      logger: NullLogger.Instance,
+      timeProvider: clock);
+
+    await flusher.Writer.WriteAsync(1, cancellationToken);
+    await clock.Opening.WaitAsync(cancellationToken);
+    await flusher.Writer.WriteAsync(2, cancellationToken);
+    clock.CloseTheWindow();
+
+    var batch = await firstBatch.Task.WaitAsync(cancellationToken);
+    await Assert.That(batch).IsEquivalentTo([1, 2])
+      .Because("an item already waiting when the window closes arrived inside the window, so it joins the batch");
+  }
+
+  /// <summary>
+  /// Holds the flusher at the moment it opens a coalesce window until the test releases it, then hands back a window
+  /// that has already closed: the flusher's next look at the channel sees a closed window, never an open one.
+  /// </summary>
+  private sealed class WindowClosesBeforeTheNextLookClock(CancellationToken testToken)
+      : Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)),
+        IDisposable {
+    private readonly TaskCompletionSource _opening = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _release = new();
+
+    /// <summary>Completes once the flusher is opening a window.</summary>
+    public Task Opening => _opening.Task;
+
+    /// <summary>Lets the flusher finish opening its window, which is closed by the time it gets it.</summary>
+    public void CloseTheWindow() => _release.Set();
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      var timer = base.CreateTimer(callback, state, dueTime, period);
+      if (dueTime > TimeSpan.Zero && dueTime != Timeout.InfiniteTimeSpan) {
+        _opening.TrySetResult();
+        _release.Wait(testToken);
+        Advance(dueTime);
+      }
+      return timer;
+    }
+
+    public void Dispose() => _release.Dispose();
+  }
+
+  [Test]
+  [Timeout(30000)]
   public async Task ImmediateThresholdReached_FlushesEarlyAsync(CancellationToken cancellationToken) {
     var batches = new List<IReadOnlyList<int>>();
     var twoBatches = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
