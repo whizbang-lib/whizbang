@@ -35,16 +35,16 @@ public enum SagaStatus {
   Reset = 5,
 
   /// <summary>
-  /// The watchdog gave up: the saga stalled with nothing left to resolve, and is not coming back on
-  /// its own.
+  /// The run's declared abandon timeframe (<c>AbandonAfter</c>) elapsed with no outcome. Final: the run is rolled
+  /// back, refuses new work, and closes once its in-flight items are quiet.
   /// </summary>
   /// <remarks>
-  /// A resting state, and distinct from <see cref="Failed"/>: nothing failed, the saga simply stopped
-  /// making progress and the watchdog stopped waiting. Recorded so the stranded-saga sweep leaves it
-  /// alone -- before this it stayed merely incomplete, was re-armed once per
-  /// <c>StrandedSagaRearmInterval</c>, and published its abandonment again each time. An operator can
-  /// still re-drive it explicitly, through the reset path.
+  /// Before the abandon timeframe existed this value meant that the watchdog's stall limit was reached; that is now
+  /// <see cref="Stalled"/>, which is not final. A run an earlier release parked here under the old meaning is treated
+  /// as stalled until its deadline.
   /// </remarks>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:Deadline_RunWithNoOutcome_IsAbandonedRolledBackAndClosedAsync</tests>
   Abandoned = 6,
 
   /// <summary>
@@ -54,4 +54,13 @@ public enum SagaStatus {
   /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:Cancel_SignalsRollbackImmediately_AndClosesOnlyAfterTheQuietPeriodAsync</tests>
   Canceled = 7,
+
+  /// <summary>
+  /// The watchdog's stall limit was reached: nothing moved across <c>MaxConsecutiveStalls</c> checks and the stranded
+  /// items could not be resolved. Not final: the sweep leaves the run alone, its deadline still runs, and an operator
+  /// may re-drive it (<c>ReDriveStalledSagaAsync</c>) until the deadline abandons it.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#stalled-runs</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:StallLimit_RunIsStalledNotFinalAsync</tests>
+  Stalled = 8,
 }

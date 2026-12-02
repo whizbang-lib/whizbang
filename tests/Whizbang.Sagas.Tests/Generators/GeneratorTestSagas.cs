@@ -10,7 +10,7 @@ namespace Whizbang.Sagas.Tests.Generators;
 
 // ── Saga declarations the generator will pick up ───────────────────────
 
-[Saga("GeneratorTestDefault")]
+[Saga("GeneratorTestDefault", AbandonAfter = "1.00:00:00")]
 public partial class GeneratorTestDefaultSaga;
 
 public class FakeProjectEventBase : Whizbang.Core.IEvent {
@@ -20,17 +20,17 @@ public class FakeProjectEventBase : Whizbang.Core.IEvent {
   public Guid MessageId { get; set; } = Guid.NewGuid();
 }
 
-[Saga<FakeProjectEventBase>("GeneratorTestCustomBase")]
+[Saga<FakeProjectEventBase>("GeneratorTestCustomBase", AbandonAfter = "1.00:00:00")]
 public partial class GeneratorTestCustomBaseSaga;
 
 /// <summary>A saga followed by enrichment over what it wrote, and by cleanup if it was abandoned.</summary>
-[Saga("GeneratorTestChained")]
+[Saga("GeneratorTestChained", AbandonAfter = "1.00:00:00")]
 [ContinuesWith("GeneratorTestFollowOn")]
 [ContinuesWith("GeneratorTestCleanup", SagaContinuationTriggers.Failed)]
 public partial class GeneratorTestChainedSaga;
 
 /// <summary>A saga followed by cleanup only when a caller canceled it; no generated service, so no receptor to register.</summary>
-[Saga("GeneratorTestCanceledChain", GenerateService = false)]
+[Saga("GeneratorTestCanceledChain", GenerateService = false, AbandonAfter = "2.00:00:00")]
 [ContinuesWith("GeneratorTestCanceledCleanup", SagaContinuationTriggers.Canceled)]
 public partial class GeneratorTestCanceledChainSaga;
 
@@ -38,11 +38,11 @@ public partial class GeneratorTestCanceledChainSaga;
 /// A saga whose steps must not outlive a failed run. No generated service, because a generated one
 /// brings a watchdog receptor every test host in this project would then have to register it for.
 /// </summary>
-[Saga("GeneratorTestSignalsOutcome", GenerateService = false)]
+[Saga("GeneratorTestSignalsOutcome", GenerateService = false, AbandonAfter = "2.00:00:00")]
 [SignalsOutcome]
 public partial class GeneratorTestSignalsOutcomeSaga;
 
 /// <summary>A saga that keeps a partly failed run, declared without a generated service.</summary>
-[Saga("GeneratorTestTolerantOutcome", GenerateService = false)]
+[Saga("GeneratorTestTolerantOutcome", GenerateService = false, AbandonAfter = "2.00:00:00")]
 [SignalsOutcome(OnCompletedWithFailures = SagaOutcome.Commit)]
 public partial class GeneratorTestTolerantOutcomeSaga;

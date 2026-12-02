@@ -57,10 +57,10 @@ public class SagaClaimPruneStepTests {
 
     await new SagaClaimPruneStep(NullLogger<SagaClaimPruneStep>.Instance).RunAsync(services, CancellationToken.None);
 
-    await Assert.That(store.Pruned.Select(p => p.Prefix)).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:"]);
+    await Assert.That(store.Pruned.Select(p => p.Prefix)).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-deadline:"]);
     await Assert.That(store.Pruned.All(p => p.Before == _now - new SagaOptions().ClaimRetention)).IsTrue()
       .Because("a claim is pruned only once it is older than the retention window");
-    await Assert.That(store.Pruned.Any(p => SagaAbandonGuard.ClaimKey("AnySaga", Guid.Empty).StartsWith(p.Prefix, StringComparison.Ordinal))).IsFalse()
+    await Assert.That(store.Pruned.Any(p => SagaStallGuard.ClaimKey("AnySaga", Guid.Empty).StartsWith(p.Prefix, StringComparison.Ordinal))).IsFalse()
       .Because("the abandonment claim is what keeps an abandoned saga from being re-armed; pruning it would undo #971");
   }
 
@@ -168,7 +168,9 @@ public class SagaClaimPruneStepTests {
 
     await Assert.That(SagaCompletionGuard.ClaimKey("S", sagaId)).StartsWith("saga-completed:");
     await Assert.That(SagaContinuationGuard.ClaimKey("S", sagaId, "Next")).StartsWith("saga-continuation:");
-    await Assert.That(SagaAbandonGuard.ClaimKey("S", sagaId)).StartsWith("saga-abandoned:");
+    await Assert.That(SagaStallGuard.ClaimKey("S", sagaId)).StartsWith("saga-abandoned:");
+    await Assert.That(SagaDeadlineGuard.ClaimKey("S", sagaId)).StartsWith("saga-deadline:");
+    await Assert.That(() => SagaDeadlineGuard.ClaimKey(" ", sagaId)).ThrowsExactly<ArgumentException>();
   }
 
   /// <summary>
@@ -187,8 +189,8 @@ public class SagaClaimPruneStepTests {
       .Where(d => d.ServiceType == typeof(RetainedClaimKeyPrefix))
       .Select(d => ((RetainedClaimKeyPrefix)d.ImplementationInstance!).KeyPrefix)
       .ToList();
-    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-abandoned:", "saga-closed:"]);
-    await Assert.That(SagaAbandonGuard.ClaimKey("S", Guid.Empty)).StartsWith(SagaClaimPruneStep.ABANDONED_CLAIM_PREFIX);
+    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-deadline:", "saga-abandoned:", "saga-closed:"]);
+    await Assert.That(SagaStallGuard.ClaimKey("S", Guid.Empty)).StartsWith(SagaClaimPruneStep.STALLED_CLAIM_PREFIX);
   }
 
   /// <summary>

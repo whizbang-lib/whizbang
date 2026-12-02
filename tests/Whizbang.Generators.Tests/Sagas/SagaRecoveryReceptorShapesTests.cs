@@ -18,8 +18,34 @@ public class SagaRecoveryReceptorShapesTests {
       "global::Whizbang.Core.Messaging.LifecycleStage.PostAllPerspectivesInline";
 
   [Test]
-  public async Task All_ContainsTheThreeRecoveryShapesAsync() {
-    await Assert.That(SagaRecoveryReceptorShapes.All.Length).IsEqualTo(3);
+  public async Task All_ContainsTheFiveRecoveryShapesAsync() {
+    await Assert.That(SagaRecoveryReceptorShapes.All.Length).IsEqualTo(5);
+  }
+
+  /// <summary>
+  /// The cancel handler receives the framework's cross-service cancel command at the pre-inbox stage, and is the one
+  /// shape that handles a command (#2694); every other shape handles an event.
+  /// </summary>
+  [Test]
+  public async Task CancelHandler_IsACommandHandlerForTheFrameworkCancelAsync() {
+    var shape = SagaRecoveryReceptorShapes.All.Single(s => s.ClassName == "SagaCancelHandler");
+
+    await Assert.That(shape.FrameworkMessageType).IsEqualTo("Whizbang.Sagas.CancelSagaCommand");
+    await Assert.That(shape.LifecycleStage).IsEqualTo("global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline");
+    await Assert.That(SagaRecoveryReceptorShapes.All.Where(s => s.IsCommand).Select(s => s.ClassName)).IsEquivalentTo(["SagaCancelHandler"]);
+  }
+
+  /// <summary>
+  /// The abandon deadline handler receives the framework's deadline event at the pre-inbox stage, as the tick handler
+  /// does: the deadline is scheduled and received by the saga's own service (#2693).
+  /// </summary>
+  [Test]
+  public async Task AbandonDeadlineHandler_UsesTheFrameworkDeadlineType_AtThePreInboxStageAsync() {
+    var shape = SagaRecoveryReceptorShapes.All.Single(s => s.ClassName == "SagaAbandonDeadlineHandler");
+
+    await Assert.That(shape.SagaEventClassName).IsNull();
+    await Assert.That(shape.FrameworkMessageType).IsEqualTo("Whizbang.Sagas.SagaAbandonDeadlineEvent");
+    await Assert.That(shape.LifecycleStage).IsEqualTo("global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline");
   }
 
   [Test]

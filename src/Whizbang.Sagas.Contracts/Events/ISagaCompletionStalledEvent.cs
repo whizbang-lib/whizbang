@@ -4,37 +4,30 @@
 namespace Whizbang.Sagas;
 
 /// <summary>
-/// Framework-emitted terminal event when a saga's watchdog has exhausted
-/// its re-arm budget without observing completion. Consumers opt into
-/// reacting to this (e.g., page operators, post to a triage channel,
-/// flip a UI state to "needs attention").
+/// Framework-emitted event when a run's watchdog reached its stall limit: nothing moved across
+/// <c>SagaOptions.MaxConsecutiveStalls</c> checks and the stranded items could not be resolved. The run is
+/// <see cref="SagaStatus.Stalled"/>, which is not final. Consumers react to it (page an operator, flip a UI
+/// state to "needs attention").
 /// </summary>
 /// <remarks>
 /// <para>
-/// Emitted by <c>BaseSagaService.TryRecoverViaWatchdogTickAsync</c> when
-/// the incoming <see cref="ISagaCompletionWatchdogTickEvent.RescheduleCount"/>
-/// has reached or exceeded the configured
-/// <c>SagaOptions.WatchdogBackoff</c> schedule length. Unlike a normal
-/// <c>SagaCompletedEvent</c>, this signals "we tried, but no further
-/// watchdog re-arms are planned" — the saga is operationally stuck and
-/// human investigation is needed.
+/// Stalled is not abandoned. The run's ending is not decided: an operator may re-drive it
+/// (<c>BaseSagaService.ReDriveStalledSagaAsync</c>) any number of times until its declared abandon timeframe
+/// elapses, and the run is then abandoned (<c>SagaAbandonedEvent</c>) and rolled back. A receptor that should react
+/// to a run truly ending by its deadline handles <c>SagaAbandonedEvent</c> instead.
 /// </para>
 /// <para>
-/// Carries the same <see cref="ISagaEvent.SagaName"/> + <see cref="ISagaEvent.EntityId"/>
-/// fields as the rest of the lifecycle so existing receptor-discovery
-/// infrastructure picks it up. Adds <see cref="RescheduleCount"/> so consumers
-/// can record how many attempts were made before the abandon.
+/// Carries the same <see cref="ISagaEvent.SagaName"/> and <see cref="ISagaEvent.EntityId"/> as the rest of the
+/// lifecycle, and <see cref="RescheduleCount"/>, the number of watchdog ticks made before the stall.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/sagas/completion-orchestration</docs>
-/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:MaxConsecutiveStalls_AbandonsAsync</tests>
-/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:Complete_RecoversWithoutReArmAsync</tests>
-public interface ISagaCompletionAbandonedEvent : ISagaEvent {
+/// <docs>fundamentals/sagas/closing-the-books#stalled-runs</docs>
+/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:StallLimit_RunIsStalledNotFinalAsync</tests>
+public interface ISagaCompletionStalledEvent : ISagaEvent {
 
   /// <summary>
-  /// The reschedule count of the watchdog tick that triggered the
-  /// abandon — equals the size of <c>SagaOptions.WatchdogBackoff</c>
-  /// at abandon time. Useful for triage telemetry ("we tried N times").
+  /// The reschedule count of the watchdog tick that reached the stall limit: how many ticks the watchdog made
+  /// before it stopped waiting. Useful for triage ("we tried N times").
   /// </summary>
   int RescheduleCount { get; }
 }

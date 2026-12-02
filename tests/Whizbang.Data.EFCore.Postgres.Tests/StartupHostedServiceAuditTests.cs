@@ -131,6 +131,8 @@ public sealed class StartupHostedServiceAuditTests {
     "OriginPositionReceptorRegistrar",
     "RebuildCommandReceptorRegistrar", "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar",
     "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "DefaultBackupTickRegistrar",
+    // Refuses to start a host with a registered saga service that has no abandon timeframe (#2693); reads registrations.
+    "SagaAbandonDeclarationCheck",
     "IdleActivityTouchHookBinder",
     // Subscriptions on the notification connection, which starts at Elect.
     "PgWorkNotificationListener", "MultiStreamCommandSubscriber", "PartitionAssignmentSubscriber",

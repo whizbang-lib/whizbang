@@ -62,7 +62,7 @@ public class SagaRefusalTests {
       ? SagaClosedGuard.ClaimKey(svc.Name, ctx.SagaId)
       : SagaFinalityGuard.ClaimKey(svc.Name, ctx.SagaId);
     await emitter.Claims.TryClaimAsync(key, Guid.CreateVersion7(), CancellationToken.None);
-    await emitter.Claims.TryClaimAsync(SagaAbandonGuard.ClaimKey(svc.Name, ctx.SagaId), Guid.CreateVersion7(), CancellationToken.None);
+    await emitter.Claims.TryClaimAsync(SagaStallGuard.ClaimKey(svc.Name, ctx.SagaId), Guid.CreateVersion7(), CancellationToken.None);
 
     var refused = await Assert.That(() => _runAsync(svc, ctx, operation)).ThrowsExactly<SagaRunClosedException>();
 
@@ -70,7 +70,7 @@ public class SagaRefusalTests {
     await Assert.That(refused.SagaName).IsEqualTo(svc.Name);
     await Assert.That(refused.SagaId).IsEqualTo(ctx.SagaId);
     await Assert.That(emitter.Published).IsEmpty();
-    await Assert.That(emitter.Claims.IsHeld(SagaAbandonGuard.ClaimKey(svc.Name, ctx.SagaId))).IsTrue()
+    await Assert.That(emitter.Claims.IsHeld(SagaStallGuard.ClaimKey(svc.Name, ctx.SagaId))).IsTrue()
       .Because("a refused re-drive releases nothing");
   }
 
@@ -261,7 +261,7 @@ public class SagaRefusalTests {
     "completed" => svc.UpdateItemAsync(ctx, "a", SagaItemState.Completed, null, CancellationToken.None),
     "failed" => svc.FailItemAsync(ctx, "a", "boom", null, null, CancellationToken.None),
     "reset" => svc.ResetItemAsync(ctx, "a", SagaItemState.Failed, CancellationToken.None),
-    _ => svc.ReDriveAbandonedSagaAsync(ctx, CancellationToken.None),
+    _ => svc.ReDriveStalledSagaAsync(ctx, CancellationToken.None),
   };
 
   private static (ClosingSagaService Service, ClaimTableEmitter Emitter, ManualClock Clock) _build(TimeSpan? ttl = null) {

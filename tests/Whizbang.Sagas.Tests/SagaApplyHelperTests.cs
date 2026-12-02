@@ -264,50 +264,52 @@ public class SagaApplyHelperTests {
       .Because("the first failure is the one that happened — a replay must not restamp it");
   }
 
-  // ── TrackAbandoned ───────────────────────────────────────────────────
+  // ── TrackStalled / TrackAbandoned (#2693) ───────────────────────────
 
-  /// <summary>The watchdog's decision reaches the perspective, so the sweep stops re-arming the saga.</summary>
-  /// <remarks>
-  /// No item is involved, which is what distinguishes this from the three above: nothing failed and
-  /// nothing completed. A perspective that does not apply the event leaves the saga merely incomplete,
-  /// and the stranded-saga sweep re-arms it and publishes its abandonment again once per interval.
-  /// </remarks>
+  /// <summary>The watchdog's stall reaches the perspective, once, from an open run; no item is involved.</summary>
+  /// <param name="from">The status the run held.</param>
+  /// <param name="records">Whether the stall is recorded.</param>
   [Test]
-  public async Task TrackAbandoned_AnInFlightSaga_RecordsItAsync() {
-    var saga = new BaseSagaModel { Status = SagaStatus.Running, TotalItems = 10, CompletedItems = 3 };
+  [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Stalled, false)]
+  [Arguments(SagaStatus.Completed, false)]
+  public async Task TrackStalled_RecordsTheStallFromAnOpenRunOnlyAsync(SagaStatus from, bool records) {
+    var saga = new BaseSagaModel { Status = from, TotalItems = 10, CompletedItems = 3 };
 
-    var recorded = SagaApplyHelper.TrackAbandoned(saga, _ts);
+    var recorded = SagaApplyHelper.TrackStalled(saga, _ts);
 
-    await Assert.That(recorded).IsTrue();
-    await Assert.That(saga.Status).IsEqualTo(SagaStatus.Abandoned);
-    await Assert.That(saga.UpdatedAt).IsEqualTo(_ts)
-      .Because("the timestamp is the watchdog's, from the event, not the moment the apply ran");
-    await Assert.That(saga.CompletedItems).IsEqualTo(3)
-      .Because("no item is involved -- abandoning the saga neither completes nor fails one");
+    await Assert.That(recorded).IsEqualTo(records);
+    await Assert.That(saga.Status).IsEqualTo(records ? SagaStatus.Stalled : from);
+    await Assert.That(saga.CompletedItems).IsEqualTo(3).Because("a stall neither completes nor fails an item");
+    await Assert.That(() => SagaApplyHelper.TrackStalled(null!, _ts)).Throws<ArgumentNullException>();
   }
 
-  /// <summary>A re-applied abandonment records nothing, which is what makes the apply idempotent.</summary>
+  /// <summary>
+  /// A run's abandonment reaches the perspective from an open or stalled run, once, at the abandonment's time; a run
+  /// that already ended keeps its ending.
+  /// </summary>
+  /// <param name="from">The status the run held.</param>
+  /// <param name="records">Whether the abandonment is recorded.</param>
   [Test]
-  public async Task TrackAbandoned_Twice_RecordsItOnceAsync() {
-    var saga = new BaseSagaModel { Status = SagaStatus.Running };
-    SagaApplyHelper.TrackAbandoned(saga, _ts);
+  [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Stalled, true)]
+  [Arguments(SagaStatus.Abandoned, false)]
+  [Arguments(SagaStatus.Canceled, false)]
+  public async Task TrackAbandoned_RecordsTheAbandonmentFromAnOpenOrStalledRunOnlyAsync(SagaStatus from, bool records) {
+    var saga = new BaseSagaModel { Status = from, UpdatedAt = _ts };
 
-    var again = SagaApplyHelper.TrackAbandoned(saga, _ts.AddHours(1));
+    var recorded = SagaApplyHelper.TrackAbandoned(saga, new SagaAbandonedEvent { StreamId = _sagaId, AbandonedAt = _ts.AddDays(2) });
 
-    await Assert.That(again).IsFalse()
-      .Because("the caller learns this apply was not the one that recorded it, and can stay quiet");
-    await Assert.That(saga.UpdatedAt).IsEqualTo(_ts)
-      .Because("a no-op must not move the timestamp, or every sweep would look like activity");
+    await Assert.That(recorded).IsEqualTo(records);
+    await Assert.That(saga.Status).IsEqualTo(records ? SagaStatus.Abandoned : from);
+    await Assert.That(saga.UpdatedAt).IsEqualTo(records ? _ts.AddDays(2) : _ts);
   }
 
   [Test]
-  public async Task TrackAbandoned_WithNoSaga_SaysWhichArgumentAsync() {
-    // The helpers are called from generated Apply methods; a null here is a wiring mistake, and it
-    // should read as one rather than as a NullReferenceException from inside the model.
-    await Assert.That(() => SagaApplyHelper.TrackAbandoned(null!, _ts))
-      .Throws<ArgumentNullException>();
+  public async Task TrackAbandoned_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
+    await Assert.That(() => SagaApplyHelper.TrackAbandoned(null!, new SagaAbandonedEvent())).Throws<ArgumentNullException>();
+    await Assert.That(() => SagaApplyHelper.TrackAbandoned(new BaseSagaModel(), null!)).Throws<ArgumentNullException>();
   }
-
 
   // ── TrackClosed (#2690) ──────────────────────────────────────────────
 
@@ -373,6 +375,7 @@ public class SagaApplyHelperTests {
   [Test]
   [Arguments(SagaStatus.Pending, true)]
   [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Stalled, true)]
   [Arguments(SagaStatus.Abandoned, true)]
   [Arguments(SagaStatus.Completed, false)]
   [Arguments(SagaStatus.Canceled, false)]

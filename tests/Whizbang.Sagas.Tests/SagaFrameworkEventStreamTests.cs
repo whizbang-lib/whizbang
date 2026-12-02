@@ -56,7 +56,7 @@ public class SagaFrameworkEventStreamTests {
     await using var host = _host();
     var emitter = new DispatcherSagaEventEmitter(host.Dispatcher);
 
-    await emitter.PublishAsync(new SagaCompletionAbandonedEvent { StreamId = _sagaId, SagaName = ProbeSaga.SagaName, EntityId = _entityId });
+    await emitter.PublishAsync(new SagaCompletionStalledEvent { StreamId = _sagaId, SagaName = ProbeSaga.SagaName, EntityId = _entityId });
 
     await Assert.That(host.Outbox.Rows.Single().Message.StreamId).IsEqualTo(_sagaId)
       .Because("a perspective can only apply the abandonment to the saga's row when the event is on the saga's stream");
@@ -134,7 +134,7 @@ public class SagaFrameworkEventStreamTests {
   [Test]
   public async Task Registry_ResolvesTheFrameworkEventsStream_AndLeavesOtherMessagesAloneAsync() {
     var tick = new SagaCompletionWatchdogTickEvent { StreamId = _sagaId };
-    var abandoned = new SagaCompletionAbandonedEvent { StreamId = _sagaId };
+    var abandoned = new SagaCompletionStalledEvent { StreamId = _sagaId };
     var continuation = new SagaContinuationRequestedEvent { StreamId = _sagaId };
     var extractor = new SagaFrameworkEventStreamIds();
 
@@ -155,7 +155,7 @@ public class SagaFrameworkEventStreamTests {
   public async Task SetStreamId_SetsTheFrameworkEventsStream_AndDeclinesOtherMessagesAsync() {
     var extractor = new SagaFrameworkEventStreamIds();
     var tick = new SagaCompletionWatchdogTickEvent();
-    var abandoned = new SagaCompletionAbandonedEvent();
+    var abandoned = new SagaCompletionStalledEvent();
     var continuation = new SagaContinuationRequestedEvent();
 
     await Assert.That(extractor.SetStreamId(tick, _sagaId)).IsTrue();
@@ -168,6 +168,22 @@ public class SagaFrameworkEventStreamTests {
     await Assert.That(tick.StreamId).IsEqualTo(_sagaId);
     await Assert.That(abandoned.StreamId).IsEqualTo(_sagaId);
     await Assert.That(continuation.StreamId).IsEqualTo(_sagaId);
+  }
+
+  /// <summary>
+  /// The cancel, the abandonment and the abandon deadline are stored on the run's stream and take the stream they are
+  /// cascaded from (#2693): each is applied to the run's own row, and the cancel was stored on a stream of its own
+  /// message id before.
+  /// </summary>
+  [Test]
+  public async Task StopEvents_ResolveAndSetTheRunsStreamAsync() {
+    var extractor = new SagaFrameworkEventStreamIds();
+    IEvent[] events = [new SagaCanceledEvent(), new SagaAbandonedEvent(), new SagaAbandonDeadlineEvent()];
+
+    foreach (var evt in events) {
+      await Assert.That(extractor.SetStreamId(evt, _sagaId)).IsTrue();
+      await Assert.That(extractor.ExtractStreamId(evt, evt.GetType())).IsEqualTo(_sagaId);
+    }
   }
 
   /// <summary>

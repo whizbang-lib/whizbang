@@ -34,7 +34,10 @@ public static class SagasJsonContextInitializer {
     JsonContextRegistry.RegisterContext(SagasJsonContext.Default);
 
     _registerEventRoutes<SagaCompletionWatchdogTickEvent>("Whizbang.Sagas.SagaCompletionWatchdogTickEvent");
-    _registerEventRoutes<SagaCompletionAbandonedEvent>("Whizbang.Sagas.SagaCompletionAbandonedEvent");
+    _registerEventRoutes<SagaCompletionStalledEvent>("Whizbang.Sagas.SagaCompletionStalledEvent");
+    // The stall event's former name, from when the stall limit was called abandonment: rows stored under it, and
+    // messages in flight under it during a rolling deploy, still load as the renamed type.
+    _registerFormerName<SagaCompletionStalledEvent>("Whizbang.Sagas.SagaCompletionAbandonedEvent, Whizbang.Sagas");
     // Published when a finished saga declared a continuation; it crosses the outbox, the transport and
     // the inbox like the tick, so an unregistered name left the continuation unresolvable on arrival.
     _registerEventRoutes<SagaContinuationRequestedEvent>("Whizbang.Sagas.SagaContinuationRequestedEvent");
@@ -47,6 +50,31 @@ public static class SagasJsonContextInitializer {
     _registerEventRoutes<SagaClosedEvent>("Whizbang.Sagas.SagaClosedEvent");
     // The cancel decides a run's ending on its stream; a projection that cannot resolve it never records the cancel.
     _registerEventRoutes<SagaCanceledEvent>("Whizbang.Sagas.SagaCanceledEvent");
+    // The abandonment decides a run's ending on its stream, and the deadline that causes it crosses the outbox, the
+    // transport and the inbox like the watchdog tick.
+    _registerEventRoutes<SagaAbandonedEvent>("Whizbang.Sagas.SagaAbandonedEvent");
+    _registerEventRoutes<SagaAbandonDeadlineEvent>("Whizbang.Sagas.SagaAbandonDeadlineEvent");
+    // The cross-service cancel and its answer: a command that does not resolve on arrival is a cancel nobody receives.
+    _registerEventRoutes<SagaCancelAccepted>("Whizbang.Sagas.SagaCancelAccepted");
+    _registerCommandRoutes<CancelSagaCommand>("Whizbang.Sagas.CancelSagaCommand");
+  }
+
+  /// <summary>Wire-name lookup and polymorphic dispatch for a framework command, as for an event.</summary>
+  private static void _registerCommandRoutes<TCommand>(string fullName) where TCommand : class, ICommand {
+    JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(TCommand)), typeof(TCommand), SagasJsonContext.Default);
+    JsonContextRegistry.RegisterDerivedType<ICommand, TCommand>(fullName);
+    JsonContextRegistry.RegisterDerivedType<IMessage, TCommand>(fullName);
+  }
+
+  /// <summary>
+  /// Registers a framework event's former type name as an alias of the event, bare and in its envelope, as the
+  /// pinned-type ledger's former names are registered for a consumer's own events.
+  /// </summary>
+  private static void _registerFormerName<TEvent>(string formerQualifiedName) where TEvent : class, IEvent {
+    JsonContextRegistry.RegisterTypeName(formerQualifiedName, typeof(TEvent), SagasJsonContext.Default);
+    JsonContextRegistry.RegisterTypeName(
+      $"Whizbang.Core.Observability.MessageEnvelope`1[[{formerQualifiedName}]], Whizbang.Core",
+      typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>), SagasJsonContext.Default);
   }
 
   /// <summary>

@@ -80,6 +80,17 @@ internal sealed class ClaimTableEmitter(ClaimTable claims) : ISagaEventEmitter {
     return true;
   }
 
+  public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, DateTimeOffset scheduledFor, CancellationToken cancellationToken)
+      where TEvent : IEvent {
+    if (!await PublishOnceAsync(claimKey, eventData, cancellationToken)) {
+      return false;
+    }
+    lock (_lock) {
+      Scheduled[eventData] = scheduledFor;
+    }
+    return true;
+  }
+
   public Task<bool> PublishOnceInTenantAsync<TEvent>(string? tenantId, string claimKey, TEvent eventData, CancellationToken cancellationToken)
       where TEvent : IEvent
     => PublishOnceAsync(claimKey, eventData, cancellationToken);

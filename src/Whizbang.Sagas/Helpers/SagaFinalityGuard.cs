@@ -31,7 +31,7 @@ public static class SagaFinalityGuard {
   private static readonly Guid _holderNamespace = Guid.Parse("4f3d9b1e-6a2c-4c8e-b7d5-0e9a1f2c3b4d");
 
   /// <summary>The endings that take the finality claim.</summary>
-  private static readonly SagaStatus[] _endings = [SagaStatus.Completed, SagaStatus.CompletedWithFailures, SagaStatus.Failed, SagaStatus.Canceled];
+  private static readonly SagaStatus[] _endings = [SagaStatus.Completed, SagaStatus.CompletedWithFailures, SagaStatus.Failed, SagaStatus.Canceled, SagaStatus.Abandoned];
 
   /// <summary>Builds the finality claim key for a run: the completion claim key.</summary>
   /// <param name="sagaName">The name of the saga the run belongs to.</param>
@@ -66,9 +66,15 @@ public static class SagaFinalityGuard {
 
   /// <summary>
   /// Whether an ending is a completion (it ran to the end, or failed fast), whose follow-ups a losing completer may
-  /// finish; a cancel's are the cancel's and the watchdog's.
+  /// finish; a cancel's and an abandonment's are their own and the watchdog's.
   /// </summary>
-  internal static bool IsCompletion(SagaStatus ending) => ending != SagaStatus.Canceled;
+  internal static bool IsCompletion(SagaStatus ending) => ending is not (SagaStatus.Canceled or SagaStatus.Abandoned);
+
+  /// <summary>
+  /// Whether an ending was imposed on the run from outside (a cancel or its deadline) rather than reached by its items:
+  /// it rolls back for every saga, and it closes only once the run's in-flight items are quiet.
+  /// </summary>
+  internal static bool IsStopped(SagaStatus ending) => ending is SagaStatus.Canceled or SagaStatus.Abandoned;
 
   /// <summary>Whether a status is one of the endings that take the finality claim.</summary>
   internal static bool IsEnding(SagaStatus status) => Array.IndexOf(_endings, status) >= 0;

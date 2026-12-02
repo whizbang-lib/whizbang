@@ -15,16 +15,17 @@ namespace Whizbang.Sagas.Services;
 /// <remarks>
 /// <para>
 /// A saga takes claims as it runs: one per stranded-saga sweep tick, one for its completion, one for its
-/// outcome signal and one per continuation it asks for. Nothing removed them, so the claim table grew by
-/// several rows per saga for good (#1006). A sweep claim is dead once its interval has passed, and a
-/// completion, outcome or continuation claim is taken only once the run has ended, so each is pruned once
+/// outcome signal, one for its abandon deadline and one per continuation it asks for. Nothing removed them, so the claim table grew by
+/// several rows per saga for good (#1006). A sweep claim is dead once its interval has passed, a deadline claim
+/// only keeps the deadline from being armed twice (a second one would be harmless), and a completion, outcome or
+/// continuation claim is taken only once the run has ended, so each is pruned once
 /// older than <see cref="SagaOptions.ClaimRetention"/>. Being owned here keeps each of them out of the
 /// general expiry prune, which would otherwise delete the outcome claim about a day after it is taken and
 /// let a re-driven, rolled-back run publish a commit (#2688).
 /// </para>
 /// <para>
-/// The abandonment claim is kept. It is the record that stops the sweep re-arming an abandoned saga,
-/// and it goes only when an operator re-drives the saga. The closed claim is kept for good: it is the
+/// The stall claim is kept. It is the record that stops the sweep re-arming a stalled run, and it goes
+/// only when an operator re-drives the run. The closed claim is kept for good: it is the
 /// run's durable closed marker, which recovery reads first and cleanup is gated on (#2690).
 /// </para>
 /// <para>
@@ -38,14 +39,15 @@ namespace Whizbang.Sagas.Services;
 public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logger) : IMaintenanceStep {
 
   /// <summary>
-  /// The key prefixes of the spent claims: the sweep's, and the completion, continuation and outcome keys of
+  /// The key prefixes of the spent claims: the sweep's, the completion, continuation and outcome keys of
   /// <see cref="Helpers.SagaCompletionGuard"/>, <see cref="Helpers.SagaContinuationGuard"/> and
-  /// <see cref="Helpers.SagaOutcomeGuard"/>. Not the abandonment key of <see cref="Helpers.SagaAbandonGuard"/>.
+  /// <see cref="Helpers.SagaOutcomeGuard"/>, and the deadline key of <see cref="Helpers.SagaDeadlineGuard"/>. Not the
+  /// stall key of <see cref="Helpers.SagaStallGuard"/>.
   /// </summary>
-  internal static readonly string[] SpentClaimPrefixes = ["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:"];
+  internal static readonly string[] SpentClaimPrefixes = ["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-deadline:"];
 
-  /// <summary>The key prefix of <see cref="Helpers.SagaAbandonGuard"/>'s abandonment claims, which are never pruned.</summary>
-  internal const string ABANDONED_CLAIM_PREFIX = "saga-abandoned:";
+  /// <summary>The key prefix of <see cref="Helpers.SagaStallGuard"/>'s stall claims, which are never pruned.</summary>
+  internal const string STALLED_CLAIM_PREFIX = "saga-abandoned:";
 
   /// <summary>
   /// The key prefix of <see cref="Helpers.SagaClosedGuard"/>'s closed claims, a run's durable closed marker,
@@ -55,10 +57,10 @@ public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logge
 
   /// <summary>
   /// Every prefix the saga framework owns: kept out of the general expiry prune, because this step prunes
-  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the abandonment and closed claims must
+  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the stall and closed claims must
   /// never go.
   /// </summary>
-  internal static IEnumerable<string> OwnedClaimPrefixes => [.. SpentClaimPrefixes, ABANDONED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX];
+  internal static IEnumerable<string> OwnedClaimPrefixes => [.. SpentClaimPrefixes, STALLED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX];
 
   /// <inheritdoc />
   public string Name => "saga-claim-prune";

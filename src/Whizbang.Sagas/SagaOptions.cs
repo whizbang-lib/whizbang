@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
+
 namespace Whizbang.Sagas;
 
 /// <summary>
@@ -18,7 +20,7 @@ namespace Whizbang.Sagas;
 /// </remarks>
 /// <docs>fundamentals/sagas/completion-orchestration</docs>
 /// <tests>tests/Whizbang.Sagas.Tests/SagaServiceCollectionExtensionsTests.cs:AddWhizbangSagas_RegistersSagaOptionsAsync</tests>
-/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:MaxConsecutiveStalls_AbandonsAsync</tests>
+/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:StallLimit_RunIsStalledNotFinalAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:NextDelay_ClampedAtMaxAsync</tests>
 public sealed class SagaOptions {
 
@@ -71,7 +73,7 @@ public sealed class SagaOptions {
   /// <summary>
   /// Number of consecutive ticks observing zero progress (no new terminal
   /// events since the previous tick) before the framework abandons the saga
-  /// and emits <see cref="SagaCompletionAbandonedEvent"/>. Progress between
+  /// and emits <see cref="SagaCompletionStalledEvent"/>. Progress between
   /// ticks resets the counter — slow sagas don't trigger abandon, only stuck
   /// ones do. Defaults to 4 stalls; combined with the multiplier the abandon
   /// horizon lands ~30 minutes past the last observed progress.
@@ -202,6 +204,52 @@ public sealed class SagaOptions {
       ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
       _canceledRunQuietPeriod = value;
     }
+  }
+
+  private readonly ConcurrentDictionary<string, TimeSpan> _declaredAbandonAfter = new(StringComparer.Ordinal);
+  private readonly ConcurrentDictionary<string, TimeSpan> _configuredAbandonAfter = new(StringComparer.Ordinal);
+
+  /// <summary>
+  /// How long a run of <paramref name="sagaName"/> may go without an outcome before it is abandoned, or
+  /// <see langword="null"/> when nothing declares it.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The one place the effective value is read. <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:AbandonAfter</c> wins when it
+  /// is set, so an environment can shorten or lengthen it (a test environment may want minutes); then the timeframe
+  /// this host declared for a hand-written saga service (<c>AddSagaService</c>); then the saga's <c>[Saga]</c>
+  /// declaration (<see cref="SagaAbandonRegistry"/>). Configuration never replaces the declaration: a saga without one
+  /// still fails the build, and a hand-written service without one is refused at registration.
+  /// </para>
+  /// <para>
+  /// A run whose saga has no timeframe here arms no deadline. That is only possible for a service built outside the
+  /// host's registration, since the host refuses to start with a registered saga service that has none.
+  /// </para>
+  /// </remarks>
+  /// <param name="sagaName">The saga's name.</param>
+  /// <returns>The timeframe, or <see langword="null"/>.</returns>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:ConfiguredAbandonAfter_OverridesTheDeclarationAsync</tests>
+  public TimeSpan? AbandonAfterFor(string sagaName) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
+    if (_configuredAbandonAfter.TryGetValue(sagaName, out var configured)) {
+      return configured;
+    }
+    return _declaredAbandonAfter.TryGetValue(sagaName, out var declared) ? declared : SagaAbandonRegistry.For(sagaName);
+  }
+
+  /// <summary>Records the timeframe this host declared for a hand-written saga service; the first declaration stands.</summary>
+  internal void DeclareAbandonAfter(string sagaName, TimeSpan abandonAfter) => _declaredAbandonAfter.TryAdd(sagaName, abandonAfter);
+
+  /// <summary>Records the timeframe configuration sets for a saga, which wins over its declaration.</summary>
+  /// <exception cref="ArgumentOutOfRangeException"><paramref name="abandonAfter"/> is zero or negative.</exception>
+  internal void ConfigureAbandonAfter(string sagaName, TimeSpan abandonAfter) {
+    if (abandonAfter <= TimeSpan.Zero) {
+      throw new ArgumentOutOfRangeException(
+        nameof(abandonAfter), abandonAfter, $"Whizbang:Sagas:Types:{sagaName}:AbandonAfter must be greater than zero.");
+    }
+    _configuredAbandonAfter[sagaName] = abandonAfter;
   }
 
   /// <summary>The saga metrics of the host these options belong to, when it has them.</summary>

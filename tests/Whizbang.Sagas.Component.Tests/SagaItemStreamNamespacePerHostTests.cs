@@ -83,7 +83,7 @@ public class SagaItemStreamNamespacePerHostTests {
     services.AddSingleton<ISagaItemRepository>(new RunningItems(saga));
     services.AddSingleton(saga);
     services.AddWhizbangSagas(configure);
-    services.AddSagaService<NamespaceProbeSagaService>();
+    services.AddSagaService<NamespaceProbeSagaService>(GeneratorTestTolerantOutcomeSaga.SagaName, TimeSpan.FromDays(1));
   }
 
   private static async Task<TickResult> _tickAtTheStallLimitAsync(MultiServiceHarness.ServiceRuntime host, StoredSaga saga) {

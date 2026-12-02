@@ -59,6 +59,14 @@ public sealed class SagaMetrics {
   /// <tests>tests/Whizbang.Sagas.Tests/SagaCancelTests.cs:LateItem_AfterCancel_IsCountedAndLoggedAsync</tests>
   public PassiveCounter<long> ItemsAfterFinal { get; }
 
+  /// <summary>
+  /// Runs abandoned because their declared abandon timeframe elapsed with no outcome. Tagged <c>saga_name</c>. A
+  /// timeframe declared too short shows here as a saga whose runs are abandoned that would have finished.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:Deadline_RunWithNoOutcome_IsAbandonedRolledBackAndClosedAsync</tests>
+  public PassiveCounter<long> RunsAbandoned { get; }
+
   /// <summary>Initializes a new instance using the shared <see cref="WhizbangMetrics"/> factory.</summary>
   public SagaMetrics(WhizbangMetrics whizbangMetrics) {
     var meter = whizbangMetrics.MeterFactory.Create(METER_NAME);
@@ -73,5 +81,6 @@ public sealed class SagaMetrics {
     HooksFailed = meter.CreatePassiveCounter<long>("whizbang.sagas.hooks_failed", description: "Saga hooks that failed");
     ItemsReset = meter.CreatePassiveCounter<long>("whizbang.sagas.items_reset", description: "Saga items reset via SagaResetEvent");
     ItemsAfterFinal = meter.CreatePassiveCounter<long>("whizbang.sagas.items_after_final", description: "Saga items that reported after their run was final, and were refused");
+    RunsAbandoned = meter.CreatePassiveCounter<long>("whizbang.sagas.runs_abandoned", description: "Saga runs abandoned because their declared abandon timeframe elapsed with no outcome");
   }
 }

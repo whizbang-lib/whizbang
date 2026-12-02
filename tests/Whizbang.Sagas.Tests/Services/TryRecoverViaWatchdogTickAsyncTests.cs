@@ -175,10 +175,15 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     await Assert.That(elapsed).IsLessThanOrEqualTo(TimeSpan.FromSeconds(62));
   }
 
+  /// <summary>
+  /// The watchdog's stall limit stalls the run and nothing more (#2693, decision 14): the stall event is published and
+  /// the chain ends, but the run's ending is not decided, no rollback is signaled and nothing is closed, so an operator
+  /// may re-drive it until its deadline abandons it.
+  /// </summary>
   [Test]
-  public async Task MaxConsecutiveStalls_AbandonsAsync() {
+  public async Task StallLimit_RunIsStalledNotFinalAsync() {
     // ConsecutiveStallCount has reached MaxConsecutiveStalls-1 (3 with default 4). A FOURTH
-    // stall on this tick must abandon — the saga is stuck and operators need to triage.
+    // stall on this tick stalls the run: it is stuck and operators need to triage.
     var (svc, emitter) = _buildService(
       itemRepository: new FakeItemRepository(
         agg: new SagaItemAggregate(Total: 10, Completed: 7, Failed: 0, InProgress: 3),
@@ -199,13 +204,17 @@ public class TryRecoverViaWatchdogTickAsyncTests {
 
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(tick, CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
     await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Any()).IsFalse()
       .Because("no further re-arm past MaxConsecutiveStalls — operator triage required.");
-    var abandoned = emitter.Published.OfType<SagaCompletionAbandonedEvent>().Single();
+    var abandoned = emitter.Published.OfType<SagaCompletionStalledEvent>().Single();
     await Assert.That(abandoned.StreamId).IsEqualTo(_sagaId);
     await Assert.That(abandoned.RescheduleCount).IsEqualTo(4)
-      .Because("abandon carries the rescheduleCount of the LAST tick that observed the stall for operator forensics.");
+      .Because("the stall carries the rescheduleCount of the LAST tick that observed it, for operator forensics.");
+    await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>()).IsEmpty().Because("a stall is not final");
+    await Assert.That(emitter.Published.OfType<SagaClosedEvent>()).IsEmpty();
+    await Assert.That(emitter.ClaimKeys).DoesNotContain($"saga-completed:{SAGA_NAME}:{_sagaId}")
+      .Because("the finality claim is left for the deadline, a cancel or a completion after a re-drive");
   }
 
   /// <summary>
@@ -213,7 +222,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// sweep reads to leave the saga alone afterward.
   /// </summary>
   [Test]
-  public async Task MaxConsecutiveStalls_AbandonsUnderTheSagasAbandonmentClaimAsync() {
+  public async Task MaxConsecutiveStalls_StallsUnderTheRunsStallClaimAsync() {
     var (svc, emitter) = _buildService(
       itemRepository: new FakeItemRepository(new SagaItemAggregate(Total: 10, Completed: 7, Failed: 0, InProgress: 3), items: []),
       terminalReader: new FakeTerminalReader(),
@@ -221,10 +230,10 @@ public class TryRecoverViaWatchdogTickAsyncTests {
 
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(7, 0), CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
     await Assert.That(emitter.ClaimKeys).Contains($"saga-abandoned:{SAGA_NAME}:{_sagaId}")
       .Because("the claim is the record of the abandonment every consumer has, whether or not its perspective applies the event");
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>().Count()).IsEqualTo(1);
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>().Count()).IsEqualTo(1);
   }
 
   /// <summary>A saga already abandoned is not announced as abandoned a second time.</summary>
@@ -233,7 +242,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// claim is already held, so it publishes nothing, and the outcome still says what the saga is.
   /// </remarks>
   [Test]
-  public async Task MaxConsecutiveStalls_AbandonmentAlreadyClaimed_PublishesNoSecondAbandonEventAsync() {
+  public async Task MaxConsecutiveStalls_StallAlreadyClaimed_PublishesNoSecondStallEventAsync() {
     var emitter = new RecordingEmitter { WinClaims = false };
     var svc = new TestSagaService(emitter,
       new FakeItemRepository(new SagaItemAggregate(Total: 10, Completed: 7, Failed: 0, InProgress: 3), items: []),
@@ -242,7 +251,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
 
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(7, 0), CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
     await Assert.That(emitter.Published).IsEmpty()
       .Because("the saga was abandoned once; announcing it again tells an operator nothing new");
   }
@@ -415,7 +424,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(completed: 0, failed: 1), CancellationToken.None);
 
     await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.AlreadyComplete);
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>().Any()).IsFalse()
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>().Any()).IsFalse()
       .Because("abandoning a saga that completed normally sends operators to triage work that is not stuck");
     await Assert.That(emitter.Published.OfType<TestItemFailedEvent>().Any()).IsFalse()
       .Because("items left non-terminal on a completed saga belong to it as they are; failing them rewrites a finished outcome");
@@ -514,7 +523,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
 
     await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Recovered);
     await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Any()).IsFalse();
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>().Any()).IsFalse();
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>().Any()).IsFalse();
     await Assert.That(emitter.Published.OfType<TestCompletedEvent>().Count()).IsEqualTo(1);
   }
 
@@ -602,7 +611,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(2, 0), CancellationToken.None);
 
     await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.ReArmed);
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>()).IsEmpty()
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>()).IsEmpty()
       .Because("one lost item must not throw away the items that finished");
     var failed = emitter.Published.OfType<TestItemFailedEvent>().Single();
     await Assert.That(failed.ItemIdentifier).IsEqualTo("c");
@@ -694,7 +703,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
 
     await Assert.That(first).IsEqualTo(WatchdogTickOutcome.ReArmed);
     await Assert.That(second).IsEqualTo(WatchdogTickOutcome.Recovered);
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>()).IsEmpty();
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>()).IsEmpty();
     var completed = emitter.Published.OfType<TestCompletedEvent>().Single();
     await Assert.That(completed.CompletedItems).IsEqualTo(2);
     await Assert.That(completed.FailedItems).IsEqualTo(1)
@@ -735,14 +744,14 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// always did.
   /// </summary>
   [Test]
-  public async Task MaxConsecutiveStalls_WithNoItemRepository_AbandonsAsBeforeAsync() {
+  public async Task MaxConsecutiveStalls_WithNoItemRepository_StallsAsBeforeAsync() {
     var emitter = new RecordingEmitter();
     var svc = new TestSagaService(emitter, itemRepository: null!, new FakeTerminalReader(),
       new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = _entityId, TotalItems = 3 });
 
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(0, 0), CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
     await Assert.That(emitter.Published.OfType<TestItemFailedEvent>()).IsEmpty();
   }
 
@@ -792,7 +801,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(336, 1), CancellationToken.None);
 
     await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Recovered);
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>()).IsEmpty()
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>()).IsEmpty()
       .Because("abandoning would discard the 336 items that finished over 13 that were never started");
     var completed = emitter.Published.OfType<TestCompletedEvent>().Single();
     await Assert.That(completed.FinalStatus).IsEqualTo(SagaStatus.CompletedWithFailures);
@@ -847,7 +856,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.ReArmed)
       .Because("the failures need time to land before the saga is judged again");
     await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Single().ConsecutiveStallCount).IsEqualTo(0);
-    await Assert.That(emitter.Published.OfType<SagaCompletionAbandonedEvent>()).IsEmpty();
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>()).IsEmpty();
   }
 
   /// <summary>
@@ -897,7 +906,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   /// is no evidence to complete it on, unless the service can say which items it expected.
   /// </summary>
   [Test]
-  public async Task MaxConsecutiveStalls_NoItemRowAtAll_IsAbandonedUnlessTheExpectedItemsAreKnownAsync() {
+  public async Task MaxConsecutiveStalls_NoItemRowAtAll_IsStalledUnlessTheExpectedItemsAreKnownAsync() {
     var (svc, emitter) = _buildService(
       itemRepository: new FakeItemRepository(new SagaItemAggregate(Total: 0, Completed: 0, Failed: 0, InProgress: 0), items: []),
       terminalReader: new FakeTerminalReader(),
@@ -912,7 +921,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(0, 0), CancellationToken.None);
     var knowingOutcome = await knowing.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(0, 0), CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
     await Assert.That(emitter.Published.OfType<TestCompletedEvent>()).IsEmpty();
     await Assert.That(knowingOutcome).IsEqualTo(WatchdogTickOutcome.ReArmed)
       .Because("with the expected items known, each is failed by name and the saga completes once the failures land");
@@ -926,7 +935,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
   [Test]
   [Arguments(true)]
   [Arguments(false)]
-  public async Task MaxConsecutiveStalls_ItemsWithNoRowButNoKnownTotal_IsAbandonedAsync(bool noLoader) {
+  public async Task MaxConsecutiveStalls_ItemsWithNoRowButNoKnownTotal_IsStalledAsync(bool noLoader) {
     var emitter = new RecordingEmitter();
     var svc = new TestSagaService(emitter,
       new FakeItemRepository(new SagaItemAggregate(Total: 2, Completed: 2, Failed: 0, InProgress: 0), _rows(2, 0)),
@@ -937,7 +946,7 @@ public class TryRecoverViaWatchdogTickAsyncTests {
 
     var outcome = await svc.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(2, 0), CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
     await Assert.That(emitter.Published.OfType<TestCompletedEvent>()).IsEmpty();
   }
 

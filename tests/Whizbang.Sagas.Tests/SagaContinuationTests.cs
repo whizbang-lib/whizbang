@@ -133,6 +133,34 @@ public class SagaContinuationTests {
     await Assert.That(new SagaContinuation(CHILD).StartsAfter(SagaStatus.Canceled)).IsFalse();
   }
 
+  /// <summary>
+  /// An abandoned run starts a continuation only when its trigger names <see cref="SagaContinuationTriggers.Abandoned"/>
+  /// (#2693, decision 11): the deadline stopped the run partway, so neither the default, the failure trigger nor the
+  /// cancel trigger covers it. Driven through a real abandonment.
+  /// </summary>
+  [Test]
+  public async Task Continuation_AbandonedParent_StartsOnlyWhenTheTriggerNamesAbandonedAsync() {
+    var parent = $"ContinuationTestsAbandoned-{Guid.CreateVersion7():N}";
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("AbandonedFollowOnDefault"));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("AbandonedFollowOnCanceled", SagaContinuationTriggers.Canceled | SagaContinuationTriggers.Failed));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("AbandonedCleanup", SagaContinuationTriggers.Abandoned));
+    var claims = new ClaimTable(new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)));
+    var emitter = new ClaimTableEmitter(claims);
+    var svc = new ClosingSagaService(parent, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    await svc.AbandonAtDeadlineAsync(
+      new SagaAbandonDeadlineEvent { SagaName = parent, StreamId = ctx.SagaId, EntityId = ctx.EntityId, AbandonAfter = TimeSpan.FromHours(1) },
+      CancellationToken.None);
+
+    var requested = emitter.Published.OfType<SagaContinuationRequestedEvent>().ToList();
+    await Assert.That(requested.Select(r => r.SagaName)).IsEquivalentTo(["AbandonedCleanup"]);
+    await Assert.That(requested[0].ParentFinalStatus).IsEqualTo(SagaStatus.Abandoned);
+    await Assert.That(new SagaContinuation(CHILD).StartsAfter(SagaStatus.Abandoned)).IsFalse();
+    await Assert.That(new SagaContinuation(CHILD, SagaContinuationTriggers.Abandoned).StartsAfter(SagaStatus.Stalled)).IsFalse()
+      .Because("a stalled run is not final");
+  }
+
   /// <summary>A non-terminal status never starts a continuation.</summary>
   /// <remarks>
   /// <see cref="SagaStatus.Reset"/> is a transition marker and <see cref="SagaStatus.Running"/> means

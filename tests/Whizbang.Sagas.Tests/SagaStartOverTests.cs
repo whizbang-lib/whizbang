@@ -65,7 +65,7 @@ public class SagaStartOverTests {
     var (svc, emitter) = _build();
     var run = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
     foreach (var name in held.Split(',', StringSplitOptions.RemoveEmptyEntries)) {
-      var key = name == "stall" ? SagaAbandonGuard.ClaimKey(svc.Name, run.SagaId) : SagaFinalityGuard.ClaimKey(svc.Name, run.SagaId);
+      var key = name == "stall" ? SagaStallGuard.ClaimKey(svc.Name, run.SagaId) : SagaFinalityGuard.ClaimKey(svc.Name, run.SagaId);
       await emitter.Claims.TryClaimAsync(key, Guid.CreateVersion7(), CancellationToken.None);
     }
 

@@ -137,6 +137,8 @@ public class StrandedSagaSweepStepTests {
     public bool Asked { get; private set; }
     public IReadOnlySet<Guid>? Answer { get; private set; }
     public string SagaName => name;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken)
       => Task.FromResult(WatchdogTickOutcome.ReArmed);
     public async Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) {
@@ -148,6 +150,8 @@ public class StrandedSagaSweepStepTests {
 
   private sealed class ArmingParticipant(string name, int arms) : ISagaWatchdogParticipant {
     public string SagaName => name;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken)
       => Task.FromResult(WatchdogTickOutcome.ReArmed);
     public Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) => Task.FromResult(arms);
@@ -155,6 +159,8 @@ public class StrandedSagaSweepStepTests {
 
   private sealed class ThrowingParticipant(string name, Exception ex) : ISagaWatchdogParticipant {
     public string SagaName => name;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken)
       => Task.FromResult(WatchdogTickOutcome.ReArmed);
     public Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) => Task.FromException<int>(ex);

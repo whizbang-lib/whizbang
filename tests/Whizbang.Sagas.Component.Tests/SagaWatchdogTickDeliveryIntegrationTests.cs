@@ -170,6 +170,8 @@ public class SagaWatchdogTickDeliveryIntegrationTests {
     private int _received;
     public int Received => Volatile.Read(ref _received);
     public string SagaName => sagaName;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
     public string? TenantSeen { get; private set; }
 
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(

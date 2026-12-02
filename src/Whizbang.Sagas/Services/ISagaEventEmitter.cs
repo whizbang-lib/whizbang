@@ -44,6 +44,30 @@ public interface ISagaEventEmitter {
   Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent;
 
   /// <summary>
+  /// Publishes at most once per <paramref name="claimKey"/>, scheduled for <paramref name="scheduledFor"/>: the
+  /// claim is taken now, and the event is held in the outbox until its time.
+  /// </summary>
+  /// <remarks>
+  /// For a run's abandon deadline, armed when the run is initiated and again by a watchdog tick for a run open before
+  /// deadlines existed: the claim arms it once. The default, for an emitter written before scheduled claims existed,
+  /// publishes on schedule without a claim and reports that it published; a second deadline for one run is harmless,
+  /// since the run's ending is decided under its finality claim.
+  /// </remarks>
+  /// <typeparam name="TEvent">The event type.</typeparam>
+  /// <param name="claimKey">The claim key.</param>
+  /// <param name="eventData">The event to publish if the claim is won.</param>
+  /// <param name="scheduledFor">When the event is delivered.</param>
+  /// <param name="cancellationToken">Cancels the publish.</param>
+  /// <returns><see langword="true"/> when this caller won the claim and published.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:EmitterDefaults_ScheduledPublishOnce_PublishesOnScheduleWithoutAClaimAsync</tests>
+  async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, DateTimeOffset scheduledFor, CancellationToken cancellationToken)
+      where TEvent : IEvent {
+    await PublishAsync(eventData, scheduledFor).ConfigureAwait(false);
+    return true;
+  }
+
+  /// <summary>
   /// Publishes exactly once per <paramref name="claimKey"/>, recording <paramref name="holderId"/> as the
   /// claim's holder.
   /// </summary>

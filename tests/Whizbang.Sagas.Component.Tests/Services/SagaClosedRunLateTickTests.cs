@@ -74,6 +74,12 @@ public class SagaClosedRunLateTickTests {
 
     public string SagaName => inner.SagaName;
 
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken)
+      => inner.CancelAsync(command, cancellationToken);
+
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken)
+      => inner.AbandonAtDeadlineAsync(deadline, cancellationToken);
+
     public IReadOnlyList<WatchdogTickOutcome> Outcomes {
       get {
         lock (_lock) {

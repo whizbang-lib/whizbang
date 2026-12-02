@@ -50,6 +50,38 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   }
 
   /// <inheritdoc />
+  /// <remarks>
+  /// Claims in the claim store, then publishes on schedule; a publish that fails gives the claim back, as the
+  /// dispatcher's own once-only publish does, so a retry can arm it. With no claim store it publishes on schedule
+  /// without a claim.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_ClaimsThenPublishesOnSchedule_OnceAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_PublishFails_GivesTheClaimBackAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_NoClaimStore_PublishesOnScheduleAsync</tests>
+  public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, DateTimeOffset scheduledFor, CancellationToken cancellationToken)
+      where TEvent : IEvent {
+    var options = new DispatchOptions { CancellationToken = cancellationToken }.WithScheduledFor(scheduledFor);
+    if (_claims is null) {
+      await _dispatcher.PublishAsync(eventData, options).ConfigureAwait(false);
+      return true;
+    }
+    if (!await _claims.TryClaimAsync(claimKey, Whizbang.Core.ValueObjects.TrackedGuid.New(), cancellationToken).ConfigureAwait(false)) {
+      return false;
+    }
+    Exception failure;
+    try {
+      await _dispatcher.PublishAsync(eventData, options).ConfigureAwait(false);
+      return true;
+    } catch (Exception ex) {
+      failure = ex;
+    }
+    // Given back outside the catch, as the dispatcher's own once-only publish does: an await inside a catch leaves a
+    // sequence point after its rethrow that nothing can reach. Rethrown with its original stack trace.
+    await _claims.ReleaseAsync(claimKey, CancellationToken.None).ConfigureAwait(false);
+    return await Task.FromException<bool>(failure).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   /// <remarks>Claims through the dispatcher's holder overload, so the holder lands in the claim store.</remarks>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:PublishOnceWithAHolder_AndGetClaimHolder_GoThroughTheDispatcherAndTheStoreAsync</tests>
   public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken)

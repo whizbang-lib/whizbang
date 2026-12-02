@@ -14,7 +14,7 @@ namespace Whizbang.Sagas.Tests;
 /// real <see cref="BaseSagaService{TInit,TItemsDispatched,TItemStarted,TItemCompleted,TItemFailed,TCompleted,TReset,THookStarted,THookCompleted}"/>
 /// through a real dispatcher and choose what its projection reads return.
 /// </summary>
-[Saga("StreamProbe", GenerateService = false)]
+[Saga("StreamProbe", GenerateService = false, AbandonAfter = "00:30:00")]
 public partial class ProbeSaga;
 
 /// <summary>The hand-written service over <see cref="ProbeSaga"/>'s generated events.</summary>

@@ -75,6 +75,63 @@ public class SagaFinalityTests {
   }
 
   /// <summary>
+  /// Whichever of a completion and the run's deadline takes the finality claim first decides the run; the loser
+  /// publishes nothing for it (#2693, decision 14): an abandonment that loses publishes no abandonment and no rollback,
+  /// and a completion that loses publishes no completion event and no commit.
+  /// </summary>
+  /// <param name="first">The path that reaches the claim first: "abandonment" or "completion".</param>
+  [Test]
+  [Arguments("abandonment")]
+  [Arguments("completion")]
+  public async Task AbandonmentAndCompletionRace_ExactlyOneWins_AndALoserPublishesNothingAsync(string first) {
+    var claims = new ClaimTable(new ManualClock(_start));
+    var held = first == "abandonment" ? typeof(ProbeSaga.CompletedEvent) : typeof(SagaAbandonedEvent);
+    var emitter = new HoldingEmitter(new ClaimTableEmitter(claims), held);
+    var name = $"Deadline-{Guid.CreateVersion7():N}";
+    SagaOutcomeRegistry.Register(name, SagaOutcomePolicy.Default);
+    var svc = new ClosingSagaService(name, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+    var deadline = new SagaAbandonDeadlineEvent {
+      SagaName = name,
+      StreamId = ctx.SagaId,
+      EntityId = ctx.EntityId,
+      AbandonAfter = TimeSpan.FromHours(1),
+      InitiatedAt = _start,
+    };
+
+    // The held path starts and stops at the claim; the other path then runs to its end.
+    Task<bool> completion;
+    Task<bool> abandonment;
+    if (first == "abandonment") {
+      completion = svc.CompleteSagaAsync(ctx, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+      await emitter.Reached;
+      abandonment = svc.AbandonAtDeadlineAsync(deadline, CancellationToken.None);
+      await abandonment;
+    } else {
+      abandonment = svc.AbandonAtDeadlineAsync(deadline, CancellationToken.None);
+      await emitter.Reached;
+      completion = svc.CompleteSagaAsync(ctx, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+      await completion;
+    }
+    var publishedByWinner = emitter.Inner.Published.Count;
+    emitter.Release();
+    var (completed, abandoned) = (await completion, await abandonment);
+
+    await Assert.That(emitter.Inner.Published.Count).IsEqualTo(publishedByWinner).Because("the loser publishes nothing for the run");
+    if (first == "abandonment") {
+      await Assert.That((completed, abandoned)).IsEqualTo((false, true));
+      await Assert.That(emitter.Inner.Published.OfType<ProbeSaga.CompletedEvent>()).IsEmpty();
+      await Assert.That(emitter.Inner.Published.OfType<SagaCommittedEvent>()).IsEmpty();
+      await Assert.That(emitter.Inner.Published.OfType<SagaRolledBackEvent>().Single().FinalStatus).IsEqualTo((SagaStatus?)SagaStatus.Abandoned);
+    } else {
+      await Assert.That((completed, abandoned)).IsEqualTo((true, false));
+      await Assert.That(emitter.Inner.Published.OfType<SagaAbandonedEvent>()).IsEmpty();
+      await Assert.That(emitter.Inner.Published.OfType<SagaRolledBackEvent>()).IsEmpty();
+      await Assert.That(emitter.Inner.Published.OfType<SagaCommittedEvent>().Count()).IsEqualTo(1);
+    }
+  }
+
+  /// <summary>
   /// An instance of the previous release, which completes runs under the same key with no notion of cancel, loses to a
   /// cancel exactly as a newer instance does: the finality key is the completion key it has always used.
   /// </summary>
@@ -129,6 +186,9 @@ public class SagaFinalityTests {
       }
       return await Inner.PublishOnceAsync(claimKey, eventData, holderId, cancellationToken);
     }
+
+    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, DateTimeOffset scheduledFor, CancellationToken cancellationToken) where TEvent : IEvent =>
+      Inner.PublishOnceAsync(claimKey, eventData, scheduledFor, cancellationToken);
 
     public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken) => Inner.GetClaimHolderAsync(claimKey, cancellationToken);
 

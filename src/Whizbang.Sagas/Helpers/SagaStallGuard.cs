@@ -4,31 +4,28 @@
 namespace Whizbang.Sagas.Helpers;
 
 /// <summary>
-/// The claim-key convention for a saga the completion watchdog abandoned.
+/// The claim-key convention for a run the completion watchdog stalled.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Convention: <c>"saga-abandoned:{sagaName}:{sagaId}"</c>, beside the completion and continuation keys.
+/// Convention: <c>"saga-abandoned:{sagaName}:{sagaId}"</c>. The key keeps the prefix it had when the watchdog's stall
+/// limit was called abandonment, so an instance of an earlier release in a rolling deploy reads the same claim; only
+/// the name in code changed.
 /// </para>
 /// <para>
-/// The watchdog claims it when it abandons a saga, through <c>PublishOnceAsync</c>, and the
-/// stranded-saga sweep leaves a saga holding it alone. That makes the abandonment stick for every
-/// consumer, including one whose saga perspective does not apply the abandon event and so never
-/// records <see cref="SagaStatus.Abandoned"/>. Without it such a saga was re-armed once per
-/// <c>StrandedSagaRearmInterval</c> and published its abandonment again each time, forever.
-/// </para>
-/// <para>
-/// An operator re-drives the saga by releasing the claim, through
-/// <c>BaseSagaService.ReDriveAbandonedSagaAsync</c>.
+/// The watchdog claims it when it stalls a run, through <c>PublishOnceAsync</c>, and the stranded-saga sweep leaves a
+/// run holding it alone, including one whose saga perspective does not apply the stall event. An operator re-drives
+/// the run by releasing the claim, through <c>BaseSagaService.ReDriveStalledSagaAsync</c>. It is never pruned.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/sagas/completion-orchestration#abandoned-sagas</docs>
-/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:MaxConsecutiveStalls_AbandonsUnderTheSagasAbandonmentClaimAsync</tests>
-public static class SagaAbandonGuard {
+/// <docs>fundamentals/sagas/closing-the-books#stalled-runs</docs>
+/// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:MaxConsecutiveStalls_StallsUnderTheRunsStallClaimAsync</tests>
+public static class SagaStallGuard {
 
-  /// <summary>Builds the abandonment claim key for a saga.</summary>
+  /// <summary>Builds the stall claim key for a run.</summary>
   /// <param name="sagaName">The saga's name.</param>
-  /// <param name="sagaId">The saga's stream id.</param>
+  /// <param name="sagaId">The run's stream id.</param>
+  /// <returns>The claim key.</returns>
   /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
   public static string ClaimKey(string sagaName, Guid sagaId) {
     ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);

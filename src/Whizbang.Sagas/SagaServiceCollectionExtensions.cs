@@ -18,12 +18,23 @@ namespace Whizbang.Sagas;
 public static class SagaServiceCollectionExtensions {
 
   /// <summary>
-  /// Registers Whizbang.Sagas runtime services. Call exactly once during
-  /// container setup before any saga operation runs.
+  /// Customizes this container's saga infrastructure, registering it first when no saga registration has. Idempotent
+  /// and order-independent with the saga registrations: every call, before or after <see cref="AddSagaService{TService}"/>
+  /// or a generated saga's registration, applies <paramref name="configure"/> to the container's one
+  /// <see cref="SagaOptions"/> instance.
   /// </summary>
   /// <remarks>
-  /// The dispatcher-backed <see cref="ISagaEventEmitter"/> is a default: an emitter the consumer
-  /// registered before this call is the one saga services get.
+  /// <para>
+  /// Registering a saga brings the infrastructure on its own (<see cref="TryAddWhizbangSagas"/>), so a host calls this
+  /// only to customize. The dispatcher-backed <see cref="ISagaEventEmitter"/> is a default: an emitter the consumer
+  /// registered first is the one saga services get. <c>Whizbang:Sagas</c> binds over the code values when the options
+  /// first resolve.
+  /// </para>
+  /// <para>
+  /// The per-item stream namespace a call sets is applied process-wide when the call is made, and the first
+  /// registration in the process is kept (#2021); a later one that disagrees is reported when its host starts. A host
+  /// that never calls this applies its namespace process-wide when its options first resolve.
+  /// </para>
   /// </remarks>
   /// <param name="services">The service collection.</param>
   /// <param name="configure">
@@ -36,44 +47,86 @@ public static class SagaServiceCollectionExtensions {
   ///   opts.PerItemStreamNamespace = Guid.Parse("0b36f8d4-3884-4c3c-b92b-fc6ec74775ea"));
   /// </code>
   /// </param>
-  /// <remarks>
-  /// Registers the framework's watchdog tick router and declares the tick as an event this host
-  /// consumes, so the transport consumer subscribes to the tick's topic even when no receptor the
-  /// source generator can see handles it. A hand-written saga registered with
-  /// <see cref="AddSagaService{TService}"/> therefore needs nothing else to receive its ticks.
-  /// </remarks>
+  /// <returns>The same service collection.</returns>
   /// <docs>fundamentals/sagas/completion-orchestration#hand-written-sagas</docs>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddWhizbangSagas_RegistersTheRouterRegistrarAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddWhizbangSagas_DeclaresTheTickAsConsumed_OnceHoweverOftenItIsCalledAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaWatchdogTickSubscriptionIntegrationTests.cs:AddSagaServiceOnly_SubscribesToTheTicksTopic_AndAPublishedTickReachesTheSagaAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaWatchdogTickSubscriptionIntegrationTests.cs:HostWithItsOwnTickReceptor_SubscribesOnce_AndEachTickIsRecoveredOnceAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamIdDeriverTests.cs:TwoContainers_EachResolveADeriverForTheirOwnNamespaceAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaItemStreamNamespacePerHostTests.cs:TwoHostsWithDifferentNamespaces_EachHostsWatchdogReadsItsOwnItemsAsTerminalAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamsFirstRegistrationWinsTests.cs:ALaterRegistrationWithADifferentNamespace_WarnsNamingBothAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRegistrationDefaultsTests.cs:AddWhizbangSagas_BeforeAndAfterTheSagaRegistration_OneOptionsInstanceWithEveryCustomizationAsync</tests>
   public static IServiceCollection AddWhizbangSagas(this IServiceCollection services, Action<SagaOptions>? configure = null) {
     ArgumentNullException.ThrowIfNull(services);
-
-    var opts = new SagaOptions();
+    var infrastructure = _ensureInfrastructure(services);
+    var opts = infrastructure.Options;
     configure?.Invoke(opts);
 
-    // This host's per-item stream ids derive from these options: the deriver below, and every saga service built with
-    // them, read this host's namespace however many hosts the process builds (#1888). The process-wide value, for code
-    // with no container (SagaItemStreams.Of without a namespace), is the first registration's (#2021): a later one that
+    // This host's per-item stream ids derive from these options: the deriver, and every saga service built with them,
+    // read this host's namespace however many hosts the process builds (#1888). The process-wide value, for code with
+    // no container (SagaItemStreams.Of without a namespace), is the first registration's (#2021): a later one that
     // disagrees leaves it and says so when its host starts, since no logger exists while services are registered.
-    opts.RegisteredWithHost = true;
+    infrastructure.NamespaceApplied = true;
     var processWide = SagaItemStreams.RegisterAppDefaultNamespace(opts.PerItemStreamNamespace);
     if (processWide != opts.PerItemStreamNamespace) {
       var requested = opts.PerItemStreamNamespace;
       services.AddHostedService(sp => new SagaItemStreamNamespaceConflictWarning(
         sp.GetRequiredService<ILogger<SagaItemStreamNamespaceConflictWarning>>(), processWide, requested));
     }
+    return services;
+  }
+
+  /// <summary>
+  /// Registers the saga infrastructure when this container does not have it yet: the host's <see cref="SagaOptions"/>
+  /// bound from <c>Whizbang:Sagas</c>, the saga metrics, the per-item stream id deriver, the default
+  /// <see cref="ISagaEventEmitter"/>, the router for watchdog ticks and abandon deadlines with their subscriptions, and
+  /// the maintenance steps. Does nothing when it is already registered.
+  /// </summary>
+  /// <remarks>
+  /// Every saga registration calls this, <see cref="AddSagaService{TService}"/> and the one a <c>[Saga]</c> declaration
+  /// generates alike, so registering a saga is enough for its service to resolve (#2739). It applies no customization;
+  /// <see cref="AddWhizbangSagas"/> is the way to customize, before or after.
+  /// </remarks>
+  /// <param name="services">The service collection.</param>
+  /// <returns>The same service collection.</returns>
+  /// <docs>fundamentals/sagas/whizbang-sagas#registering-a-saga</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRegistrationDefaultsTests.cs:AddSagaServiceOnly_ResolvesTheServiceOnConfiguredValuesAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaRegistrationDefaultsTests.cs:GeneratedSagaRegistrationOnly_ResolvesTheServiceOnConfiguredValuesAsync</tests>
+  public static IServiceCollection TryAddWhizbangSagas(this IServiceCollection services) {
+    ArgumentNullException.ThrowIfNull(services);
+    _ensureInfrastructure(services);
+    return services;
+  }
+
+  /// <summary>The container's saga infrastructure, registered on first use; the one options instance it serves.</summary>
+  private static SagaInfrastructure _ensureInfrastructure(IServiceCollection services) {
+    foreach (var descriptor in services) {
+      if (descriptor.ServiceType == typeof(SagaInfrastructure) && descriptor.ImplementationInstance is SagaInfrastructure existing) {
+        return existing;
+      }
+    }
+
+    var infrastructure = new SagaInfrastructure(new SagaOptions { RegisteredWithHost = true });
+    services.AddSingleton(infrastructure);
+    var opts = infrastructure.Options;
 
     // Whizbang:Sagas binds over the code values when the options first resolve, so the watchdog and
     // the stranded-saga sweep can be tuned at deploy time (#1014). A key that is absent leaves the
     // code value alone.
     services.AddSingleton(sp => {
+      // A host that never customized applies its namespace process-wide now, the first registration kept (#2021).
+      if (!infrastructure.NamespaceApplied) {
+        infrastructure.NamespaceApplied = true;
+        var processWide = SagaItemStreams.RegisterAppDefaultNamespace(opts.PerItemStreamNamespace);
+        if (processWide != opts.PerItemStreamNamespace) {
+          new SagaItemStreamNamespaceConflictWarning(
+            sp.GetRequiredService<ILogger<SagaItemStreamNamespaceConflictWarning>>(), processWide, opts.PerItemStreamNamespace).Report();
+        }
+      }
       // The host's saga metrics reach every saga service given these options; a host with no metrics counts nothing.
       opts.Metrics = sp.GetService<WhizbangMetrics>() is null ? null : sp.GetRequiredService<SagaMetrics>();
+      // The timeframes this host declared for its hand-written saga services, wherever AddSagaService was called.
+      foreach (var declaration in sp.GetServices<SagaAbandonDeclaration>()) {
+        opts.DeclareAbandonAfter(declaration.SagaName, declaration.AbandonAfter);
+      }
       return _bindFromConfiguration(sp.GetService<IConfiguration>(), opts);
     });
     services.AddSingleton<SagaMetrics>(sp => new SagaMetrics(sp.GetRequiredService<WhizbangMetrics>()));
@@ -82,67 +135,81 @@ public static class SagaServiceCollectionExtensions {
     // The default: a consumer that registered its own emitter first keeps it.
     services.TryAddScoped<ISagaEventEmitter, DispatcherSagaEventEmitter>();
 
-    // Every saga started through BaseSagaService arms a completion watchdog tick. A saga declared
-    // with [Saga] gets a generated receiver for it; a hand-written one relies on this router, which
-    // routes each tick by saga name to the services registered with AddSagaService.
+    // Every saga started through BaseSagaService arms a completion watchdog tick and an abandon deadline. A saga
+    // declared with [Saga] gets generated receivers for them; a hand-written one relies on these routers, which route
+    // each by saga name to the services registered with AddSagaService.
     services.AddHostedService<SagaWatchdogTickRouterRegistrar>();
-    // The router is registered at startup, so the compile-time subscription discovery that finds
-    // generated receptors cannot see it. Declare the tick as consumed so the transport subscribes to
-    // its topic as it would for a generated receiver; a host that also has one subscribes once.
+    // The routers are registered at startup, so the compile-time subscription discovery that finds generated
+    // receptors cannot see them. Declare what they receive as consumed so the transport subscribes to its topic as it
+    // would for a generated receiver; a host that also has one subscribes once.
     services.AddRuntimeEventSubscription<SagaCompletionWatchdogTickEvent>();
+    services.AddRuntimeEventSubscription<SagaAbandonDeadlineEvent>();
+    // A cancel sent by another service reaches this one only if its inbox subscribes to the command (#2694).
+    services.AddRuntimeCommandSubscription<CancelSagaCommand>();
+    // Every registered saga service must have an abandon timeframe; the host refuses to start naming any that has none.
+    services.AddHostedService<SagaAbandonDeclarationCheck>();
 
     // A lost tick ends a saga's watchdog chain for good. The maintenance cycle re-arms sagas whose
-    // chain has ended; TryAddEnumerable so calling this twice does not sweep twice.
+    // chain has ended.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, StrandedSagaSweepStep>());
-    // The claims a saga spends as it runs are pruned once past their retention; the abandonment
-    // claim, a record, is kept.
+    // The claims a saga spends as it runs are pruned once past their retention; the stall and closed claims, records,
+    // are kept.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, SagaClaimPruneStep>());
     // The general expiry prune leaves the saga claims to that step, so a completion claim lives out its
-    // retention and an abandonment claim is never pruned (#999).
+    // retention and a stall claim is never pruned (#999).
     foreach (var prefix in SagaClaimPruneStep.OwnedClaimPrefixes) {
       services.AddRetainedClaimKeyPrefix(prefix);
     }
-
-    return services;
+    return infrastructure;
   }
 
   /// <summary>
-  /// Registers a hand-written saga service so its completion watchdog ticks reach it.
+  /// Registers a hand-written saga service, with how long a run of it may go without an outcome before it is
+  /// abandoned, so its watchdog ticks and abandon deadlines reach it.
   /// </summary>
   /// <remarks>
   /// <para>
   /// Registers <typeparamref name="TService"/> scoped, and exposes the same scoped instance as an
-  /// <see cref="ISagaWatchdogParticipant"/> for the framework's tick router. Without the second
-  /// registration a hand-written saga still arms its watchdog, but the tick is delivered to nothing
-  /// and discarded — a saga stranded on a lost item then has no safety net at all.
+  /// <see cref="ISagaWatchdogParticipant"/> for the framework's router. Without the second registration a hand-written
+  /// saga still arms its watchdog and its deadline, but they are delivered to nothing and discarded.
   /// </para>
   /// <para>
-  /// Together with <see cref="AddWhizbangSagas"/>, which registers the router and subscribes the host
-  /// to the tick's topic, this is all a hand-written saga needs. It needs no tick receptor of its own,
-  /// and one that forwards ticks to a service registered here would recover each tick twice.
+  /// <paramref name="abandonAfter"/> is the abandon timeframe a <c>[Saga]</c> declares as <c>AbandonAfter</c>: required,
+  /// with no default, because how long a run may take is a property of the domain. The host refuses to start when a
+  /// registered saga service's name has no timeframe, naming the saga.
   /// </para>
   /// <para>
-  /// Use this for a saga service that subclasses <c>BaseSagaService</c> directly. A saga declared
-  /// with <c>[Saga]</c> already has a generated receiver and must not also be registered here, or
-  /// every tick would be handled — and re-armed — twice.
+  /// It also registers the saga infrastructure when the container does not have it yet (<see cref="TryAddWhizbangSagas"/>),
+  /// so this is all a hand-written saga needs; <see cref="AddWhizbangSagas"/> customizes it, before or after. A saga
+  /// declared with <c>[Saga]</c> already has generated receivers and must not also be registered here, or every tick
+  /// would be handled, and re-armed, twice.
   /// </para>
   /// </remarks>
   /// <typeparam name="TService">The saga service.</typeparam>
   /// <param name="services">The service collection.</param>
+  /// <param name="sagaName">The saga's name: the name the service publishes its events under.</param>
+  /// <param name="abandonAfter">How long a run may go without an outcome before it is abandoned. Greater than zero.</param>
   /// <returns>The same service collection.</returns>
-  /// <docs>fundamentals/sagas/completion-orchestration#hand-written-sagas</docs>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <exception cref="ArgumentOutOfRangeException"><paramref name="abandonAfter"/> is zero or negative.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddSagaService_RegistersTheServiceAndItsWatchdogParticipationAsOneInstanceAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaWatchdogTickSubscriptionIntegrationTests.cs:AddSagaServiceOnly_SubscribesToTheTicksTopic_AndAPublishedTickReachesTheSagaAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaAbandonDeclarationTests.cs:AddSagaService_ParticipantWithoutAbandonAfter_FailsHostStartAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaAbandonDeclarationTests.cs:AddSagaService_DeclaredTimeframe_IsTheHostsAsync</tests>
   // DynamicallyAccessedMembers keeps TService's public constructors through trimming so the container
   // can build it under native AOT — the same annotation AddScoped<TService> itself declares.
   public static IServiceCollection AddSagaService<
       [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors)] TService>(
-      this IServiceCollection services)
+      this IServiceCollection services, string sagaName, TimeSpan abandonAfter)
       where TService : class, ISagaWatchdogParticipant {
     ArgumentNullException.ThrowIfNull(services);
+    ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
+    ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(abandonAfter, TimeSpan.Zero);
+    _ensureInfrastructure(services);
     services.AddScoped<TService>();
     services.AddScoped<ISagaWatchdogParticipant>(sp => sp.GetRequiredService<TService>());
+    services.AddSingleton(new SagaAbandonDeclaration(sagaName, abandonAfter));
     return services;
   }
 
@@ -179,6 +246,7 @@ internal sealed class SagaConfigurationSection {
   public int? ClosingSummaryFailureLimit { get; set; }
   public TimeSpan? RunStateCacheTtl { get; set; }
   public TimeSpan? CanceledRunQuietPeriod { get; set; }
+  public Dictionary<string, SagaTypeConfigurationSection>? Types { get; set; }
 
   public void ApplyTo(SagaOptions options) {
     options.MinWatchdogDelay = MinWatchdogDelay ?? options.MinWatchdogDelay;
@@ -192,5 +260,32 @@ internal sealed class SagaConfigurationSection {
     options.ClosingSummaryFailureLimit = ClosingSummaryFailureLimit ?? options.ClosingSummaryFailureLimit;
     options.RunStateCacheTtl = RunStateCacheTtl ?? options.RunStateCacheTtl;
     options.CanceledRunQuietPeriod = CanceledRunQuietPeriod ?? options.CanceledRunQuietPeriod;
+    foreach (var (sagaName, type) in Types ?? []) {
+      if (type.AbandonAfter is { } abandonAfter) {
+        options.ConfigureAbandonAfter(sagaName, abandonAfter);
+      }
+    }
   }
 }
+
+/// <summary>The keys of <c>Whizbang:Sagas:Types:&lt;SagaName&gt;</c>: one saga's settings.</summary>
+internal sealed class SagaTypeConfigurationSection {
+  public TimeSpan? AbandonAfter { get; set; }
+}
+
+/// <summary>
+/// The marker that a container's saga infrastructure is registered, holding the one <see cref="SagaOptions"/> instance
+/// every registration and customization of that container shares.
+/// </summary>
+/// <param name="options">The container's saga options.</param>
+internal sealed class SagaInfrastructure(SagaOptions options) {
+  public SagaOptions Options { get; } = options;
+
+  /// <summary>Whether this container's per-item stream namespace has been applied process-wide.</summary>
+  public bool NamespaceApplied { get; set; }
+}
+
+/// <summary>The abandon timeframe a host declared for a hand-written saga service, through <c>AddSagaService</c>.</summary>
+/// <param name="SagaName">The saga's name.</param>
+/// <param name="AbandonAfter">How long a run may go without an outcome.</param>
+internal sealed record SagaAbandonDeclaration(string SagaName, TimeSpan AbandonAfter);
