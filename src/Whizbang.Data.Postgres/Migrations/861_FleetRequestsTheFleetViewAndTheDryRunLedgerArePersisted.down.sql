@@ -33,6 +33,10 @@ DROP TABLE IF EXISTS __SCHEMA__.wh_operating_fleet_answers;
 DROP TABLE IF EXISTS __SCHEMA__.wh_operating_fleet_requests;
 DROP TABLE IF EXISTS __SCHEMA__.wh_operating_fleet_instances;
 
+-- Restores the 860 definition (same signature) so a rollback keeps runtime requests working.
+-- <docs>operations/operating-mode/changing-the-mode#runtime-api</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingStateSqlTests.cs:RequestOperatingMode_WritesTheRowItsHistoryAndTheAnnouncement_InSequenceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OperatingStateSqlTests.cs:RequestOperatingMode_InsideATransactionThatRollsBack_LeavesNoTraceAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_request_operating_mode(
   p_mode TEXT,
   p_request_id UUID,
@@ -70,7 +74,11 @@ BEGIN
 END;
 $$;
 
+-- RECLAIM: not required: wh_operating_state holds one row per service database, so the dropped bytes are negligible.
 ALTER TABLE __SCHEMA__.wh_operating_state DROP COLUMN IF EXISTS expires_at;
+-- RECLAIM: not required: one row per service database.
 ALTER TABLE __SCHEMA__.wh_operating_state DROP COLUMN IF EXISTS fleet_request_id;
+-- RECLAIM: not required: one row per service database.
 ALTER TABLE __SCHEMA__.wh_operating_state DROP COLUMN IF EXISTS fleet_sequence;
+-- RECLAIM: not required: one row per service database.
 ALTER TABLE __SCHEMA__.wh_operating_state DROP COLUMN IF EXISTS source;
