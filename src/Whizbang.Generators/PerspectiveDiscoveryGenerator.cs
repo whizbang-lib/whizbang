@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
 
@@ -198,6 +199,11 @@ public class PerspectiveDiscoveryGenerator : IIncrementalGenerator {
       return new EventValidationError(TypeNameUtilities.GetSimpleName(typeName), StreamIdErrorType.MissingStreamId);
     }
 
+    // An event the saga generator emits in this same project is not visible here yet; it carries [StreamId] SagaId (#2745)
+    if (SagaEventShapes.IsUnresolvedGeneratedEvent(namedType)) {
+      return null;
+    }
+
     // An override is the stream id on purpose (#1833): it hides the inherited one, so the event has exactly one
     var choice = StreamIdSelection.Select(namedType);
     if (choice is { IsOverride: true }) {
@@ -238,7 +244,9 @@ public class PerspectiveDiscoveryGenerator : IIncrementalGenerator {
   /// </remarks>
   private static string _extractStreamIdProperty(ITypeSymbol eventTypeSymbol) {
     var namedType = (INamedTypeSymbol)(eventTypeSymbol is IArrayTypeSymbol arrayType ? arrayType.ElementType : eventTypeSymbol);
-    return StreamIdSelection.Select(namedType)!.Property.Name;
+    return SagaEventShapes.IsUnresolvedGeneratedEvent(namedType)
+        ? SagaEventShapes.STREAM_ID_PROPERTY
+        : StreamIdSelection.Select(namedType)!.Property.Name;
   }
 
   /// <summary>
