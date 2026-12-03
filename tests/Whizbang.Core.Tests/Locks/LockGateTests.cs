@@ -325,15 +325,19 @@ public sealed class LockGateTests {
   }
 
   [Test]
-  public async Task SagaLocks_UsesThatDisagreeOnContention_EachResolveByItsOwnDefinitionAsync() {
+  public async Task SagaLocks_UsesThatDisagreeOnContention_EachResolveByItsOwnDefinition_AndAgreeingUsesShareTheirsAsync() {
     var kit = new LockTestKit();
     var sagaId = (Guid)TrackedGuid.New();
 
     var grants = await kit.Locks.AcquireSagaLocksAsync("mixed-saga", sagaId, (Guid)TrackedGuid.New(), [
       new SagaLockUse(TestExclusiveLock.Definition, OnContention: LockContention.Reject),
       new SagaLockUse(TestWaitingLock.Definition, OnContention: LockContention.Wait)], default);
+    var agreeing = await kit.Locks.AcquireSagaLocksAsync("agreeing-saga", (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), [
+      new SagaLockUse(TestExclusiveLock.Definition, OnContention: LockContention.Reject),
+      new SagaLockUse(TestWaitingLock.Definition, OnContention: LockContention.Reject)], default);
 
     await Assert.That(grants.Count).IsEqualTo(2);
+    await Assert.That(agreeing.Count).IsEqualTo(2);
     await Assert.That(grants.All(g => g.OperationId == sagaId)).IsTrue();
   }
 }
