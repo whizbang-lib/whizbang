@@ -41,6 +41,11 @@
 --              column added to the store; a definition that cannot be replaced (a column dropped or renamed) is dropped
 --              and created again.
 --
+--              An earlier release's rebuild in flight (owner decision on D2, option c): when the table's blue-green shadow
+--              exists and an instance of an earlier release is live, the opening raises before anything is renamed or
+--              created, the start stops, and a later start opens the contract once that rebuild has swapped. A shadow
+--              with no earlier release live (one left by a crash) holds nothing back.
+--
 --              Rebuilds: a swap drops the shared vector read view before it replaces the table and defines it again over
 --              the table swapped in (770). Both functions now do the same for the contract and its alias, so a swap by
 --              this release or by an earlier one that calls them keeps the contract over the rebuilt store. A rebuild an
@@ -340,7 +345,8 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_drop_read_contract(TEXT) IS
   'Issue #2773: drops a read model''s contract view and its alias before a rebuild swaps its store.';
 
--- Opens one read contract: when p_contract is still a table and p_store does not exist, renames the table to its
+-- Opens one read contract: when p_contract is still a table and p_store does not exist, and no earlier release is
+-- rebuilding the table (otherwise it raises, and a later start opens it), renames the table to its
 -- store, moves every row a framework table keys by the old name to the store's, moves a shared vector field's trigger
 -- to its new key, and defines the contract (a plain view while the window is open), all in one statement. Records the
 -- read model either way. p_read_alias is the deprecated alias; when null, the read view an earlier release recorded
@@ -350,6 +356,8 @@ COMMENT ON FUNCTION __SCHEMA__.wh_drop_read_contract(TEXT) IS
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:Open_MovesEveryRowThatNamesTheTable_ToTheStoreAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:Open_WhenTheStoreIsATableAlready_RenamesNothing_AndSaysBothExistAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:AnEarlierReleaseWritingThroughTheOpening_AndANewWriter_LoseNoRowsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:Open_WaitsForAnEarlierReleasesRebuildInFlight_AndALaterStartCompletesItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:Open_AShadowNoLiveEarlierReleaseCanSwap_DoesNotHoldItBackAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_open_read_contract(p_contract TEXT, p_store TEXT, p_read_alias TEXT)
 RETURNS TEXT AS $$
 DECLARE
@@ -357,6 +365,7 @@ DECLARE
   v_contract_kind "char";
   v_alias TEXT := p_read_alias;
   v_keyed RECORD;
+  v_shadow TEXT;
 BEGIN
   SELECT c.relkind INTO v_contract_kind FROM pg_class c WHERE c.oid = to_regclass(format('%I.%I', v_schema, p_contract));
   IF v_contract_kind IS NULL OR v_contract_kind NOT IN ('r', 'p') THEN
@@ -369,6 +378,27 @@ BEGIN
   END IF;
   IF to_regclass(format('%I.%I', v_schema, p_store)) IS NOT NULL THEN
     RETURN 'both_exist';
+  END IF;
+
+  -- An earlier release's blue-green rebuild of the table may be in flight (owner decision on D2, option c): its swap would
+  -- rename whatever holds the table's name away and put its shadow there, which after the rename would be the contract.
+  -- The rebuild's shadow is the table's name with _bg (shortened with a digest as the swapper shortens it), and only an
+  -- instance of an earlier release, live and not reading contracts, can swap it. Then nothing is renamed: this start
+  -- stops here, before any store is created, and a later start opens the contract once the rebuild has swapped.
+  v_shadow := CASE WHEN octet_length(p_contract) + 3 <= 63 THEN p_contract || '_bg'
+                   ELSE left(p_contract, 63 - 3 - 8 - 1) || '_' || left(encode(sha256(convert_to(p_contract, 'UTF8')), 'hex'), 8) || '_bg'
+              END;
+  IF to_regclass(format('%I.%I', v_schema, v_shadow)) IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM __SCHEMA__.wh_service_instances si
+       WHERE si.instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l)
+         AND NOT (jsonb_typeof(si.metadata -> 'read_contract_level') = 'number'
+                  AND (si.metadata ->> 'read_contract_level')::NUMERIC >= 1)) THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'lock_not_available',
+      MESSAGE = format('Whizbang: the read contract of %s waits for a rebuild an earlier release is running (its shadow '
+        'table %s); nothing was renamed, and a later start opens it once that rebuild has swapped.', p_contract, v_shadow),
+      HINT = 'Let the rebuild finish, or stop the earlier release; then start this release again.';
   END IF;
 
   IF v_alias IS NULL THEN

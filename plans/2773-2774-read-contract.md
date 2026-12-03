@@ -24,7 +24,7 @@ Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implemen
 | #2773 consumer EF scaffolds leave read models alone (D4) | done (`ReadModelMigrationsTests`) |
 | #2773 matrix test flipped: a raw query of the read model reads every row and vector under every layout | done |
 | #2773 docs page `fundamentals/perspectives/read-contract`, vector-fields updated, changelog | done |
-| D2 as decided (handshake for the rename step) | **open, needs the owner**: see [D2 finding](#d2-finding) |
+| D2 revised (owner, 2026-12-03): option (c), the opening waits for an earlier release's rebuild in flight | done (`ReadContractSqlTests.Open_WaitsForAnEarlierReleasesRebuildInFlight_AndALaterStartCompletesItAsync`) |
 
 ## What was verified (PostgreSQL 17, pgvector image)
 
@@ -199,7 +199,13 @@ runs under the standby handshake" has no mechanism to stand on. What fences an e
   rebuild was in flight when the contract opened, renames the contract view away (`ALTER TABLE ... RENAME` succeeds on a
   view) and puts its rebuilt table at the read model's name. Silent divergence until noticed.
 
-Options: (a) wire the migrator handshake for the open step (new production capability: a migration declares it needs
+**Decided by the owner (2026-12-03): option (c).** Implemented in 896's `wh_open_read_contract`: when the table's
+blue-green shadow (`<table>_bg`, shortened as the swapper shortens it) exists and an instance of an earlier release
+(live, no `read_contract_level` marker) is live, the opening raises before anything is renamed or created; the start
+stops and a later start opens the contract once the rebuild has swapped. A shadow with no earlier release live (left by
+a crash) holds nothing back.
+
+Options as put to the owner: (a) wire the migrator handshake for the open step (new production capability: a migration declares it needs
 the handshake, the initializer requests standby, waits for live older peers, opens, clears); (b) accept the pre-770 gap
 and document "upgrade from a release with shared vectors (770+), or finish rebuilds before upgrading"; (c) have the open
 step refuse to rename while any rebuild an older library claimed is running (`wh_operations` / rebuild ledger), retrying
