@@ -257,7 +257,7 @@ public class ContainmentEmissionGuardTests {
       .Throws<InvalidOperationException>();
 
   // ============================================================
-  // JsonbContainment.Emit — a strongly-typed id's compared value (#2518)
+  // JsonbContainment.Emit: a strongly-typed id's compared value (#2518)
   // ============================================================
 
   /// <summary>A strongly-typed id inside the document, mapped the way the convention maps one.</summary>
