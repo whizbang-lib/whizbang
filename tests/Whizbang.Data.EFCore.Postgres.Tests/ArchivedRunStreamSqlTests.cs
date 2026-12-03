@@ -140,7 +140,8 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
     var second = await _requeueAsync(conn, 1);
     var third = await _requeueAsync(conn, 1);
 
-    await Assert.That(new[] { first, second, third }).IsEquivalentTo([1, 1, 0],
+    int[] moved = [first, second, third];
+    await Assert.That(moved).IsEquivalentTo([1, 1, 0],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("each call moves at most its limit, and a dead letter already moved is not moved again");
   }
@@ -267,8 +268,10 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
   private static async Task _syncAsync(NpgsqlConnection conn, string? type, string? policy) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT wh_sync_stream_type_policies(@t, @p)";
-    cmd.Parameters.AddWithValue("t", NpgsqlDbType.Array | NpgsqlDbType.Text, type is null ? Array.Empty<string>() : new[] { type });
-    cmd.Parameters.AddWithValue("p", NpgsqlDbType.Array | NpgsqlDbType.Text, policy is null ? Array.Empty<string>() : new[] { policy });
+    string[] types = type is null ? [] : [type];
+    string[] policies = policy is null ? [] : [policy];
+    cmd.Parameters.AddWithValue("t", NpgsqlDbType.Array | NpgsqlDbType.Text, types);
+    cmd.Parameters.AddWithValue("p", NpgsqlDbType.Array | NpgsqlDbType.Text, policies);
     _ = await cmd.ExecuteScalarAsync();
   }
 
