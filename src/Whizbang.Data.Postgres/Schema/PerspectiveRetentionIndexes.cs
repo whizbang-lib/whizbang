@@ -65,7 +65,9 @@ public static partial class PerspectiveRetentionIndexes {
   /// </remarks>
   public static string IndexName(string table) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
-    var name = $"idx_{table.Replace(PERSPECTIVE_TABLE_PREFIX, "", StringComparison.Ordinal)}_updated_at";
+    // A read model's store (#2773) keeps the indexes its read model's name was given.
+    var contract = Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(table);
+    var name = $"idx_{contract.Replace(PERSPECTIVE_TABLE_PREFIX, "", StringComparison.Ordinal)}_updated_at";
     if (name.Length <= IDENTIFIER_LIMIT) {
       return name;
     }

@@ -20,11 +20,14 @@ namespace Whizbang.Data.Postgres.Perspectives;
 public static class SharedVectorColumns {
   private const int IDENTIFIER_LIMIT = 63;
 
-  /// <summary>The vector table of <paramref name="column"/> on the live table <paramref name="table"/> (bare names).</summary>
+  /// <summary>
+  /// The vector table of <paramref name="column"/> on the live table <paramref name="table"/> (bare names): named after
+  /// the read model, so a store (#2773) finds the vector table its read model's name was given.
+  /// </summary>
   public static string VectorTable(string table, string column) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
     ArgumentException.ThrowIfNullOrWhiteSpace(column);
-    var name = $"{table}__{column}_vectors";
+    var name = $"{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(table)}__{column}_vectors";
     if (name.Length <= IDENTIFIER_LIMIT) {
       return name;
     }

@@ -65,6 +65,23 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   /// <summary>The suffix Entity Framework gives the column of a complex id's <c>Value</c>.</summary>
   private const string VALUE_SUFFIX = "_Value";
 
+  /// <summary>The prefix every read model's name and store carries, a manual name included.</summary>
+  private const string READ_MODEL_PREFIX = "wh_per_";
+
+  /// <summary>
+  /// Leaves every read model out of the diff (#2773, owner decision D4): the framework creates its store and its
+  /// contract view and changes them itself, so a scaffold has nothing to do for one. The current model already maps each
+  /// row outside migrations; a snapshot an earlier release scaffolded still holds the row under the read model's name,
+  /// and the store's rename would otherwise scaffold a drop or a rename of a table the framework owns.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/read-contract#entity-framework-migrations</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadModelMigrationsTests.cs:AScaffoldFromASnapshotThatHeldAReadModelsTable_DropsAndRenamesNothingAsync</tests>
+  protected override IEnumerable<MigrationOperation> Diff(
+      IEnumerable<ITable> source, IEnumerable<ITable> target, DiffContext diffContext) =>
+    base.Diff(source.Where(static t => !_isReadModel(t)), target.Where(static t => !_isReadModel(t)), diffContext);
+
+  private static bool _isReadModel(ITable table) => table.Name.StartsWith(READ_MODEL_PREFIX, StringComparison.Ordinal);
+
   /// <inheritdoc/>
   protected override IEnumerable<MigrationOperation> Diff(
       IEnumerable<IColumn> source, IEnumerable<IColumn> target, DiffContext diffContext) {
