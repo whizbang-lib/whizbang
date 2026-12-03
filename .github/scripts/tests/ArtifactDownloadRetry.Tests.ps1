@@ -4,7 +4,7 @@
 #Requires -Modules Pester
 
 # An artifact download can stall on blob storage with no error: a merge-queue Pack job's "Download the tested build"
-# hung 19 minutes, the job's 20-minute timeout cancelled it, and the queue cycle was lost to one slow transfer (#2784).
+# hung 19 minutes, the job's 20-minute timeout canceled it, and the queue cycle was lost to one slow transfer (#2784).
 # So every actions/download-artifact step in every workflow is a bounded first attempt followed by one retry:
 #
 #   - the first attempt has an id, its own timeout-minutes and continue-on-error: true, so a stall fails fast and the
@@ -12,7 +12,7 @@
 #   - the very next step is the retry: the same pinned action with the same inputs, its own timeout-minutes, no
 #     continue-on-error (a second failure fails the job), and an if that runs it only when the first attempt failed;
 #   - every attempt in a job fits inside the job's timeout, so a stall in each attempt still ends in a retry and a
-#     named failure rather than the job being cancelled first.
+#     named failure rather than the job being canceled first.
 #
 # The rule covers every workflow, not a list, so a new download is checked the moment it is written.
 

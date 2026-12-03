@@ -67,7 +67,7 @@ jobs:
       - name: Download the tested build
         id: download-build
         # The build is about 4.7 GB and has taken up to four minutes; one stalled for 19 (#2784). A stall fails here and
-        # the retry below runs, instead of the job timeout cancelling the run.
+        # the retry below runs, instead of the job timeout canceling the run.
         timeout-minutes: 8
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
