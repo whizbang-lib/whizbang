@@ -20,8 +20,9 @@ namespace Whizbang.Core.Messaging;
 /// while the pipeline goes on to the next stage against the same envelope (#2769). A plain
 /// <see cref="System.Collections.Generic.List{T}"/> counts a slot before it writes it, so an
 /// unsynchronized reader could see a null record. The store therefore reads and appends only
-/// while it holds the list itself: the list, not the envelope, is the shared state, since an
-/// envelope view built for a retyped payload shares its source's list.
+/// while it holds the list itself, through <see cref="ReceptorInvocationLog"/>: the list, not
+/// the envelope, is the shared state, since an envelope view built for a retyped payload
+/// shares its source's list.
 /// </para>
 /// <para>
 /// Recovery boundary: records only become durable when the envelope next hits a durable
@@ -32,8 +33,7 @@ namespace Whizbang.Core.Messaging;
 /// </remarks>
 /// <docs>fundamentals/receptors/exactly-once-firing</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeReceptorDedupStoreTests.cs</tests>
-/// <tests>tests/Whizbang.Core.Component.Tests/Messaging/EnvelopeReceptorDedupStoreConcurrencyTests.cs:TryGetPriorInvocation_WhileAnAppendIsWritingItsSlot_WaitsForTheRecordAsync</tests>
-/// <tests>tests/Whizbang.Core.Component.Tests/Messaging/EnvelopeReceptorDedupStoreConcurrencyTests.cs:RecordInvocation_WhileAReaderIsWalkingTheList_WaitsForTheReaderAsync</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvocationLogTests.cs:DedupStore_ReadsAndAppendsOnlyWhileHoldingTheListAsync</tests>
 public sealed class EnvelopeReceptorDedupStore : IReceptorDedupStore {
   /// <inheritdoc />
   public ValueTask<ReceptorInvocationRecord?> TryGetPriorInvocationAsync(
@@ -52,14 +52,10 @@ public sealed class EnvelopeReceptorDedupStore : IReceptorDedupStore {
     if (list is null) {
       return ValueTask.FromResult<ReceptorInvocationRecord?>(null);
     }
-    lock (list) {
-      for (int i = 0; i < list.Count; i++) {
-        if (string.Equals(list[i].ReceptorId, receptorId, StringComparison.Ordinal) && _countsFor(list[i], serviceName)) {
-          return ValueTask.FromResult<ReceptorInvocationRecord?>(list[i]);
-        }
-      }
-    }
-    return ValueTask.FromResult<ReceptorInvocationRecord?>(null);
+    var prior = ReceptorInvocationLog.Find(list, (receptorId, serviceName),
+      static (record, wanted) => string.Equals(record.ReceptorId, wanted.receptorId, StringComparison.Ordinal)
+        && _countsFor(record, wanted.serviceName));
+    return ValueTask.FromResult(prior);
   }
 
   /// <summary>
@@ -76,10 +72,7 @@ public sealed class EnvelopeReceptorDedupStore : IReceptorDedupStore {
     IMessageEnvelope envelope,
     ReceptorInvocationRecord record,
     CancellationToken cancellationToken) {
-    var list = envelope.GetOrCreateReceptorInvocations();
-    lock (list) {
-      list.Add(record);
-    }
+    ReceptorInvocationLog.Append(envelope.GetOrCreateReceptorInvocations(), record);
     return ValueTask.CompletedTask;
   }
 }
