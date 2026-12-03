@@ -45,7 +45,9 @@ public interface IStreamDispositionLedger {
   /// <summary>
   /// The open streams an end-of-life policy trigger picks at <paramref name="now"/> (#1740), least recently appended first,
   /// read from the lifecycle ledger alone: active, unsealed streams with no disposition scheduled, of a type in
-  /// <paramref name="policies"/>, each with the first trigger it meets (idle, age, tenant byte cap, version cap).
+  /// <paramref name="policies"/>, each with the first trigger it meets (idle, age, tenant byte cap, version cap). A stream of
+  /// a run type (<see cref="Archival.StreamEndOfLifePolicy.ClosedClaimKeyPrefix"/> set) meets the idle, age and tenant byte
+  /// cap triggers, which end the whole stream, only once its closed claim exists (#2765).
   /// </summary>
   /// <param name="policies">The configured policies (<see cref="Archival.StreamLifecycleOptions.EndOfLifePolicies"/>).</param>
   /// <param name="now">The host's clock.</param>
