@@ -180,14 +180,6 @@ public static class WhizbangIdProviderRegistry {
     _anyVersionIds.TryAdd(typeof(TId), 0);
 
   /// <summary>
-  /// Whether <paramref name="idType"/> was declared with <c>[WhizbangId(AcceptAnyVersion = true)]</c>, as recorded by
-  /// <see cref="RegisterAcceptsAnyVersion{TId}"/>. Lock-free: it is read on the dispatch path.
-  /// </summary>
-  /// <param name="idType">The id type, or null.</param>
-  /// <returns>True only for a registered any-version id type.</returns>
-  public static bool AcceptsAnyVersion(Type? idType) => idType is not null && _anyVersionIds.ContainsKey(idType);
-
-  /// <summary>
   /// Records an id type's own rule, its generated <c>IsAccepted</c>, so a stream id of that type is never reported for a
   /// value the rule accepts: a version its <c>Versions</c> list holds (#2516) or a grandfathered value (#2517).
   /// Called automatically by generated ModuleInitializer - users should not call this directly.
