@@ -69,22 +69,4 @@ public class ContainerSetupReportTests {
     await Assert.That(text).Contains("== docker logs whizbang-test-mssql-5672 ==");
     await Assert.That(text).Contains("(no output)");
   }
-
-  [Test]
-  public async Task WriteAsync_WritesTheRenderedReportIntoTheDirectory_CreatingIt_AndReturnsThePathAsync() {
-    var directory = Path.Combine(Path.GetTempPath(), $"setup-report-{Guid.NewGuid():N}", "TestResults");
-    var report = new ContainerSetupReport("Service Bus emulator");
-    report.Step("starting containers");
-    var failure = new InvalidOperationException("compose failed");
-    ContainerLog[] logs = [new("whizbang-test-servicebus-5672", "pull access denied")];
-
-    try {
-      var path = await report.WriteAsync(directory, "servicebus-emulator-setup-5672.log", failure, logs);
-
-      await Assert.That(path).IsEqualTo(Path.Combine(directory, "servicebus-emulator-setup-5672.log"));
-      await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(report.Render(failure, logs));
-    } finally {
-      Directory.Delete(Path.GetDirectoryName(directory)!, recursive: true);
-    }
-  }
 }

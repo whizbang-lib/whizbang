@@ -22,6 +22,7 @@ public sealed record ContainerLog(string Container, string Log);
 /// <param name="clock">The clock each step is stamped with; the system clock when omitted.</param>
 /// <docs>contributors/testing/test-infrastructure#container-setup-report</docs>
 /// <tests>tests/Whizbang.Testing.Tests/Containers/ContainerSetupReportTests.cs</tests>
+/// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/ContainerSetupReportFileTests.cs</tests>
 public sealed class ContainerSetupReport(string fixture, TimeProvider? clock = null) {
   private readonly TimeProvider _clock = clock ?? TimeProvider.System;
   private readonly List<string> _steps = [];
