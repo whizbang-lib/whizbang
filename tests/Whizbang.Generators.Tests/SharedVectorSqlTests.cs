@@ -47,12 +47,20 @@ public class SharedVectorSqlTests {
   }
 
   [Test]
-  public async Task Wire_CallsTheMigrationsFunction_WithTheIndexWhenOneIsDeclaredAsync() {
-    await Assert.That(SharedVectorSql.Wire("\"svc\".", "wh_per_docs", _field(), "idx_docs_embedding_vec")).IsEqualTo(
-      "SELECT \"svc\".wh_share_vector_field('wh_per_docs', 'embedding', 'wh_per_docs__embedding_vectors', 3, 'wh_per_docs__read', "
+  public async Task Wire_CallsTheMigrationsFunction_OnTheStore_NamingItsObjectsAfterTheReadModel_WithTheIndexWhenOneIsDeclaredAsync() {
+    await Assert.That(SharedVectorSql.Wire("\"svc\".", "wh_per_docs__store", "wh_per_docs", _field(), "idx_docs_embedding_vec")).IsEqualTo(
+      "SELECT \"svc\".wh_share_vector_field('wh_per_docs__store', 'embedding', 'wh_per_docs__embedding_vectors', 3, 'wh_per_docs__rw', "
       + "'idx_docs_embedding_vec', 'USING ivfflat (vector vector_cosine_ops)');");
-    await Assert.That(SharedVectorSql.Wire("", "wh_per_docs", _field(indexed: false, dimensions: null), "unused")).IsEqualTo(
-      "SELECT wh_share_vector_field('wh_per_docs', 'embedding', 'wh_per_docs__embedding_vectors', 0, 'wh_per_docs__read', NULL, NULL);");
+    await Assert.That(SharedVectorSql.Wire("", "wh_per_docs__store", "wh_per_docs", _field(indexed: false, dimensions: null), "unused")).IsEqualTo(
+      "SELECT wh_share_vector_field('wh_per_docs__store', 'embedding', 'wh_per_docs__embedding_vectors', 0, 'wh_per_docs__rw', NULL, NULL);");
+  }
+
+  [Test]
+  public async Task DefineContract_DefinesTheReadModelsViewOverItsStore_WithTheAliasOnlyForASharedFieldAsync() {
+    await Assert.That(SharedVectorSql.DefineContract("\"svc\".", "wh_per_docs__store", "wh_per_docs", hasSharedField: true))
+      .IsEqualTo("SELECT \"svc\".wh_define_read_contract('wh_per_docs__store', 'wh_per_docs', 'wh_per_docs__read');");
+    await Assert.That(SharedVectorSql.DefineContract("", "wh_per_docs__store", "wh_per_docs", hasSharedField: false))
+      .IsEqualTo("SELECT wh_define_read_contract('wh_per_docs__store', 'wh_per_docs', NULL);");
   }
 
   [Test]

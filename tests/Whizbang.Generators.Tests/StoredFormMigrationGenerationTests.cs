@@ -130,7 +130,7 @@ public class StoredFormMigrationGenerationTests {
   }
 
   private static string _migration(string name, params string[] steps) =>
-    $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_order\", \"wh_per_order.{name}\", {string.Join(", ", steps)}, {_retry("TestApp.OrderPerspective")}),";
+    $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_order__store\", \"wh_per_order.{name}\", {string.Join(", ", steps)}, {_retry("TestApp.OrderPerspective")}),";
 
   private static string _retry(params string[] perspectives) =>
     $"{STEP}RetryParkedStreams({string.Join(", ", perspectives.Select(p => $"\"{p}\""))})";
@@ -191,7 +191,7 @@ public class StoredFormMigrationGenerationTests {
     await Assert.That(at("Rate:default")).IsLessThan(at("Legacy:removed"));
     await Assert.That(at("Shipping.Note:removed")).IsLessThan(at("StoredFormMigrationSql.Custom("));
     await Assert.That(code).Contains(
-      "global::Whizbang.Data.Postgres.StoredFormMigrationSql.Custom(\"testapp\", \"wh_per_order\", new global::TestApp.AnotherOne(), \"TestApp.OrderPerspective\"),")
+      "global::Whizbang.Data.Postgres.StoredFormMigrationSql.Custom(\"testapp\", \"wh_per_order__store\", new global::TestApp.AnotherOne(), \"TestApp.OrderPerspective\"),")
       .Because("A custom migration brings forward the retries of the table's parked streams too.");
     await Assert.That(at("new global::TestApp.AnotherOne()")).IsLessThan(at("new global::TestApp.SplitFullName()"))
       .Because("Migrations that state no Order compile against the default and run in type-name order, as before.");
@@ -308,7 +308,7 @@ public class StoredFormMigrationGenerationTests {
     var (code, _) = await _runAsync(PHYSICAL);
 
     string item(string name, params string[] steps) =>
-      $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_item\", \"wh_per_item.{name}\", {string.Join(", ", steps)}, {_retry("TestApp.ItemPerspective")}),";
+      $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_item__store\", \"wh_per_item.{name}\", {string.Join(", ", steps)}, {_retry("TestApp.ItemPerspective")}),";
     await Assert.That(code).Contains(item("Code:Int32->String",
       $"{STEP}ToText(\"Code\")", $"{STEP}RetypeColumn(\"code\", \"TEXT\", null, null)"));
     await Assert.That(code).Contains(item("Count:String->Int64",
@@ -327,7 +327,7 @@ public class StoredFormMigrationGenerationTests {
       .Because("A declared column name did not change with the property, so the column is left alone.");
 
     await Assert.That(code).Contains(
-      "global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_split\", \"wh_per_split.Code:Int32->String\", "
+      "global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_split__store\", \"wh_per_split.Code:Int32->String\", "
       + $"{STEP}RetypeColumn(\"code\", \"TEXT\", null, null), {_retry("TestApp.SplitPerspective")}),")
       .Because("A Split model keeps the field only in its column, so there is no document path to convert.");
   }
@@ -529,7 +529,7 @@ public class StoredFormMigrationGenerationTests {
       .IsEqualTo("");
     var (code, diagnostics) = await _runAsync(EDGES);
     string edge(string name, string step) =>
-      $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_edge\", \"wh_per_edge.{name}\", {step}, {_retry("TestApp.EdgePerspective")}),";
+      $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_edge__store\", \"wh_per_edge.{name}\", {step}, {_retry("TestApp.EdgePerspective")}),";
     string messages(string id) => string.Join("\n", diagnostics.Where(d => d.Id == id).Select(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
 
     await Assert.That(code).Contains(edge("C:default", $"{STEP}DefaultWhenMissing(\"C\", \"\\\"x\\\"\")"))
@@ -906,15 +906,15 @@ public class StoredFormMigrationGenerationTests {
     await Assert.That(diagnostics.Where(d => d.Id is "WHIZ830" or "WHIZ831" or "WHIZ832" or "WHIZ833")).IsEmpty();
     var retry = _retry("TestApp.IxAuditPerspective", "TestApp.IxPerspective");
     string ix(string name, params string[] steps) =>
-      $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_ix\", \"wh_per_ix.{name}\", {string.Join(", ", steps)}, {retry}),";
+      $"global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"testapp\", \"wh_per_ix__store\", \"wh_per_ix.{name}\", {string.Join(", ", steps)}, {retry}),";
 
     await Assert.That(code).Contains(ix("Rank:Int32->String",
-      $"{STEP}ReplaceIndex(\"Rank\", null, \"idx_ix_rank_json\", \"CREATE INDEX IF NOT EXISTS idx_ix_rank_json ON \\\"testapp\\\".wh_per_ix ((data ->> 'Rank'));\")",
-      $"{STEP}ReplaceIndex(\"Rank\", null, \"idx_ix_rank_label\", \"CREATE INDEX IF NOT EXISTS idx_ix_rank_label ON \\\"testapp\\\".wh_per_ix ((data ->> 'Rank'), (data ->> 'Label'));\")",
+      $"{STEP}ReplaceIndex(\"Rank\", null, \"idx_ix_rank_json\", \"CREATE INDEX IF NOT EXISTS idx_ix_rank_json ON \\\"testapp\\\".wh_per_ix__store ((data ->> 'Rank'));\")",
+      $"{STEP}ReplaceIndex(\"Rank\", null, \"idx_ix_rank_label\", \"CREATE INDEX IF NOT EXISTS idx_ix_rank_label ON \\\"testapp\\\".wh_per_ix__store ((data ->> 'Rank'), (data ->> 'Label'));\")",
       $"{STEP}ToText(\"Rank\")"))
       .Because("The field's ordered index and the composite over it are handed over, ahead of the conversion; the folded index casts nothing.");
     await Assert.That(code).Contains(ix("Level:String->Level",
-      $"{STEP}ReplaceIndex(\"Level\", \"integer\", \"idx_ix_level_json\", \"CREATE INDEX IF NOT EXISTS idx_ix_level_json ON \\\"testapp\\\".wh_per_ix (((data ->> 'Level')::integer));\")",
+      $"{STEP}ReplaceIndex(\"Level\", \"integer\", \"idx_ix_level_json\", \"CREATE INDEX IF NOT EXISTS idx_ix_level_json ON \\\"testapp\\\".wh_per_ix__store (((data ->> 'Level')::integer));\")",
       $"{STEP}ToEnumNumber(\"Level\", \"Level\", {NUMBER}Int32, new (string Name, string Value)[] {{ (\"Low\", \"0\"), (\"High\", \"1\") }}, false)"))
       .Because("An enum's index casts its number to the underlying integer.");
     await Assert.That(code).Contains(ix("Plain:Int32->String", $"{STEP}ToText(\"Plain\")"))

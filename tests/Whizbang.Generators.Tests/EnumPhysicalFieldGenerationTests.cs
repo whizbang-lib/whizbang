@@ -171,7 +171,7 @@ public class EnumPhysicalFieldGenerationTests {
 
     await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"stage\"\" INTEGER;");
     await Assert.That(sql).Contains(
-      "(\"enum-column:wh_per_ticket.stage\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.Build(\"testapp\", \"wh_per_ticket\", \"stage\", \"Stage\", \"INTEGER\", new (string Name, string Value)[] { (\"Draft\", \"0\"), (\"Open\", \"1\"), (\"Closed\", \"2\") }))")
+      "(\"enum-column:wh_per_ticket.stage\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.Build(\"testapp\", \"wh_per_ticket__store\", \"stage\", \"Stage\", \"INTEGER\", new (string Name, string Value)[] { (\"Draft\", \"0\"), (\"Open\", \"1\"), (\"Closed\", \"2\") }))")
       .Because("The generator writes the name-to-number mapping from the enum's own members, for the rewrite phase to apply.");
     await Assert.That(sql).Contains(
       "GetPhysicalColumnRewrites()")
@@ -179,9 +179,9 @@ public class EnumPhysicalFieldGenerationTests {
     await Assert.That(sql).Contains("\"SMALLINT\", new (string Name, string Value)[] { (\"A\", \"0\"), (\"B\", \"1\") }")
       .Because("A nullable byte-backed enum is converted to its smallint column the same way.");
     await Assert.That(sql).Contains(
-      "(\"enum-column:wh_per_ticket.access\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.BuildFlags(\"testapp\", \"wh_per_ticket\", \"access\", \"Access\", \"INTEGER\", new (string Name, string Value)[] { (\"None\", \"0\"), (\"Read\", \"1\"), (\"Write\", \"2\") }))")
+      "(\"enum-column:wh_per_ticket.access\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.BuildFlags(\"testapp\", \"wh_per_ticket__store\", \"access\", \"Access\", \"INTEGER\", new (string Name, string Value)[] { (\"None\", \"0\"), (\"Read\", \"1\"), (\"Write\", \"2\") }))")
       .Because("A [Flags] enumeration's rewrite also decodes combined names (\"Read, Write\") into the bitwise OR.");
-    await Assert.That(sql).DoesNotContain("EnumColumnRewriteSql.BuildFlags(\"testapp\", \"wh_per_ticket\", \"stage\"")
+    await Assert.That(sql).DoesNotContain("EnumColumnRewriteSql.BuildFlags(\"testapp\", \"wh_per_ticket__store\", \"stage\"")
       .Because("Only an enumeration marked [Flags] gets the combined-name decoding.");
     await Assert.That(sql).DoesNotContain("enum-column:wh_per_ticket.tags")
       .Because("Only an enumeration's column is rewritten.");
@@ -215,7 +215,7 @@ public class EnumPhysicalFieldGenerationTests {
 
     await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"pending\"\" INTEGER;");
     await Assert.That(sql).Contains(
-      "(\"enum-column:wh_per_ticket.pending\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.Build(\"testapp\", \"wh_per_ticket\", \"pending\", \"Pending\", \"INTEGER\", new (string Name, string Value)[] {  }))")
+      "(\"enum-column:wh_per_ticket.pending\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.Build(\"testapp\", \"wh_per_ticket__store\", \"pending\", \"Pending\", \"INTEGER\", new (string Name, string Value)[] {  }))")
       .Because("A member-less enumeration has nothing to map, so its rewrite carries an empty, still well-typed, mapping.");
   }
 }

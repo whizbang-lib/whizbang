@@ -98,7 +98,7 @@ public class ReadContractGenerationTests {
 
     await Assert.That(schema).Contains($"CREATE TABLE IF NOT EXISTS \"\"perspectives\"\".{STORE} (");
     await Assert.That(schema).DoesNotContain($"CREATE TABLE IF NOT EXISTS \"\"perspectives\"\".{CONTRACT} (");
-    await Assert.That(schema).Contains($"CREATE INDEX IF NOT EXISTS idx_document_created_at ON \"\"perspectives\"\".{STORE} (created_at);");
+    await Assert.That(schema).Contains($"CREATE INDEX IF NOT EXISTS idx_document_created_at ON \"\"perspectives\"\".{STORE} (created_at)");
     await Assert.That(schema).Contains(
       $"wh_share_vector_field('{STORE}', 'embedding', '{CONTRACT}__embedding_vectors', 3, '{CONTRACT}__rw', NULL, NULL);");
     await Assert.That(schema).Contains(

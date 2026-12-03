@@ -7,14 +7,14 @@ CREATE SCHEMA IF NOT EXISTS ""perspectives"";
 -- perspectives.wh_per_document (model: DocumentModel)
 DO $wb$
 BEGIN
-  IF to_regclass('""perspectives"".wh_per_document') IS NULL AND to_regclass('""perspectives"".wh_perspective_forms') IS NOT NULL THEN
+  IF to_regclass('""perspectives"".wh_per_document__store') IS NULL AND to_regclass('""perspectives"".wh_perspective_forms') IS NOT NULL THEN
     INSERT INTO ""perspectives"".wh_perspective_forms (table_name, temporal_form, applied_at, settled_at)
-    VALUES ('wh_per_document', 2, now(), now())
+    VALUES ('wh_per_document__store', 2, now(), now())
     ON CONFLICT (table_name) DO NOTHING;
   END IF;
 END
 $wb$;
-CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document (
+CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document__store (
   id UUID NOT NULL PRIMARY KEY,
   data JSONB NOT NULL,
   metadata JSONB NOT NULL,
@@ -27,33 +27,35 @@ CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document (
   version INTEGER NOT NULL,
   ""embedding"" vector(1536)
 );
-SELECT ""perspectives"".wh_arm_physical_column('""perspectives"".wh_per_document', 'embedding', 'Embedding', NULL, false);
-ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
-SELECT * FROM ""perspectives"".wh_demote_physical_columns('""perspectives"".wh_per_document', '{{""title"": ""Title""}}'::jsonb, ARRAY['embedding']::text[]);
-ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
-ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS sys_created_at TIMESTAMPTZ;
-ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
-UPDATE ""perspectives"".wh_per_document SET sys_created_at = created_at, sys_updated_at = updated_at
+SELECT ""perspectives"".wh_arm_physical_column('""perspectives"".wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
+SELECT * FROM ""perspectives"".wh_demote_physical_columns('""perspectives"".wh_per_document__store', '{{""title"": ""Title""}}'::jsonb, ARRAY['embedding']::text[]);
+ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_created_at TIMESTAMPTZ;
+ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
+UPDATE ""perspectives"".wh_per_document__store SET sys_created_at = created_at, sys_updated_at = updated_at
   WHERE sys_created_at IS NULL OR sys_updated_at IS NULL;
--- @whizbang:table-storage wh_per_document
+-- @whizbang:table-storage wh_per_document__store
 
-SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_created_at ON ""perspectives"".wh_per_document (created_at)$wbix$);
-SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_gin ON ""perspectives"".wh_per_document USING gin (scope)$wbix$);
-SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_tenant ON ""perspectives"".wh_per_document ((scope->>'t'))$wbix$);
+SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_created_at ON ""perspectives"".wh_per_document__store (created_at)$wbix$);
+SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_gin ON ""perspectives"".wh_per_document__store USING gin (scope)$wbix$);
+SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_tenant ON ""perspectives"".wh_per_document__store ((scope->>'t'))$wbix$);
 
-SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_embedding_vec ON ""perspectives"".wh_per_document USING ivfflat (""embedding"" vector_cosine_ops)$wbix$);
+SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_embedding_vec ON ""perspectives"".wh_per_document__store USING ivfflat (""embedding"" vector_cosine_ops)$wbix$);
+
+SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
 
 ";
 ("wh_per_document", @"DO $wb$
       BEGIN
-        IF to_regclass('""perspectives"".wh_per_document') IS NULL AND to_regclass('""perspectives"".wh_perspective_forms') IS NOT NULL THEN
+        IF to_regclass('""perspectives"".wh_per_document__store') IS NULL AND to_regclass('""perspectives"".wh_perspective_forms') IS NOT NULL THEN
           INSERT INTO ""perspectives"".wh_perspective_forms (table_name, temporal_form, applied_at, settled_at)
-          VALUES ('wh_per_document', 2, now(), now())
+          VALUES ('wh_per_document__store', 2, now(), now())
           ON CONFLICT (table_name) DO NOTHING;
         END IF;
       END
       $wb$;
-      CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document (
+      CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document__store (
         id UUID NOT NULL PRIMARY KEY,
         data JSONB NOT NULL,
         metadata JSONB NOT NULL,
@@ -66,17 +68,19 @@ SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_doc
         version INTEGER NOT NULL,
         ""embedding"" vector(1536)
       );
-      SELECT ""perspectives"".wh_arm_physical_column('""perspectives"".wh_per_document', 'embedding', 'Embedding', NULL, false);
-      ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
-      SELECT * FROM ""perspectives"".wh_demote_physical_columns('""perspectives"".wh_per_document', '{{""title"": ""Title""}}'::jsonb, ARRAY['embedding']::text[]);
-      ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
-      ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS sys_created_at TIMESTAMPTZ;
-      ALTER TABLE ""perspectives"".wh_per_document ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
-      UPDATE ""perspectives"".wh_per_document SET sys_created_at = created_at, sys_updated_at = updated_at
+      SELECT ""perspectives"".wh_arm_physical_column('""perspectives"".wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
+      SELECT * FROM ""perspectives"".wh_demote_physical_columns('""perspectives"".wh_per_document__store', '{{""title"": ""Title""}}'::jsonb, ARRAY['embedding']::text[]);
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_created_at TIMESTAMPTZ;
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
+      UPDATE ""perspectives"".wh_per_document__store SET sys_created_at = created_at, sys_updated_at = updated_at
         WHERE sys_created_at IS NULL OR sys_updated_at IS NULL;
-      -- @whizbang:table-storage wh_per_document
-      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_created_at ON ""perspectives"".wh_per_document (created_at)$wbix$);
-      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_gin ON ""perspectives"".wh_per_document USING gin (scope)$wbix$);
-      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_tenant ON ""perspectives"".wh_per_document ((scope->>'t'))$wbix$);
-      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_embedding_vec ON ""perspectives"".wh_per_document USING ivfflat (""embedding"" vector_cosine_ops)$wbix$);
+      -- @whizbang:table-storage wh_per_document__store
+      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_created_at ON ""perspectives"".wh_per_document__store (created_at)$wbix$);
+      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_gin ON ""perspectives"".wh_per_document__store USING gin (scope)$wbix$);
+      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_tenant ON ""perspectives"".wh_per_document__store ((scope->>'t'))$wbix$);
+      SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_embedding_vec ON ""perspectives"".wh_per_document__store USING ivfflat (""embedding"" vector_cosine_ops)$wbix$);
+      SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
+
       ")

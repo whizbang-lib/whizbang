@@ -164,7 +164,7 @@ public class ColumnStorageSqlTests {
     var (efSql, schema) = await _bothAsync(AUTOVACUUM);
 
     foreach (var sql in new[] { efSql, schema }) {
-      await Assert.That(sql).Contains(MARKER + "wh_per_filter autovacuum_vacuum_threshold=500 autovacuum_vacuum_scale_factor=0 "
+      await Assert.That(sql).Contains(MARKER + "wh_per_filter__store autovacuum_vacuum_threshold=500 autovacuum_vacuum_scale_factor=0 "
         + "autovacuum_vacuum_insert_threshold=2000 autovacuum_vacuum_insert_scale_factor=0.05 "
         + "toast.autovacuum_vacuum_threshold=300 toast.autovacuum_vacuum_scale_factor=0.01");
       await Assert.That(sql).DoesNotContain("wh_per_filter SET (autovacuum_")
@@ -179,7 +179,7 @@ public class ColumnStorageSqlTests {
       + "AutovacuumInsertScaleFactor = -0.5, ToastAutovacuumVacuumThreshold = -5, ToastAutovacuumVacuumScaleFactor = -1)]");
 
     await Assert.That(efSql).Contains(MARKER + "wh_per_filter");
-    await Assert.That(efSql).DoesNotContain(MARKER + "wh_per_filter ")
+    await Assert.That(efSql).DoesNotContain(MARKER + "wh_per_filter__store ")
       .Because("a negative value means the server's, so nothing is declared and the reconcile resets what the table holds.");
   }
 
@@ -209,7 +209,7 @@ public class ColumnStorageSqlTests {
     var (efSql, schema) = await _bothAsync("[PerspectiveTableStorage(FillFactor = 90)]");
 
     foreach (var sql in new[] { efSql, schema }) {
-      await Assert.That(sql).Contains(MARKER + "wh_per_filter fillfactor=90");
+      await Assert.That(sql).Contains(MARKER + "wh_per_filter__store fillfactor=90");
       await Assert.That(sql).DoesNotContain("wh_per_filter SET (fillfactor");
     }
   }
@@ -222,8 +222,8 @@ public class ColumnStorageSqlTests {
     var (efSql, schema) = await _bothAsync("[PerspectiveTableStorage(FillFactor = -1, AutovacuumVacuumThreshold = 500)]");
 
     foreach (var sql in new[] { efSql, schema }) {
-      await Assert.That(sql).Contains(MARKER + "wh_per_filter autovacuum_vacuum_threshold=500");
-      await Assert.That(sql).DoesNotContain(MARKER + "wh_per_filter fillfactor");
+      await Assert.That(sql).Contains(MARKER + "wh_per_filter__store autovacuum_vacuum_threshold=500");
+      await Assert.That(sql).DoesNotContain(MARKER + "wh_per_filter__store fillfactor");
     }
   }
 

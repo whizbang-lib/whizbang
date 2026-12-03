@@ -201,7 +201,7 @@ public class EFCorePerspectiveConfigurationGeneratorCoverageTests {
     // Assert
     var generated = GeneratorTestHelper.GetGeneratedSource(result, GENERATED_FILE);
     await Assert.That(generated).IsNotNull();
-    await Assert.That(generated).Contains("entity.ToTable(\"wh_per_active_tenant\");");
+    await Assert.That(generated).Contains("entity.ToTable(\"wh_per_active_tenant__store\", t => t.ExcludeFromMigrations());");
     await Assert.That(generated).DoesNotContain("wh_per_active_tenant_model");
   }
 

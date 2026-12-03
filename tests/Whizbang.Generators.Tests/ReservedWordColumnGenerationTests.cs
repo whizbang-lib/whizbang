@@ -130,7 +130,7 @@ public class ReservedWordColumnGenerationTests {
   public async Task EFCore_PlainIndex_QuotesAReservedWordColumnAsync() {
     var schema = await _efCoreSchemaAsync();
 
-    await Assert.That(schema).Contains("CREATE INDEX IF NOT EXISTS idx_keyword_order ON \"\"testapp\"\".wh_per_keyword (\"\"order\"\")");
+    await Assert.That(schema).Contains("CREATE INDEX IF NOT EXISTS idx_keyword_order ON \"\"testapp\"\".wh_per_keyword__store (\"\"order\"\")");
   }
 
   [Test]
@@ -190,7 +190,7 @@ public class ReservedWordColumnGenerationTests {
     var schema = await _efCoreSchemaAsync();
 
     await Assert.That(schema).Contains("\"\"where\"\" vector(3),").And.Contains("\"\"where_hash\"\" BYTEA");
-    await Assert.That(schema).Contains("ON \"\"testapp\"\".wh_per_shared_keyword (\"\"where_hash\"\")");
+    await Assert.That(schema).Contains("ON \"\"testapp\"\".wh_per_shared_keyword__store (\"\"where_hash\"\")");
   }
 
   // ===== Dapper: the schema generator =====
@@ -209,7 +209,7 @@ public class ReservedWordColumnGenerationTests {
   public async Task Dapper_AddColumnOnAnExistingTable_QuotesAReservedWordColumnAsync() {
     var sql = _dapperSchema();
 
-    await Assert.That(sql).Contains("ALTER TABLE IF EXISTS wh_per_keyword ADD COLUMN IF NOT EXISTS \"\"only\"\" TEXT;");
+    await Assert.That(sql).Contains("ALTER TABLE IF EXISTS wh_per_keyword__store ADD COLUMN IF NOT EXISTS \"\"only\"\" TEXT;");
   }
 
   [Test]
@@ -217,8 +217,8 @@ public class ReservedWordColumnGenerationTests {
   public async Task Dapper_PlainAndUniqueIndexes_QuoteAReservedWordColumnAsync() {
     var sql = _dapperSchema();
 
-    await Assert.That(sql).Contains("CREATE INDEX IF NOT EXISTS ix_wh_per_keyword_order ON wh_per_keyword(\"\"order\"\");");
-    await Assert.That(sql).Contains("CREATE UNIQUE INDEX IF NOT EXISTS ix_wh_per_keyword_user ON wh_per_keyword(\"\"user\"\");");
+    await Assert.That(sql).Contains("CREATE INDEX IF NOT EXISTS ix_wh_per_keyword_order ON wh_per_keyword__store(\"\"order\"\");");
+    await Assert.That(sql).Contains("CREATE UNIQUE INDEX IF NOT EXISTS ix_wh_per_keyword_user ON wh_per_keyword__store(\"\"user\"\");");
   }
 
   [Test]
@@ -251,7 +251,7 @@ public class ReservedWordColumnGenerationTests {
     var sql = _dapperSchema();
 
     await Assert.That(sql).Contains("\"\"where\"\" vector(3),").And.Contains("\"\"where_hash\"\" BYTEA");
-    await Assert.That(sql).Contains("ON wh_per_shared_keyword (\"\"where_hash\"\");");
+    await Assert.That(sql).Contains("ON wh_per_shared_keyword__store (\"\"where_hash\"\");");
   }
 
   // ===== A declared mixed-case name: folded, as the bare name always was =====
