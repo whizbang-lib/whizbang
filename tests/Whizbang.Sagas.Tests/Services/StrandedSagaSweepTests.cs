@@ -295,7 +295,7 @@ public class StrandedSagaSweepTests {
   /// instance, arms none. A run the projection records as closed is scheduled for its close plus the grace; one only its
   /// closed claim shows as closed, for the grace from now. Neither is given a watchdog tick.
   /// </summary>
-  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
   [Test]
   public async Task Sweep_ClosedRunWithNoReclaimTrigger_IsGivenExactlyOneAsync() {
     var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
@@ -335,6 +335,7 @@ public class StrandedSagaSweepTests {
   /// A closed run that already has its trigger is untouched: one holding its reclaim claim is not even asked about, and
   /// one whose trigger is still waiting (closed before the claim existed) is given no second.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-reclaim-claim-kept-for-good</docs>
   [Test]
   public async Task Sweep_ClosedRunThatAlreadyHasItsTrigger_IsUntouchedAsync() {
     var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));

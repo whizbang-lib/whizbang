@@ -275,6 +275,7 @@ public class SagaClaimPruneStepTests {
   /// a closed run the stranded-saga sweep keeps seeing would otherwise be given its reclaim again each time it was
   /// pruned (#2744).
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-reclaim-claim-kept-for-good</docs>
   [Test]
   public async Task ReclaimClaims_AreNeverPrunedAsync() {
     using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();

@@ -34,7 +34,7 @@ public interface ISagaWakeLookup {
   /// <returns>
   /// The runs with a trigger coming, or <see langword="null"/> when this cannot be told; the sweep then arms none.
   /// </returns>
-  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepStepTests.cs:Step_AsksTheCoordinatorForPendingReclaimTriggersAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ReclaimLookupCannotTell_ArmsNoReclaimAsync</tests>
   Task<IReadOnlySet<Guid>?> WithPendingReclaimAsync(IReadOnlyList<Guid> sagaIds, CancellationToken cancellationToken)

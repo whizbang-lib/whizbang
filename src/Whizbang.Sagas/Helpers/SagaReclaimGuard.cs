@@ -18,7 +18,7 @@ namespace Whizbang.Sagas.Helpers;
 /// seeing would otherwise be given a trigger again each time the claim was pruned.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+/// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
 /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Close_ArmsTheReclaimUnderTheRunsReclaimClaimAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ClosedRunWithNoReclaimTrigger_IsGivenExactlyOneAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/Services/SagaClaimPruneStepTests.cs:ReclaimClaims_AreNeverPrunedAsync</tests>
