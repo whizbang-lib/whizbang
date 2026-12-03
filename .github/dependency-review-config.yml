@@ -56,6 +56,24 @@ allow-dependencies-licenses:
   - pkg:npm/json-schema-typed
   - pkg:npm/%40cds/city
 
+  # MPL-2.0, owner-reviewed 2026-12-03 (#2761): the CSS compiler Vite 8 requires, and its per-platform binaries,
+  # which arrive only through the sample UI's Angular 22 build tooling. MPL-2.0 is file-level copyleft: it obliges
+  # sharing the source of its own files when they are distributed, and nothing of it ships in the sample's output
+  # or in any package. Not allowed generally: a shipped package with an MPL dependency would pass that obligation
+  # to every consumer who redistributes. Re-check if it ever reaches anything but the sample UI's build.
+  - pkg:npm/lightningcss
+  - pkg:npm/lightningcss-android-arm64
+  - pkg:npm/lightningcss-darwin-arm64
+  - pkg:npm/lightningcss-darwin-x64
+  - pkg:npm/lightningcss-freebsd-x64
+  - pkg:npm/lightningcss-linux-arm-gnueabihf
+  - pkg:npm/lightningcss-linux-arm64-gnu
+  - pkg:npm/lightningcss-linux-arm64-musl
+  - pkg:npm/lightningcss-linux-x64-gnu
+  - pkg:npm/lightningcss-linux-x64-musl
+  - pkg:npm/lightningcss-win32-arm64-msvc
+  - pkg:npm/lightningcss-win32-x64-msvc
+
   # Permissive, read from the license file or URL the package declares instead of an SPDX expression, which
   # the SBOM cannot carry.
   - pkg:nuget/Fractions                                   # BSD (license file)

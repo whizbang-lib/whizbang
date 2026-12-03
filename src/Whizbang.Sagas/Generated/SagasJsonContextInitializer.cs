@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
 using Whizbang.Core.Serialization;
 
@@ -21,9 +22,12 @@ namespace Whizbang.Sagas.Generated;
 /// <remarks>
 /// Any new framework-published runtime event added to
 /// <see cref="SagasJsonContext"/> MUST also be added to the wire-name lookup and
-/// polymorphic dispatch registrations here.
+/// polymorphic dispatch registrations here, and to <see cref="SagasMessageTypeCatalog"/>, which this initializer
+/// registers as the assembly's message-type catalog (#2766).
 /// </remarks>
 public static class SagasJsonContextInitializer {
+  private const string SAGAS_ASSEMBLY = "Whizbang.Sagas";
+
   // CA2255: Intentional use of ModuleInitializer in library code for AOT-compatible JSON context registration.
 #pragma warning disable CA2255
   [ModuleInitializer]
@@ -32,6 +36,11 @@ public static class SagasJsonContextInitializer {
     // Register the JsonContext itself (carries bare + envelope JsonTypeInfo via the
     // [JsonSerializable] attributes on SagasJsonContext).
     JsonContextRegistry.RegisterContext(SagasJsonContext.Default);
+    // #2766: the framework's own message types join the host's message-type catalog, as a generated assembly's do, so the
+    // receive path derives their flags and the audit resolves them. Named by this assembly, which records no service facts
+    // and so is part of every host's scope.
+    ServiceRegistrationCallbacks.RegisterMessageTypeCatalog(SAGAS_ASSEMBLY, static services =>
+      services.AddSingleton<IMessageTypeCatalog>(SagasMessageTypeCatalog.Instance));
 
     _registerEventRoutes<SagaCompletionWatchdogTickEvent>("Whizbang.Sagas.SagaCompletionWatchdogTickEvent");
     _registerEventRoutes<SagaCompletionStalledEvent>("Whizbang.Sagas.SagaCompletionStalledEvent");

@@ -28,8 +28,18 @@ public static class SagaClosedGuard {
   /// <param name="sagaId">The run's stream id.</param>
   /// <returns>The claim key.</returns>
   /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
-  public static string ClaimKey(string sagaName, Guid sagaId) {
+  public static string ClaimKey(string sagaName, Guid sagaId) => $"{ClaimKeyPrefix(sagaName)}{sagaId}";
+
+  /// <summary>
+  /// The closed claim key of every run of the saga, up to the run's stream id (#2765): the database decides whether a run
+  /// is closed by matching this prefix followed by the stream id, so it is built here, beside <see cref="ClaimKey"/>.
+  /// </summary>
+  /// <param name="sagaName">The name of the saga.</param>
+  /// <returns>The key prefix.</returns>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaRunStreamGeneratorTests.cs:TheRegisteredPrefix_FollowedByTheRunsStreamId_IsTheRunsClosedClaimAsync</tests>
+  internal static string ClaimKeyPrefix(string sagaName) {
     ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
-    return $"saga-closed:{sagaName}:{sagaId}";
+    return $"saga-closed:{sagaName}:";
   }
 }
