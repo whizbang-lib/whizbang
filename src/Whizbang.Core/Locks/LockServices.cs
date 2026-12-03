@@ -257,7 +257,12 @@ public sealed partial class LockMaintenanceStep(NamedLocks locks, LockMetrics me
   public string Name => "named-locks";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(CancellationToken cancellationToken) {
     var options = locks.Options;
     if (Interlocked.Exchange(ref _driftReported, 1) == 0) {
       // D13: a definition that changed applies at once; its first cycle names each lock whose stored keys still carry
