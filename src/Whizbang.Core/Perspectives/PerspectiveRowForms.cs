@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
+
 namespace Whizbang.Core.Perspectives;
 
 /// <summary>
@@ -16,22 +18,29 @@ namespace Whizbang.Core.Perspectives;
 /// <docs>operations/testing/read-model-sql#seeding-through-the-store</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowFormsTests.cs</tests>
 public static class PerspectiveRowForms {
+  private static readonly ConcurrentDictionary<Type, object> _forms = new();
+
   /// <summary>Registers a read model's row form. Idempotent: the last registration wins.</summary>
   /// <typeparam name="TModel">The read model.</typeparam>
   /// <param name="physicalFieldValues">The model's physical column values, or null for a model with none.</param>
   /// <param name="stripPhysicalFields">The model as its document is written.</param>
   public static void Register<TModel>(
       Func<TModel, Dictionary<string, object?>?> physicalFieldValues,
-      Func<TModel, TModel> stripPhysicalFields) where TModel : class =>
-    throw new NotImplementedException();
+      Func<TModel, TModel> stripPhysicalFields) where TModel : class {
+    ArgumentNullException.ThrowIfNull(physicalFieldValues);
+    ArgumentNullException.ThrowIfNull(stripPhysicalFields);
+    _forms[typeof(TModel)] = new PerspectiveRowForm<TModel>(physicalFieldValues, stripPhysicalFields);
+  }
 
   /// <summary>The read model's row form, when a generated perspective registered one.</summary>
   /// <typeparam name="TModel">The read model.</typeparam>
   /// <param name="form">The registered form, or null.</param>
   /// <returns>Whether the model is registered.</returns>
   public static bool TryGet<TModel>([global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PerspectiveRowForm<TModel>? form)
-      where TModel : class =>
-    throw new NotImplementedException();
+      where TModel : class {
+    form = _forms.TryGetValue(typeof(TModel), out var registered) ? (PerspectiveRowForm<TModel>)registered : null;
+    return form is not null;
+  }
 }
 
 /// <summary>A read model's row form (<see cref="PerspectiveRowForms"/>).</summary>
@@ -39,7 +48,13 @@ public static class PerspectiveRowForms {
 /// <docs>operations/testing/read-model-sql#seeding-through-the-store</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowFormsTests.cs</tests>
 public sealed class PerspectiveRowForm<TModel> where TModel : class {
-  internal PerspectiveRowForm() { }
+  private readonly Func<TModel, Dictionary<string, object?>?> _physicalFieldValues;
+  private readonly Func<TModel, TModel> _stripPhysicalFields;
+
+  internal PerspectiveRowForm(Func<TModel, Dictionary<string, object?>?> physicalFieldValues, Func<TModel, TModel> stripPhysicalFields) {
+    _physicalFieldValues = physicalFieldValues;
+    _stripPhysicalFields = stripPhysicalFields;
+  }
 
   /// <summary>
   /// The row the runner writes for <paramref name="model"/>: the document, stripped only when the model has physical
@@ -47,6 +62,8 @@ public sealed class PerspectiveRowForm<TModel> where TModel : class {
   /// </summary>
   /// <param name="model">The model.</param>
   /// <returns>The document and the physical values.</returns>
-  public (TModel Document, Dictionary<string, object?>? PhysicalFieldValues) Of(TModel model) =>
-    throw new NotImplementedException();
+  public (TModel Document, Dictionary<string, object?>? PhysicalFieldValues) Of(TModel model) {
+    var values = _physicalFieldValues(model);
+    return (values is null ? model : _stripPhysicalFields(model), values);
+  }
 }
