@@ -54,8 +54,10 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
   public string Name => "received-stream-resequence";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    _ = await ResequenceAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await ResequenceAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle when one is due, and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: the options, the clock and the re-sequence.</param>

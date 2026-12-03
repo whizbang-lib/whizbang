@@ -78,8 +78,10 @@ public sealed partial class UnregisteredPerspectiveCleanupStep : IMaintenanceSte
   public string Name => "unregistered-perspective-cleanup";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    await CleanAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    await CleanAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: <see cref="PerspectiveWorkerOptions"/>, the perspective

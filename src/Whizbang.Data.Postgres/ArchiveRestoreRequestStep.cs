@@ -81,7 +81,12 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   public string Name => "archive-restore-requests";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     var database = services.GetRequiredService<PostgresArchiveConnection>();
     var store = services.GetRequiredService<IArchiveStore>();

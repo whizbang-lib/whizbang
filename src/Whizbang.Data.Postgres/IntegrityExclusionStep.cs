@@ -59,8 +59,10 @@ public sealed partial class IntegrityExclusionStep : IMaintenanceStep {
   public string Name => "integrity-exclusions";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    _ = await ApplyAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await ApplyAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: the store through <see cref="PostgresArchiveConnection"/>,
