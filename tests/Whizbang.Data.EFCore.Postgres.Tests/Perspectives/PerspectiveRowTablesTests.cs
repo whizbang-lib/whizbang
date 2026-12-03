@@ -42,6 +42,21 @@ public class PerspectiveRowTablesTests {
   }
 
   [Test]
+  public async Task StoreOf_AReadModelsName_IsTheStoreItsRowIsMappedTo_AndAnyOtherName_ItselfAsync() {
+    await using var context = new SharedVectorDbContext(new DbContextOptionsBuilder<SharedVectorDbContext>()
+      .UseNpgsql("Host=unused", o => o.UseVector()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
+
+    await Assert.That(PerspectiveRowTables.StoreOf<SharedVectorDocument>(context, SharedVectorDbContext.SHARED_CONTRACT))
+      .IsEqualTo(SharedVectorDbContext.SHARED_TABLE).Because("#2773: a caller names the read model; its rows are in its store");
+    await Assert.That(PerspectiveRowTables.StoreOf<SharedVectorDocument>(context, SharedVectorDbContext.SHARED_TABLE))
+      .IsEqualTo(SharedVectorDbContext.SHARED_TABLE);
+    await Assert.That(PerspectiveRowTables.StoreOf<InlineVectorDocument>(context, SharedVectorDbContext.INLINE_TABLE))
+      .IsEqualTo(SharedVectorDbContext.INLINE_TABLE).Because("a row mapped to a table under the name given keeps it");
+    await Assert.That(PerspectiveRowTables.StoreOf<string>(context, "wh_per_unmapped"))
+      .IsEqualTo("wh_per_unmapped").Because("a model the context does not map has no store to resolve to");
+  }
+
+  [Test]
   public async Task NoFrameworkCode_AsksTheModelForARowsMappedTableName_ButTheHelperAsync() {
     var root = _findRepoRoot();
     var callers = Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
