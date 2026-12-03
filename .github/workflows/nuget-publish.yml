@@ -226,6 +226,18 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Download packages artifact
+        id: download-packages
+        timeout-minutes: 3
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name || format('nuget-packages-publish-{0}', github.run_id) }}
+          path: ./packages
+
+      - name: Download packages artifact (retry)
+        if: steps.download-packages.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.artifact-name || format('nuget-packages-publish-{0}', github.run_id) }}
@@ -234,6 +246,18 @@ jobs:
       # Uploaded by nuget-push.yml's push job (same run) after attesting the packages;
       # attached to the GitHub Release below so provenance is verifiable offline too.
       - name: Download attestation bundle
+        id: download-attestation
+        timeout-minutes: 3
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: attestation-bundle-${{ github.run_id }}
+          path: ./attestations
+
+      - name: Download attestation bundle (retry)
+        if: steps.download-attestation.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: attestation-bundle-${{ github.run_id }}
