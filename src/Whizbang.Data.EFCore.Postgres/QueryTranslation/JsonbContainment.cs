@@ -384,21 +384,18 @@ public static class JsonbContainment {
         "Set membership is only compiled for a top-level member; the rewriter should not have offered this path.");
     }
 
-    var membership = _containsAny(json, "jsonb_containment_set", key, args[1]);
-    if (json.TypeMapping is not Perspectives.WhizbangIdTypeMapping) {
-      return membership;
-    }
-
-    // #2518: the documents for rows still holding the id as the object an earlier release wrote.
-    var asObject = _containsAny(json, "jsonb_strong_id_containment_set", key, args[1]);
-    return new SqlBinaryExpression(ExpressionType.OrElse, membership, asObject, typeof(bool), BoolTypeMapping.Default);
+    // A strongly-typed id never arrives here (#2518): the rewriter offers set membership only for a string, Guid, int or
+    // long member, and an id compared through its Guid reaches this translation still converted, which the shape check
+    // above refuses. An `in` over ids is answered by the equalities of each candidate (Emit, both forms) or by the
+    // either-form `= ANY` the tolerance rewrite reads.
+    return _containsAny(json, key, args[1]);
   }
 
-  /// <summary><c>&lt;column&gt; @&gt; ANY (&lt;function&gt;('Key', &lt;values&gt;))</c>.</summary>
+  /// <summary><c>&lt;column&gt; @&gt; ANY (jsonb_containment_set('Key', &lt;values&gt;))</c>.</summary>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "As Emit: the containment operator has no public expression type.")]
-  private static PgUnknownBinaryExpression _containsAny(JsonScalarExpression json, string function, string key, SqlExpression values) {
+  private static PgUnknownBinaryExpression _containsAny(JsonScalarExpression json, string key, SqlExpression values) {
     var documents = new SqlFunctionExpression(
-      function,
+      "jsonb_containment_set",
       [new SqlConstantExpression(key, typeof(string), StringTypeMapping.Default), values],
       nullable: true,
       argumentsPropagateNullability: _argumentsPropagateNullability,
