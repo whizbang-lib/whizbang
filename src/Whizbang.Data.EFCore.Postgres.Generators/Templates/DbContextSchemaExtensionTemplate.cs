@@ -119,9 +119,15 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     var segmentConnectionFactory = Whizbang.Data.EFCore.Postgres.SchemaBoundaryConnections.Resolve(dbContext, initConnectionString, null);
     await dbContext.Database.OpenConnectionAsync(cancellationToken);
     try {
+      // A host provisions the extensions the read models need at its capability stage; there is no host here.
+      var connection = (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection();
+      var ct = cancellationToken;
+      // __ENSURE_REQUIRED_EXTENSIONS__
       foreach (var sql in statements) {
         await _applySchemaSqlAsync(dbContext, segmentConnectionFactory, sql, logger, cancellationToken);
       }
+      // A type the SQL created (pgvector's) is read by the connections opened after it.
+      await connection.ReloadTypesAsync(cancellationToken);
     } finally {
       await dbContext.Database.CloseConnectionAsync();
     }
