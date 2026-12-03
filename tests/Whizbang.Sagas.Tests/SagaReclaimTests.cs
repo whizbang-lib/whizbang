@@ -54,6 +54,21 @@ public class SagaReclaimTests {
   }
 
   /// <summary>
+  /// The trigger the instance that closed the books schedules is armed under the run's reclaim claim, so the
+  /// stranded-saga sweep, which arms one for a closed run that has none, leaves this run alone (#2744).
+  /// </summary>
+  [Test]
+  public async Task Close_ArmsTheReclaimUnderTheRunsReclaimClaimAsync() {
+    var (svc, emitter, _) = _build();
+    var ctx = _ctx();
+
+    await svc.CompleteSagaAsync(ctx, SagaStatus.Completed, "a", 1, 0, 1, CancellationToken.None);
+
+    await Assert.That(emitter.Published.OfType<SagaReclaimDueEvent>()).Count().IsEqualTo(1);
+    await Assert.That(emitter.Claims.IsHeld(SagaReclaimGuard.ClaimKey(svc.Name, ctx.SagaId))).IsTrue();
+  }
+
+  /// <summary>
   /// An instance that loses the closed claim to another instance between its check and its publish schedules nothing:
   /// the instance that closed the books schedules the reclaim.
   /// </summary>

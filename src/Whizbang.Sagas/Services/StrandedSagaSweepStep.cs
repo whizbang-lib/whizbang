@@ -32,6 +32,10 @@ public sealed partial class StrandedSagaSweepStep(ILogger<StrandedSagaSweepStep>
     TypeNameFormatter.Format(typeof(SagaCompletionWatchdogTickEvent)),
   ];
 
+  private static readonly string[] _reclaimTypeNames = [
+    TypeNameFormatter.Format(typeof(SagaReclaimDueEvent)),
+  ];
+
   /// <inheritdoc />
   public string Name => "stranded-saga-sweep";
 
@@ -58,12 +62,17 @@ public sealed partial class StrandedSagaSweepStep(ILogger<StrandedSagaSweepStep>
     }
   }
 
-  /// <summary>Answers from the work coordinator's outbox and inbox; unknown when there is none.</summary>
+  /// <summary>Answers from the work coordinator's outbox and inbox, for ticks and reclaim triggers; unknown when there is none.</summary>
   private sealed class CoordinatorWakeLookup(IWorkCoordinator? coordinator) : ISagaWakeLookup {
     public Task<IReadOnlySet<Guid>?> WithPendingWakeAsync(IReadOnlyList<Guid> sagaIds, CancellationToken cancellationToken)
       => coordinator is null
         ? Task.FromResult<IReadOnlySet<Guid>?>(null)
         : coordinator.GetStreamsWithPendingMessagesAsync(sagaIds, _tickTypeNames, cancellationToken);
+
+    public Task<IReadOnlySet<Guid>?> WithPendingReclaimAsync(IReadOnlyList<Guid> sagaIds, CancellationToken cancellationToken)
+      => coordinator is null
+        ? Task.FromResult<IReadOnlySet<Guid>?>(null)
+        : coordinator.GetStreamsWithPendingMessagesAsync(sagaIds, _reclaimTypeNames, cancellationToken);
   }
 
   [LoggerMessage(Level = LogLevel.Information,

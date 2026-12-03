@@ -25,6 +25,9 @@ public class StrandedSagaSweepStepTests {
   private static readonly string _tickTypeName =
     EventTypeMatchingHelper.NormalizeTypeName(TypeNameFormatter.AssemblyQualifiedName(typeof(SagaCompletionWatchdogTickEvent)));
 
+  private static readonly string _reclaimTypeName =
+    EventTypeMatchingHelper.NormalizeTypeName(TypeNameFormatter.AssemblyQualifiedName(typeof(SagaReclaimDueEvent)));
+
   private static (StrandedSagaSweepStep Step, IServiceProvider Services, LogSink Log) _build(
       IWorkCoordinator? coordinator, params ISagaWatchdogParticipant[] participants) {
     var services = new ServiceCollection();
@@ -53,6 +56,29 @@ public class StrandedSagaSweepStepTests {
     await Assert.That(coordinator.AskedStreams.Single()).IsEquivalentTo([waiting, stopped]);
     await Assert.That(coordinator.AskedTypes.Single()).IsEquivalentTo([_tickTypeName])
       .Because("only a watchdog tick is a wake; any other message on the saga's stream is not");
+  }
+
+  /// <summary>
+  /// The step answers which closed runs still have a reclaim trigger coming from the coordinator's outbox and inbox,
+  /// asking about the trigger's type alone (#2744); with no coordinator it cannot tell.
+  /// </summary>
+  [Test]
+  public async Task Step_AsksTheCoordinatorForPendingReclaimTriggersAsync() {
+    var waiting = Guid.Parse("00000000-0000-0000-0000-000000000004");
+    var coordinator = new PendingCoordinator(new HashSet<Guid> { waiting });
+    var participant = new ReclaimAskingParticipant("A", [waiting]);
+    var unanswered = new ReclaimAskingParticipant("B", [waiting]);
+    var (step, services, _) = _build(coordinator, participant);
+    var (noCoordinatorStep, noCoordinatorServices, _) = _build(null, unanswered);
+
+    await step.RunAsync(services, CancellationToken.None);
+    await noCoordinatorStep.RunAsync(noCoordinatorServices, CancellationToken.None);
+
+    await Assert.That(participant.Answer).IsEquivalentTo([waiting]);
+    await Assert.That(coordinator.AskedTypes.Single()).IsEquivalentTo([_reclaimTypeName])
+      .Because("only a reclaim trigger answers whether a closed run's reclaim is armed");
+    await Assert.That(unanswered.Asked).IsTrue();
+    await Assert.That(unanswered.Answer).IsNull();
   }
 
   [Test]
@@ -144,6 +170,21 @@ public class StrandedSagaSweepStepTests {
     public async Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) {
       Asked = true;
       Answer = await wakes.WithPendingWakeAsync(ids, cancellationToken);
+      return 0;
+    }
+  }
+
+  private sealed class ReclaimAskingParticipant(string name, IReadOnlyList<Guid> ids) : ISagaWatchdogParticipant {
+    public bool Asked { get; private set; }
+    public IReadOnlySet<Guid>? Answer { get; private set; }
+    public string SagaName => name;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
+    public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken)
+      => Task.FromResult(WatchdogTickOutcome.ReArmed);
+    public async Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) {
+      Asked = true;
+      Answer = await wakes.WithPendingReclaimAsync(ids, cancellationToken);
       return 0;
     }
   }
