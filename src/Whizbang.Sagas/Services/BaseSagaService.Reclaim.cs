@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Sagas.Helpers;
+using Whizbang.Sagas.Models;
 
 namespace Whizbang.Sagas.Services;
 
@@ -13,16 +14,53 @@ namespace Whizbang.Sagas.Services;
 public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStarted, TItemCompleted, TItemFailed, TCompleted, TReset, THookStarted, THookCompleted> {
 
   /// <summary>
-  /// Schedules the run's reclaim for the close plus the saga's grace, unless the saga keeps its progress. Published right
-  /// after the closing event, in the same flush, so it is stored on the saga stream after the closing event and survives
-  /// the truncate it triggers.
+  /// Schedules the run's reclaim for the close plus the saga's grace, unless the saga keeps its progress, under the run's
+  /// reclaim claim (<see cref="SagaReclaimGuard"/>) so it is armed once: by the instance that closes the books, right
+  /// after the closing event and in the same flush, so it is stored on the saga stream after the closing event and
+  /// survives the truncate it triggers; or by the stranded-saga sweep for a closed run that has none (#2744).
   /// </summary>
-  private async Task _scheduleReclaimAsync(SagaContext ctx, DateTimeOffset closedAt) {
+  /// <returns><see langword="true"/> when this call armed the trigger.</returns>
+  private async Task<bool> _scheduleReclaimAsync(SagaContext ctx, DateTimeOffset closedAt, CancellationToken cancellationToken) {
     if (_options.ProgressDispositionFor(_sagaName) == SagaProgressDisposition.Keep) {
-      return;
+      return false;
     }
     var due = new SagaReclaimDueEvent { SagaName = _sagaName, EntityId = ctx.EntityId, StreamId = ctx.SagaId, ClosedAt = closedAt };
-    await _emitter.PublishAsync(due, closedAt + _options.ReclaimGraceFor(_sagaName)).ConfigureAwait(false);
+    return await _emitter.PublishOnceAsync(
+        SagaReclaimGuard.ClaimKey(_sagaName, ctx.SagaId), due, closedAt + _options.ReclaimGraceFor(_sagaName), cancellationToken)
+      .ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// The stranded-saga sweep's share for closed runs (#2744): gives each closed run with no reclaim armed, and no trigger
+  /// still coming, its <see cref="SagaReclaimDueEvent"/>, once, in the run's tenant. A run closed before reclaiming
+  /// existed, or whose trigger failed to publish, would otherwise never be reclaimed.
+  /// </summary>
+  /// <param name="closed">The closed runs the sweep was given.</param>
+  /// <param name="held">The claims the sweep read, including each closed run's reclaim claim.</param>
+  /// <param name="wakes">Which runs still have a trigger coming; one it cannot tell about is given none.</param>
+  /// <param name="cancellationToken">Cancels the sweep.</param>
+  private async Task _armMissingReclaimsAsync(
+      IReadOnlyList<IncompleteSaga> closed, IReadOnlySet<string> held, ISagaWakeLookup wakes, CancellationToken cancellationToken) {
+    var unarmed = closed.Where(c => !held.Contains(SagaReclaimGuard.ClaimKey(_sagaName, c.Saga.Id))).ToList();
+    if (unarmed.Count == 0) {
+      return;
+    }
+    // Unknown is answered as "a trigger is coming", as for ticks: a run left for the next sweep costs one interval.
+    var coming = await wakes.WithPendingReclaimAsync([.. unarmed.Select(c => c.Saga.Id)], cancellationToken).ConfigureAwait(false);
+    if (coming is null) {
+      return;
+    }
+    var now = _options.TimeProvider.GetUtcNow();
+    var armed = 0;
+    foreach (var (saga, tenantId) in unarmed.Where(c => !coming.Contains(c.Saga.Id))) {
+      if (await _sweepSafelyAsync(saga, tenantId, ct => _scheduleReclaimAsync(_contextOf(saga), saga.ClosedAt ?? now, ct), cancellationToken)
+            .ConfigureAwait(false)) {
+        armed++;
+      }
+    }
+    if (armed > 0) {
+      LogReclaimArmedBySweep(_logger, armed, _sagaName, null);
+    }
   }
 
   /// <summary>

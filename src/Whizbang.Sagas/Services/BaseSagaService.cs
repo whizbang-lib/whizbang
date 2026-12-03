@@ -942,7 +942,9 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// <remarks>
   /// Override to enumerate them from the saga projection, across tenants. The default returns none,
   /// and the sweep then does nothing for this saga, which is how every saga service behaved before
-  /// the sweep existed. Returning sagas that are already complete is harmless; they are skipped.
+  /// the sweep existed. Returning sagas that are already complete is harmless; they are skipped. A
+  /// closed run returned (its projection records the closure, or its closed claim is held) is given its
+  /// reclaim trigger when it has none and none is coming, once (#2744).
   /// </remarks>
   /// <param name="cancellationToken">Cancels the read.</param>
   /// <returns>The incomplete sagas, each with its tenant.</returns>
@@ -979,6 +981,12 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_TickStillComing_IsNotReArmedHoweverManyIntervalsHavePassedAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_AbandonedSaga_IsNotReArmedInLaterIntervalsAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ArmsARunningSaga_BesideOneHoldingItsAbandonmentClaimAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ClosedRunWithNoReclaimTrigger_IsGivenExactlyOneAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ClosedRunThatAlreadyHasItsTrigger_IsUntouchedAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_AnotherInstanceArmsTheReclaimFirst_ThisOnePublishesNoneAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ClosedRunOfASagaThatKeepsItsProgress_IsGivenNoneAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ReclaimLookupCannotTell_ArmsNoReclaimAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_ArmingAClosedRunsReclaimFails_IsLoggedAndTheOthersAreSweptAsync</tests>
   public virtual async Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(wakes);
 
@@ -990,17 +998,30 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     //
     // A closed run is not stranded either (#2690): its projection's closure, or its closed claim, read in the same
     // claim call as the stall claims, keeps it out.
-    var candidates = (await LoadIncompleteSagasAsync(cancellationToken).ConfigureAwait(false))
+    //
+    // A closed run the sweep is given, by its projection or by its closed claim, is instead checked for its reclaim
+    // trigger (#2744): one closed before reclaiming existed, or whose trigger failed to publish, is given one.
+    var loaded = await LoadIncompleteSagasAsync(cancellationToken).ConfigureAwait(false);
+    var candidates = loaded
       .Where(c => !c.Saga.CompletionEventDispatched
                && c.Saga.TotalItems > 0
                && c.Saga.ClosedAt is null)
       .ToList();
-    if (candidates.Count == 0) {
+    var reclaims = _options.ProgressDispositionFor(_sagaName) != SagaProgressDisposition.Keep;
+    List<IncompleteSaga> closedOnProjection = reclaims ? [.. loaded.Where(c => c.Saga.ClosedAt is not null)] : [];
+    if (candidates.Count == 0 && closedOnProjection.Count == 0) {
       return 0;
     }
     var held = await _emitter.FindClaimedAsync(
-        [.. candidates.SelectMany(c => _sweepClaimKeys(c.Saga.Id))], cancellationToken)
+        [.. candidates.SelectMany(c => _sweepClaimKeys(c.Saga.Id, reclaims)),
+         .. closedOnProjection.Select(c => SagaReclaimGuard.ClaimKey(_sagaName, c.Saga.Id))], cancellationToken)
       .ConfigureAwait(false);
+    if (reclaims) {
+      await _armMissingReclaimsAsync(
+          [.. closedOnProjection, .. candidates.Where(c => held.Contains(SagaClosedGuard.ClaimKey(_sagaName, c.Saga.Id)))],
+          held, wakes, cancellationToken)
+        .ConfigureAwait(false);
+    }
 
     // A stalled run parked before deadlines existed has none, and no tick will come to arm it: the sweep arms it, so
     // the run is abandoned when its timeframe ends rather than parked for good.
@@ -1051,10 +1072,13 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   /// <summary>
   /// The claims the sweep reads for a run, in one call for every candidate: its stall and its closure, which keep it
-  /// out, and its deadline, which a stalled run without one is given.
+  /// out, its deadline, which a stalled run without one is given, and, unless the saga keeps its progress, its reclaim,
+  /// which a run its closed claim shows as closed is given when it has none.
   /// </summary>
-  private string[] _sweepClaimKeys(Guid sagaId) =>
-    [SagaStallGuard.ClaimKey(_sagaName, sagaId), SagaClosedGuard.ClaimKey(_sagaName, sagaId), SagaDeadlineGuard.ClaimKey(_sagaName, sagaId)];
+  private string[] _sweepClaimKeys(Guid sagaId, bool reclaims) => reclaims
+    ? [SagaStallGuard.ClaimKey(_sagaName, sagaId), SagaClosedGuard.ClaimKey(_sagaName, sagaId), SagaDeadlineGuard.ClaimKey(_sagaName, sagaId),
+       SagaReclaimGuard.ClaimKey(_sagaName, sagaId)]
+    : [SagaStallGuard.ClaimKey(_sagaName, sagaId), SagaClosedGuard.ClaimKey(_sagaName, sagaId), SagaDeadlineGuard.ClaimKey(_sagaName, sagaId)];
 
   /// <summary>The run a projection row describes; a row with no entity names the empty one.</summary>
   private static SagaContext _contextOf(BaseSagaModel saga) => new(saga.Id, saga.EntityId ?? Guid.Empty);
@@ -1617,7 +1641,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     };
     if (await _emitter.PublishOnceAsync(SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId), closed, cancellationToken).ConfigureAwait(false)) {
       // The instance that closed the books schedules the reclaim, in the same flush; one that lost the claim leaves it.
-      await _scheduleReclaimAsync(ctx, closed.ClosedAt).ConfigureAwait(false);
+      await _scheduleReclaimAsync(ctx, closed.ClosedAt, cancellationToken).ConfigureAwait(false);
     }
     _markClosedHere(ctx.SagaId);
   }
@@ -2153,6 +2177,9 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   [LoggerMessage(EventId = 18, Level = LogLevel.Warning, Message = "Closed run {SagaName} {SagaId} is due to have its progress reclaimed, but no closed-run reclaimer is registered (a Postgres driver registers one); nothing was reclaimed")]
   private static partial void LogReclaimUnsupported(ILogger logger, string SagaName, Guid SagaId, Exception? exception);
+
+  [LoggerMessage(EventId = 19, Level = LogLevel.Information, Message = "Armed the reclaim of {Count} closed {SagaName} run(s) that had none")]
+  private static partial void LogReclaimArmedBySweep(ILogger logger, int Count, string SagaName, Exception? exception);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Hook {HookName} already terminal on saga {SagaName} {SagaId} — skip")]
   private static partial void LogHookSkipped(ILogger logger, string HookName, string SagaName, Guid SagaId, Exception? exception);

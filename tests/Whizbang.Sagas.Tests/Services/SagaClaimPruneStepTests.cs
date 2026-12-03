@@ -189,8 +189,9 @@ public class SagaClaimPruneStepTests {
       .Where(d => d.ServiceType == typeof(RetainedClaimKeyPrefix))
       .Select(d => ((RetainedClaimKeyPrefix)d.ImplementationInstance!).KeyPrefix)
       .ToList();
-    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-deadline:", "saga-abandoned:", "saga-closed:"]);
+    await Assert.That(retained).IsEquivalentTo(["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-deadline:", "saga-abandoned:", "saga-closed:", "saga-reclaim:"]);
     await Assert.That(SagaStallGuard.ClaimKey("S", Guid.Empty)).StartsWith(SagaClaimPruneStep.STALLED_CLAIM_PREFIX);
+    await Assert.That(SagaReclaimGuard.ClaimKey("S", Guid.Empty)).StartsWith(SagaClaimPruneStep.RECLAIM_CLAIM_PREFIX);
   }
 
   /// <summary>
@@ -267,6 +268,33 @@ public class SagaClaimPruneStepTests {
 
     await Assert.That(claims.IsHeld(closedKey)).IsTrue();
     await Assert.That(SagaClaimPruneStep.SpentClaimPrefixes.Any(p => closedKey.StartsWith(p, StringComparison.Ordinal))).IsFalse();
+  }
+
+  /// <summary>
+  /// A run's reclaim claim is kept for good, like its closed claim, by both the saga prune and the general expiry prune:
+  /// a closed run the stranded-saga sweep keeps seeing would otherwise be given its reclaim again each time it was
+  /// pruned (#2744).
+  /// </summary>
+  [Test]
+  public async Task ReclaimClaims_AreNeverPrunedAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var clock = new ManualClock(_now);
+    var claims = new ClaimTable(clock);
+    var services = new ServiceCollection();
+    services.AddWhizbangSagas();
+    services.AddSingleton<IClaimedEmissionStore>(claims);
+    await using var provider = services.BuildServiceProvider();
+    provider.GetRequiredService<SagaOptions>().TimeProvider = clock;
+    var reclaimKey = SagaReclaimGuard.ClaimKey("S", Guid.CreateVersion7());
+    await claims.TryClaimAsync(reclaimKey, Guid.CreateVersion7(), CancellationToken.None);
+
+    clock.Advance(TimeSpan.FromDays(3650));
+    await new ClaimedEmissionPruneStep(NullLogger<ClaimedEmissionPruneStep>.Instance, clock).RunAsync(provider, CancellationToken.None);
+    await new SagaClaimPruneStep(NullLogger<SagaClaimPruneStep>.Instance).RunAsync(provider, CancellationToken.None);
+
+    await Assert.That(claims.IsHeld(reclaimKey)).IsTrue();
+    await Assert.That(SagaClaimPruneStep.SpentClaimPrefixes.Any(p => reclaimKey.StartsWith(p, StringComparison.Ordinal))).IsFalse();
+    await Assert.That(() => SagaReclaimGuard.ClaimKey(" ", Guid.Empty)).ThrowsExactly<ArgumentException>();
   }
 
   [Test]
