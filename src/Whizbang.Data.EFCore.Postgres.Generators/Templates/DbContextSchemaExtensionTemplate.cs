@@ -126,6 +126,9 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       foreach (var sql in statements) {
         await _applySchemaSqlAsync(dbContext, segmentConnectionFactory, sql, logger, cancellationToken);
       }
+      // #2773: no instance runs here, so each read contract takes its final form, as a real deployment's does once
+      // every instance reads contracts.
+      await CloseReadContractWindowAsync(connection, logger, cancellationToken);
       // A type the SQL created (pgvector's) is read by the connections opened after it.
       await connection.ReloadTypesAsync(cancellationToken);
     } finally {
@@ -684,6 +687,8 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
           var registriesRan = await _runRecordedStepAsync(steps, connection, pass, _registriesStep, async ct => {
             await ReconcilePerspectiveRegistryAsync(dbContext, logger, ct);
             await ReconcileMessageTypeRegistryAsync(dbContext, serviceProvider, logger, ct);
+            // #2773: with no earlier release live, every read contract takes its final form now.
+            await CloseReadContractWindowAsync(connection, logger, ct);
           }, cancellationToken);
           phases.Add(("Registries", phaseSw.ElapsedMilliseconds, registriesRan ? "completed" : "skipped (hash match)"));
 
@@ -2569,6 +2574,21 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   /// after them can no longer rename into a name the pass has just created. A model with a table under both names
   /// keeps both, with a warning naming the model and the two tables.
   /// </summary>
+  /// <summary>
+  /// Closes the read contract window once no live instance of an earlier release can still write through a contract
+  /// (#2773): every contract then reads its side tables and refuses writes. Until then the read-contract-window
+  /// maintenance step asks again each cycle.
+  /// </summary>
+  private static async Task CloseReadContractWindowAsync(
+    Npgsql.NpgsqlConnection connection,
+    ILogger? logger,
+    CancellationToken cancellationToken) {
+    await using var command = connection.CreateCommand();
+    command.CommandText = @"SELECT __QUOTED_SCHEMA__.wh_close_read_contract_window()";
+    var status = (string?)await command.ExecuteScalarAsync(cancellationToken);
+    logger?.LogDebug("Read contract window: {Status}", status);
+  }
+
   private static async Task FollowPerspectiveTableRenamesAsync(
     Npgsql.NpgsqlConnection connection,
     ILogger? logger,
@@ -2586,7 +2606,10 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     command.Parameters.AddWithValue("p_service_name", "__SERVICE_NAME__");
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
     while (await reader.ReadAsync(cancellationToken)) {
-      if (reader.GetString(0) == "renamed") {
+      if (reader.GetString(0) == "contract_opened") {
+        logger?.LogInformation("Opened the read contract of {ClrType}: its rows moved from {OldTable} to its store {NewTable}, and {OldTable} is now a view of them",
+          reader.GetString(1), reader.GetString(2), reader.GetString(3));
+      } else if (reader.GetString(0) == "renamed") {
         logger?.LogInformation("Renamed the perspective table of {ClrType} from {OldTable} to {NewTable}, keeping its rows",
           reader.GetString(1), reader.GetString(2), reader.GetString(3));
       } else {

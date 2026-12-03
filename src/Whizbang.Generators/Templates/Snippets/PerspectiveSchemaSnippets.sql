@@ -4,7 +4,7 @@
 #region CREATE_TABLE_SNIPPET
 -- Perspective: __CLASS_NAME__
 -- Estimated size: ~__ESTIMATED_SIZE__ bytes
-CREATE TABLE IF NOT EXISTS __TABLE_NAME__ (
+CREATE TABLE IF NOT EXISTS __STORE_NAME__ (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   data JSONB NOT NULL,
   metadata JSONB NOT NULL,
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS __TABLE_NAME__ (
 #endregion
 
 #region CREATE_INDEXES_SNIPPET
--- Indexes for __TABLE_NAME__
+-- Indexes for __TABLE_NAME__ (on its store, __STORE_NAME__)
 -- No updated_at index (#2087): it keeps every update from being HOT. A table that declares row retention gets
 -- it from the managed-object reconcile; a model that queries UpdatedAt declares it with
 -- [PerspectiveIndex(PerspectiveRowColumns.UpdatedAt)]. The one an earlier release built here is retired.
@@ -43,8 +43,8 @@ END $$;
 -- form (t/u/o/c). EFCoreFilterableLensQuery emits WHERE scope->>'t' = ? etc.,
 -- and these btree functional indexes are what makes the planner pick index
 -- scan instead of seq_scan on large perspective tables.
-CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___tenant ON __TABLE_NAME__((scope->>'t')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___user ON __TABLE_NAME__((scope->>'u')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___organization ON __TABLE_NAME__((scope->>'o')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___customer ON __TABLE_NAME__((scope->>'c')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___tenant ON __STORE_NAME__((scope->>'t')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___user ON __STORE_NAME__((scope->>'u')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___organization ON __STORE_NAME__((scope->>'o')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___customer ON __STORE_NAME__((scope->>'c')) WHERE scope IS NOT NULL;
 #endregion

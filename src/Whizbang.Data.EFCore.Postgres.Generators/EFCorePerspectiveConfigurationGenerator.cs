@@ -700,11 +700,11 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
     }
 
     if (physicalFields.Any(f => f.IsSharedVector)) {
-      // The row is mapped to its read view, which reads each shared vector where it is and writes through to the table
-      // (EF Core 10 cannot read a JSON complex property of a row mapped to a table and a view at once). The table is
-      // recorded for the framework's own SQL, which addresses the table itself.
-      sb.AppendLine($"      entity.ToTable(\"{SharedVectorSql.View(tableName)}\");");
-      sb.AppendLine($"      entity.HasAnnotation(\"{SharedVectorSql.TABLE_ANNOTATION}\", \"{tableName}\");");
+      // The row is mapped to its write view (#2773, owner decision D3), which reads each shared vector where it is and
+      // writes through to the store (EF Core 10 cannot read a JSON complex property of a row mapped to a table and a view
+      // at once); only the framework writes it. The store is recorded for the framework's own SQL, which addresses it.
+      sb.AppendLine($"      entity.ToTable(\"{SharedVectorSql.WriteView(tableName)}\", t => t.ExcludeFromMigrations());");
+      sb.AppendLine($"      entity.HasAnnotation(\"{SharedVectorSql.TABLE_ANNOTATION}\", \"{PerspectiveTableNaming.StoreName(tableName)}\");");
       sb.AppendLine();
     }
 
@@ -995,6 +995,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
 
     return snippet
         .Replace("__MODEL_TYPE__", perspective.ModelTypeName)
+        .Replace("__STORE_NAME__", PerspectiveTableNaming.StoreName(perspective.TableName))
         .Replace("__TABLE_NAME__", perspective.TableName)
         .Replace("__SCHEMA__", effectiveSchema)
         .Replace("__DATA_GIN_INDEX__", dataIndex)

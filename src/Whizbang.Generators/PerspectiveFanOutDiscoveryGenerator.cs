@@ -108,7 +108,7 @@ public class PerspectiveFanOutDiscoveryGenerator : IIncrementalGenerator {
       .Replace("__KEY_PROPERTY__", ServiceAssemblyFactsGenerator.Literal(info.KeyProperty))
       .Replace("__KEY_MEMBER__", Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(info.KeyProperty) == Microsoft.CodeAnalysis.CSharp.SyntaxKind.None ? info.KeyProperty : "@" + info.KeyProperty)
       .Replace("__KEY_COLUMN__", ServiceAssemblyFactsGenerator.Literal(info.KeyColumn))
-      .Replace("__TABLE__", ServiceAssemblyFactsGenerator.Literal(new PerspectiveTableSource(info.TableBaseName, info.ManualTableName).TableName(tableNames)))));
+      .Replace("__TABLE__", ServiceAssemblyFactsGenerator.Literal(PerspectiveTableNaming.StoreName(new PerspectiveTableSource(info.TableBaseName, info.ManualTableName).TableName(tableNames))))));
 
     var source = TemplateUtilities.GetEmbeddedTemplate(assembly, TEMPLATE_FILE);
     source = TemplateUtilities.ReplaceHeaderRegion(assembly, source);
