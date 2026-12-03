@@ -59,7 +59,9 @@ public sealed class StreamLifecycleOptions {
     [.. Types
       .Where(t => t.Value.IdleTtl.HasValue || t.Value.MaxAge.HasValue || t.Value.KeepTailVersions.HasValue || t.Value.TenantByteCap.HasValue)
       .OrderBy(t => t.Key, StringComparer.Ordinal)
-      .Select(t => new StreamEndOfLifePolicy(t.Key, t.Value.IdleTtl, t.Value.MaxAge, t.Value.KeepTailVersions, t.Value.TenantByteCap, t.Value.Action))];
+      .Select(t => new StreamEndOfLifePolicy(t.Key, t.Value.IdleTtl, t.Value.MaxAge, t.Value.KeepTailVersions, t.Value.TenantByteCap, t.Value.Action) {
+        ClosedClaimKeyPrefix = t.Value.ClosedClaimKeyPrefix,
+      })];
 
   /// <summary>Every listed stream type's append-to-archived policy, ordered by type, as the write paths store it.</summary>
   /// <returns>One entry per listed type.</returns>
@@ -96,6 +98,14 @@ public sealed class StreamTypeLifecycleOptions {
 
   /// <summary>What happens to a stream of this type at its end of life (#1740). Default <see cref="StreamLifecycleAction.Archive"/>.</summary>
   public StreamLifecycleAction Action { get; set; } = StreamLifecycleAction.Archive;
+
+  /// <summary>
+  /// When the type is a run stream (<see cref="RunStreamDeclarations"/>, #2765), the key of a run's retained closed claim up
+  /// to the stream id; <see langword="null"/> for any other type. Set from the registered run, never from configuration.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#run-streams</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
+  public string? ClosedClaimKeyPrefix { get; internal set; }
 }
 
 /// <summary>One stream type's end-of-life triggers and action (#1740), as the disposition step passes them to the ledger.</summary>
@@ -108,4 +118,13 @@ public sealed class StreamTypeLifecycleOptions {
 /// <docs>fundamentals/events/stream-end-of-life#policies</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/StreamLifecycleOptionsBinderTests.cs</tests>
 public sealed record StreamEndOfLifePolicy(
-  string StreamType, TimeSpan? IdleTtl, TimeSpan? MaxAge, long? KeepTailVersions, long? TenantByteCap, StreamLifecycleAction Action);
+  string StreamType, TimeSpan? IdleTtl, TimeSpan? MaxAge, long? KeepTailVersions, long? TenantByteCap, StreamLifecycleAction Action) {
+  /// <summary>
+  /// When the type is a run stream (#2765), the key of a run's retained closed claim up to the stream id: an open run (no
+  /// such claim) is never picked by <see cref="IdleTtl"/>, <see cref="MaxAge"/> or <see cref="TenantByteCap"/>, which end
+  /// the whole stream. <see langword="null"/> for any other type.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#run-streams</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
+  public string? ClosedClaimKeyPrefix { get; init; }
+}

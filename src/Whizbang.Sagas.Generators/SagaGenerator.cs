@@ -234,6 +234,9 @@ public sealed class SagaGenerator : IIncrementalGenerator {
       _emitProgressRegistration(sb, info);
     }
 
+    // Every saga's runs are stored on a run stream (#2765), whatever else it declares.
+    _emitRunStreamRegistration(sb, info);
+
     var fileName = (info.Namespace is null ? "" : info.Namespace + ".") + info.ClassName + ".g.cs";
     spc.AddSource(fileName, SourceText.From(sb.ToString(), Encoding.UTF8));
   }
@@ -633,6 +636,25 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.AppendLine("  internal static void RegisterProgress() {");
     sb.Append("    global::Whizbang.Sagas.SagaProgressRegistry.Register(\"").Append(info.SagaName)
       .Append("\", global::Whizbang.Sagas.SagaProgressDisposition.").Append(disposition).AppendLine(");");
+    sb.AppendLine("  }");
+    sb.AppendLine("}");
+  }
+
+  /// <summary>
+  /// Emits the registration that makes this saga's run stream a run stream (#2765): the run's own events land on an
+  /// archived run stream (AppendToArchived AutoRestore by default) and an open run is never archived for being quiet.
+  /// </summary>
+  /// <remarks>
+  /// A module initializer for the reason the abandon registration is one: it registers the saga whether or not a service
+  /// was generated, and without the host calling an Add method.
+  /// </remarks>
+  private static void _emitRunStreamRegistration(StringBuilder sb, SagaInfo info) {
+    sb.AppendLine();
+    sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("RunStreamRegistration {");
+    sb.AppendLine(MODULE_INITIALIZER);
+    sb.AppendLine("  internal static void RegisterRunStream() {");
+    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent>(")
+      .Append(info.ClassName).AppendLine(".SagaName);");
     sb.AppendLine("  }");
     sb.AppendLine("}");
   }
