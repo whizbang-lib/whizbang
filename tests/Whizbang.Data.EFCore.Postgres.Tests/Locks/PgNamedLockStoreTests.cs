@@ -7,9 +7,9 @@ using Npgsql;
 using TUnit.Core;
 using Whizbang.Core.Locks;
 using Whizbang.Core.Notifications;
-using Whizbang.Testing.Containers;
 using Whizbang.Data.Postgres.Notifications;
 using Whizbang.Data.Postgres.OperatingMode;
+using Whizbang.Testing.Containers;
 using Whizbang.Testing.Contracts;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Locks;
