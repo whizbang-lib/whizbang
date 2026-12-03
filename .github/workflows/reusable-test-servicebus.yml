@@ -129,6 +129,19 @@ jobs:
         env:
           WHIZBANG_TEST_TIMEOUT_MULTIPLIER: '5'
 
+      # An emulator setup that fails ends the test session before any test runs, and the test platform keeps the
+      # fixture's output to itself, so the job log would say only "test session failure" with 0 tests. The fixture
+      # writes a setup report (steps, exception, both containers' logs) before it removes the containers; print it (#2759).
+      - name: Print container setup reports
+        if: failure()
+        run: |
+          find tests samples -path '*/TestResults/*-setup-*.log' -type f 2>/dev/null | while read -r report; do
+            echo "::group::$report"
+            cat "$report"
+            echo "::endgroup::"
+            echo "::error title=Container setup failed::$(head -n 1 "$report") (full report in the step log above)"
+          done
+
       # The drift guard: a Docker Hub image the manifest does not list was pulled unmirrored.
       - name: Check pulled images against the CI image manifest
         if: ${{ !cancelled() }}
@@ -182,6 +195,8 @@ jobs:
           path: |
             tests/**/TestResults/*.trx
             samples/**/TestResults/*.trx
+            tests/**/TestResults/*-setup-*.log
+            samples/**/TestResults/*-setup-*.log
           if-no-files-found: warn
           retention-days: 1
 

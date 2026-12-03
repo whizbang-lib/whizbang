@@ -60,17 +60,18 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
   public ServiceBusClient Client =>
     _client ?? throw new InvalidOperationException("Call InitializeAsync() first.");
 
-  /// <summary>
-  /// Initializes the emulator by starting docker containers.
-  /// </summary>
+  // Every setup step is recorded so a failed setup leaves a report CI prints (#2759).
+  private readonly ContainerSetupReport _report = new("ServiceBusEmulator");
+
   /// <summary>The setup step in progress, so a setup that misses its deadline can say where it stopped (#1366).</summary>
-  public string CurrentStep { get; private set; } = "not started";
+  public string CurrentStep => _report.CurrentStep;
 
-  private void _step(string step) {
-    CurrentStep = step;
-    Console.WriteLine($"[ServiceBusEmulator] {DateTimeOffset.UtcNow:HH:mm:ss} {step}");
-  }
+  private void _step(string step) => _report.Step(step);
 
+  /// <summary>
+  /// Initializes the emulator by starting docker containers. A failed setup writes
+  /// <c>TestResults/servicebus-emulator-setup-{port}.log</c> beside the test assembly before it removes the containers.
+  /// </summary>
   public async Task InitializeAsync(CancellationToken cancellationToken = default) {
     if (_isInitialized) {
       return;
@@ -175,6 +176,10 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
 
       Console.WriteLine("[ServiceBusEmulator] ✅ Emulator is ready!");
       _isInitialized = true;
+    } catch (Exception failure) {
+      // Before the cleanup below removes the containers, and with them their logs.
+      await _writeSetupReportAsync(failure, containerName);
+      throw;
     } finally {
       // Clean up on failure (keep compose file for dispose)
       if (!_isInitialized) {
@@ -187,6 +192,25 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
           File.Delete(_dockerComposeFile);
         }
       }
+    }
+  }
+
+  /// <summary>
+  /// Writes the setup report with both containers' logs. It runs on its own short deadline: the setup's token may be
+  /// the very deadline that just failed it. A report that cannot be written is said so, and never hides the failure.
+  /// </summary>
+  private async Task _writeSetupReportAsync(Exception failure, string containerName) {
+    try {
+      using var capture = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+      ContainerLog[] logs = [
+        new(containerName, await _getDockerLogsAsync(containerName, capture.Token)),
+        new($"whizbang-test-mssql-{_port}", await _getDockerLogsAsync($"whizbang-test-mssql-{_port}", capture.Token))
+      ];
+      var path = await _report.WriteAsync(
+        Path.Combine(AppContext.BaseDirectory, "TestResults"), $"servicebus-emulator-setup-{_port}.log", failure, logs, capture.Token);
+      Console.WriteLine($"[ServiceBusEmulator] Setup failed; report written to {path}");
+    } catch (Exception reportFailure) {
+      Console.WriteLine($"[ServiceBusEmulator] Setup failed and its report could not be written: {reportFailure}");
     }
   }
 
