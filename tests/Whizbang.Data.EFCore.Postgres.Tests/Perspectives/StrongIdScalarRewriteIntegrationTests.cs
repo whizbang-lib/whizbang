@@ -724,7 +724,193 @@ public class StrongIdScalarRewriteIntegrationTests {
     await Assert.That(await _journalAsync("content_hash")).IsEqualTo(StoredFormApplier.ContentHash(_rewrites().Single().Sql));
   }
 
+  /// <summary>
+  /// A schema whose gate already latched answers <c>ready</c> once every live instance writes the UUID string; a step that
+  /// settles its tables then is done for the process, as on the cycle that opened the gate, and converts no row an
+  /// earlier release writes later. It measures its budget on the system clock when given none (#2518).
+  /// </summary>
+  [Test]
+  public async Task TheMaintenanceStep_SettledWhileTheGateIsReady_IsDoneForTheProcessAsync() {
+    await _createTableAsync();
+    await _seedAsync(OLD_ROW, key: _key(1));
+    await _fleetWritesUuidStringsAsync();
+    await using (var connection = new NpgsqlConnection(_connectionString)) {
+      await connection.OpenAsync();
+      await Assert.That((await StrongIdDocumentGate.CheckAsync(connection, "public")).Status).IsEqualTo("opened");
+    }
+    var services = new ServiceCollection();
+    var connectionString = _connectionString;
+    services.AddScoped(_ => new ReadyContext(_options<ReadyContext>(connectionString)));
+    await using var provider = services.BuildServiceProvider();
+    var logger = new TestLogger<StrongIdScalarRewriteStep>();
+    var step = new StrongIdScalarRewriteStep(typeof(ReadyContext), logger);
+
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+    await _seedAsync(OLD_ROW, key: _key(2));
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+
+    await Assert.That(logger.LoggedMessages).Contains(m => m.EndsWith(": ready", StringComparison.Ordinal))
+      .Because("the gate had latched before the step asked it");
+    await Assert.That(await _objectFormKeysAsync()).IsEqualTo("02")
+      .Because("the first cycle converted row 01 and settled under a ready gate, so the second ran no rewrite");
+  }
+
+  /// <summary>
+  /// A step whose tables are settled while its schema's gate is neither open nor ready is not done for the process: once
+  /// rows to convert and a ready fleet arrive (here the journal is cleared to stand for rows written since), a later cycle
+  /// converts them (#2518).
+  /// </summary>
+  [Test]
+  public async Task TheMaintenanceStep_SettledWhileTheGateIsUnavailable_IsNotDoneForTheProcessAsync() {
+    // The table does not exist yet, so a run with no hold settles it with nothing to convert.
+    await Assert.That((await _runAsync()).Outcome).IsEqualTo(BatchedRewriteOutcome.Settled);
+    var services = new ServiceCollection();
+    var connectionString = _connectionString;
+    services.AddScoped(_ => new UnavailableGateContext(_options<UnavailableGateContext>(connectionString)));
+    await using var provider = services.BuildServiceProvider();
+    var logger = new TestLogger<StrongIdScalarRewriteStep>();
+    var step = new StrongIdScalarRewriteStep(typeof(UnavailableGateContext), logger, new FakeTimeProvider());
+
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+    await Assert.That(logger.LoggedMessages).Contains("Strong-id document gate in public: unavailable")
+      .Because("the step's run found every table settled while the schema had no gate");
+
+    await _createTableAsync();
+    await _seedAsync(OLD_ROW, key: _key(1));
+    await _executeAsync("DELETE FROM wh_stored_form_migrations");
+    await _fleetWritesUuidStringsAsync();
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+
+    await Assert.That(await _objectFormKeysAsync()).IsEqualTo("")
+      .Because("a settled run under a gate that was not open did not mark the context done");
+  }
+
+  /// <summary>
+  /// The step rewrites as the role startup migrations use when a <c>-init</c> connection is registered for its context,
+  /// not through the context's own connection string, which here reaches no server (#2518).
+  /// </summary>
+  [Test]
+  public async Task TheMaintenanceStep_RewritesThroughTheContextsInitConnection_WhenOneIsRegisteredAsync() {
+    await _createTableAsync();
+    await _seedAsync(OLD_ROW, key: _key(1));
+    await _fleetWritesUuidStringsAsync();
+    var services = new ServiceCollection();
+    services.AddScoped(_ => new InitConnectionContext(_options<InitConnectionContext>("Host=localhost;Port=1;Database=probe;Username=u;Password=p")));
+    services.AddKeyedSingleton<SchemaInitConnection>(typeof(InitConnectionContext), new SchemaInitConnection(_connectionString));
+    await using var provider = services.BuildServiceProvider();
+    var step = new StrongIdScalarRewriteStep(typeof(InitConnectionContext), timeProvider: new FakeTimeProvider());
+
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+
+    await Assert.That(await _objectFormKeysAsync()).IsEqualTo("");
+  }
+
+  /// <summary>A context with neither a <c>-init</c> connection nor a connection string of its own fails the step, naming it.</summary>
+  [Test]
+  public async Task TheMaintenanceStep_WithNoConnectionStringToRewriteWith_FailsNamingTheContextAsync() {
+    var services = new ServiceCollection();
+    services.AddScoped(_ => new NoConnectionContext(new DbContextOptionsBuilder<NoConnectionContext>()
+      .UseNpgsql(npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .Options));
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var step = new StrongIdScalarRewriteStep(typeof(NoConnectionContext), timeProvider: new FakeTimeProvider());
+
+    var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => step.RunAsync(scope.ServiceProvider, CancellationToken.None));
+
+    await Assert.That(refused!.Message).Contains(nameof(NoConnectionContext)).And.Contains("has no connection string to rewrite with");
+  }
+
+  [Test]
+  public async Task TheMaintenanceStep_WithoutAContextType_IsRefusedAsync() {
+    var refused = Assert.Throws<ArgumentNullException>(() => _ = new StrongIdScalarRewriteStep(null!));
+
+    await Assert.That(refused.ParamName).IsEqualTo("dbContextType");
+  }
+
+  /// <summary>
+  /// An empty schema is <c>public</c> to the batched rewrite, as to the schema initialization lock: the journal it reads and
+  /// writes is <c>public</c>'s, and the rows are converted (#2518).
+  /// </summary>
+  [Test]
+  public async Task ARun_ForAnEmptySchema_RewritesInPublicAsync() {
+    await _createTableAsync();
+    await _seedAsync(OLD_ROW, key: _key(1));
+
+    var run = await BatchedRewriteRunner.RunAsync(
+      new BatchedRewriteRequest(
+        () => new NpgsqlConnection(_connectionString), "", _lockId,
+        [.. _rewrites().Select(t => (t.Name, t.Sql))], TIMEOUT_SECONDS),
+      new BatchedRewriteBudget(int.MaxValue, TimeSpan.FromDays(1)),
+      hold: null,
+      applier: null,
+      new FakeTimeProvider());
+
+    await Assert.That(run.Outcome).IsEqualTo(BatchedRewriteOutcome.Settled);
+    await Assert.That(await _objectFormKeysAsync()).IsEqualTo("");
+    await Assert.That(await _journalAsync("rows_converted")).IsEqualTo("1");
+  }
+
+  /// <summary>The batched rewrite's lock key reads a null or empty schema as <c>public</c>, as the schema lock does.</summary>
+  [Test]
+  public async Task TheLockKey_OfANullOrEmptySchema_IsPublicsAsync() {
+    await Assert.That(BatchedRewriteLockKey.Compute(null)).IsEqualTo(BatchedRewriteLockKey.Compute("public"));
+    await Assert.That(BatchedRewriteLockKey.Compute("")).IsEqualTo(BatchedRewriteLockKey.Compute("public"));
+    await Assert.That(BatchedRewriteLockKey.Compute("tenant_a")).IsNotEqualTo(BatchedRewriteLockKey.Compute("public"));
+  }
+
+  /// <summary>
+  /// A live instance that cannot read the UUID string and whose registration names no service or host is still reported,
+  /// with empty names and the level it announced (#2518).
+  /// </summary>
+  [Test]
+  public async Task AnUnreadableInstanceWithoutNames_IsReportedWithEmptyNames_AndItsLevelAsync() {
+    await _fleetWritesUuidStringsAsync();
+    await using var connection = new NpgsqlConnection(_connectionString);
+    await connection.OpenAsync();
+    await Assert.That((await StrongIdDocumentGate.CheckAsync(connection, "public")).Status).IsEqualTo("opened");
+    await _executeAsync("""
+      INSERT INTO wh_service_instances (instance_id, service_name, host_name, metadata)
+      VALUES ('00000000-0000-0000-0000-000000000003', NULL, NULL, '{"strong_id_document_level":0}')
+      """);
+
+    var answer = await StrongIdDocumentGate.CheckAsync(connection, "public");
+
+    await Assert.That(answer.Unreadable).Count().IsEqualTo(1);
+    await Assert.That(answer.Unreadable[0].InstanceId).IsEqualTo(Guid.Parse("00000000-0000-0000-0000-000000000003"));
+    await Assert.That(answer.Unreadable[0].ServiceName).IsEqualTo(string.Empty);
+    await Assert.That(answer.Unreadable[0].HostName).IsEqualTo(string.Empty);
+    await Assert.That(answer.Unreadable[0].StrongIdDocumentLevel).IsEqualTo("0");
+  }
+
   // Contexts of their own type, so the step's per-process memory of a settled context is not another test's.
+  private sealed class ReadyContext(DbContextOptions<ReadyContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => _mapRow(modelBuilder);
+  }
+
+  private sealed class UnavailableGateContext(DbContextOptions<UnavailableGateContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => _mapRow(modelBuilder);
+  }
+
+  private sealed class InitConnectionContext(DbContextOptions<InitConnectionContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => _mapRow(modelBuilder);
+  }
+
+  private sealed class NoConnectionContext(DbContextOptions<NoConnectionContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => _mapRow(modelBuilder);
+  }
+
   private sealed class WaitingContext(DbContextOptions<WaitingContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) => _mapRow(modelBuilder);
   }

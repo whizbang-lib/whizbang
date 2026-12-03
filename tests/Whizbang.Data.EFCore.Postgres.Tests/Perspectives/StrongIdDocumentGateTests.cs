@@ -311,6 +311,33 @@ public class StrongIdDocumentGateTests : EFCoreTestBase {
       .Because("the hold moved to the name the server gives the database");
   }
 
+  /// <summary>
+  /// A connection opened synchronously learns the server's name for its database the same way: asked once, the hold
+  /// recorded under the provisional name follows it, and the next resolve answers from what was learned.
+  /// </summary>
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "S6966:Awaitable method should be used", Justification = "The synchronous open and resolve are what is under test.")]
+  public async Task Resolve_OnASynchronouslyOpenedConnection_AsksTheServerOnce_AndTheHoldFollowsItsNameAsync() {
+    var fresh = await Whizbang.Testing.Containers.PerTestDatabaseFactory.CreateAsync("sync_resolve");
+    try {
+      await using var conn = new NpgsqlConnection(fresh.ConnectionString);
+      StrongIdDocumentGate.HoldUnasked(conn, "sync_unasked");
+      var provisional = PostgresServerDatabase.KeyOf(conn);
+      conn.Open();
+
+      var first = PostgresServerDatabase.Resolve(conn);
+      var second = PostgresServerDatabase.Resolve(conn);
+
+      await Assert.That(first).IsEqualTo(fresh.Name);
+      await Assert.That(second).IsEqualTo(first);
+      await Assert.That(StrongIdDocumentForms.IsHeld(provisional, "sync_unasked")).IsFalse();
+      await Assert.That(StrongIdDocumentForms.IsHeld(fresh.Name, "sync_unasked")).IsTrue()
+        .Because("asking the server moved the hold to the name it gives the database");
+    } finally {
+      await Whizbang.Testing.Containers.PerTestDatabaseFactory.DropAsync(fresh.Name);
+    }
+  }
+
   [Test]
   [Arguments("ready", StrongIdDocumentGateState.Ready)]
   [Arguments("opened", StrongIdDocumentGateState.Open)]

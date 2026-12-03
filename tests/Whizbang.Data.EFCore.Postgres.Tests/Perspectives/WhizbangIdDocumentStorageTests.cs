@@ -72,6 +72,40 @@ public class WhizbangIdDocumentStorageTests {
     public ProbeDocument Data { get; set; } = new();
   }
 
+  /// <summary>A document whose id is a public field rather than a property.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1051:Do not declare visible instance fields", Justification = "The id is a field on purpose: the convention maps a field-backed id too.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S1104:Fields should not have public accessibility", Justification = "The id is a field on purpose: the convention maps a field-backed id too.")]
+  public sealed class FieldDocument {
+    public TestOrderId OrderId;
+    public string Name { get; set; } = "";
+  }
+
+  public sealed class FieldRow {
+    public Guid Id { get; set; }
+    public FieldDocument Data { get; set; } = new();
+  }
+
+  /// <summary>A hand-written context mapping a document whose id is a field, calling the convention as a generated context does.</summary>
+  private sealed class FieldConventionContext(DbContextOptions options) : DbContext(options) {
+    public DbSet<FieldRow> Rows => Set<FieldRow>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<FieldRow>(entity => {
+        entity.ToTable("wh_per_probe_field");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.ComplexProperty(e => e.Data, d => {
+          d.ToJson("data");
+          d.ComplexProperty(x => x.OrderId);
+        });
+      });
+      WhizbangIdConvention.Apply(modelBuilder, this);
+    }
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+      WhizbangIdConvention.Configure(optionsBuilder);
+  }
+
   private abstract class ProbeContext(DbContextOptions options) : DbContext(options) {
     public DbSet<ProbeRow> Rows => Set<ProbeRow>();
 
@@ -240,7 +274,8 @@ public class WhizbangIdDocumentStorageTests {
 
     await using var connection = await _dataSource.OpenConnectionAsync();
     await using var create = new NpgsqlCommand(
-      "CREATE TABLE wh_per_probe (id uuid PRIMARY KEY, data jsonb NOT NULL); CREATE TABLE wh_per_probe_list (id uuid PRIMARY KEY, data jsonb NOT NULL)",
+      "CREATE TABLE wh_per_probe (id uuid PRIMARY KEY, data jsonb NOT NULL); CREATE TABLE wh_per_probe_list (id uuid PRIMARY KEY, data jsonb NOT NULL); "
+      + "CREATE TABLE wh_per_probe_field (id uuid PRIMARY KEY, data jsonb NOT NULL)",
       connection);
     await create.ExecuteNonQueryAsync();
   }
@@ -853,6 +888,90 @@ public class WhizbangIdDocumentStorageTests {
     await Assert.That(frozenBuilder.Options).IsSameReferenceAs(frozen);
   }
 
+  /// <summary>The core options a builder's options carry, if any.</summary>
+  private static Microsoft.EntityFrameworkCore.Infrastructure.CoreOptionsExtension? _core(DbContextOptions options) =>
+    options.FindExtension<Microsoft.EntityFrameworkCore.Infrastructure.CoreOptionsExtension>();
+
+  /// <summary>
+  /// Options that name a relational provider but carry no core options at all (built through the options builder's
+  /// infrastructure, as a provider's own extension method does) get everything a context with strongly-typed ids needs:
+  /// the query postprocessor, the migrations model differ and the interceptor that learns the server's database name;
+  /// configuring them again adds the interceptor only once.
+  /// </summary>
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The provider's options extension is what a provider's own extension method adds; built directly so no core options come with it.")]
+  public async Task Configure_OnRelationalOptionsWithoutCoreOptions_AddsWhatIdsNeed_OnceAsync() {
+    var builder = new DbContextOptionsBuilder();
+    ((Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptionsBuilderInfrastructure)builder).AddOrUpdateExtension(
+      (Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure.Internal.NpgsqlOptionsExtension)
+        new Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure.Internal.NpgsqlOptionsExtension().WithConnectionString("Host=unused"));
+    await Assert.That(_core(builder.Options)).IsNull();
+
+    WhizbangIdConvention.Configure(builder);
+    WhizbangIdConvention.Configure(builder);
+
+    var core = _core(builder.Options)!;
+    await Assert.That(core.ReplacedServices!.Keys.Select(k => k.Item1).ToList()).IsEquivalentTo([
+      typeof(Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory),
+      typeof(Microsoft.EntityFrameworkCore.Migrations.IMigrationsModelDiffer)]);
+    await Assert.That(core.Interceptors!.Count(i => ReferenceEquals(i, ServerDatabaseNameInterceptor.Instance))).IsEqualTo(1)
+      .Because("the second Configure found the interceptor already there");
+    await Assert.That(WhizbangIdConvention.CarriesThePostprocessor(builder.Options)).IsTrue();
+  }
+
+  /// <summary>
+  /// Whether options carry Whizbang's query postprocessor: not when they carry no core options, none replaced, or an
+  /// unrelated postprocessor of their own; yes for Whizbang's or one derived from it.
+  /// </summary>
+  [Test]
+  public async Task CarriesThePostprocessor_OnlyForWhizbangsOrOneDerivedFromItAsync() {
+    static DbContextOptions npgsql(Action<DbContextOptionsBuilder>? more = null) {
+      var builder = new DbContextOptionsBuilder().UseNpgsql("Host=unused");
+      more?.Invoke(builder);
+      return builder.Options;
+    }
+
+    await Assert.That(WhizbangIdConvention.CarriesThePostprocessor(new DbContextOptionsBuilder().Options)).IsFalse();
+    await Assert.That(WhizbangIdConvention.CarriesThePostprocessor(npgsql())).IsFalse();
+    await Assert.That(WhizbangIdConvention.CarriesThePostprocessor(npgsql(b =>
+      b.ReplaceService<Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory, OwnPostprocessorFactory>()))).IsFalse();
+    await Assert.That(WhizbangIdConvention.CarriesThePostprocessor(npgsql(b =>
+      b.ReplaceService<Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory, CountingPostprocessorFactory>()))).IsTrue();
+    await Assert.That(WhizbangIdConvention.CarriesThePostprocessor(
+      new DbContextOptionsBuilder().UseNpgsql("Host=unused", n => n.UseWhizbangFunctions()).Options)).IsTrue();
+  }
+
+  /// <summary>
+  /// The migrations model differ is given to options that have none of their own, including options that carry no core
+  /// options yet, and a differ of the application's own is left in place.
+  /// </summary>
+  [Test]
+  public async Task ReplaceMigrationsModelDiffer_LeavesADifferOfTheApplicationsOwnAsync() {
+    var bare = new DbContextOptionsBuilder();
+    var own = new DbContextOptionsBuilder()
+      .ReplaceService<Microsoft.EntityFrameworkCore.Migrations.IMigrationsModelDiffer, OwnModelDiffer>();
+
+    WhizbangIdConvention.ReplaceMigrationsModelDiffer(bare);
+    WhizbangIdConvention.ReplaceMigrationsModelDiffer(own);
+
+    static Type? differ(DbContextOptions options) =>
+      _core(options)?.ReplacedServices?.FirstOrDefault(r => r.Key.Item1 == typeof(Microsoft.EntityFrameworkCore.Migrations.IMigrationsModelDiffer)).Value;
+    await Assert.That(differ(bare.Options)).IsEqualTo(typeof(WhizbangIdMigrationsModelDiffer));
+    await Assert.That(differ(own.Options)).IsEqualTo(typeof(OwnModelDiffer));
+  }
+
+  /// <summary>A migrations model differ of an application's own; never built here.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "Stands for an application's own differ; only its type is registered.")]
+  private sealed class OwnModelDiffer(
+      Microsoft.EntityFrameworkCore.Storage.IRelationalTypeMappingSource typeMappingSource,
+      Microsoft.EntityFrameworkCore.Migrations.IMigrationsAnnotationProvider migrationsAnnotationProvider,
+      Microsoft.EntityFrameworkCore.Metadata.IRelationalAnnotationProvider relationalAnnotationProvider,
+      Microsoft.EntityFrameworkCore.Update.Internal.IRowIdentityMapFactory rowIdentityMapFactory,
+      Microsoft.EntityFrameworkCore.Update.Internal.CommandBatchPreparerDependencies commandBatchPreparerDependencies)
+      : Microsoft.EntityFrameworkCore.Migrations.Internal.MigrationsModelDiffer(
+        typeMappingSource, migrationsAnnotationProvider, relationalAnnotationProvider, rowIdentityMapFactory,
+        commandBatchPreparerDependencies);
+
   private async Task _executeUpdateWhileTheGateIsClosedAsync<T>(Func<SqlCapture, T> create) where T : ProbeContext {
     using var form = StrongIdDocumentForms.ScopeTo(uuidString: false);
     var (order, newOrder, newParent) = (TestOrderId.New(), TestOrderId.New(), TestOrderId.New());
@@ -970,5 +1089,88 @@ public class WhizbangIdDocumentStorageTests {
     var matched = await db.Rows.AsNoTracking().Where(r => r.Data.OrderIds.Contains(wanted)).Select(r => r.Id).ToListAsync();
 
     await Assert.That(matched).IsEquivalentTo([rowId]);
+  }
+
+  /// <summary>
+  /// An id held in a public field rather than a property is mapped by the convention as a scalar too: written as its UUID
+  /// string, read back, and found by an id predicate (#2518).
+  /// </summary>
+  [Test]
+  public async Task Convention_AnIdHeldInAField_IsAScalarWrittenAsItsUuidStringAsync() {
+    using var form = StrongIdDocumentForms.ScopeTo(uuidString: true);
+    var orderId = TestOrderId.New();
+    var row = new FieldRow { Id = Guid.CreateVersion7(), Data = new FieldDocument { OrderId = orderId, Name = "field" } };
+    await using var db = _context(o => new FieldConventionContext(o));
+    db.Rows.Add(row);
+    await db.SaveChangesAsync();
+
+    var mapped = db.Model.FindEntityType(typeof(FieldRow))!.FindComplexProperty(nameof(FieldRow.Data))!.ComplexType
+      .FindProperty(nameof(FieldDocument.OrderId));
+    var found = await db.Rows.AsNoTracking().Where(r => r.Data.OrderId == orderId).Select(r => r.Data.OrderId).ToListAsync();
+
+    await Assert.That(mapped).IsNotNull().Because("the id is a scalar property of the document, not a complex type");
+    await Assert.That(mapped!.FieldInfo).IsNotNull();
+    await Assert.That(mapped.PropertyInfo).IsNull();
+    await using (var connection = await _dataSource!.OpenConnectionAsync())
+    await using (var select = new NpgsqlCommand("SELECT data::text FROM wh_per_probe_field WHERE id = @id", connection)) {
+      select.Parameters.AddWithValue("id", row.Id);
+      await Assert.That((string)(await select.ExecuteScalarAsync())!).Contains($"\"OrderId\": \"{orderId.Value}\"");
+    }
+    await Assert.That(found).IsEquivalentTo([orderId]);
+  }
+
+  /// <summary>
+  /// A collection element's id compared beside another member of the element: the record set reads the id in either
+  /// stored form and the other member as it is, so a row still in the object form is found, and only when both match (#2518).
+  /// </summary>
+  [Test]
+  public async Task Whizbang_ACollectionElementsIdBesideAnotherMember_IsFoundInEitherFormAsync() {
+    var lineId = TestOrderId.New();
+    var old = _row(TestOrderId.New(), null, lineId);
+    await using (var structural = _context(o => new StructuralContext(o))) {
+      structural.Rows.Add(old);
+      await structural.SaveChangesAsync();
+    }
+    await Assert.That(await _storedTextAsync(old.Id)).Contains("\"LineId\": {\"Value\"");
+    await using var db = _context(o => new WhizbangContext(o));
+    var rows = db.Rows.AsNoTracking();
+
+    var matching = await rows.Where(r => r.Data.Lines.Any(l => l.LineId == lineId && l.Quantity == 2)).Select(r => r.Id).ToListAsync();
+    var otherQuantity = await rows.Where(r => r.Data.Lines.Any(l => l.LineId == lineId && l.Quantity == 3)).Select(r => r.Id).ToListAsync();
+
+    await Assert.That(matching).IsEquivalentTo([old.Id]);
+    await Assert.That(otherQuantity).IsEmpty();
+  }
+
+  /// <summary>
+  /// An id written into the statement as a literal is set in the form the gate allows, and a null written as a literal
+  /// is set as JSON null, in either form (#2518).
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task Whizbang_ExecuteUpdateWithConstants_SetsTheIdInTheGatesForm_AndNullAsJsonNullAsync(bool uuidString) {
+    using var form = StrongIdDocumentForms.ScopeTo(uuidString);
+    // Literals, which Entity Framework keeps as constants in the statement rather than parameters; the database is the test's own.
+    var (order, parent) = (new TestOrderId(new Guid("01a203cc-54ef-7441-8295-5a6cdae706e6")), new TestOrderId(new Guid("01a203cc-54ef-7441-82a2-a1d1e91a4852")));
+    var row = _row(TestOrderId.New(), TestOrderId.New(), TestOrderId.New());
+    await using var db = _context(o => new WhizbangContext(o));
+    db.Rows.Add(row);
+    await db.SaveChangesAsync();
+
+    await db.Rows.Where(r => r.Id == row.Id).ExecuteUpdateAsync(s => s
+      .SetProperty(r => r.Data.OrderId, new TestOrderId(new Guid("01a203cc-54ef-7441-8295-5a6cdae706e6")))
+      .SetProperty(r => r.Data.ParentId, (TestOrderId?)new TestOrderId(new Guid("01a203cc-54ef-7441-82a2-a1d1e91a4852"))));
+    var afterSet = await _storedTextAsync(row.Id);
+    await db.Rows.Where(r => r.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.Data.ParentId, (TestOrderId?)null));
+
+    var expectedOrder = uuidString ? $"\"OrderId\": \"{order.Value}\"" : $"\"OrderId\": {{\"Value\": \"{order.Value}\"}}";
+    var expectedParent = uuidString ? $"\"ParentId\": \"{parent.Value}\"" : $"\"ParentId\": {{\"Value\": \"{parent.Value}\"}}";
+    await Assert.That(afterSet).Contains(expectedOrder);
+    await Assert.That(afterSet).Contains(expectedParent);
+    await Assert.That(await _storedTextAsync(row.Id)).Contains("\"ParentId\": null");
+    var reread = await db.Rows.AsNoTracking().Where(r => r.Id == row.Id).Select(r => new { r.Data.OrderId, r.Data.ParentId }).SingleAsync();
+    await Assert.That(reread.OrderId).IsEqualTo(order);
+    await Assert.That(reread.ParentId).IsNull();
   }
 }

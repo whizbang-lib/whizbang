@@ -208,4 +208,32 @@ public class StrongIdTrackedSaveFormTests {
     select.Parameters.AddWithValue(nameof(row), row);
     return (string)(await select.ExecuteScalarAsync())!;
   }
+
+  /// <summary>A context on a provider that is not relational, such as an in-memory store.</summary>
+  private sealed class InMemoryTargetContext(DbContextOptions<InMemoryTargetContext> options) : DbContext(options);
+
+  /// <summary>
+  /// A context with no relational connection names no database, so a write it makes targets the schema under no
+  /// database's name: the UUID string only once that schema's gate is open there, the object form while it is held.
+  /// </summary>
+  [Test]
+  public async Task Of_AContextThatIsNotRelational_TargetsTheSchemaUnderNoDatabaseAsync() {
+    var (held, open) = ("in_memory_held_" + Guid.CreateVersion7().ToString("N"), "in_memory_open_" + Guid.CreateVersion7().ToString("N"));
+    // Held first, so this process never knows only open schemas because of this test.
+    StrongIdDocumentForms.Hold(null, held);
+    StrongIdDocumentForms.Open(null, open);
+    await using var context = new InMemoryTargetContext(new DbContextOptionsBuilder<InMemoryTargetContext>()
+      .UseInMemoryDatabase("strong-id-target-" + Guid.CreateVersion7().ToString("N"))
+      .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
+      .Options);
+
+    bool writesTo(string schema) {
+      using (Whizbang.Data.EFCore.Postgres.Perspectives.StrongIdDocumentTarget.Of(context, schema)) {
+        return WhizbangIdDocumentForm.WritesUuidString;
+      }
+    }
+
+    await Assert.That(writesTo(open)).IsTrue();
+    await Assert.That(writesTo(held)).IsFalse();
+  }
 }

@@ -678,6 +678,44 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   }
 
   /// <summary>
+  /// Only an override of Entity Framework's <c>OnConfiguring(DbContextOptionsBuilder)</c> is the consumer's own: a method
+  /// that only shares its name, one that overrides nothing or one that overrides an overload with another parameter list,
+  /// gets no WHIZ711, and the generated context still overrides <c>OnConfiguring</c> (#2518).
+  /// </summary>
+  [Test]
+  [Arguments("public void OnConfiguring(string reason) { }", "")]
+  [Arguments(
+    "protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder, int attempt) { }",
+    "public abstract class AttemptingContext : DbContext {\n  protected AttemptingContext(DbContextOptions options) : base(options) { }\n  protected virtual void OnConfiguring(DbContextOptionsBuilder optionsBuilder, int attempt) { }\n}")]
+  public async Task Generator_WithAnOnConfiguringThatIsNotEntityFrameworksOverride_ReportsNoWhiz711Async(
+      string member, string baseContext) {
+    var baseType = baseContext.Length == 0 ? "DbContext" : "AttemptingContext";
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      {{baseContext}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : {{baseType}} {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+
+        {{member}}
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ711")).IsEmpty();
+    await Assert.That(sourceText).Contains("protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {");
+  }
+
+  /// <summary>
   /// Test that generated code includes required using directives.
   /// Must include Whizbang.Data.EFCore.Postgres.Generated for ConfigureWhizbang() extension.
   /// </summary>

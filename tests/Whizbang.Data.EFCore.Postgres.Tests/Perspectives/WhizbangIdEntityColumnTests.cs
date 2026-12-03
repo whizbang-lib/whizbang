@@ -231,6 +231,33 @@ public class WhizbangIdEntityColumnTests {
       });
   }
 
+  /// <summary>An entity whose own columns end in <c>_Value</c>: one held by a property named <c>Value</c>, one by another.</summary>
+  public sealed class Tally {
+    public Guid Id { get; set; }
+    public decimal Value { get; set; }
+    public decimal Total { get; set; }
+  }
+
+  /// <summary>The tally as an earlier model named its columns.</summary>
+  private sealed class EarlierTallyContext(DbContextOptions<EarlierTallyContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<Tally>(e => {
+        e.ToTable("tallies");
+        e.Property(x => x.Value).HasColumnName("Count_Value");
+        e.Property(x => x.Total).HasColumnName("Total_Value");
+      });
+  }
+
+  /// <summary>The tally with both columns renamed.</summary>
+  private sealed class CurrentTallyContext(DbContextOptions<CurrentTallyContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<Tally>(e => {
+        e.ToTable("tallies");
+        e.Property(x => x.Value).HasColumnName("Amount");
+        e.Property(x => x.Total).HasColumnName("Sum");
+      });
+  }
+
   /// <summary>A value object of the application's own holding a string <c>Value</c>.</summary>
   public sealed class Code {
     public string Value { get; set; } = string.Empty;
@@ -561,6 +588,22 @@ public class WhizbangIdEntityColumnTests {
 
     await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order().ToList())
       .IsEquivalentTo(["Price_Currency->Cost_Currency", "Price_Value->Cost_Value"]);
+  }
+
+  /// <summary>
+  /// A column whose name ends in <c>_Value</c> but which no complex type's <c>Value</c> held (an entity's own property
+  /// named <c>Value</c>, or one named otherwise) is not a strongly-typed id's earlier column: renaming it is Entity
+  /// Framework's own rename, not refused.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_AnEntitysOwnColumnEndingInValue_IsRenamed_NotRefusedAsync() {
+    await using var earlier = _context<EarlierTallyContext>(whizbang: false);
+    await using var current = _context<CurrentTallyContext>(whizbang: true);
+
+    var operations = _migrationsAdd(earlier, current);
+
+    await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order().ToList())
+      .IsEquivalentTo(["Count_Value->Amount", "Total_Value->Sum"]);
   }
 
   /// <summary>The same rename, diffed from a compiled model snapshot, as <c>dotnet ef migrations add</c> diffs it.</summary>

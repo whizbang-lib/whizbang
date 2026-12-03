@@ -100,4 +100,42 @@ public class WhizbangIdTypeMappingTests {
     await Assert.That(() => readerWriter.FromJsonString("{\"Other\":1}")).Throws<System.Text.Json.JsonException>();
     await Assert.That(() => readerWriter.FromJsonString("42")).Throws<System.Text.Json.JsonException>();
   }
+
+  /// <summary>
+  /// A copy Entity Framework makes of the mapping (here with its store type restated) is still an id's mapping: the same
+  /// id type, store type and converter, rendering the same literal.
+  /// </summary>
+  [Test]
+  public async Task Clone_IsStillAnIdsMappingAsync() {
+    var mapping = WhizbangIdTypeMapping.For(typeof(TestOrderId))!;
+
+    var clone = mapping.WithStoreTypeAndSize(WhizbangIdTypeMapping.STORE_TYPE, size: null);
+
+    await Assert.That(clone).IsNotSameReferenceAs(mapping);
+    await Assert.That(clone).IsTypeOf<WhizbangIdTypeMapping>();
+    await Assert.That(clone.ClrType).IsEqualTo(typeof(TestOrderId));
+    await Assert.That(clone.Converter).IsSameReferenceAs(mapping.Converter);
+    await Assert.That(clone.GenerateSqlLiteral(new TestOrderId(Guid.Parse(V4)))).IsEqualTo($"'{V4}'::uuid");
+  }
+
+  /// <summary>An id written by hand: no generator registers its stored form.</summary>
+  private readonly struct HandWrittenId : Whizbang.Core.IWhizbangId {
+    public Guid ToGuid() => Guid.Empty;
+    public bool IsTimeOrdered => false;
+    public bool SubMillisecondPrecision => false;
+    public DateTimeOffset Timestamp => DateTimeOffset.MinValue;
+    public bool Equals(Whizbang.Core.IWhizbangId? other) => other is HandWrittenId;
+    public int CompareTo(Whizbang.Core.IWhizbangId? other) => 0;
+  }
+
+  /// <summary>
+  /// The conversions of an id whose stored form was never registered fail naming the id and why, rather than storing or
+  /// loading anything.
+  /// </summary>
+  [Test]
+  public async Task Values_OfAnIdWithoutARegisteredForm_FailNamingItAsync() {
+    var loading = Assert.Throws<InvalidOperationException>(() => WhizbangIdValues<HandWrittenId>.Load(Guid.Parse(V4)));
+
+    await Assert.That(loading.Message).Contains(nameof(HandWrittenId)).And.Contains("module initializer has not run");
+  }
 }
