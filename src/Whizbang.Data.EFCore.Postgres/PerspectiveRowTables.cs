@@ -29,7 +29,7 @@ internal static class PerspectiveRowTables {
   /// <summary>
   /// The table a write of <typeparamref name="TModel"/>'s rows addresses when a caller names <paramref name="tableName"/>
   /// (#2773): the store the context maps the row to, when <paramref name="tableName"/> is that store's read model;
-  /// otherwise <paramref name="tableName"/> as given. A caller names the read model (its contract view refuses writes),
+  /// otherwise <paramref name="tableName"/> as given (a blank one included, which the writer declines). A caller names the read model (its contract view refuses writes),
   /// and a row mapped to a table under the name given keeps it.
   /// </summary>
   /// <typeparam name="TModel">The read model.</typeparam>
@@ -39,7 +39,8 @@ internal static class PerspectiveRowTables {
   /// <docs>fundamentals/perspectives/read-contract#storage-is-internal</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRowTablesTests.cs:StoreOf_AReadModelsName_IsTheStoreItsRowIsMappedTo_AndAnyOtherName_ItselfAsync</tests>
   internal static string StoreOf<TModel>(DbContext context, string tableName) where TModel : class =>
-    context.Model.FindEntityType(typeof(Whizbang.Core.Lenses.PerspectiveRow<TModel>)) is { } row
+    !string.IsNullOrWhiteSpace(tableName)
+      && context.Model.FindEntityType(typeof(Whizbang.Core.Lenses.PerspectiveRow<TModel>)) is { } row
       && TableOf(row) is { } mapped
       && string.Equals(mapped, Whizbang.Core.Perspectives.PerspectiveStoreNames.Of(tableName), StringComparison.Ordinal)
       ? mapped

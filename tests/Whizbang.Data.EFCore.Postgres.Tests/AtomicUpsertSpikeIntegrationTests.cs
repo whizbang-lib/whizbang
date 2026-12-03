@@ -19,7 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Spike test for the Path 1 atomic-UPSERT SQL shape. Issues the literal
-/// <c>INSERT INTO wh_per_order … ON CONFLICT (id) DO UPDATE SET …</c> statement
+/// <c>INSERT INTO wh_per_order__store … ON CONFLICT (id) DO UPDATE SET …</c> statement
 /// via raw <see cref="NpgsqlCommand"/> using JSON produced by
 /// <see cref="PerspectivePersistenceJsonContext"/>, then reads the row back through
 /// EF Core to prove the byte format round-trips and the version-increment-on-conflict
@@ -62,13 +62,13 @@ public class AtomicUpsertSpikeIntegrationTests : EFCoreTestBase {
     await conn.OpenAsync();
     await using (var cmd = conn.CreateCommand()) {
       cmd.CommandText = @"
-        INSERT INTO wh_per_order (id, data, metadata, scope, created_at, updated_at, version)
+        INSERT INTO wh_per_order__store (id, data, metadata, scope, created_at, updated_at, version)
         VALUES (@id, @data::jsonb, @metadata::jsonb, @scope::jsonb, @now, @now, 1)
         ON CONFLICT (id) DO UPDATE SET
           data = EXCLUDED.data,
           metadata = EXCLUDED.metadata,
           updated_at = EXCLUDED.updated_at,
-          version = wh_per_order.version + 1";
+          version = wh_per_order__store.version + 1";
       cmd.Parameters.AddWithValue("id", testId);
       cmd.Parameters.AddWithValue("data", dataJson);
       cmd.Parameters.AddWithValue("metadata", metadataJson);
@@ -127,13 +127,13 @@ public class AtomicUpsertSpikeIntegrationTests : EFCoreTestBase {
     await conn.OpenAsync();
     await using (var cmd = conn.CreateCommand()) {
       cmd.CommandText = @"
-        INSERT INTO wh_per_order (id, data, metadata, scope, created_at, updated_at, version)
+        INSERT INTO wh_per_order__store (id, data, metadata, scope, created_at, updated_at, version)
         VALUES (@id, @data::jsonb, @metadata::jsonb, @scope::jsonb, @now, @now, 1)
         ON CONFLICT (id) DO UPDATE SET
           data = EXCLUDED.data,
           metadata = EXCLUDED.metadata,
           updated_at = EXCLUDED.updated_at,
-          version = wh_per_order.version + 1";
+          version = wh_per_order__store.version + 1";
       cmd.Parameters.AddWithValue("id", testId);
       cmd.Parameters.AddWithValue("data", dataJson);
       cmd.Parameters.AddWithValue("metadata", metadataJson);

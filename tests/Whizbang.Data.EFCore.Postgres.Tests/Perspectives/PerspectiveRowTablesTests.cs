@@ -54,6 +54,8 @@ public class PerspectiveRowTablesTests {
       .IsEqualTo(SharedVectorDbContext.INLINE_TABLE).Because("a row mapped to a table under the name given keeps it");
     await Assert.That(PerspectiveRowTables.StoreOf<string>(context, "wh_per_unmapped"))
       .IsEqualTo("wh_per_unmapped").Because("a model the context does not map has no store to resolve to");
+    await Assert.That(PerspectiveRowTables.StoreOf<SharedVectorDocument>(context, " ")).IsEqualTo(" ")
+      .Because("a blank name reaches the writer, which declines it");
   }
 
   [Test]

@@ -195,10 +195,10 @@ public class EnsureIndexFunctionTests {
   /// uniqueness, a predicate, the access method, a cast.
   /// </summary>
   [Test]
-  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe (code)", "CREATE UNIQUE INDEX IF NOT EXISTS idx_probe_code ON \"public\".wh_per_ensure_probe (code)")]
-  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe (code)", "CREATE INDEX IF NOT EXISTS idx_probe_code ON \"public\".wh_per_ensure_probe (code) WHERE code IS NOT NULL")]
-  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe USING gin (data jsonb_path_ops)", "CREATE INDEX IF NOT EXISTS idx_probe_data ON \"public\".wh_per_ensure_probe USING gin (data)")]
-  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe ((data ->> 'Rank'))", "CREATE INDEX IF NOT EXISTS idx_probe_rank ON \"public\".wh_per_ensure_probe (((data ->> 'Rank')::integer))")]
+  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe__store (code)", "CREATE UNIQUE INDEX IF NOT EXISTS idx_probe_code ON \"public\".wh_per_ensure_probe (code)")]
+  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe__store (code)", "CREATE INDEX IF NOT EXISTS idx_probe_code ON \"public\".wh_per_ensure_probe (code) WHERE code IS NOT NULL")]
+  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe__store USING gin (data jsonb_path_ops)", "CREATE INDEX IF NOT EXISTS idx_probe_data ON \"public\".wh_per_ensure_probe USING gin (data)")]
+  [Arguments("CREATE INDEX legacy ON wh_per_ensure_probe__store ((data ->> 'Rank'))", "CREATE INDEX IF NOT EXISTS idx_probe_rank ON \"public\".wh_per_ensure_probe (((data ->> 'Rank')::integer))")]
   public async Task ADifferentDefinitionIsCreatedAsync(string existing, string declared) {
     await using (var db = await _openAsync()) {
       await _execAsync(db, existing);

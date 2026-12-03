@@ -1017,7 +1017,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
 
   private static async Task _storeStatusAsync(NpgsqlConnection conn, Guid streamId, string jsonValue, CancellationToken ct) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "UPDATE wh_per_order SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
+    cmd.CommandText = "UPDATE wh_per_order__store SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
     cmd.Parameters.AddWithValue("value", jsonValue);
     cmd.Parameters.AddWithValue("id", streamId);
     await Assert.That(await cmd.ExecuteNonQueryAsync(ct)).IsEqualTo(1).Because("the applied row must exist to be changed");

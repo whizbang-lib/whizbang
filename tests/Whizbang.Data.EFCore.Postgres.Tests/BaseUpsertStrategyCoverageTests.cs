@@ -291,7 +291,7 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await using var cmd = new NpgsqlCommand($@"
-      DROP TABLE IF EXISTS {WIDGET_TABLE};
+      DROP TABLE IF EXISTS {WIDGET_TABLE} CASCADE;
       CREATE TABLE {WIDGET_TABLE} (
         id UUID NOT NULL PRIMARY KEY,
         data JSONB NOT NULL, metadata JSONB NOT NULL, scope JSONB NOT NULL,

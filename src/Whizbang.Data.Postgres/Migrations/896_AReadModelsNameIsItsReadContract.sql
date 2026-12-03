@@ -447,13 +447,21 @@ COMMENT ON FUNCTION __SCHEMA__.wh_open_read_contract(TEXT, TEXT, TEXT) IS
   'Issue #2773: renames a read model''s table to its store and puts its read contract view at its name, atomically.';
 
 -- Closes the window once every live instance's heartbeat says it reads contracts (read_contract_level 1 or higher),
+-- as the role that migrated the schema (the application's role may have data rights only),
 -- and defines every contract in its final form. With no live instance there is nothing older to wait for. One-way.
 -- Returns closed (already), closed now, or open (...) with the count.
 -- <docs>fundamentals/perspectives/read-contract#the-rolling-deploy</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:TheWindow_StaysOpenWhileALiveInstanceDoesNotReadContracts_AndClosesOnceItDoesAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:OnceClosed_EveryConsumerWriteThroughTheContract_IsRefusedNamingIt_AndTheStoreStillTakesWritesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_close_read_contract_window()
-RETURNS TEXT AS $$
+RETURNS TEXT
+LANGUAGE plpgsql
+-- The rights of the role that migrated the schema, which owns the read models (as 207 does): the maintenance step that
+-- closes the window runs as the application's role, which has data rights only, and closing redefines views. Pinned
+-- search_path: every object below is schema-qualified.
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
 DECLARE
   v_live BIGINT;
   v_ready BIGINT;
@@ -483,11 +491,12 @@ BEGIN
   END LOOP;
   RETURN 'closed now';
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_close_read_contract_window() IS
   'Issue #2773: closes the read contract window once every live instance reads contracts, and defines every contract '
-  'in its final form. Called at the end of each schema pass and by the read-contract-window maintenance step.';
+  'in its final form, as the role that migrated the schema (SECURITY DEFINER). Called at the end of each schema pass and '
+  'by the read-contract-window maintenance step.';
 
 -- 243's definition, with each read model's contract opened first (#2773): an entry that names its ContractName has its
 -- table renamed to its store (TableName) and a view put at its name before anything else follows it, and the index

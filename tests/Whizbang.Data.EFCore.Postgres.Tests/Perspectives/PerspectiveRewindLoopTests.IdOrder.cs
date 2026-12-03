@@ -354,7 +354,7 @@ public partial class PerspectiveRewindLoopTests {
         ON CONFLICT (stream_id, perspective_name) DO UPDATE
           SET last_event_id = EXCLUDED.last_event_id, status = EXCLUDED.status,
               rewind_trigger_event_id = EXCLUDED.rewind_trigger_event_id;
-        INSERT INTO wh_per_item_trail (id, data, metadata, scope, created_at, updated_at, version)
+        INSERT INTO wh_per_item_trail__store (id, data, metadata, scope, created_at, updated_at, version)
         VALUES (@stream,
           jsonb_build_object('Id', @stream, 'State', 'Completed', 'Trail', @trail::text),
           jsonb_build_object('EventId', @v1::text, 'EventType', @completedType, 'Timestamp', NOW(),

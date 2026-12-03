@@ -452,7 +452,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
       await corruptContext.Database.ExecuteSqlRawAsync(
         // Braces doubled: ExecuteSqlRawAsync reads its SQL as a composite format string, so a jsonb path
         // literal is otherwise parsed as a parameter placeholder.
-        "UPDATE wh_per_rebuild_balance SET data = jsonb_set(data, '{{Balance}}', '999') WHERE id = {0}", streamId);
+        "UPDATE wh_per_rebuild_balance__store SET data = jsonb_set(data, '{{Balance}}', '999') WHERE id = {0}", streamId);
     }
 
     var result = await rebuilder.RebuildStreamsAsync(RebuildBalancePerspectiveName, [streamId], CancellationToken.None);
@@ -497,7 +497,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     await using (var skipContext = CreateDbContext()) {
       await skipContext.Database.ExecuteSqlRawAsync(
         // Braces doubled: ExecuteSqlRawAsync reads its SQL as a composite format string.
-        "UPDATE wh_per_rebuild_balance SET data = jsonb_set(data, '{{Balance}}', '50') WHERE id = {0}", streamId);
+        "UPDATE wh_per_rebuild_balance__store SET data = jsonb_set(data, '{{Balance}}', '50') WHERE id = {0}", streamId);
     }
 
     var result = await rebuilder.RebuildStreamsAsync(RebuildBalancePerspectiveName, [streamId], CancellationToken.None);
@@ -841,7 +841,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     // Give the row a scope the reader shares nothing with, then read it back through the store.
     await using (var scopeContext = CreateDbContext()) {
       await scopeContext.Database.ExecuteSqlRawAsync(
-        "UPDATE wh_per_rebuild_balance SET scope = '{{\"t\": \"tenant-probe\", \"u\": \"user-probe\"}}'::jsonb WHERE id = {0}",
+        "UPDATE wh_per_rebuild_balance__store SET scope = '{{\"t\": \"tenant-probe\", \"u\": \"user-probe\"}}'::jsonb WHERE id = {0}",
         streamId);
     }
 
@@ -919,7 +919,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     // The row now records a position later than any event on its stream, so the guard refuses every rebuild write.
     await using (var aheadContext = CreateDbContext()) {
       await aheadContext.Database.ExecuteSqlRawAsync(
-        "UPDATE wh_per_rebuild_balance SET metadata = jsonb_set(metadata, '{{CommitSequence}}', '9000000000000000'), data = jsonb_set(data, '{{Balance}}', '7') WHERE id = {0}",
+        "UPDATE wh_per_rebuild_balance__store SET metadata = jsonb_set(metadata, '{{CommitSequence}}', '9000000000000000'), data = jsonb_set(data, '{{Balance}}', '7') WHERE id = {0}",
         streamId);
     }
 
@@ -1156,7 +1156,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
 
     await using (var seed = CreateDbContext()) {
       await seed.Database.ExecuteSqlRawAsync(
-        "UPDATE wh_per_rebuild_balance SET data = jsonb_set(data, '{{Balance}}', '999'), "
+        "UPDATE wh_per_rebuild_balance__store SET data = jsonb_set(data, '{{Balance}}', '999'), "
         + "metadata = jsonb_set(jsonb_set(metadata, '{{EventId}}', to_jsonb({0}::text)), '{{CommitSequence}}', to_jsonb({1}::bigint)) "
         + "WHERE id = {2}",
         foreignEvent.Value.ToString(), foreignPosition, ownStream);
