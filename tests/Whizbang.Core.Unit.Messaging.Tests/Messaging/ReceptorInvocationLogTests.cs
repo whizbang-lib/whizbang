@@ -63,6 +63,28 @@ public class ReceptorInvocationLogTests {
   }
 
   [Test]
+  public async Task ObserveWhileHeld_WhenAnInnerObservationEnds_PutsBackTheOuterOneAsync() {
+    // Ending an observation restores the hook that was in place, so a nested observation never leaves its outer one
+    // blind, and the last one to end leaves no hook behind.
+    var outer = new List<string>();
+    var inner = new List<string>();
+    var list = new List<ReceptorInvocationRecord>();
+
+    using (ReceptorInvocationLog.ObserveWhileHeld(_ => outer.Add("outer"))) {
+      using (ReceptorInvocationLog.ObserveWhileHeld(_ => inner.Add("inner"))) {
+        ReceptorInvocationLog.Append(list, _record("A"));
+      }
+      ReceptorInvocationLog.Append(list, _record("B"));
+    }
+    ReceptorInvocationLog.Append(list, _record("C"));
+
+    await Assert.That(inner).IsEquivalentTo(["inner"])
+      .Because("the inner observation sees only the append made while it was in place");
+    await Assert.That(outer).IsEquivalentTo(["outer"])
+      .Because("ending the inner observation must put back the outer one, and ending the outer one must leave none");
+  }
+
+  [Test]
   public async Task GetOrCreate_WhenAnotherWriterCreatesTheListFirst_ReturnsThatListAsync() {
     // Two first records at once: both writers see no list and both create one. The second writer to publish must take
     // the first writer's list, or the first writer's record goes into a list nothing holds any more.

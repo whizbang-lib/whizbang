@@ -40,6 +40,19 @@ internal static class ReceptorInvocationLog {
   }
 
   /// <summary>
+  /// Test seam: installs <paramref name="observer"/> as the hook until the returned scope is disposed, which puts
+  /// back the hook that was there before.
+  /// </summary>
+  internal static IDisposable ObserveWhileHeld(Action<List<ReceptorInvocationRecord>> observer) {
+    _whileHeld.Value = observer;
+    return new Observation(null);
+  }
+
+  private sealed class Observation(Action<List<ReceptorInvocationRecord>>? previous) : IDisposable {
+    public void Dispose() => _whileHeld.Value = previous;
+  }
+
+  /// <summary>
   /// Returns the list in <paramref name="slot"/>, publishing one from <paramref name="create"/> when there is none.
   /// A writer that loses the race to publish returns the list that won, never its own.
   /// </summary>
