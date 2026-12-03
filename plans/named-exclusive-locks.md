@@ -651,12 +651,12 @@ migration number at the time of writing.
 |---|---|---|
 | 1 Definitions, contracts, in-memory engine, contract suite | Done | `src/Whizbang.Core/Locks/` (`LockDefinitions.cs`, `NamedLockModel.cs`, `INamedLockStore.cs`, `InMemoryNamedLockStore.cs`), `src/Whizbang.Testing/Contracts/LockStoreContractTests.cs` |
 | 2 SQL engine and Postgres store | Done | migration **882** `882_NamedLocksAreAcquiredWaitedForAndReaped.sql` (+ down), `PgOperatingStateStore.NamedLocks.cs`; contract suite and `PgNamedLockSqlTests` |
-| 3 Generator and diagnostics | Done | `LockDiscoveryGenerator` (definitions, `[TakesLock]`, `[ReleasesLock]`, `[RequiresLock]`), WHIZ183 to WHIZ191 |
+| 3 Generator and diagnostics | Done | `LockDiscoveryGenerator` (definitions, `[TakesLock]`, `[ReleasesLock]`, `[RequiresLock]`, `[HoldsLock]`), WHIZ183 to WHIZ193 |
 | 4 Dispatcher integration | Done | receptor gate in `ReceptorInvoker` (inbox and lifecycle paths) and `Dispatcher.AdmitReceptorAsync` + `EnterReceptorLocks` (generated local paths); refusal is a command refusal (D9); compensation (D6); endings at PostLifecycleInline (D7); grant propagation through hop metadata (D4); sync receptors refused |
 | 5 Expiry, loss, events, admin, metrics | Done | `LockMaintenanceStep` (reap with passive renewal D3, deadlock scan, purge, failover), events, `LockAdministration` (`ILockAdmin` grown), `LockMetrics` |
-| 6 Sagas | Not done | see section 18 |
+| 6 Sagas | Done | `[HoldsLock<T>]` (`SagaLocks.cs`), registered by `LockDiscoveryGenerator` into `SagaLockRegistry` under the saga name; `NamedLocks.Sagas.cs` (acquire as the run with `HolderKind.Saga`, compensate, release, watchdog keep); `BaseSagaService.Locks.cs` (lifetime acquire before the initiation event, give-back on a failed start, step ranges around hooks, release once the ending is decided, watchdog renewal on progress, loss rule); WHIZ192 and WHIZ193 |
 | 7 Wait | Done | local waits (`NamedLocks._waitAsync`, woken by `LockReleasedSignal`, polled as backstop), parked inbox commands (`TryParkAsync`, re-dispatched by the operating mode's existing re-dispatcher), FIFO hand-off with pickup window |
-| 8 Deadlock | Done (run time) | runtime order rule, enqueue cycle check, periodic scan, victim rule (D15); build-time order checks for fenced steps (WHIZ191); saga order checks wait for slice 6 |
+| 8 Deadlock | Done (run time) | runtime order rule, enqueue cycle check, periodic scan, victim rule (D15); build-time order checks for fenced steps (WHIZ191) and saga step ranges (WHIZ193) |
 | 9 Session kind | Done | `AcquireSessionAsync`, keepalive at a third of the lease, local deadline, `Lost`, instance liveness through `_role_void_reason` |
 | 10 Failover | Done | `ILockStoreEpochSource` (Postgres: checkpoint timeline, else server start time), `wh_lock_failover_check`, `LockStoreFailedOver` |
 | D12 weighted permits | Done | `LockRequest.Weight`, `[TakesLock(Permits = N)]`, FIFO with no barging |
@@ -694,10 +694,7 @@ Choices the plan and D1 to D15 did not settle, made in the plan's spirit:
    that holds). `ILockStore` keeps its two operator members for the operating mode.
 9. **The generator treats an unspecified contention as distinct from Reject** for the mixed-policy warning (WHIZ189),
    because the service default (D2) is unknown at build time.
-10. **Sagas (slice 6) are not in this PR**: lifetime and step-range locks need the saga generator and `BaseSagaService`
-    hooks (initiation acquire, terminal-event release, watchdog renewal, OnLost rollback). The engine already supports them
-    (`HolderKind.Saga`, `SagaName`/`SagaId` on the holding, `RenewOperationAsync` for the watchdog); the declarations are
-    the remaining work.
+10. **Sagas (slice 6) are in this PR** (it was first left out, then brought into the 1.0 PR); its own choices are 15 to 20.
 11. **The definition-change report (D13) runs on the lock maintenance step's first cycle** in each process (a warning per
     lock whose stored keys carry an older kind or permit count), not as a hosted service of its own, so the engine adds no
     hosted service.
@@ -711,5 +708,25 @@ Choices the plan and D1 to D15 did not settle, made in the plan's spirit:
     no by default), so a host without a database lets a Wait command wait in its receptor instead of parking it where
     nothing would return it.
 
-Remaining (not in this PR): slice 6 (saga lifetime and step-range locks, watchdog renewal, OnLost rollback, and the
-generator's saga order checks), and slice 11 (perspective rebuild integration, later by the plan).
+15. **A saga's locks are released when its ending is decided**, from `BaseSagaService` itself (completion, cancel,
+    abandonment, and the watchdog finishing a decided run), not from receptors on the terminal events as 5.1 says: the
+    service already owns every ending, and a release there needs no new receptor. A failed release is logged and does not
+    fail the ending; the leases run out and the reaper frees them.
+16. **Step names are not checked at build time.** 5.2 says the generator checks both step names exist among the saga's
+    hooks, but hooks are strings the run passes to `TryRunHookAsync`; the saga declares none. The build checks what it can
+    see: both ends named or neither, one declaration per lock, and order (WHIZ193): a range's lock above every lifetime
+    lock and above a range that ends at the hook where it starts.
+17. **A failed hook releases every step range** the saga declares (a release of a range not held is a no-op), since which
+    ranges are open is not tracked; the hook's failure propagates as before.
+18. **The watchdog takes back a lifetime lock it no longer holds when nobody else has it.** "Lost" means another holder
+    has it now (or the order rule forbids taking it back while a higher-ordered lock is held). This keeps a lease that ran
+    out with no contender from rolling a run back, and lets a run started before its saga declared the lock pick it up.
+    Only a tick that saw progress renews.
+19. **`OnLost` is `Rollback` (cancel the run, with reason `lost lock <name>`) or `Continue`.** The plan's `Abandon` was
+    dropped: abandonment already rolls back, so it would differ from `Rollback` only in the status it records, and an
+    abandonment means the run's deadline passed, which it did not. The loss is found by the watchdog (5.3), not through a
+    `LockLost` handler, so it needs no per-saga event routing.
+20. **A key the initiating receptor supplies** (`SagaContext.LockKeys` in 5.1) was not added: a key known only after
+    loading state is taken with `ILocks` and the saga id as the operation, which the watchdog then renews with the rest.
+
+Remaining (not in this PR): slice 11 (perspective rebuild integration, later by the plan).

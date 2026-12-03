@@ -124,6 +124,8 @@ public static class SagaServiceCollectionExtensions {
       // The host's saga metrics reach every saga service given these options; a host with no metrics counts nothing.
       opts.Metrics = sp.GetService<WhizbangMetrics>() is null ? null : sp.GetRequiredService<SagaMetrics>();
       _applyReclaimRetryBackoff(sp, opts);
+      // The lock engine a saga's [HoldsLock] declarations use (#1390); a host without one fails a locking saga, stated.
+      opts.Locks = sp.GetService<Whizbang.Core.Locks.NamedLocks>();
       // The timeframes this host declared for its hand-written saga services, wherever AddSagaService was called.
       foreach (var declaration in sp.GetServices<SagaAbandonDeclaration>()) {
         opts.DeclareAbandonAfter(declaration.SagaName, declaration.AbandonAfter);
@@ -131,6 +133,8 @@ public static class SagaServiceCollectionExtensions {
       return _bindFromConfiguration(sp.GetService<IConfiguration>(), opts);
     });
     services.AddSingleton<SagaMetrics>(sp => new SagaMetrics(sp.GetRequiredService<WhizbangMetrics>()));
+    // A saga's [HoldsLock] declarations need the lock engine (#1390); AddWhizbang registers it too, and both are TryAdds.
+    Whizbang.Core.Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
     // Derives under the options this container serves, so the deriver and the saga services agree on the namespace.
     services.TryAddSingleton<ISagaItemStreamIdDeriver>(sp => new SagaItemStreamIdDeriver(sp.GetRequiredService<SagaOptions>()));
     // The default: a consumer that registered its own emitter first keeps it.

@@ -1163,7 +1163,7 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
-  // WHIZ183-WHIZ191: Named locks (#1390)
+  // WHIZ183-WHIZ193: Named locks (#1390)
   // ==========================================================================
 
   /// <summary>
@@ -1299,6 +1299,37 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "A fenced step runs while its operation holds the required lock; taking a lower-ordered lock then can wait in a cycle no single acquire sees."
+  );
+
+  /// <summary>
+  /// WHIZ192: A saga's lock is invalid.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz192</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidSagaLock_IsReportedAndNotRegisteredAsync</tests>
+  public static readonly DiagnosticDescriptor SagaLockInvalid = new(
+      id: "WHIZ192",
+      title: "A saga's lock is invalid",
+      messageFormat: "[HoldsLock] on {0} cannot be registered: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A saga holds a lock for its life or over a range of its hooks (5 of the plan); a declaration the generator cannot register would leave the saga running without the lock."
+  );
+
+  /// <summary>
+  /// WHIZ193: A saga takes a step-range lock out of order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz193</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AStepRangeLockOrderedBelowALifetimeLock_IsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoStepRangesSharingAStep_WithTheLaterOneOrderedLower_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor SagaLockOrder = new(
+      id: "WHIZ193",
+      title: "A saga takes a step-range lock out of order",
+      messageFormat: "{0} takes lock {1} (Order {2}) at hook '{3}' while it holds lock {4} (Order {5}); a step range's lock must have a higher Order than every lock the run holds when it starts",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A run's id is the operation for all its locks, so the run-time order rule refuses a step range whose lock is ordered at or below a lock the run already holds; the build reports it instead."
   );
 
   // ==========================================================================

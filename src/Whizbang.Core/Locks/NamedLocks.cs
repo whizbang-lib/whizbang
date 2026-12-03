@@ -258,14 +258,18 @@ public sealed partial class NamedLocks : ILocks {
 
   private sealed record Acquire(
       IReadOnlyList<LockRequest> Requests, Guid? OperationId, LockHolderKind HolderKind, WorkBucket Priority, Guid? MessageId,
-      LockContention Contention, TimeSpan Wait);
+      LockContention Contention, TimeSpan Wait) {
+    /// <summary>The saga that holds them, for a saga's holdings.</summary>
+    public string? SagaName { get; init; }
+  }
 
   private async Task<IReadOnlyList<LockGrant>> _acquireAsync(Acquire acquire, CancellationToken cancellationToken) {
     var deadline = _time.GetUtcNow() + acquire.Wait;
     var waited = new List<long>();
     try {
       while (true) {
-        var call = new LockAcquireCall(acquire.Requests, acquire.OperationId, acquire.HolderKind, _instanceId(), acquire.Priority, acquire.MessageId);
+        var call = new LockAcquireCall(acquire.Requests, acquire.OperationId, acquire.HolderKind, _instanceId(), acquire.Priority, acquire.MessageId,
+          acquire.SagaName, acquire.SagaName is null ? null : acquire.OperationId);
         var result = await _store.AcquireAsync(call, cancellationToken).ConfigureAwait(false);
         await PublishVacanciesAsync(result.Vacancies, cancellationToken).ConfigureAwait(false);
         switch (result.Outcome) {

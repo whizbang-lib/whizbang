@@ -162,6 +162,8 @@ WHIZ188 | active | Whizbang.Generators | A lock use waits without a timeout
 WHIZ189 | active | Whizbang.Generators | A command's locks disagree about contention
 WHIZ190 | active | Whizbang.Generators | A command takes one read-write lock both shared and exclusive
 WHIZ191 | active | Whizbang.Generators | A fenced step takes a lock out of order
+WHIZ192 | active | Whizbang.Generators | A saga's lock is invalid
+WHIZ193 | active | Whizbang.Generators | A saga takes a step-range lock out of order
 WHIZ200 | active | Whizbang.Generators | An array of records stores the perspective model as one opaque document
 WHIZ201 | active | Whizbang.Generators | A perspective model holds a circular reference and cannot be saved
 WHIZ202 | active | Whizbang.Generators | A recursive type stores the perspective model as one opaque document

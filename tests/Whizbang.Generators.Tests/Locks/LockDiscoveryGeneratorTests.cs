@@ -267,4 +267,131 @@ public class LockDiscoveryGeneratorTests {
     await Assert.That(Candidate("[Other<L>] class A {}")).IsFalse();
     await Assert.That(Candidate("class A {}")).IsFalse();
   }
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Sagas (#1390, 5)
+  // -----------------------------------------------------------------------------------------------------------------
+
+  /// <summary>A stand-in for the saga contracts' attribute, which this test project does not reference.</summary>
+  private const string SAGA_ATTRIBUTE = """
+
+    namespace Whizbang.Sagas {
+      [System.AttributeUsage(System.AttributeTargets.Class)]
+      public sealed class SagaAttribute(string sagaName) : System.Attribute { public string SagaName { get; } = sagaName; }
+    }
+    """;
+
+  /// <summary>The shared definitions in a block namespace, with the sagas inside it and the saga attribute beside it.</summary>
+  private static string _sagaSource(string sagas) =>
+    DEFINITIONS.Replace("namespace MyApp;", "namespace MyApp {", StringComparison.Ordinal) + sagas + "\n}\n" + SAGA_ATTRIBUTE;
+
+  private static GeneratorDriverRunResult _runSaga(string sagas) => GeneratorTestHelper.RunGenerator<LockDiscoveryGenerator>(_sagaSource(sagas));
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_ASagaHoldingLocks_RegistersItsLifetimeAndStepRangeLocks_AndItCompilesAsync() {
+    const string sagas = """
+
+      [Whizbang.Sagas.Saga("BulkImport")]
+      [HoldsLock<FamilyActivationLock>(Key = SagaLockKey.Scope)]
+      [HoldsLock<CatalogLock>(Mode = LockMode.Shared, OnLost = SagaLockLoss.Continue)]
+      [HoldsLock<BulkImportSlots>(Key = SagaLockKey.SagaId, Permits = 2, FromStep = "Restructure", ThroughStep = "Reindex",
+        OnContention = LockContention.Wait, WaitTimeout = "00:00:05")]
+      public partial class BulkImportSaga;
+      """;
+    var (result, output) = GeneratorTestHelper.RunGeneratorWithFullReferences(new LockDiscoveryGenerator(), _sagaSource(sagas));
+
+    var registrations = GeneratorTestHelper.GetGeneratedSource(result, "LockRegistrations.g.cs");
+    await Assert.That(registrations).Contains("SagaLockRegistry.Register(\"BulkImport\", [");
+    await Assert.That(registrations).Contains("new global::Whizbang.Core.Locks.SagaLockUse(global::MyApp.FamilyActivationLock.Definition, (global::Whizbang.Core.Locks.SagaLockKey)2, (global::Whizbang.Core.Locks.LockMode)1, 1, null, null");
+    await Assert.That(registrations).Contains("new global::Whizbang.Core.Locks.SagaLockUse(global::MyApp.CatalogLock.Definition, (global::Whizbang.Core.Locks.SagaLockKey)0, (global::Whizbang.Core.Locks.LockMode)0, 1, null, null, (global::Whizbang.Core.Locks.LockContention)0, null, (global::Whizbang.Core.Locks.SagaLockLoss)1)");
+    await Assert.That(registrations).Contains("SagaLockUse(global::MyApp.BulkImportSlots.Definition, (global::Whizbang.Core.Locks.SagaLockKey)1, (global::Whizbang.Core.Locks.LockMode)1, 2, \"Restructure\", \"Reindex\", (global::Whizbang.Core.Locks.LockContention)2, global::System.TimeSpan.FromTicks(50000000L)");
+    await Assert.That(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+  }
+
+  [Test]
+  [Arguments("[HoldsLock<CatalogLock>] public partial class NotASaga;", "has no [Saga]")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<CatalogLock>(FromStep = \"A\")] public partial class S1;", "FromStep and ThroughStep")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<CatalogLock>(ThroughStep = \"A\")] public partial class S1;", "FromStep and ThroughStep")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<FamilyActivationLock>(Mode = LockMode.Shared)] public partial class S1;", "only a read-write lock is taken shared")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<BulkImportSlots>(Permits = 5)] public partial class S1;", "Permits 5")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<CatalogLock>(WaitTimeout = \"soon\")] public partial class S1;", "WaitTimeout 'soon'")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<FamilyActivationLock>(OnContention = LockContention.Wait)] public partial class S1;", "names no WaitTimeout")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<CatalogLock>] [HoldsLock<CatalogLock>(FromStep = \"A\", ThroughStep = \"B\")] public partial class S1;", "holds CatalogLock twice")]
+  [Arguments("[Whizbang.Sagas.Saga(\"S\")] [HoldsLock<NotALock>] public partial class S1; public sealed class NotALock : IOperationLock { public static LockDefinition Definition => null!; }", "has no [LockDefinition]")]
+  public async Task Generator_AnInvalidSagaLock_IsReportedAndNotRegisteredAsync(string saga, string reason) {
+    var result = _runSaga(saga);
+
+    var reported = _diagnostics(result, "WHIZ192");
+    await Assert.That(reported.Count).IsGreaterThanOrEqualTo(1);
+    await Assert.That(reported.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains(reason, StringComparison.Ordinal))).IsTrue();
+    await Assert.That(result.GeneratedTrees.Any(t => t.ToString().Contains("SagaLockRegistry.Register", StringComparison.Ordinal))).IsFalse();
+  }
+
+  [Test]
+  public async Task Generator_AStepRangeLockOrderedBelowALifetimeLock_IsReportedAsync() {
+    var result = _runSaga("""
+
+      [Whizbang.Sagas.Saga("Out")]
+      [HoldsLock<FamilyActivationLock>]
+      [HoldsLock<CatalogLock>(FromStep = "A", ThroughStep = "B")]
+      public partial class OutOfOrder;
+
+      [Whizbang.Sagas.Saga("In")]
+      [HoldsLock<CatalogLock>]
+      [HoldsLock<FamilyActivationLock>(FromStep = "A", ThroughStep = "B")]
+      public partial class InOrder;
+      """);
+
+    var reported = _diagnostics(result, "WHIZ193");
+    await Assert.That(reported.Count).IsEqualTo(1);
+    await Assert.That(reported[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("OutOfOrder");
+  }
+
+  [Test]
+  public async Task Generator_TwoStepRangesSharingAStep_WithTheLaterOneOrderedLower_IsReportedAsync() {
+    var result = _runSaga("""
+
+      [Whizbang.Sagas.Saga("Ranges")]
+      [HoldsLock<FamilyActivationLock>(FromStep = "A", ThroughStep = "B")]
+      [HoldsLock<CatalogLock>(FromStep = "B", ThroughStep = "C")]
+      public partial class Ranges;
+
+      [Whizbang.Sagas.Saga("Apart")]
+      [HoldsLock<FamilyActivationLock>(FromStep = "A", ThroughStep = "B")]
+      [HoldsLock<CatalogLock>(FromStep = "C", ThroughStep = "D")]
+      public partial class Apart;
+      """);
+
+    var reported = _diagnostics(result, "WHIZ193");
+    await Assert.That(reported.Count).IsEqualTo(1);
+    await Assert.That(reported[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("Ranges");
+  }
+
+  [Test]
+  public async Task Generator_AnotherLibrarysAttributeOfTheSameName_IsNotALockUseAsync() {
+    var result = _runSaga("""
+
+      namespace Other {
+        [System.AttributeUsage(System.AttributeTargets.Class)]
+        public sealed class TakesLockAttribute<T> : System.Attribute;
+
+        [TakesLock<int>]
+        public sealed record NotLocked(System.Guid Id);
+      }
+      """);
+
+    await Assert.That(result.Diagnostics.Where(static d => d.Id is "WHIZ187" or "WHIZ192")).IsEmpty();
+    await Assert.That(result.GeneratedTrees.Any(t => t.ToString().Contains("NotLocked", StringComparison.Ordinal))).IsFalse();
+  }
+
+  [Test]
+  public async Task IsSagaLockCandidate_MatchesHoldsLock_QualifiedOrNot_AndNothingElseAsync() {
+    static bool Candidate(string source) => CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes()
+      .Any(n => LockDiscoveryGenerator.IsLockUseCandidate(n, default));
+
+    await Assert.That(Candidate("[HoldsLock<L>] partial class A;")).IsTrue();
+    await Assert.That(Candidate("[Whizbang.Core.Locks.HoldsLockAttribute<L>] class A {}")).IsTrue();
+    await Assert.That(Candidate("[Holds<L>] class A {}")).IsFalse();
+  }
 }
