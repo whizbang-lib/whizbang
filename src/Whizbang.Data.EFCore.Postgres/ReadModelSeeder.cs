@@ -51,11 +51,65 @@ public static class ReadModelSeeder {
   /// <returns>The number of rows written.</returns>
   /// <exception cref="InvalidOperationException">The model has no generated perspective, is not a read model of the
   /// context, the context does not write through Npgsql, or the database refused a row.</exception>
-  public static Task<int> SeedAsync<TModel>(
+  public static async Task<int> SeedAsync<TModel>(
       DbContext context,
       IEnumerable<ReadModelSeedRow<TModel>> rows,
       int batchSize = DEFAULT_BATCH_SIZE,
       TimeProvider? timeProvider = null,
-      CancellationToken cancellationToken = default) where TModel : class =>
-    throw new NotImplementedException();
+      CancellationToken cancellationToken = default) where TModel : class {
+    ArgumentNullException.ThrowIfNull(context);
+    ArgumentNullException.ThrowIfNull(rows);
+    ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
+    var clock = timeProvider ?? TimeProvider.System;
+    var model = Whizbang.Core.TypeNameFormatter.ForLog(typeof(TModel));
+    if (!PerspectiveRowForms.TryGet<TModel>(out var form)) {
+      throw new InvalidOperationException(
+        $"{model} has no generated perspective, so the row its runner writes is unknown; seed the model of a perspective.");
+    }
+    if (!context.Database.IsNpgsql()) {
+      throw new InvalidOperationException(
+        $"{Whizbang.Core.TypeNameFormatter.ForLog(context.GetType())} does not write through Npgsql, so its rows cannot be seeded.");
+    }
+    var entity = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))
+      ?? throw new InvalidOperationException(
+        $"{model} is not a read model of {Whizbang.Core.TypeNameFormatter.ForLog(context.GetType())}.");
+    var store = new EFCorePostgresPerspectiveStore<TModel>(context, PerspectiveRowTables.TableOf(entity)!);
+    var sink = new EFCorePostgresPerspectiveWriteSink(context, clock);
+
+    var written = 0;
+    var batch = new List<(Guid Id, PendingPerspectiveWrite Write)>(batchSize);
+    foreach (var row in rows) {
+      var (document, values) = form.Of(row.Model);
+      var metadata = new PerspectiveMetadata {
+        EventType = SEED_EVENT_TYPE,
+        EventId = row.Id.ToString(),
+        Timestamp = clock.GetUtcNow().UtcDateTime,
+      };
+      // A stated scope replaces the one an overwritten row holds; an Npgsql context always prepares the write.
+      var write = store.PrepareWrite(row.Id, document, row.Scope ?? new PerspectiveScope(), row.Scope is not null, metadata,
+          PerspectiveRowVersion.Unchecked, values)!;
+      batch.Add((row.Id, write));
+      if (batch.Count == batchSize) {
+        written += await _loadAsync(sink, batch, model, cancellationToken).ConfigureAwait(false);
+        batch.Clear();
+      }
+    }
+    if (batch.Count > 0) {
+      written += await _loadAsync(sink, batch, model, cancellationToken).ConfigureAwait(false);
+    }
+    return written;
+  }
+
+  private static async Task<int> _loadAsync(
+      EFCorePostgresPerspectiveWriteSink sink, List<(Guid Id, PendingPerspectiveWrite Write)> batch, string model,
+      CancellationToken cancellationToken) {
+    var outcomes = await sink.LoadAsync([.. batch.Select(b => b.Write)], cancellationToken).ConfigureAwait(false);
+    for (var i = 0; i < outcomes.Count; i++) {
+      if (outcomes[i].Status != PerspectiveWriteStatus.Written) {
+        throw new InvalidOperationException(
+          $"Seeding {model} row {batch[i].Id} ended {outcomes[i].Status}.", outcomes[i].Error);
+      }
+    }
+    return outcomes.Count;
+  }
 }
