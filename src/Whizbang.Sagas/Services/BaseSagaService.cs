@@ -2160,10 +2160,10 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   // ── LoggerMessage source-gen partials ────────────────────────────────
 
-  [LoggerMessage(EventId = 19, Level = LogLevel.Error, Message = "Could not release the locks of {SagaName} {SagaId} after its ending was decided; the run still ended, and its holdings are freed once their leases run out")]
+  [LoggerMessage(EventId = 21, Level = LogLevel.Error, Message = "Could not release the locks of {SagaName} {SagaId} after its ending was decided; the run still ended, and its holdings are freed once their leases run out")]
   private static partial void LogLockReleaseFailed(ILogger logger, string SagaName, Guid SagaId, Exception exception);
 
-  [LoggerMessage(EventId = 20, Level = LogLevel.Warning, Message = "{SagaName} {SagaId} lost lock {LockName}, which another holder took; its loss rule is {OnLost}")]
+  [LoggerMessage(EventId = 22, Level = LogLevel.Warning, Message = "{SagaName} {SagaId} lost lock {LockName}, which another holder took; its loss rule is {OnLost}")]
   private static partial void LogLockLost(ILogger logger, string SagaName, Guid SagaId, string LockName, SagaLockLoss OnLost, Exception? exception);
 
 
