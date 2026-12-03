@@ -282,4 +282,90 @@ public sealed class SagaOptions {
       _claimRetention = value;
     }
   }
+
+  private TimeSpan _closedRunReclaimGrace = TimeSpan.FromDays(7);
+
+  /// <summary>
+  /// How long a run's books must have been closed before its progress is reclaimed: the grace, measured from the run's
+  /// closed claim on the database clock. Defaults to seven days; must not be negative.
+  /// <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:ReclaimGrace</c> overrides it per saga.
+  /// </summary>
+  /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Options_ReclaimSettings_RefuseValuesOutOfRangeAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Close_SchedulesTheReclaimForTheEndOfTheGraceAsync</tests>
+  public TimeSpan ClosedRunReclaimGrace {
+    get => _closedRunReclaimGrace;
+    set {
+      ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+      _closedRunReclaimGrace = value;
+    }
+  }
+
+  private int _reclaimBatchSize = 100;
+
+  /// <summary>
+  /// How many item streams one reclaim call removes, each call a transaction of its own. Defaults to 100, the stream
+  /// purge's batch; must be positive.
+  /// </summary>
+  /// <exception cref="ArgumentOutOfRangeException">The value is zero or negative.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Reclaim_PerItemStreams_GoesInBatches_TheLastCarryingTheSagaStreamAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Options_ReclaimSettings_RefuseValuesOutOfRangeAsync</tests>
+  public int ReclaimBatchSize {
+    get => _reclaimBatchSize;
+    set {
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+      _reclaimBatchSize = value;
+    }
+  }
+
+  /// <summary>
+  /// How long a reclaim that a guard of the removal deferred (unprocessed work, a hold, debug mode) waits before it tries
+  /// again: the maintenance worker's <c>DestructionRetryBackoffSeconds</c> when the host registers it, otherwise 300
+  /// seconds.
+  /// </summary>
+  internal TimeSpan ReclaimRetryBackoff { get; set; } = TimeSpan.FromSeconds(300);
+
+  private readonly ConcurrentDictionary<string, TimeSpan> _configuredReclaimGrace = new(StringComparer.Ordinal);
+  private readonly ConcurrentDictionary<string, SagaProgressDisposition> _configuredProgress = new(StringComparer.Ordinal);
+
+  /// <summary>The reclaim grace of a saga: its configured grace, otherwise <see cref="ClosedRunReclaimGrace"/>.</summary>
+  /// <param name="sagaName">The saga's name.</param>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Configuration_PerSagaGraceAndDisposition_WinOverTheDeclarationAsync</tests>
+  public TimeSpan ReclaimGraceFor(string sagaName) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
+    return _configuredReclaimGrace.TryGetValue(sagaName, out var grace) ? grace : ClosedRunReclaimGrace;
+  }
+
+  /// <summary>
+  /// What happens to a saga's closed runs' progress: its configured disposition, otherwise what its <c>[Saga]</c>
+  /// declared, otherwise <see cref="SagaProgressDisposition.Delete"/>.
+  /// </summary>
+  /// <param name="sagaName">The saga's name.</param>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Configuration_PerSagaGraceAndDisposition_WinOverTheDeclarationAsync</tests>
+  public SagaProgressDisposition ProgressDispositionFor(string sagaName) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
+    if (_configuredProgress.TryGetValue(sagaName, out var configured)) {
+      return configured;
+    }
+    return SagaProgressRegistry.For(sagaName) ?? SagaProgressDisposition.Delete;
+  }
+
+  /// <summary>Sets a saga's reclaim grace from <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:ReclaimGrace</c>.</summary>
+  internal void ConfigureReclaimGrace(string sagaName, TimeSpan grace) {
+    if (grace < TimeSpan.Zero) {
+      throw new ArgumentOutOfRangeException(
+        nameof(grace), grace, $"Whizbang:Sagas:Types:{sagaName}:ReclaimGrace must not be negative.");
+    }
+    _configuredReclaimGrace[sagaName] = grace;
+  }
+
+  /// <summary>Sets a saga's disposition from <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:ProgressDisposition</c>.</summary>
+  internal void ConfigureProgressDisposition(string sagaName, SagaProgressDisposition disposition) =>
+    _configuredProgress[sagaName] = disposition;
 }

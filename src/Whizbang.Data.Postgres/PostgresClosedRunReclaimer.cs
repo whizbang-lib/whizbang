@@ -1,0 +1,85 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Collections.Frozen;
+using Npgsql;
+using NpgsqlTypes;
+using Whizbang.Core.Messaging;
+
+namespace Whizbang.Data.Postgres;
+
+/// <summary>
+/// The Postgres <see cref="IClosedRunReclaimer"/>, shared by both drivers: one call of <c>wh_reclaim_closed_saga_run</c>
+/// per batch, on a connection of its own, so the statement is a transaction of its own and never joins a caller's.
+/// </summary>
+/// <remarks>
+/// The function decides everything: it locks the run's closed claim, checks the grace on the database clock, and only then
+/// purges or seals the item streams and truncates the run stream's prefix, in the same transaction. This class passes the
+/// request through and reads back what happened.
+/// </remarks>
+/// <param name="openConnection">Opens a connection to the service's database.</param>
+/// <param name="schema">The schema, unquoted; null resolves the function through the connection's search path, as the
+/// driver's other stores do.</param>
+/// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClosedRunReclaimTests.cs</tests>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "The only interpolated text is the schema prefix, quoted by SqlText.Identifier. Every value is a bound parameter.")]
+public sealed class PostgresClosedRunReclaimer(
+  Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection,
+  string? schema = null) : IClosedRunReclaimer {
+
+  /// <inheritdoc />
+  public async Task<ClosedRunReclaimResult> ReclaimAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(request);
+    ArgumentException.ThrowIfNullOrWhiteSpace(request.ClosedClaimKey);
+    if (request.RunStreamId is not null && string.IsNullOrWhiteSpace(request.ClosingEventType)) {
+      throw new ArgumentException("A batch that truncates the run stream must name the closing event's type.", nameof(request));
+    }
+    var prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
+
+    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var call = new NpgsqlCommand(
+      $"SELECT reclaim_status, eligible_at, item_streams, events_truncated FROM {prefix}wh_reclaim_closed_saga_run($1, $2, $3, $4, $5, $6, $7)",
+      connection);
+    call.Parameters.Add(new NpgsqlParameter { Value = request.ClosedClaimKey, NpgsqlDbType = NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = request.Grace, NpgsqlDbType = NpgsqlDbType.Interval });
+    call.Parameters.Add(new NpgsqlParameter { Value = (object?)request.RunStreamId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
+    call.Parameters.Add(new NpgsqlParameter { Value = (object?)request.ClosingEventType ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = request.ItemStreamIds.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+    call.Parameters.Add(new NpgsqlParameter { Value = DispositionName(request.Disposition), NpgsqlDbType = NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = request.BatchIndex, NpgsqlDbType = NpgsqlDbType.Integer });
+
+    await using var reader = await call.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new ClosedRunReclaimResult(
+      StatusOf(reader.GetString(0)),
+      await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<DateTimeOffset>(1),
+      reader.GetInt64(2),
+      reader.GetInt64(3));
+  }
+
+  /// <summary>The disposition as the function names it.</summary>
+  /// <param name="disposition">The disposition.</param>
+  internal static string DispositionName(ClosedRunDisposition disposition) =>
+    disposition == ClosedRunDisposition.Archive ? "Archive" : "Delete";
+
+  /// <summary>
+  /// The function's status as the contract names it. A status this build does not know (a newer function) is
+  /// <see cref="ClosedRunReclaimStatus.Unrecognized"/>, which callers treat as a deferral, never as success.
+  /// </summary>
+  /// <param name="status">The status the function returned.</param>
+  internal static ClosedRunReclaimStatus StatusOf(string status) =>
+    _statuses.TryGetValue(status, out var known) ? known : ClosedRunReclaimStatus.Unrecognized;
+
+  private static readonly FrozenDictionary<string, ClosedRunReclaimStatus> _statuses =
+    new Dictionary<string, ClosedRunReclaimStatus>(StringComparer.Ordinal) {
+      ["reclaimed"] = ClosedRunReclaimStatus.Reclaimed,
+      ["not_eligible"] = ClosedRunReclaimStatus.NotEligible,
+      ["debug_skipped"] = ClosedRunReclaimStatus.DebugSkipped,
+      ["blocked"] = ClosedRunReclaimStatus.Blocked,
+      ["held"] = ClosedRunReclaimStatus.Held,
+      ["cursor_behind"] = ClosedRunReclaimStatus.CursorBehind,
+      ["awaiting_seal"] = ClosedRunReclaimStatus.AwaitingSeal,
+      ["no_closing_event"] = ClosedRunReclaimStatus.NoClosingEvent,
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+}

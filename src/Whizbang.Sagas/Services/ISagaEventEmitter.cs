@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Core;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Sagas.Services;
 
@@ -175,4 +176,21 @@ public interface ISagaEventEmitter {
   /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepTests.cs:Sweep_EmitterThatCannotReadClaims_ArmsAsBeforeAsync</tests>
   Task<bool> ReleaseClaimAsync(string claimKey, CancellationToken cancellationToken)
     => Task.FromResult(false);
+
+  /// <summary>
+  /// Reclaims one batch of a closed run's progress through the driver's <see cref="IClosedRunReclaimer"/>, which decides
+  /// from the run's bookkeeping whether it may.
+  /// </summary>
+  /// <remarks>
+  /// The default, for an emitter with no reclaimer (no Postgres driver), reclaims nothing and returns
+  /// <see langword="null"/>, which the saga service reads as "progress cannot be reclaimed here" and stops.
+  /// </remarks>
+  /// <param name="request">The run's closed claim, the grace and the streams of the batch.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns>What the call did, or <see langword="null"/> when no reclaimer is registered.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Reclaim_WithNoReclaimerRegistered_StopsAndSchedulesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ReclaimClosedRunAsync_PassesTheRequestToTheReclaimer_OrReturnsNullWithoutOneAsync</tests>
+  Task<ClosedRunReclaimResult?> ReclaimClosedRunAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken)
+    => Task.FromResult<ClosedRunReclaimResult?>(null);
 }

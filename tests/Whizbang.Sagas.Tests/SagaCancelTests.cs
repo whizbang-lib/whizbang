@@ -36,6 +36,7 @@ public class SagaCancelTests {
   /// A cancel decides the run's ending and signals the rollback before it returns, with the caller's reason; the books
   /// close only once no item has moved for the quiet period, and a tick that finds recent activity waits again.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-cancel-signals-at-once</docs>
   [Test]
   public async Task Cancel_SignalsRollbackImmediately_AndClosesOnlyAfterTheQuietPeriodAsync() {
     var items = new ActivityItems(_item("a", SagaItemState.Completed), _item("b", SagaItemState.Running), _item("c", SagaItemState.Failed));
@@ -348,6 +349,7 @@ public class SagaCancelTests {
   /// <c>RollbackSagaAsync</c>, an explicit rollback that left the run running, is obsolete as an error and names its
   /// replacement; what it does now is cancel the run.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-cancel-replaces-rollback</docs>
   [Test]
   public async Task RollbackSagaAsync_IsObsoleteAsAnErrorAsync() {
     var method = typeof(ClosingSagaService).GetMethod("RollbackSagaAsync", BindingFlags.Public | BindingFlags.Instance)!;

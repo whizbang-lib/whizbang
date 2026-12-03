@@ -28,6 +28,7 @@ public class SagaFinalityTests {
   /// for it: no completion event, no commit, no second rollback and no closing event of its own ending.
   /// </summary>
   /// <param name="first">The path that reaches the claim first: "cancel" or "completion".</param>
+  /// <docs>fundamentals/sagas/closing-the-books#design-one-claim-decides-the-ending</docs>
   [Test]
   [Arguments("cancel")]
   [Arguments("completion")]
@@ -80,6 +81,7 @@ public class SagaFinalityTests {
   /// and a completion that loses publishes no completion event and no commit.
   /// </summary>
   /// <param name="first">The path that reaches the claim first: "abandonment" or "completion".</param>
+  /// <docs>fundamentals/sagas/closing-the-books#design-one-claim-decides-the-ending</docs>
   [Test]
   [Arguments("abandonment")]
   [Arguments("completion")]
@@ -135,6 +137,7 @@ public class SagaFinalityTests {
   /// An instance of the previous release, which completes runs under the same key with no notion of cancel, loses to a
   /// cancel exactly as a newer instance does: the finality key is the completion key it has always used.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-one-claim-decides-the-ending</docs>
   [Test]
   public async Task OlderReleaseCompleter_LosesToACancelOnTheSameKeyAsync() {
     var claims = new ClaimTable(new ManualClock(_start));

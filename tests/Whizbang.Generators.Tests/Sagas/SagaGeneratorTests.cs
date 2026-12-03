@@ -35,6 +35,8 @@ public class SagaGeneratorTests {
     await Assert.That(generated).Contains("public sealed class Service : global::Whizbang.Sagas.Services.BaseSagaService<");
     await Assert.That(generated).Contains("public sealed class SagaAbandonDeadlineHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaAbandonDeadlineEvent>");
     await Assert.That(generated).Contains("await _svc.AbandonAtDeadlineAsync(@event, ct).ConfigureAwait(false);");
+    await Assert.That(generated).Contains("public sealed class SagaReclaimDueHandler(Service _svc) : global::Whizbang.Core.IReceptor<global::Whizbang.Sagas.SagaReclaimDueEvent>");
+    await Assert.That(generated).Contains("await _svc.ReclaimClosedRunAsync(@event, ct).ConfigureAwait(false);");
     await Assert.That(generated).Contains("class HookStartedEvent");
     await Assert.That(generated).Contains(
       "    global::Whizbang.Sagas.SagaServiceCollectionExtensions.TryAddWhizbangSagas(services);\n"
@@ -156,5 +158,24 @@ public class SagaGeneratorTests {
     await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.StrictSaga.g.cs"))
       .Contains("new global::Whizbang.Sagas.SagaOutcomePolicy(global::Whizbang.Sagas.SagaOutcome.Rollback)");
     await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.SilentSaga.g.cs")).DoesNotContain("SagaOutcomeRegistry");
+  }
+
+  /// <summary>
+  /// A saga that declares Archive or Keep registers it from a module initializer; one that declares nothing (Delete, the
+  /// default) registers nothing (#2695).
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("Archive")]
+  [Arguments("Keep")]
+  public async Task Generator_DeclaredProgress_IsRegisteredAtLoad_TheDefaultIsNotAsync(string disposition) {
+    var declared = SagaGeneratorAbandonAfterTests.Run(
+      $$"""[global::Whizbang.Sagas.Saga("Import", {{ABANDON}}, Progress = global::Whizbang.Sagas.SagaProgressDisposition.{{disposition}})] public partial class ImportSaga { }""");
+    var plain = SagaGeneratorAbandonAfterTests.Run($$"""[global::Whizbang.Sagas.Saga("Import", {{ABANDON}})] public partial class ImportSaga { }""");
+
+    await Assert.That(declared.Diagnostics).IsEmpty();
+    await Assert.That(GeneratorTestHelper.GetGeneratedSource(declared, "MyApp.Sagas.ImportSaga.g.cs")!)
+      .Contains($"global::Whizbang.Sagas.SagaProgressRegistry.Register(\"Import\", global::Whizbang.Sagas.SagaProgressDisposition.{disposition});");
+    await Assert.That(GeneratorTestHelper.GetGeneratedSource(plain, "MyApp.Sagas.ImportSaga.g.cs")!).DoesNotContain("SagaProgressRegistry");
   }
 }

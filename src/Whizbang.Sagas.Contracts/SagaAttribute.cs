@@ -52,6 +52,15 @@ public sealed class SagaAttribute(string sagaName) : Attribute {
   /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
   /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfter_IsRegisteredByTheModuleInitializerAsync</tests>
   public string? AbandonAfter { get; init; }
+
+  /// <summary>
+  /// What happens to a closed run's progress once the reclaim grace has passed: <see cref="SagaProgressDisposition.Delete"/>
+  /// (the default), <see cref="SagaProgressDisposition.Archive"/> or <see cref="SagaProgressDisposition.Keep"/>.
+  /// <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:ProgressDisposition</c> overrides it per environment.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaReclaimGeneratorTests.cs:Generator_ProgressDisposition_IsRegisteredByTheModuleInitializerAsync</tests>
+  public SagaProgressDisposition Progress { get; init; } = SagaProgressDisposition.Delete;
 }
 
 /// <summary>
@@ -101,4 +110,13 @@ public sealed class SagaAttribute<TEventBase>(string sagaName) : Attribute where
   /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
   /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaGeneratorAbandonAfterTests.cs:Generator_AbandonAfter_IsRegisteredByTheModuleInitializerAsync</tests>
   public string? AbandonAfter { get; init; }
+
+  /// <summary>
+  /// What happens to a closed run's progress once the reclaim grace has passed: <see cref="SagaProgressDisposition.Delete"/>
+  /// (the default), <see cref="SagaProgressDisposition.Archive"/> or <see cref="SagaProgressDisposition.Keep"/>.
+  /// <c>Whizbang:Sagas:Types:&lt;SagaName&gt;:ProgressDisposition</c> overrides it per environment.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaReclaimGeneratorTests.cs:Generator_ProgressDisposition_IsRegisteredByTheModuleInitializerAsync</tests>
+  public SagaProgressDisposition Progress { get; init; } = SagaProgressDisposition.Delete;
 }

@@ -24,6 +24,7 @@ public class SagaAbandonDeclarationTests {
   /// A participant registered without a timeframe (directly, or under a saga name other than the one it declared) stops
   /// the host at start, and the message names the saga and the registration that fixes it.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandon-timeframe-required</docs>
   [Test]
   public async Task AddSagaService_ParticipantWithoutAbandonAfter_FailsHostStartAsync() {
     var services = new ServiceCollection();

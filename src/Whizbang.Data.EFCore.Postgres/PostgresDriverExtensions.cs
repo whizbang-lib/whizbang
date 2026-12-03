@@ -371,6 +371,11 @@ public static class PostgresDriverExtensions {
             defaultSchema(sp),
             logger: sp.GetService<ILogger<PostgresStreamPurger>>(),
             integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()));
+        // TURNKEY: a closed saga run's progress is reclaimed behind its bookkeeping (#2695), over the same data source,
+        // so each call is a transaction of its own.
+        // <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+        selector.Services.TryAddSingleton<IClosedRunReclaimer>(sp =>
+          new PostgresClosedRunReclaimer(sp.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync, defaultSchema(sp)));
         // TURNKEY: the built-in archive store (WS-3 S7), over the same data source. The prefix truncate's archive path
         // writes through it.
         // <docs>fundamentals/events/archive-store#the-postgres-table-store</docs>

@@ -82,6 +82,7 @@ WHIZ043 | active | Whizbang.Generators | WhizbangId Accepts No Version
 WHIZ044 | active | Whizbang.Generators | WhizbangId Versions Outside 1 To 8
 WHIZ045 | active | Whizbang.Generators | WhizbangId Declares IsAccepted
 WHIZ046 | active | Whizbang.Generators | DeriveFrom On A WhizbangId That Refuses UUIDv7
+WHIZ047 | active | Whizbang.Generators | Saga projection does not apply how a run ends
 WHIZ048 | active | Whizbang.Generators | WhizbangId Versions Narrowed
 WHIZ050 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
 WHIZ051 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

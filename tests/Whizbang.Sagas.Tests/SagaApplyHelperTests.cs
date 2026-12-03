@@ -317,6 +317,7 @@ public class SagaApplyHelperTests {
   /// Reclaiming a closed run truncates its stream to the closing event, so a rebuild of its projection
   /// folds that one event alone: it must reconstruct the same closed row the live chain of events built.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closing-event-is-the-books</docs>
   [Test]
   public async Task ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync() {
     var entityId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -351,6 +352,13 @@ public class SagaApplyHelperTests {
     await Assert.That(rebuiltClosed).IsTrue();
     await Assert.That(_row(rebuilt)).IsEqualTo(_row(live));
     await Assert.That(rebuilt.ClosedAt).IsEqualTo((DateTimeOffset?)_ts.AddMinutes(5));
+    // Both rows pass through the same apply, so the comparison above cannot see a field the apply gets wrong: the
+    // rebuilt row is also held to the closing event's own record, field by field.
+    await Assert.That(_row(rebuilt)).IsEqualTo((object)(
+      _sagaId, SAGA_NAME, (Guid?)entityId, SagaStatus.CompletedWithFailures,
+      (3, 2, 1),
+      true, (SagaOutcome?)SagaOutcome.Rollback,
+      (_ts, (DateTimeOffset?)_ts.AddMinutes(4), (DateTimeOffset?)_ts.AddMinutes(5), _ts.AddMinutes(5))));
   }
 
   /// <summary>A re-applied closing event changes nothing, so the apply is idempotent.</summary>

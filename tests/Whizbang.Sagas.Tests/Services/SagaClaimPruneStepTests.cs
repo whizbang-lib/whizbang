@@ -212,6 +212,7 @@ public class SagaClaimPruneStepTests {
   /// taken and let a re-driven, rolled-back run publish a commit (#2688), and goes only once it is older
   /// than <see cref="SagaOptions.ClaimRetention"/>. Both prunes run as the host registers them.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-outcome-claims-retained</docs>
   [Test]
   [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
   public async Task OutcomeClaims_AreRetainedPastTheGeneralPrune_AndPrunedAfterClaimRetentionAsync() {
@@ -245,6 +246,7 @@ public class SagaClaimPruneStepTests {
   /// The closed claim is the run's durable closed marker, what recovery reads first and what cleanup is
   /// gated on (#2690): neither prune ever removes it, however old it is.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closed-marker-is-a-claim</docs>
   [Test]
   [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
   public async Task ClosedClaims_AreNeverPrunedAsync() {
