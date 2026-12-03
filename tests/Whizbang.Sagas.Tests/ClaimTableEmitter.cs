@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Sagas.Services;
 
 namespace Whizbang.Sagas.Tests;
@@ -62,11 +63,17 @@ internal sealed class ClaimTableEmitter(ClaimTable claims) : ISagaEventEmitter {
     return Task.CompletedTask;
   }
 
+  /// <summary>Runs before each once-only publish takes its claim: where a test lets another instance win the key first.</summary>
+  public Func<string, Task>? BeforeClaimAsync { get; set; }
+
   public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent
     => PublishOnceAsync(claimKey, eventData, Guid.CreateVersion7(), cancellationToken);
 
   public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken)
       where TEvent : IEvent {
+    if (BeforeClaimAsync is { } before) {
+      await before(claimKey);
+    }
     if (!await Claims.TryClaimAsync(claimKey, holderId, cancellationToken)) {
       return false;
     }
@@ -107,6 +114,19 @@ internal sealed class ClaimTableEmitter(ClaimTable claims) : ISagaEventEmitter {
 
   public Task<bool> ReleaseClaimAsync(string claimKey, CancellationToken cancellationToken)
     => Claims.ReleaseAsync(claimKey, cancellationToken);
+
+  /// <summary>Answers each reclaim call; when unset the emitter has no reclaimer and answers null, as with no driver.</summary>
+  public Func<ClosedRunReclaimRequest, ClosedRunReclaimResult>? Reclaimer { get; set; }
+
+  /// <summary>Every reclaim call, in order.</summary>
+  public List<ClosedRunReclaimRequest> ReclaimRequests { get; } = [];
+
+  public Task<ClosedRunReclaimResult?> ReclaimClosedRunAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken) {
+    lock (_lock) {
+      ReclaimRequests.Add(request);
+    }
+    return Task.FromResult(Reclaimer?.Invoke(request));
+  }
 
   private void _record(IEvent eventData) {
     if (FailPublishing is { } failing && failing.IsInstanceOfType(eventData)) {

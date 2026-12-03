@@ -123,6 +123,7 @@ public static class SagaServiceCollectionExtensions {
       }
       // The host's saga metrics reach every saga service given these options; a host with no metrics counts nothing.
       opts.Metrics = sp.GetService<WhizbangMetrics>() is null ? null : sp.GetRequiredService<SagaMetrics>();
+      _applyReclaimRetryBackoff(sp, opts);
       // The timeframes this host declared for its hand-written saga services, wherever AddSagaService was called.
       foreach (var declaration in sp.GetServices<SagaAbandonDeclaration>()) {
         opts.DeclareAbandonAfter(declaration.SagaName, declaration.AbandonAfter);
@@ -144,6 +145,7 @@ public static class SagaServiceCollectionExtensions {
     // would for a generated receiver; a host that also has one subscribes once.
     services.AddRuntimeEventSubscription<SagaCompletionWatchdogTickEvent>();
     services.AddRuntimeEventSubscription<SagaAbandonDeadlineEvent>();
+    services.AddRuntimeEventSubscription<SagaReclaimDueEvent>();
     // A cancel sent by another service reaches this one only if its inbox subscribes to the command (#2694).
     services.AddRuntimeCommandSubscription<CancelSagaCommand>();
     // Every registered saga service must have an abandon timeframe; the host refuses to start naming any that has none.
@@ -219,6 +221,16 @@ public static class SagaServiceCollectionExtensions {
   /// per-item stream namespace has no key: it is stream identity, applied process-wide at registration,
   /// and a key that changed it here would disagree with every stream derived before.
   /// </summary>
+  /// <summary>
+  /// A reclaim a guard of the removal deferred retries on the maintenance worker's destruction backoff (#2695), when the
+  /// host registers the maintenance worker's options.
+  /// </summary>
+  private static void _applyReclaimRetryBackoff(IServiceProvider services, SagaOptions options) {
+    if (services.GetService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.MaintenanceWorkerOptions>>() is { } maintenance) {
+      options.ReclaimRetryBackoff = TimeSpan.FromSeconds(maintenance.Value.DestructionRetryBackoffSeconds);
+    }
+  }
+
   private static SagaOptions _bindFromConfiguration(IConfiguration? configuration, SagaOptions options) {
     if (configuration is not null) {
       var section = new SagaConfigurationSection();
@@ -246,6 +258,8 @@ internal sealed class SagaConfigurationSection {
   public int? ClosingSummaryFailureLimit { get; set; }
   public TimeSpan? RunStateCacheTtl { get; set; }
   public TimeSpan? CanceledRunQuietPeriod { get; set; }
+  public TimeSpan? ClosedRunReclaimGrace { get; set; }
+  public int? ReclaimBatchSize { get; set; }
   public Dictionary<string, SagaTypeConfigurationSection>? Types { get; set; }
 
   public void ApplyTo(SagaOptions options) {
@@ -260,10 +274,10 @@ internal sealed class SagaConfigurationSection {
     options.ClosingSummaryFailureLimit = ClosingSummaryFailureLimit ?? options.ClosingSummaryFailureLimit;
     options.RunStateCacheTtl = RunStateCacheTtl ?? options.RunStateCacheTtl;
     options.CanceledRunQuietPeriod = CanceledRunQuietPeriod ?? options.CanceledRunQuietPeriod;
+    options.ClosedRunReclaimGrace = ClosedRunReclaimGrace ?? options.ClosedRunReclaimGrace;
+    options.ReclaimBatchSize = ReclaimBatchSize ?? options.ReclaimBatchSize;
     foreach (var (sagaName, type) in Types ?? []) {
-      if (type.AbandonAfter is { } abandonAfter) {
-        options.ConfigureAbandonAfter(sagaName, abandonAfter);
-      }
+      type.ApplyTo(options, sagaName);
     }
   }
 }
@@ -271,6 +285,21 @@ internal sealed class SagaConfigurationSection {
 /// <summary>The keys of <c>Whizbang:Sagas:Types:&lt;SagaName&gt;</c>: one saga's settings.</summary>
 internal sealed class SagaTypeConfigurationSection {
   public TimeSpan? AbandonAfter { get; set; }
+  public TimeSpan? ReclaimGrace { get; set; }
+  public SagaProgressDisposition? ProgressDisposition { get; set; }
+
+  /// <summary>Applies the keys this saga's section sets to its settings in <paramref name="options"/>.</summary>
+  public void ApplyTo(SagaOptions options, string sagaName) {
+    if (AbandonAfter is { } abandonAfter) {
+      options.ConfigureAbandonAfter(sagaName, abandonAfter);
+    }
+    if (ReclaimGrace is { } reclaimGrace) {
+      options.ConfigureReclaimGrace(sagaName, reclaimGrace);
+    }
+    if (ProgressDisposition is { } disposition) {
+      options.ConfigureProgressDisposition(sagaName, disposition);
+    }
+  }
 }
 
 /// <summary>

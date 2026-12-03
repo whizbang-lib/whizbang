@@ -58,6 +58,7 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
     SagaCanceledEvent canceled => canceled.StreamId,
     SagaAbandonedEvent abandoned => abandoned.StreamId,
     SagaAbandonDeadlineEvent deadline => deadline.StreamId,
+    SagaReclaimDueEvent reclaim => reclaim.StreamId,
     ISagaStreamEvent sagaEvent => sagaEvent.SagaId,
     _ => null,
   };
@@ -91,6 +92,9 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
         return true;
       case SagaAbandonDeadlineEvent deadline:
         deadline.StreamId = streamId;
+        return true;
+      case SagaReclaimDueEvent reclaim:
+        reclaim.StreamId = streamId;
         return true;
       case ISagaStreamEvent sagaEvent:
         sagaEvent.SagaId = streamId;

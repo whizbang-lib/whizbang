@@ -44,6 +44,21 @@ public interface ISagaWatchdogParticipant {
   Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken);
 
   /// <summary>
+  /// Tries to reclaim a closed run's progress when its <see cref="SagaReclaimDueEvent"/> arrives, as
+  /// <see cref="SagaReclaimRouter"/> delivers it to a saga service written by hand.
+  /// </summary>
+  /// <remarks>
+  /// <c>BaseSagaService</c> implements it. The default, for a participant that is not one, reclaims nothing.
+  /// </remarks>
+  /// <param name="due">The delivered trigger.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns>What the delivery did.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:ReclaimRouter_DeliversATriggerToTheSagaThatScheduledItAsync</tests>
+  Task<SagaReclaimOutcome> ReclaimClosedRunAsync(SagaReclaimDueEvent due, CancellationToken cancellationToken)
+    => Task.FromResult(SagaReclaimOutcome.Unsupported);
+
+  /// <summary>
   /// Cancels a run on another service's request: answers <see cref="SagaCancelAccepted"/> when the run is canceled (now
   /// or by an earlier cancel), and refuses with <see cref="SagaRunClosedException"/> when another ending won first.
   /// </summary>

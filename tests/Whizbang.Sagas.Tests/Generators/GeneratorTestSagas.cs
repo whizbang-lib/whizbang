@@ -46,3 +46,11 @@ public partial class GeneratorTestSignalsOutcomeSaga;
 [Saga("GeneratorTestTolerantOutcome", GenerateService = false, AbandonAfter = "2.00:00:00")]
 [SignalsOutcome(OnCompletedWithFailures = SagaOutcome.Commit)]
 public partial class GeneratorTestTolerantOutcomeSaga;
+
+/// <summary>A saga whose closed runs' progress is archived rather than deleted (#2695); no generated service.</summary>
+[Saga("GeneratorTestArchived", GenerateService = false, AbandonAfter = "1.00:00:00", Progress = SagaProgressDisposition.Archive)]
+public partial class GeneratorTestArchivedSaga;
+
+/// <summary>A saga whose closed runs keep their progress (#2695); no generated service.</summary>
+[Saga("GeneratorTestKept", GenerateService = false, AbandonAfter = "1.00:00:00", Progress = SagaProgressDisposition.Keep)]
+public partial class GeneratorTestKeptSaga;

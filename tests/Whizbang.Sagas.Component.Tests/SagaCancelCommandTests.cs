@@ -57,6 +57,7 @@ public class SagaCancelCommandTests {
   /// A run another ending won first refuses the command with <c>saga-run-closed</c>: the sender is told, and nothing is
   /// published for the run.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-cross-service-cancel-is-a-command</docs>
   [Test]
   public async Task CancelCommand_FinalRun_IsRefusedWithSagaRunClosedAsync() {
     var emitter = _emitter();
@@ -93,6 +94,7 @@ public class SagaCancelCommandTests {
   /// Two hosts with different sagas receive one cancel, as the shared command subscription delivers it to both: the
   /// owner cancels the run and answers, the other drops it, so the sender gets exactly one answer and no refusal.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-non-owner-drops-the-cancel</docs>
   [Test]
   public async Task CancelCommand_TwoHostsWithDifferentSagas_ExactlyOneAnswersAndNoneRefusesAsync() {
     var owner = _emitter();

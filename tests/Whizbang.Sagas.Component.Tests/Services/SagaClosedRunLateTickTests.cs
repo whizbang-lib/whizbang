@@ -29,6 +29,11 @@ namespace Whizbang.Sagas.Component.Tests.Services;
 [Category("Saga")]
 public class SagaClosedRunLateTickTests {
 
+  /// <summary>
+  /// A watchdog tick that reaches a closed run after its progress was reclaimed ends the run's chain on the closed marker:
+  /// it publishes nothing and is not turned into a dead letter, because closing does not seal the saga stream.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closing-does-not-seal</docs>
   [Test]
   public async Task ClosedRun_LateWatchdogTick_IsAbsorbedWithoutADeadLetterAsync() {
     var emitter = new ClaimTableEmitter(new ClaimTable(new ManualClock(new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero))));

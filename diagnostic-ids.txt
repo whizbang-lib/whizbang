@@ -77,6 +77,7 @@ WHIZ038 | active | Whizbang.Sagas.Generators | Saga declares no abandon timefram
 WHIZ040 | active | Whizbang.Generators | User Service Discovered
 WHIZ041 | active | Whizbang.Generators | Abstract Class Skipped
 WHIZ042 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
+WHIZ047 | active | Whizbang.Generators | Saga projection does not apply how a run ends
 WHIZ050 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
 WHIZ051 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
 WHIZ052 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

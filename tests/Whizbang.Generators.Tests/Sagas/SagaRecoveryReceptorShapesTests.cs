@@ -18,8 +18,22 @@ public class SagaRecoveryReceptorShapesTests {
       "global::Whizbang.Core.Messaging.LifecycleStage.PostAllPerspectivesInline";
 
   [Test]
-  public async Task All_ContainsTheFiveRecoveryShapesAsync() {
-    await Assert.That(SagaRecoveryReceptorShapes.All.Length).IsEqualTo(5);
+  public async Task All_ContainsTheSixRecoveryShapesAsync() {
+    await Assert.That(SagaRecoveryReceptorShapes.All.Length).IsEqualTo(6);
+  }
+
+  /// <summary>
+  /// The reclaim handler receives the framework's reclaim trigger at the pre-inbox stage, as the deadline handler does:
+  /// the trigger is scheduled and received by the saga's own service (#2695).
+  /// </summary>
+  [Test]
+  public async Task ReclaimDueHandler_UsesTheFrameworkReclaimTrigger_AtThePreInboxStageAsync() {
+    var shape = SagaRecoveryReceptorShapes.All.Single(s => s.ClassName == "SagaReclaimDueHandler");
+
+    await Assert.That(shape.SagaEventClassName).IsNull();
+    await Assert.That(shape.FrameworkMessageType).IsEqualTo("Whizbang.Sagas.SagaReclaimDueEvent");
+    await Assert.That(shape.LifecycleStage).IsEqualTo("global::Whizbang.Core.Messaging.LifecycleStage.PreInboxInline");
+    await Assert.That(shape.IsCommand).IsFalse();
   }
 
   /// <summary>

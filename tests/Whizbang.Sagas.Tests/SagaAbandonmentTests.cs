@@ -39,6 +39,7 @@ public class SagaAbandonmentTests {
   /// A run that reaches its deadline with no outcome is abandoned under the finality claim, rolled back with the reason,
   /// counted, refused new work, and closed with status <see cref="SagaStatus.Abandoned"/> once its items are quiet.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandonment-is-final</docs>
   [Test]
   public async Task Deadline_RunWithNoOutcome_IsAbandonedRolledBackAndClosedAsync() {
     var meterFactory = new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>();
@@ -92,6 +93,7 @@ public class SagaAbandonmentTests {
   /// run keeps its ending, and nothing is published or counted.
   /// </summary>
   /// <param name="state">"completed" for a run that completed and closed, "final" for one canceled but not closed.</param>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandonment-is-final</docs>
   [Test]
   [Arguments("completed")]
   [Arguments("final")]
@@ -114,6 +116,8 @@ public class SagaAbandonmentTests {
   }
 
   /// <summary>An initiation delivered twice arms one deadline: the deadline claim takes it once.</summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandonment-is-final</docs>
+  /// <docs>fundamentals/sagas/closing-the-books#design-deadline-is-an-event</docs>
   [Test]
   public async Task Deadline_ArmedOnceAcrossRedeliveredInitiationAsync() {
     var (svc, emitter, _) = _build();
@@ -184,6 +188,7 @@ public class SagaAbandonmentTests {
   /// An abandoned run is rolled back for every saga, including one that did not declare <c>[SignalsOutcome]</c>: a run
   /// stopped by its deadline left effects nothing will finish.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandonment-is-final</docs>
   [Test]
   public async Task Abandonment_SagaWithoutSignalsOutcome_StillSignalsRollbackAsync() {
     var (svc, emitter, _) = _build();
@@ -304,6 +309,7 @@ public class SagaAbandonmentTests {
   /// A stall event stored under its former name, from when the stall limit was called abandonment, still loads, as the
   /// renamed type, bare and in its envelope.
   /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-abandonment-is-final</docs>
   [Test]
   public async Task StalledEvent_StoredUnderTheFormerName_StillLoadsAsync() {
     var options = JsonContextRegistry.CreateCombinedOptions();

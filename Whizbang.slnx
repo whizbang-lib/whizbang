@@ -16,6 +16,10 @@
     <Project Path="samples/CustomerFanOut/CustomerFanOut.Sample/CustomerFanOut.Sample.csproj" />
     <Project Path="samples/CustomerFanOut/CustomerFanOut.Sample.Tests/CustomerFanOut.Sample.Tests.csproj" />
   </Folder>
+  <Folder Name="/samples/SagaClosingTheBooks/">
+    <Project Path="samples/SagaClosingTheBooks/SagaClosingTheBooks.Contracts/SagaClosingTheBooks.Contracts.csproj" />
+    <Project Path="samples/SagaClosingTheBooks/SagaClosingTheBooks.Sample/SagaClosingTheBooks.Sample.csproj" />
+  </Folder>
   <Folder Name="/samples/ECommerce/">
     <Project Path="samples/ECommerce/ECommerce.AppHost/ECommerce.AppHost.csproj" />
     <Project Path="samples/ECommerce/ECommerce.BFF.API/ECommerce.BFF.API.csproj" />

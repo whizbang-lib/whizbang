@@ -189,6 +189,48 @@ public class DispatcherSagaEventEmitterTests {
   }
 
   /// <summary>
+  /// A closed run's reclaim goes to the driver's reclaimer, request and answer unchanged; with no reclaimer the emitter
+  /// answers null, which the saga service reads as "cannot reclaim here" (#2695). The container picks the reclaiming
+  /// constructor when the driver registers a reclaimer.
+  /// </summary>
+  [Test]
+  public async Task ReclaimClosedRunAsync_PassesTheRequestToTheReclaimer_OrReturnsNullWithoutOneAsync() {
+    var reclaimer = new RecordingReclaimer();
+    var withReclaimer = new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer);
+    var request = new Whizbang.Core.Messaging.ClosedRunReclaimRequest { ClosedClaimKey = "saga-closed:s:1", Grace = TimeSpan.FromDays(7) };
+
+    var answer = await withReclaimer.ReclaimClosedRunAsync(request, CancellationToken.None);
+
+    await Assert.That(reclaimer.Requests).IsEquivalentTo([request]);
+    await Assert.That(answer).IsSameReferenceAs(reclaimer.Answer);
+    await Assert.That(await new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer: null)
+      .ReclaimClosedRunAsync(request, CancellationToken.None)).IsNull();
+    await Assert.That(await new DispatcherSagaEventEmitter(new RecordingDispatcher()).ReclaimClosedRunAsync(request, CancellationToken.None)).IsNull();
+
+    var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+    Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<Whizbang.Core.IDispatcher>(services, new RecordingDispatcher());
+    Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<Whizbang.Core.Dispatch.IClaimedEmissionStore>(services, new Claims());
+    Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<Whizbang.Core.Messaging.IClosedRunReclaimer>(services, reclaimer);
+    Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<ISagaEventEmitter, DispatcherSagaEventEmitter>(services);
+    await using var sp = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+    var resolved = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<ISagaEventEmitter>(sp);
+    await Assert.That(await resolved.ReclaimClosedRunAsync(request, CancellationToken.None)).IsSameReferenceAs(reclaimer.Answer)
+      .Because("the container builds the emitter with the driver's reclaimer");
+  }
+
+  private sealed class RecordingReclaimer : Whizbang.Core.Messaging.IClosedRunReclaimer {
+    public List<Whizbang.Core.Messaging.ClosedRunReclaimRequest> Requests { get; } = [];
+    public Whizbang.Core.Messaging.ClosedRunReclaimResult Answer { get; } =
+      new(Whizbang.Core.Messaging.ClosedRunReclaimStatus.Reclaimed, DateTimeOffset.UnixEpoch, 1, 2);
+
+    public Task<Whizbang.Core.Messaging.ClosedRunReclaimResult> ReclaimAsync(
+        Whizbang.Core.Messaging.ClosedRunReclaimRequest request, CancellationToken cancellationToken = default) {
+      Requests.Add(request);
+      return Task.FromResult(Answer);
+    }
+  }
+
+  /// <summary>
   /// A claim store that cannot say which keys are held reads as none held, and one with no claim
   /// store at all reads and releases nothing.
   /// </summary>
