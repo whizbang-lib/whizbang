@@ -159,8 +159,8 @@ internal static class ArchiveOptionsBinder {
   /// <summary>
   /// Applies the registered run stream types (#2765) after the <see cref="Attributes.StreamEndOfLifeAttribute"/>
   /// declarations and before configuration binds: each type appends to an archived stream with
-  /// <see cref="AppendToArchivedPolicy.AutoRestore"/> and carries its closed claim prefix, keeping every other setting it
-  /// declares, so a key set in configuration still wins.
+  /// <see cref="AppendToArchivedPolicy.AutoRestore"/> and carries the closed claim prefix of every run registered for it
+  /// (#2772), keeping every other setting it declares, so a key set in configuration still wins.
   /// </summary>
   /// <param name="runs">The run stream types (<see cref="RunStreamDeclarations.All"/>).</param>
   /// <param name="options">The options to fill.</param>
@@ -171,7 +171,9 @@ internal static class ArchiveOptionsBinder {
         options.Types[run.StreamType] = type;
       }
       type.AppendToArchived = AppendToArchivedPolicy.AutoRestore;
-      type.ClosedClaimKeyPrefix = run.ClosedClaimKeyPrefix;
+      // Several runs can share one stream type (sagas sharing an initiated event, #2772): each keeps its own closed claim.
+      type.ClosedClaimKeyPrefixes = [.. type.ClosedClaimKeyPrefixes.Append(run.ClosedClaimKeyPrefix).Distinct(StringComparer.Ordinal)
+        .Order(StringComparer.Ordinal)];
     }
   }
 

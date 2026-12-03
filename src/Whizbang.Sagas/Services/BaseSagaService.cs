@@ -39,7 +39,7 @@ namespace Whizbang.Sagas.Services;
 /// </para>
 /// </remarks>
 public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStarted, TItemCompleted, TItemFailed, TCompleted, TReset, THookStarted, THookCompleted>
-  : ISagaWatchdogParticipant
+  : ISagaWatchdogParticipant, ISagaRunStreamOwner
   where TInit : class, ISagaInitiatedEvent
   where TItemsDispatched : class, ISagaItemsDispatchedEvent
   where TItemStarted : class, ISagaItemStartedEvent
@@ -152,6 +152,16 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     ArgumentNullException.ThrowIfNull(logger);
     _logger = logger;
   }
+
+  /// <summary>
+  /// Registers the run stream every run of this service opens: the stream of its initiated event, <typeparamref name="TInit"/>,
+  /// closed once the saga's closed claim exists for the run (#2772). <c>AddSagaService</c> calls it, so a hand-written saga
+  /// is a run stream as a <c>[Saga]</c> is.
+  /// </summary>
+  /// <param name="sagaName">The saga's name.</param>
+  /// <docs>fundamentals/sagas/closing-the-books#archived-runs</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:AddSagaService_RegistersTheRunStreamOfTheServicesInitiatedEvent_WithTheSagasClosedClaimAsync</tests>
+  static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) => SagaRunStreams.Register<TInit>(sagaName);
 
   // ── Factory methods (consumer or generator fills in) ─────────────────
 

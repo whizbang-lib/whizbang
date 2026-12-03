@@ -12,7 +12,7 @@ namespace Whizbang.Data.Postgres;
 /// The stream lifecycle ledger's side of the scheduled disposition of sealed streams (#1734), on Postgres: the functions
 /// of migration 280 (<c>wh_schedule_stream_dispositions</c>, <c>wh_set_stream_disposition_due</c>) and 297
 /// (<c>wh_due_stream_dispositions</c>, and the end-of-life policies of #1740: <c>wh_stream_policy_candidates</c>, whose
-/// run-aware overload of migration 895 leaves an open run stream alone (#2765),
+/// run-aware definition of migrations 895 and 896 leaves an open run stream alone (#2765, #2772),
 /// <c>wh_stream_disposition_readiness</c>, <c>wh_seal_stream_if_unchanged</c>, <c>wh_set_stream_truncated_through</c>)
 /// and a read of the stream's perspective cursors. Both drivers register one over
 /// their <see cref="PostgresArchiveConnection"/>, so it reaches the same database and schema as the archive store.
@@ -83,7 +83,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
       "SELECT candidate_stream_id, candidate_stream_type, end_of_life_trigger, candidate_last_version, through_version " +
-      $"FROM {_prefix}wh_stream_policy_candidates($1, $2, $3, $4, $5, $6, $7, $8)", connection);
+      $"FROM {_prefix}wh_stream_policy_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9)", connection);
     command.Parameters.AddWithValue(now);
     command.Parameters.AddWithValue(limit);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = policies.Select(p => p.StreamType).ToArray() });
@@ -91,9 +91,11 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
     command.Parameters.Add(_bigints(policies.Select(p => _microseconds(p.MaxAge))));
     command.Parameters.Add(_bigints(policies.Select(p => p.KeepTailVersions)));
     command.Parameters.Add(_bigints(policies.Select(p => p.TenantByteCap)));
-    // #2765 (migration 895): a run stream type's closed claim prefix, so an open run is never ended by a whole-stream trigger.
-    var closedClaimPrefixes = policies.Select(p => p.ClosedClaimKeyPrefix).ToArray();
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = closedClaimPrefixes });
+    // #2765, #2772 (migration 896): the closed claim prefixes of the run stream types, as (type, prefix) pairs so a type
+    // shared by several runs carries each run's prefix; an open run is never ended by a whole-stream trigger.
+    var runClaims = policies.SelectMany(p => p.ClosedClaimKeyPrefixes.Select(prefix => (p.StreamType, Prefix: prefix))).ToArray();
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = runClaims.Select(r => r.Prefix).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = runClaims.Select(r => r.StreamType).ToArray() });
     var candidates = new List<StreamPolicyCandidate>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

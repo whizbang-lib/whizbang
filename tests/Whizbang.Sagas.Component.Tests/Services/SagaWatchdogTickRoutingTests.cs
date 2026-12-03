@@ -261,7 +261,10 @@ public class SagaWatchdogTickRoutingTests {
   }
 
   /// <summary>A participant with a parameterless constructor, as a container-built saga service would be.</summary>
-  internal sealed class RecordingParticipantService : ISagaWatchdogParticipant {
+  internal sealed class RecordingParticipantService : ISagaWatchdogParticipant, ISagaRunStreamOwner {
+    // A participant with no runs of its own: there is no run stream to register.
+    static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) { }
+
     public string SagaName => "Recording";
     public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);

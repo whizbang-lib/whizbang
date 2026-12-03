@@ -391,7 +391,10 @@ public class SagaAbandonmentTests {
   }
 
   /// <summary>A hand-written saga service a host registers; nothing here runs it.</summary>
-  private sealed class StrandedProbe : ISagaWatchdogParticipant {
+  private sealed class StrandedProbe : ISagaWatchdogParticipant, ISagaRunStreamOwner {
+    // A participant with no runs of its own: there is no run stream to register.
+    static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) { }
+
     public string SagaName => "StrandedProbe";
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken) =>
       Task.FromResult(WatchdogTickOutcome.ReArmed);
