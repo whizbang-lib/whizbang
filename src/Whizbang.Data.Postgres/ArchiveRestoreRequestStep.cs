@@ -28,6 +28,12 @@ namespace Whizbang.Data.Postgres;
 /// never holds back another's restore.
 /// </para>
 /// <para>
+/// Before it claims, each cycle moves up to <see cref="REQUEUE_BATCH_SIZE"/> held writes an archived stream refused under
+/// <see cref="AppendToArchivedPolicy.Refuse"/> onto the restore path, once their stream's type restores on append
+/// (<c>wh_requeue_archived_dead_letters</c>, #2765): a saga run stream refused that way before its type restored recovers
+/// after an upgrade with no operator step.
+/// </para>
+/// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. It resolves the
 /// database connection (<see cref="PostgresArchiveConnection"/>) and the <see cref="IArchiveStore"/> from the provider
 /// each run is handed, as the other maintenance steps do, so building the step (enumerating the maintenance steps) needs
@@ -39,12 +45,20 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveRestoreRequestSqlTests.cs:Step_AnArchiveThatIsGone_FailsTheRequest_WithTheStoresStatusAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveRestoreRequestSqlTests.cs:Step_ARestoreThatThrows_FailsThatRequest_AndStillRestoresTheNextAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveAppendPolicyTests.cs:AddWhizbangPostgres_RegistersTheRestoreRequestStep_AsAMaintenanceStepAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:Step_MovesTheHeldWrite_RestoresItsStream_AndTheRecoveryServiceRedrivesItIntoTheStreamAsync</tests>
 public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// <summary>
   /// The most requests one cycle restores. A restore copies a whole stream back, so a burst of requests drains over a few
   /// cycles rather than holding one cycle for a long run of restores.
   /// </summary>
   public const int BATCH_SIZE = 20;
+
+  /// <summary>
+  /// The most refused writes one cycle moves onto the restore path (#2765): dead letters an archived stream refused while
+  /// its type refused, held for review, whose type now restores on append. Bounded, so a large backlog after an upgrade
+  /// drains over a few cycles; each moved write's stream joins the restore requests this step claims.
+  /// </summary>
+  public const int REQUEUE_BATCH_SIZE = 100;
 
   private readonly TimeProvider _timeProvider;
   private readonly ILogger _logger;
@@ -90,6 +104,12 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     ArgumentNullException.ThrowIfNull(services);
     var database = services.GetRequiredService<PostgresArchiveConnection>();
     var store = services.GetRequiredService<IArchiveStore>();
+    // #2765: a write an archived stream refused while its type refused, and still held, restores once the type restores
+    // (a saga run stream after an upgrade), so its request is queued before this cycle claims requests.
+    var requeued = await _requeueAsync(database, cancellationToken).ConfigureAwait(false);
+    if (requeued > 0) {
+      LogRequeued(_logger, requeued);
+    }
     foreach (var streamId in await _claimAsync(database, cancellationToken).ConfigureAwait(false)) {
       string? failure;
       try {
@@ -129,6 +149,14 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     return claimed;
   }
 
+  private async Task<int> _requeueAsync(PostgresArchiveConnection database, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand($"SELECT {_prefix(database)}wh_requeue_archived_dead_letters($1, $2)", connection);
+    command.Parameters.AddWithValue(REQUEUE_BATCH_SIZE);
+    command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
+    return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
   private async Task<bool> _failAsync(PostgresArchiveConnection database, Guid streamId, string error, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT {_prefix(database)}wh_fail_archive_restore_request($1, $2, $3)", connection);
@@ -137,6 +165,10 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
     return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Moved {Count} write(s) an archived stream refused onto its restore: their stream's type now restores on append (AppendToArchived AutoRestore)")]
+  static partial void LogRequeued(ILogger logger, int count);
 
   [LoggerMessage(Level = LogLevel.Information, Message = "Restored archived stream {StreamId} for its queued restore request; its awaiting dead letters are due for recovery")]
   static partial void LogRestored(ILogger logger, Guid streamId);
