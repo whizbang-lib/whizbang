@@ -59,10 +59,10 @@ public class ReadModelSeederTests {
     await Assert.That(written).IsEqualTo(4);
     await Assert.That(await ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article__embedding_vectors")).IsEqualTo(3L)
       .Because("two of the four rows hold the same vector, which the framework stores once");
-    await Assert.That(await ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article WHERE embedding IS NOT NULL")).IsEqualTo(0L)
-      .Because("the seed went through the sharing, so the rows hold references");
+    await Assert.That(await ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article__store WHERE embedding IS NOT NULL")).IsEqualTo(0L)
+      .Because("the seed went through the sharing, so the store's rows hold references");
     foreach (var row in rows) {
-      await using var read = new NpgsqlCommand("SELECT embedding FROM wh_per_layout_article__read WHERE id = @id", connection);
+      await using var read = new NpgsqlCommand("SELECT embedding FROM wh_per_layout_article WHERE id = @id", connection);
       read.Parameters.AddWithValue("id", row.Id);
       var vector = ((Vector)(await read.ExecuteScalarAsync())!).ToArray();
       await Assert.That(vector.Select(BitConverter.SingleToInt32Bits)).IsEquivalentTo(row.Model.Embedding!.Select(BitConverter.SingleToInt32Bits),
