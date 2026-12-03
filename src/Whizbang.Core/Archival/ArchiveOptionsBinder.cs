@@ -156,6 +156,25 @@ internal static class ArchiveOptionsBinder {
     }
   }
 
+  /// <summary>
+  /// Applies the registered run stream types (#2765) after the <see cref="Attributes.StreamEndOfLifeAttribute"/>
+  /// declarations and before configuration binds: each type appends to an archived stream with
+  /// <see cref="AppendToArchivedPolicy.AutoRestore"/> and carries its closed claim prefix, keeping every other setting it
+  /// declares, so a key set in configuration still wins.
+  /// </summary>
+  /// <param name="runs">The run stream types (<see cref="RunStreamDeclarations.All"/>).</param>
+  /// <param name="options">The options to fill.</param>
+  internal static void ApplyRuns(IEnumerable<RunStreamDeclaration> runs, StreamLifecycleOptions options) {
+    foreach (var run in runs) {
+      if (!options.Types.TryGetValue(run.StreamType, out var type)) {
+        type = new StreamTypeLifecycleOptions();
+        options.Types[run.StreamType] = type;
+      }
+      type.AppendToArchived = AppendToArchivedPolicy.AutoRestore;
+      type.ClosedClaimKeyPrefix = run.ClosedClaimKeyPrefix;
+    }
+  }
+
   // An attribute cannot hold a null number, so 0 is "no trigger"; a negative count is refused.
   private static long? _declaredCount(string key, long value) => value switch {
     0 => null,
@@ -214,8 +233,10 @@ internal static class ArchiveOptionsBinder {
 
   private sealed class StreamLifecycleOptionsSetup(IConfiguration? configuration) : IConfigureOptions<StreamLifecycleOptions> {
     public void Configure(StreamLifecycleOptions options) {
-      // The [StreamEndOfLife] declarations first, so configuration wins key by key (#1740).
+      // The [StreamEndOfLife] declarations first, so configuration wins key by key (#1740); then the run streams (#2765),
+      // whose own events must always land, so an explicit AppendToArchived in configuration is the only thing above them.
       Apply(StreamEndOfLifeDeclarations.All(), options);
+      ApplyRuns(RunStreamDeclarations.All(), options);
       if (configuration is not null) {
         Bind(configuration, options);
       }
