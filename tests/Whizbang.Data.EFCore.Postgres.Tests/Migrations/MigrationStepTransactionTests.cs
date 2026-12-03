@@ -395,8 +395,8 @@ public partial class MigrationStepTransactionTests {
   internal static bool IsBootstrapFile(string sql) => sql.Contains("@whizbang:bootstrap", StringComparison.Ordinal);
 
   /// <summary>
-  /// A file past the middle with a function no other file defines, and an earlier one whose function nothing after
-  /// it drops; derived from the shipped files, so it moves with them rather than naming one.
+  /// A file past the middle with a function no other file defines or drops, and an earlier one whose function nothing
+  /// after it drops; derived from the shipped files, so it moves with them rather than naming one.
   /// </summary>
   internal static FailurePoint PickFailurePoint() {
     var migrations = AllMigrations();
@@ -408,7 +408,10 @@ public partial class MigrationStepTransactionTests {
     for (var n = migrations.Count / 2; n < migrations.Count; n++) {
       var function = IsBootstrapFile(migrations[n].Sql)
         ? null
-        : _functionsCreatedBy(migrations[n].Sql).FirstOrDefault(f => definers[f] == 1);
+        // Nothing after it may drop it either: the deadlock test reads it back once the pass has finished, and a function
+        // a later file drops is gone by then (a pick moved onto 252's, which 253 drops, when a file was added).
+        : _functionsCreatedBy(migrations[n].Sql).FirstOrDefault(f =>
+          definers[f] == 1 && !migrations.Where((m, i) => i != n).Any(m => _drops(m.Sql, f)));
       if (function is null) {
         continue;
       }
