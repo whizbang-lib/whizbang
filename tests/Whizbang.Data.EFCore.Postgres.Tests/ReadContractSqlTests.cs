@@ -118,6 +118,45 @@ public class ReadContractSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Open_WaitsForAnEarlierReleasesRebuildInFlight_AndALaterStartCompletesItAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT);
+    var id = Guid.CreateVersion7();
+    await _insertAsync(conn, CONTRACT, id, null);
+    // An earlier release, still live, is rebuilding the table blue-green: its shadow holds the rows it replays, and its
+    // swap will rename the table away and put the shadow in its place (keeping the previous one).
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT + "_bg");
+    var older = await _registerInstanceAsync(conn, "{}");
+
+    var refused = await Assert.ThrowsAsync<PostgresException>(() => _followRenamesAsync(conn));
+    var kindWhileWaiting = await _kindAsync(conn, CONTRACT);
+    var storeWhileWaiting = await _kindAsync(conn, STORE);
+    // The rebuild swaps and the earlier release goes; the next start opens the contract.
+    await _executeAsync(conn, $"DROP TABLE {CONTRACT}_bg");
+    await _executeAsync(conn, "DELETE FROM wh_service_instances WHERE instance_id = @i", ("i", older));
+    var actions = await _followRenamesAsync(conn);
+
+    await Assert.That(refused!.MessageText).Contains("rebuild").And.Contains(CONTRACT + "_bg");
+    await Assert.That(kindWhileWaiting).IsEqualTo("r").Because("nothing is renamed while the rebuild may still swap the table");
+    await Assert.That(storeWhileWaiting).IsNull().Because("no store is created beside the table the rows are in");
+    await Assert.That(actions).IsEquivalentTo(["contract_opened"]);
+    await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM {CONTRACT} WHERE id = @id", ("id", id))).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task Open_AShadowNoLiveEarlierReleaseCanSwap_DoesNotHoldItBackAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT);
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT + "_bg");
+    _ = await _registerInstanceAsync(conn, "{\"read_contract_level\": 1}");
+
+    var actions = await _followRenamesAsync(conn);
+
+    await Assert.That(actions).IsEquivalentTo(["contract_opened"])
+      .Because("a shadow left by a crash, with no earlier release live to swap it, is no rebuild in flight");
+  }
+
+  [Test]
   public async Task WhileTheWindowIsOpen_EveryWriteThroughTheContract_LandsInTheStoreAsync() {
     await using var conn = await _openAsync();
     await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT);
