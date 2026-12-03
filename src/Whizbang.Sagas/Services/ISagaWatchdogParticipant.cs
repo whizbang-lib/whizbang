@@ -74,9 +74,10 @@ public interface ISagaWatchdogParticipant {
   /// </summary>
   /// <remarks>
   /// Called by the stranded-saga sweep in the maintenance cycle. The default arms nothing, for a
-  /// participant that cannot enumerate its sagas; <c>BaseSagaService</c> implements it.
+  /// participant that cannot enumerate its sagas; <c>BaseSagaService</c> implements it, and also gives
+  /// a closed run it is given its reclaim trigger when it has none (#2744).
   /// </remarks>
-  /// <param name="wakes">Which sagas still have a tick coming.</param>
+  /// <param name="wakes">Which sagas still have a tick, or a reclaim trigger, coming.</param>
   /// <param name="cancellationToken">Cancels the sweep.</param>
   /// <returns>How many ticks this call armed.</returns>
   /// <docs>fundamentals/sagas/completion-orchestration#stranded-sagas</docs>

@@ -79,8 +79,10 @@ public sealed partial class RetiredEventTypePurgeStep : IMaintenanceStep {
   public string Name => "retired-event-type-purge";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    await PurgeAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    await PurgeAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: <see cref="RetiredEventTypesOptions"/> and, when a type is

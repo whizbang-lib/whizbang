@@ -40,7 +40,7 @@ public class MaintenanceWorkerTaskIsolationTests {
 
   private sealed class Step(List<string> log) : IMaintenanceStep {
     public string Name => "registered-step";
-    public Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+    public Task RunAsync(MaintenanceRunContext context) {
       log.Add("step");
       return Task.CompletedTask;
     }

@@ -282,7 +282,163 @@ public class StrandedSagaSweepTests {
     await Assert.That(emitter.Published.OfType<SagaCompletionWatchdogTickEvent>().Single().StreamId).IsEqualTo(_id(62));
     await Assert.That(emitter.ClaimReads.Count).IsEqualTo(1).Because("one read answers both questions for every candidate");
     await Assert.That(emitter.ClaimReads[0]).IsEquivalentTo(new[] { _id(60), _id(61), _id(62) }
-      .SelectMany(id => new[] { SagaStallGuard.ClaimKey(SAGA_NAME, id), SagaClosedGuard.ClaimKey(SAGA_NAME, id), SagaDeadlineGuard.ClaimKey(SAGA_NAME, id) }));
+      .SelectMany(id => new[] {
+        SagaStallGuard.ClaimKey(SAGA_NAME, id), SagaClosedGuard.ClaimKey(SAGA_NAME, id), SagaDeadlineGuard.ClaimKey(SAGA_NAME, id),
+        SagaReclaimGuard.ClaimKey(SAGA_NAME, id) })
+      .Append(SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(63))))
+      .Because("the same read says which closed runs already have their reclaim armed (#2744)");
+  }
+
+  /// <summary>
+  /// A closed run whose reclaim trigger was never armed (closed before reclaiming existed, or its trigger failed to
+  /// publish) is given exactly one by the sweep (#2744): under the run's reclaim claim, so the next sweep, or another
+  /// instance, arms none. A run the projection records as closed is scheduled for its close plus the grace; one only its
+  /// closed claim shows as closed, for the grace from now. Neither is given a watchdog tick.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
+  [Test]
+  public async Task Sweep_ClosedRunWithNoReclaimTrigger_IsGivenExactlyOneAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+    var options = new SagaOptions { TimeProvider = clock, ClosedRunReclaimGrace = TimeSpan.FromDays(3) };
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    var logger = new RecordingLogger();
+    var closedAt = clock.GetUtcNow() - TimeSpan.FromDays(30);
+    var closedOnTheProjection = _saga(_id(80), closedAt, dispatched: true);
+    closedOnTheProjection.ClosedAt = closedAt;
+    await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(SAGA_NAME, _id(81)), Guid.CreateVersion7(), CancellationToken.None);
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(closedOnTheProjection, TENANT),
+      new IncompleteSaga(_saga(_id(81), closedAt), TENANT)], logger, options);
+    var wakes = new ReclaimWakes(reclaimsComing: new HashSet<Guid>());
+
+    var armed = await svc.ArmStrandedSagasAsync(wakes, CancellationToken.None);
+    var armedAgain = await svc.ArmStrandedSagasAsync(wakes, CancellationToken.None);
+
+    await Assert.That((armed, armedAgain)).IsEqualTo((0, 0)).Because("a closed run is given no watchdog tick");
+    var triggers = emitter.Published.OfType<SagaReclaimDueEvent>().ToList();
+    await Assert.That(triggers.Select(t => t.StreamId)).IsEquivalentTo([_id(80), _id(81)])
+      .Because("one trigger per run across both sweeps: the claim keeps the second sweep from arming another");
+    var onTheProjection = triggers.Single(t => t.StreamId == _id(80));
+    await Assert.That((onTheProjection.SagaName, onTheProjection.EntityId, onTheProjection.ClosedAt, onTheProjection.Attempt))
+      .IsEqualTo((SAGA_NAME, _entityId, closedAt, 0));
+    await Assert.That(emitter.Scheduled[onTheProjection]).IsEqualTo(closedAt + TimeSpan.FromDays(3));
+    await Assert.That(emitter.Scheduled[triggers.Single(t => t.StreamId == _id(81))]).IsEqualTo(clock.GetUtcNow() + TimeSpan.FromDays(3))
+      .Because("a projection that does not say when the run closed holds it to the grace from now; the reclaim measures it from the closed claim");
+    await Assert.That(emitter.Claims.IsHeld(SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(80)))).IsTrue();
+    await Assert.That(emitter.Claims.IsHeld(SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(81)))).IsTrue();
+    await Assert.That(wakes.ReclaimAsked.Single()).IsEquivalentTo([_id(80), _id(81)])
+      .Because("on the second sweep both runs hold their reclaim claim, so there is nothing to ask about");
+    await Assert.That(logger.Entries.Single(e => e.Level == LogLevel.Information).Message).Contains($"2 closed {SAGA_NAME}");
+  }
+
+  /// <summary>
+  /// A closed run that already has its trigger is untouched: one holding its reclaim claim is not even asked about, and
+  /// one whose trigger is still waiting (closed before the claim existed) is given no second.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-reclaim-claim-kept-for-good</docs>
+  [Test]
+  public async Task Sweep_ClosedRunThatAlreadyHasItsTrigger_IsUntouchedAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    var closedAt = clock.GetUtcNow() - TimeSpan.FromDays(1);
+    var claimed = _saga(_id(82), closedAt, dispatched: true);
+    claimed.ClosedAt = closedAt;
+    var waiting = _saga(_id(83), closedAt, dispatched: true);
+    waiting.ClosedAt = closedAt;
+    await emitter.Claims.TryClaimAsync(SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(82)), Guid.CreateVersion7(), CancellationToken.None);
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(claimed, TENANT),
+      new IncompleteSaga(waiting, TENANT)], options: new SagaOptions { TimeProvider = clock });
+    var wakes = new ReclaimWakes(reclaimsComing: new HashSet<Guid> { _id(83) });
+
+    await svc.ArmStrandedSagasAsync(wakes, CancellationToken.None);
+
+    await Assert.That(emitter.Published.OfType<SagaReclaimDueEvent>()).IsEmpty();
+    await Assert.That(wakes.ReclaimAsked.Single()).IsEquivalentTo([_id(83)]);
+    await Assert.That(emitter.Claims.IsHeld(SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(83)))).IsFalse()
+      .Because("its trigger is already coming; the sweep takes nothing for it");
+  }
+
+  /// <summary>Another instance that arms the run's reclaim between this sweep's read and its publish leaves this one none to publish.</summary>
+  [Test]
+  public async Task Sweep_AnotherInstanceArmsTheReclaimFirst_ThisOnePublishesNoneAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    var reclaimKey = SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(84));
+    emitter.BeforeClaimAsync = key => key == reclaimKey
+      ? emitter.Claims.TryClaimAsync(key, Guid.CreateVersion7(), CancellationToken.None)
+      : Task.CompletedTask;
+    var closed = _saga(_id(84), clock.GetUtcNow(), dispatched: true);
+    closed.ClosedAt = clock.GetUtcNow();
+    var logger = new RecordingLogger();
+    var svc = new SweptSagaService(emitter, itemRepository: null, [new IncompleteSaga(closed, TENANT)], logger,
+      new SagaOptions { TimeProvider = clock });
+
+    await svc.ArmStrandedSagasAsync(new ReclaimWakes(reclaimsComing: new HashSet<Guid>()), CancellationToken.None);
+
+    await Assert.That(emitter.Published.OfType<SagaReclaimDueEvent>()).IsEmpty();
+    await Assert.That(logger.Entries).IsEmpty().Because("nothing was armed here, so nothing is reported");
+  }
+
+  /// <summary>A saga that keeps its progress is given no reclaim for its closed runs, and the sweep reads no reclaim claim for it.</summary>
+  [Test]
+  public async Task Sweep_ClosedRunOfASagaThatKeepsItsProgress_IsGivenNoneAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+    var options = new SagaOptions { TimeProvider = clock };
+    options.ConfigureProgressDisposition(SAGA_NAME, SagaProgressDisposition.Keep);
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    var closedAt = clock.GetUtcNow() - TimeSpan.FromDays(30);
+    var closed = _saga(_id(85), closedAt, dispatched: true);
+    closed.ClosedAt = closedAt;
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(closed, TENANT),
+      new IncompleteSaga(_saga(_id(86), closedAt), TENANT)], options: options);
+    var wakes = new ReclaimWakes(reclaimsComing: new HashSet<Guid>());
+
+    await svc.ArmStrandedSagasAsync(wakes, CancellationToken.None);
+
+    await Assert.That(emitter.Published.OfType<SagaReclaimDueEvent>()).IsEmpty();
+    await Assert.That(wakes.ReclaimAsked).IsEmpty();
+    await Assert.That(emitter.ClaimReads.SelectMany(r => r).Any(k => k.StartsWith("saga-reclaim:", StringComparison.Ordinal))).IsFalse();
+  }
+
+  /// <summary>
+  /// A wake lookup that cannot tell whether a reclaim trigger is coming (the interface's default) is answered as one
+  /// coming: the sweep arms none, the side on which nothing is armed twice.
+  /// </summary>
+  [Test]
+  public async Task Sweep_ReclaimLookupCannotTell_ArmsNoReclaimAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    var closed = _saga(_id(87), clock.GetUtcNow(), dispatched: true);
+    closed.ClosedAt = clock.GetUtcNow();
+    var svc = new SweptSagaService(emitter, itemRepository: null, [new IncompleteSaga(closed, TENANT)],
+      options: new SagaOptions { TimeProvider = clock });
+
+    await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
+
+    await Assert.That(emitter.Published.OfType<SagaReclaimDueEvent>()).IsEmpty();
+  }
+
+  /// <summary>A closed run whose reclaim cannot be armed is logged, its claim given back for the next sweep, and the other runs are still swept.</summary>
+  [Test]
+  public async Task Sweep_ArmingAClosedRunsReclaimFails_IsLoggedAndTheOthersAreSweptAsync() {
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock)) { FailPublishing = typeof(SagaReclaimDueEvent) };
+    var logger = new RecordingLogger();
+    var old = clock.GetUtcNow() - TimeSpan.FromHours(2);
+    var closed = _saga(_id(88), old, dispatched: true);
+    closed.ClosedAt = old;
+    var svc = new SweptSagaService(emitter, itemRepository: null, [
+      new IncompleteSaga(closed, TENANT),
+      new IncompleteSaga(_saga(_id(89), old), TENANT)], logger, new SagaOptions { TimeProvider = clock });
+
+    var armed = await svc.ArmStrandedSagasAsync(new ReclaimWakes(reclaimsComing: new HashSet<Guid>()), CancellationToken.None);
+
+    await Assert.That(armed).IsEqualTo(1).Because("the open run beside it is still swept");
+    await Assert.That(logger.Entries.Single(e => e.Level == LogLevel.Warning).Message).Contains(_id(88).ToString());
+    await Assert.That(emitter.Claims.IsHeld(SagaReclaimGuard.ClaimKey(SAGA_NAME, _id(88)))).IsFalse()
+      .Because("a failed publish gives the claim back, so the next sweep arms the trigger");
   }
 
   /// <summary>An emitter that cannot read claims leaves the sweep as it was.</summary>
@@ -827,6 +983,17 @@ public class StrandedSagaSweepTests {
     public Task<IReadOnlySet<Guid>?> WithPendingWakeAsync(IReadOnlyList<Guid> sagaIds, CancellationToken cancellationToken) {
       Asked.Add(sagaIds);
       return Task.FromResult(pending);
+    }
+  }
+
+  /// <summary>No tick is coming for any run; reclaim triggers are coming for the runs given.</summary>
+  private sealed class ReclaimWakes(IReadOnlySet<Guid> reclaimsComing) : ISagaWakeLookup {
+    public List<IReadOnlyList<Guid>> ReclaimAsked { get; } = [];
+    public Task<IReadOnlySet<Guid>?> WithPendingWakeAsync(IReadOnlyList<Guid> sagaIds, CancellationToken cancellationToken)
+      => Task.FromResult<IReadOnlySet<Guid>?>(new HashSet<Guid>());
+    public Task<IReadOnlySet<Guid>?> WithPendingReclaimAsync(IReadOnlyList<Guid> sagaIds, CancellationToken cancellationToken) {
+      ReclaimAsked.Add(sagaIds);
+      return Task.FromResult<IReadOnlySet<Guid>?>(reclaimsComing);
     }
   }
 

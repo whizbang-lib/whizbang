@@ -10,6 +10,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Storage.AzureBlob.Integration.Tests;

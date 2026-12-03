@@ -41,6 +41,10 @@ public sealed partial class MaintenanceWorker(
   /// </summary>
   internal const int UNCASCADED_DRAIN_BATCHES_PER_CYCLE = 20;
 
+  // #2752: the passes this process has run, so a step can tell the first after the start from the ones on the interval.
+  // A tick that was deferred or was not this instance's turn is not a pass and does not count.
+  private long _passes;
+
   // Optional by design: a host that constructs this worker directly keeps prior behavior rather
   // than failing to start. A missing collaborator must never silently switch maintenance OFF.
   private readonly HousekeepingCoordinator? _housekeeping = housekeeping;
@@ -280,7 +284,7 @@ public sealed partial class MaintenanceWorker(
     await _syncArchivedStreamRowPoliciesAsync(coordinator, sp, ct).ConfigureAwait(false);
 
     if (_housekeeping is null) {
-      await _runMaintenanceCycleAsync(coordinator, sp, ct).ConfigureAwait(false);
+      await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
       return;
     }
 
@@ -321,7 +325,7 @@ public sealed partial class MaintenanceWorker(
     }
 
     try {
-      await _runMaintenanceCycleAsync(coordinator, sp, ct).ConfigureAwait(false);
+      await _runMaintenanceCycleAsync(coordinator, sp, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
     } finally {
       // In a finally: a sweep that throws and never releases its slot would disable maintenance
       // for the lifetime of the process.
@@ -329,6 +333,36 @@ public sealed partial class MaintenanceWorker(
       // A pass that ended re-arms the stored ceiling for every instance (#2288), as End re-arms the in-memory one.
       await HousekeepingDeferralStore.ClearAsync(coordinator, decision, _logger).ConfigureAwait(false);
     }
+  }
+
+  // #2752: how the gate let the pass through, for its steps. Only a granted verdict reaches here.
+  private static MaintenanceRunAdmission _admissionOf(HousekeepingCoordinator.Verdict granted) => granted switch {
+    HousekeepingCoordinator.Verdict.ProceedDeferralLimit => MaintenanceRunAdmission.ForcedAfterDeferrals,
+    HousekeepingCoordinator.Verdict.ProceedUnmeasured => MaintenanceRunAdmission.Unmeasured,
+    _ => MaintenanceRunAdmission.Settled,
+  };
+
+  /// <summary>
+  /// Starts a pass (#2752): counts it, makes the context its steps are given, and logs and meters why it runs.
+  /// </summary>
+  /// <docs>fundamentals/workers/maintenance-steps#observing-a-pass</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_LogsItsTriggerAndAdmissionAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
+  private MaintenanceRunContext _beginPass(IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct) {
+    var pass = Interlocked.Increment(ref _passes);
+    var context = new MaintenanceRunContext {
+      Services = sp,
+      Trigger = pass == 1 ? MaintenanceRunTrigger.FirstAfterStart : MaintenanceRunTrigger.Interval,
+      Admission = admission,
+      StartedAt = (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(),
+      Pass = pass,
+      Role = MaintenanceRunContext.RoleOf(sp),
+      Interval = TimeSpan.FromMinutes(_options.IntervalMinutes),
+      CancellationToken = ct,
+    };
+    LogPassStarted(_logger, pass, context.Trigger, admission, context.Role);
+    metrics?.RecordPass(context.Trigger, admission);
+    return context;
   }
 
   // A guard decides only the rows it names; a row it leaves out is deferred and asked again later,
@@ -420,7 +454,8 @@ public sealed partial class MaintenanceWorker(
   /// <docs>operations/infrastructure/maintenance#a-failed-task-does-not-stop-the-cycle</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs</tests>
   private async Task _runMaintenanceCycleAsync(
-      IWorkCoordinator coordinator, IServiceProvider sp, CancellationToken ct) {
+      IWorkCoordinator coordinator, IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct) {
+    var pass = _beginPass(sp, admission, ct);
     // The ledger gauges are published at the start of every tick (_refreshLedgerGaugesAsync, #2024), not here.
     var integrity = sp.GetService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>()?.Value;
     // #2174: empty until the destruction read succeeds, so a failed read reaps nothing rather than everything.
@@ -475,7 +510,7 @@ public sealed partial class MaintenanceWorker(
       ("exhausted_inbox_conclusion",
         () => _options.ConcludeExhaustedInboxRows ? _concludeExhaustedInboxRowsAsync(coordinator, sp, ct) : Task.CompletedTask),
       // Steps other packages add. Last, so everything they read has been through this cycle's own housekeeping first.
-      ("maintenance_steps", () => _runMaintenanceStepsAsync(sp, ct)),
+      ("maintenance_steps", () => _runMaintenanceStepsAsync(pass)),
     ];
 
     foreach (var (name, run) in tasks) {
@@ -666,13 +701,20 @@ public sealed partial class MaintenanceWorker(
   }
 
   /// <summary>
-  /// Runs the steps other packages registered, in registration order. Best-effort per step: a step
-  /// that throws is logged by name and the next one runs; cancellation is shutdown and propagates.
+  /// Runs the steps other packages registered, in registration order, each given the pass's context (#2752). Best-effort
+  /// per step: a step that throws is logged by name and the next one runs; cancellation is shutdown and propagates.
   /// </summary>
-  private async Task _runMaintenanceStepsAsync(IServiceProvider sp, CancellationToken ct) {
-    foreach (var step in sp.GetServices<IMaintenanceStep>()) {
+  /// <remarks>
+  /// The steps are resolved here, inside the isolated task, so a step whose construction throws fails this task by name
+  /// rather than the pass.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:TheContext_CarriesTheCyclesFacts_ScopeClockTokenIntervalAndStepCountAsync</tests>
+  private async Task _runMaintenanceStepsAsync(MaintenanceRunContext pass) {
+    var steps = pass.Services.GetServices<IMaintenanceStep>().ToList();
+    var context = pass with { StepCount = steps.Count };
+    foreach (var step in steps) {
       try {
-        await step.RunAsync(sp, ct).ConfigureAwait(false);
+        await step.RunAsync(context).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
@@ -1785,6 +1827,11 @@ public sealed partial class MaintenanceWorker(
   [LoggerMessage(EventId = 46, Level = LogLevel.Information,
     Message = "Settled apply-path fold: {FoldedCount} idle stream(s) folded into the signature counts")]
   private static partial void LogSettledFold(ILogger logger, int foldedCount);
+
+  [LoggerMessage(EventId = 82, Level = LogLevel.Information,
+    Message = "Maintenance pass {Pass} running: trigger={Trigger}, admission={Admission}, role={Role}")]
+  private static partial void LogPassStarted(
+    ILogger logger, long pass, MaintenanceRunTrigger trigger, MaintenanceRunAdmission admission, MaintenanceRunRole role);
 
   [LoggerMessage(EventId = 59, Level = LogLevel.Warning,
     Message = "Maintenance step {StepName} failed; the remaining steps still ran and it retries next cycle")]

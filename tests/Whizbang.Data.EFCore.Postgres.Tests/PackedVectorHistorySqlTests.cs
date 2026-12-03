@@ -16,6 +16,7 @@ using Whizbang.Core.Serialization;
 using Whizbang.Core.Startup;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Versioning;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;

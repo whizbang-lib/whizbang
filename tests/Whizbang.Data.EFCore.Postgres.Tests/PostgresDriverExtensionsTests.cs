@@ -18,6 +18,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.RunControl;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Dispatch;
 using Whizbang.Data.Postgres;
 

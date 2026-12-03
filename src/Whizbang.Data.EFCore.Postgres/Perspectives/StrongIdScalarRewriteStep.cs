@@ -63,8 +63,12 @@ public sealed class StrongIdScalarRewriteStep(
   public Type DbContextType { get; } = dbContextType ?? throw new ArgumentNullException(nameof(dbContextType));
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
-    ArgumentNullException.ThrowIfNull(services);
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     var context = (DbContext)services.GetRequiredService(DbContextType);
     var schema = context.Model.FindEntityType(typeof(OutboxRecord))?.GetSchema();
     schema = string.IsNullOrWhiteSpace(schema) ? "public" : schema;

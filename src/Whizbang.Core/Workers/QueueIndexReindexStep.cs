@@ -70,7 +70,12 @@ public sealed partial class QueueIndexReindexStep(
   public string Name => "queue-index-reindex";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     var settings = _options.Value;
     var threshold = settings.ReindexBloatThreshold;

@@ -73,8 +73,10 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   public string Name => "origin-position-fill";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    _ = await FillAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await FillAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: the database through <see cref="PostgresArchiveConnection"/>,

@@ -67,8 +67,10 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
   public string Name => "shared-vectors";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    await RunOnceAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    await RunOnceAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>
   /// One cycle: each conversion in either direction, then the objects of the fields turned off that every live instance

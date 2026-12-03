@@ -56,8 +56,10 @@ public sealed partial class UnauditedSealReportStep : IMaintenanceStep {
   public string Name => "unaudited-seal-report";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    _ = await ReportAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await ReportAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Reads the seals nothing audits, warns naming each origin, and publishes their count.</summary>
   /// <param name="services">The maintenance cycle's services; the database is reached through

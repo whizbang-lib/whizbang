@@ -101,8 +101,10 @@ public sealed partial class SealPinReportStep : IMaintenanceStep {
   public string Name => "seal-pin-report";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    _ = await ReportAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await ReportAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Reads the pinned origins and warns about each one not warned about since its pin last cleared.</summary>
   /// <param name="services">The maintenance cycle's services; the database is reached through <see cref="PostgresArchiveConnection"/>.</param>

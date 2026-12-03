@@ -26,7 +26,8 @@ namespace Whizbang.Sagas.Services;
 /// <para>
 /// The stall claim is kept. It is the record that stops the sweep re-arming a stalled run, and it goes
 /// only when an operator re-drives the run. The closed claim is kept for good: it is the
-/// run's durable closed marker, which recovery reads first and cleanup is gated on (#2690).
+/// run's durable closed marker, which recovery reads first and cleanup is gated on (#2690). So is the
+/// reclaim claim, which keeps the sweep from arming a closed run's reclaim a second time (#2744).
 /// </para>
 /// <para>
 /// Where role assignment manages the maintainer duty, only its holder prunes, so the fleet issues one
@@ -56,17 +57,28 @@ public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logge
   internal const string CLOSED_CLAIM_PREFIX = "saga-closed:";
 
   /// <summary>
+  /// The key prefix of <see cref="Helpers.SagaReclaimGuard"/>'s reclaim claims, which record that a closed run's reclaim
+  /// was armed and are never pruned (#2744): the stranded-saga sweep would give the run its reclaim again.
+  /// </summary>
+  internal const string RECLAIM_CLAIM_PREFIX = "saga-reclaim:";
+
+  /// <summary>
   /// Every prefix the saga framework owns: kept out of the general expiry prune, because this step prunes
-  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the stall and closed claims must
+  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the stall, closed and reclaim claims must
   /// never go.
   /// </summary>
-  internal static IEnumerable<string> OwnedClaimPrefixes => [.. SpentClaimPrefixes, STALLED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX];
+  internal static IEnumerable<string> OwnedClaimPrefixes => [.. SpentClaimPrefixes, STALLED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX, RECLAIM_CLAIM_PREFIX];
 
   /// <inheritdoc />
   public string Name => "saga-claim-prune";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     if (services.GetService<IClaimedEmissionStore>() is not { } claims || !_isThisInstancesTurn(services)) {
       return;

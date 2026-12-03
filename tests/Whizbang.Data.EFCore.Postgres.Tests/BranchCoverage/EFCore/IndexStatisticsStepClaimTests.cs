@@ -10,6 +10,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Configuration;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.BranchCoverage.EFCore;
