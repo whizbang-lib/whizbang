@@ -138,7 +138,7 @@ public class HandWrittenSagaRunStreamTests {
     : BaseSagaService<TInit, ProbeSaga.ItemsDispatchedEvent, ProbeSaga.ItemStartedEvent,
                       ProbeSaga.ItemCompletedEvent, ProbeSaga.ItemFailedEvent, ProbeSaga.CompletedEvent,
                       ProbeSaga.ResetEvent, ProbeSaga.HookStartedEvent, ProbeSaga.HookCompletedEvent>(
-        sagaName, new ClaimTableEmitter(new ClaimTable(TimeProvider.System)), itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger.Instance)
+        sagaName, new ClaimTableEmitter(new ClaimTable(new ManualClock(DateTimeOffset.UnixEpoch))), itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger.Instance)
     where TInit : class, ISagaInitiatedEvent, new() {
     protected override TInit BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt) => new();
     protected override ProbeSaga.ItemsDispatchedEvent BuildItemsDispatchedEvent(SagaContext ctx, int totalItems, int successfullyDispatched, int failedToDispatch, DateTimeOffset sentAt) => new();
