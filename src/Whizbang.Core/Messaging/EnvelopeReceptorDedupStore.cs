@@ -15,11 +15,13 @@ namespace Whizbang.Core.Messaging;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Thread-safety: the invocations list is mutable and this store does not synchronize
-/// access. That is safe because a single envelope is processed single-threaded
-/// end-to-end — the same invariant that lets <see cref="IMessageEnvelope.Hops"/> be a
-/// plain <c>List&lt;MessageHop&gt;</c>. Concurrent processing of different messages is
-/// fine; concurrent mutation of the SAME envelope is a caller bug.
+/// Thread-safety: one envelope's invocations are read and appended from more than one flow
+/// of control, because a Detached lifecycle stage runs its receptors on a task of its own
+/// while the pipeline goes on to the next stage against the same envelope (#2769). A plain
+/// <see cref="System.Collections.Generic.List{T}"/> counts a slot before it writes it, so an
+/// unsynchronized reader could see a null record. The store therefore reads and appends only
+/// while it holds the list itself: the list, not the envelope, is the shared state, since an
+/// envelope view built for a retyped payload shares its source's list.
 /// </para>
 /// <para>
 /// Recovery boundary: records only become durable when the envelope next hits a durable
@@ -30,6 +32,8 @@ namespace Whizbang.Core.Messaging;
 /// </remarks>
 /// <docs>fundamentals/receptors/exactly-once-firing</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeReceptorDedupStoreTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Messaging/EnvelopeReceptorDedupStoreConcurrencyTests.cs:TryGetPriorInvocation_WhileAnAppendIsWritingItsSlot_WaitsForTheRecordAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Messaging/EnvelopeReceptorDedupStoreConcurrencyTests.cs:RecordInvocation_WhileAReaderIsWalkingTheList_WaitsForTheReaderAsync</tests>
 public sealed class EnvelopeReceptorDedupStore : IReceptorDedupStore {
   /// <inheritdoc />
   public ValueTask<ReceptorInvocationRecord?> TryGetPriorInvocationAsync(
@@ -48,9 +52,11 @@ public sealed class EnvelopeReceptorDedupStore : IReceptorDedupStore {
     if (list is null) {
       return ValueTask.FromResult<ReceptorInvocationRecord?>(null);
     }
-    for (int i = 0; i < list.Count; i++) {
-      if (string.Equals(list[i].ReceptorId, receptorId, StringComparison.Ordinal) && _countsFor(list[i], serviceName)) {
-        return ValueTask.FromResult<ReceptorInvocationRecord?>(list[i]);
+    lock (list) {
+      for (int i = 0; i < list.Count; i++) {
+        if (string.Equals(list[i].ReceptorId, receptorId, StringComparison.Ordinal) && _countsFor(list[i], serviceName)) {
+          return ValueTask.FromResult<ReceptorInvocationRecord?>(list[i]);
+        }
       }
     }
     return ValueTask.FromResult<ReceptorInvocationRecord?>(null);
@@ -70,7 +76,10 @@ public sealed class EnvelopeReceptorDedupStore : IReceptorDedupStore {
     IMessageEnvelope envelope,
     ReceptorInvocationRecord record,
     CancellationToken cancellationToken) {
-    envelope.GetOrCreateReceptorInvocations().Add(record);
+    var list = envelope.GetOrCreateReceptorInvocations();
+    lock (list) {
+      list.Add(record);
+    }
     return ValueTask.CompletedTask;
   }
 }

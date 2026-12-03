@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -5098,6 +5099,11 @@ public partial class PerspectiveWorker(
     }
   }
 
+  // #2769: the trackings whose terminal stages a batch has claimed (see _fireTerminalStagesAndEndAsync). Keyed weakly
+  // by the tracking itself, so a claim ends with its tracking and nothing has to remove it.
+  private readonly ConditionalWeakTable<ILifecycleTracking, object> _terminalStageOwners = [];
+  private static readonly object _terminalStageClaim = new();
+
   /// <summary>
   /// The events a batch can fire: tracked, with every expected perspective reported. An untracked event has no
   /// lifecycle left in this process (a cooled row re-signaling an event whose tracking already ended).
@@ -5118,6 +5124,7 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:DrainMode_APostAllPerspectivesReceptorThatThrows_StillEndsItsEventsTrackingAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:FirePostLifecycle_CanceledMidBatch_EndsEveryReadyEventsTrackingAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:FirePostLifecycle_AnEventWhoseTrackingEnded_IsNeitherRegisteredNorFiredAgainAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:FirePostLifecycle_TwoBatchesWithTheSameReadyEvent_OnlyOneRunsItsTerminalStagesAsync</tests>
   private async Task _fireTerminalStagesAndEndAsync(
       Guid eventId,
       MessageEnvelope<IEvent> envelope,
@@ -5125,16 +5132,25 @@ public partial class PerspectiveWorker(
       IServiceProvider scopedProvider,
       CancellationToken cancellationToken) {
     // WhenAll gate: PostAllPerspectives fires only when all perspectives signaled complete. Not complete yet: the
-    // entry stays for a later batch, and its stage guard keeps PostAllPerspectivesDetached to exactly once.
-    if (!_isReadyToFire(eventId, lifecycleCoordinator)) {
+    // entry stays for a later batch, and its stage guard keeps PostAllPerspectivesDetached to exactly once. The
+    // tracking (created during PrePerspective via BeginTracking) is read once: re-reading it after an await could find
+    // it ended by another batch (#2769).
+    var tracking = lifecycleCoordinator.GetTracking(LifecycleTrackingPath.Perspective, eventId);
+    if (tracking is null || !lifecycleCoordinator.AreAllPerspectivesComplete(eventId)) {
+      return;
+    }
+
+    // #2769: drain consumers run batches concurrently, and two can carry the same event, each having projected a
+    // different perspective of it. The stage guard keeps each stage to one firing, but not the stages in order: a
+    // second batch would run PostLifecycle while the first is still inside PostAllPerspectivesInline, and end the
+    // tracking under it. The first batch to claim this tracking owns its terminal stages and its end; the claim lives
+    // as long as the tracking, so a batch still holding the event after the owner ended it cannot claim it again.
+    if (!_terminalStageOwners.TryAdd(tracking, _terminalStageClaim)) {
       return;
     }
 
     try {
       await _establishSecurityContextAsync(envelope, scopedProvider, cancellationToken);
-
-      // The tracking was created during PrePerspective via BeginTracking
-      var tracking = lifecycleCoordinator.GetTracking(LifecycleTrackingPath.Perspective, eventId)!;
       // PostAllPerspectives: fires once per event after ALL perspectives complete (new stage)
       await tracking.AdvanceToAsync(LifecycleStage.PostAllPerspectivesDetached, scopedProvider, cancellationToken);
       await tracking.AdvanceToAsync(LifecycleStage.PostAllPerspectivesInline, scopedProvider, cancellationToken);
