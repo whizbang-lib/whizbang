@@ -36,7 +36,7 @@ public class PerspectiveRowTablesTests {
     var shared = context.Model.FindEntityType(typeof(PerspectiveRow<SharedVectorDocument>))!;
     var inline = context.Model.FindEntityType(typeof(PerspectiveRow<InlineVectorDocument>))!;
 
-    await Assert.That(shared.GetTableName()).IsEqualTo(SharedVectorDbContext.SHARED_TABLE + "__read").Because("control: mapped to the view");
+    await Assert.That(shared.GetTableName()).IsEqualTo(SharedVectorDbContext.SHARED_CONTRACT + "__rw").Because("control: mapped to the write view");
     await Assert.That(PerspectiveRowTables.TableOf(shared)).IsEqualTo(SharedVectorDbContext.SHARED_TABLE);
     await Assert.That(PerspectiveRowTables.TableOf(inline)).IsEqualTo(SharedVectorDbContext.INLINE_TABLE);
   }

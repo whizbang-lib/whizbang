@@ -205,13 +205,13 @@ public class SharedVectorFieldTests : EFCoreTestBase {
   private const string _sharedTable = SharedVectorDbContext.SHARED_TABLE;
 
   private async Task<long> _vectorRowsAsync() =>
-    await _scalarAsync<long>($"SELECT count(*) FROM {_sharedTable}__embedding_vectors");
+    await _scalarAsync<long>($"SELECT count(*) FROM {SharedVectorDbContext.SHARED_CONTRACT}__embedding_vectors");
 
   private async Task<long> _inlineVectorsAsync() =>
     await _scalarAsync<long>($"SELECT count(*) FROM {_sharedTable} WHERE embedding IS NOT NULL");
 
   private async Task<float[]?> _readVectorAsync(Guid id) =>
-    await _scalarAsync<float[]?>($"SELECT embedding::real[] FROM {_sharedTable}__read WHERE id = @id", ("id", id));
+    await _scalarAsync<float[]?>($"SELECT embedding::real[] FROM {SharedVectorDbContext.SHARED_CONTRACT} WHERE id = @id", ("id", id));
 
   private async Task<uint> _xminAsync(Guid id) =>
     await _scalarAsync<uint>($"SELECT xmin FROM {_sharedTable} WHERE id = @id", ("id", id));

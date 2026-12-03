@@ -27,7 +27,8 @@ public class HeartbeatRequestStoredFormLevelTests {
 
     await Assert.That(json.RootElement.EnumerateObject().Select(p => p.Name))
       .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
-        HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY]);
+        HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
+        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -42,7 +43,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(5).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(6).Because("each marker is written once");
   }
 
   [Test]
@@ -100,7 +101,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(after.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList()).IsEquivalentTo([
       HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY,
-      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, "zone"])
+      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, "zone"])
       .Because("each marker is written once, beside the caller's keys");
   }
 

@@ -30,6 +30,16 @@ public class ReadContractSqlTests : EFCoreTestBase {
   private static readonly float[] _oneTwoThree = [1f, 2f, 3f];
   private static readonly float[] _fourFiveSix = [4f, 5f, 6f];
 
+  /// <summary>
+  /// Every test starts with the window open, as a database an earlier release is still writing has it. The test template
+  /// ran its schema pass with no instance live, which closes the window.
+  /// </summary>
+  [Before(Test)]
+  public async Task OpenTheWindowAsync() {
+    await using var conn = await _openAsync();
+    await _executeAsync(conn, "DELETE FROM wh_read_contract_window");
+  }
+
   [Test]
   public async Task Open_RenamesTheTableToItsStore_KeepsItsRows_AndPutsAPlainViewAtItsNameAsync() {
     await using var conn = await _openAsync();
@@ -340,11 +350,18 @@ public class ReadContractSqlTests : EFCoreTestBase {
     }
   }
 
+  // A row with a vector names the reference beside it, as every writer of a shared field does; a row without one names
+  // neither, so it fits a table that has no shared field.
   private static Task _insertAsync(NpgsqlConnection conn, string relation, Guid id, float[]? vector) =>
-    _executeAsync(conn, $$"""
-      INSERT INTO {{relation}} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
-      VALUES (@id, '{}', '{}', '{}', now(), now(), 1, @v::real[]::vector, NULL)
-      """, ("id", id), ("v", vector));
+    vector is null
+      ? _executeAsync(conn, $$"""
+          INSERT INTO {{relation}} (id, data, metadata, scope, created_at, updated_at, version)
+          VALUES (@id, '{}', '{}', '{}', now(), now(), 1)
+          """, ("id", id))
+      : _executeAsync(conn, $$"""
+          INSERT INTO {{relation}} (id, data, metadata, scope, created_at, updated_at, version, embedding, embedding_hash)
+          VALUES (@id, '{}', '{}', '{}', now(), now(), 1, @v::real[]::vector, NULL)
+          """, ("id", id), ("v", vector));
 
   private static Task _upsertAsync(NpgsqlConnection conn, string relation, Guid id, int version) =>
     _executeAsync(conn, $$"""
