@@ -22,9 +22,10 @@ namespace Whizbang.Core.Tests.Messaging;
 /// </summary>
 /// <remarks>
 /// Each interleaving is forced in one flow of control. Creation takes the list's factory, so a test can create the
-/// list again from inside it: the second writer then wins by construction. Every other access runs
-/// <see cref="ReceptorInvocationLog.WhileHeld"/> at the moment it touches the list, so a test asserts that the list's
-/// lock is held right then, which is what keeps a concurrent append from exposing a counted but unwritten slot.
+/// list again from inside it: the second writer then wins by construction. Every other access runs the observer
+/// installed by <see cref="ReceptorInvocationLog.ObserveWhileHeld"/> at the moment it touches the list, so a test
+/// asserts that the list's lock is held right then, which is what keeps a concurrent append from exposing a counted
+/// but unwritten slot.
 /// </remarks>
 /// <docs>fundamentals/receptors/exactly-once-firing</docs>
 [NotInParallel(nameof(ReceptorInvocationLog))]
@@ -53,11 +54,8 @@ public class ReceptorInvocationLogTests {
   /// <summary>Runs <paramref name="act"/> with a hook that records whether each list it was handed was held.</summary>
   private static async Task<List<bool>> _heldStatesDuringAsync(Func<Task> act) {
     var held = new List<bool>();
-    ReceptorInvocationLog.WhileHeld = list => held.Add(Monitor.IsEntered(list));
-    try {
+    using (ReceptorInvocationLog.ObserveWhileHeld(list => held.Add(Monitor.IsEntered(list)))) {
       await act();
-    } finally {
-      ReceptorInvocationLog.WhileHeld = null;
     }
     return held;
   }

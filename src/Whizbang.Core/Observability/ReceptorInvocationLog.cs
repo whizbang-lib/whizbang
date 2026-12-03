@@ -30,22 +30,16 @@ internal static class ReceptorInvocationLog {
   private static readonly AsyncLocal<Action<List<ReceptorInvocationRecord>>?> _whileHeld = new();
 
   /// <summary>
-  /// Test seam: runs at the moment an access touches a list, with that list, so a test can assert in one flow of
-  /// control that the access holds the list right then. Flows with the execution context, so it never sees another
-  /// test's lists. Null outside tests.
+  /// Test seam: until the returned scope is disposed, <paramref name="observer"/> runs at the moment an access touches
+  /// a list, with that list, so a test can assert in one flow of control that the access holds the list right then.
+  /// Flows with the execution context, so it never sees another test's lists. Disposing the scope puts back the
+  /// observer that was in place before, so scopes nest. No observer runs outside tests.
   /// </summary>
-  internal static Action<List<ReceptorInvocationRecord>>? WhileHeld {
-    get => _whileHeld.Value;
-    set => _whileHeld.Value = value;
-  }
-
-  /// <summary>
-  /// Test seam: installs <paramref name="observer"/> as the hook until the returned scope is disposed, which puts
-  /// back the hook that was there before.
-  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvocationLogTests.cs:ObserveWhileHeld_WhenAnInnerObservationEnds_PutsBackTheOuterOneAsync</tests>
   internal static IDisposable ObserveWhileHeld(Action<List<ReceptorInvocationRecord>> observer) {
+    var previous = _whileHeld.Value;
     _whileHeld.Value = observer;
-    return new Observation(null);
+    return new Observation(previous);
   }
 
   private sealed class Observation(Action<List<ReceptorInvocationRecord>>? previous) : IDisposable {

@@ -93,12 +93,9 @@ public partial class EnvelopeSerializerTests {
     envelope.GetOrCreateReceptorInvocations().Add(record);
     var held = new List<bool>();
 
-    ReceptorInvocationLog.WhileHeld = list => held.Add(Monitor.IsEntered(list));
     SerializedEnvelope serialized;
-    try {
+    using (ReceptorInvocationLog.ObserveWhileHeld(list => held.Add(Monitor.IsEntered(list)))) {
       serialized = serializer.SerializeEnvelope(envelope);
-    } finally {
-      ReceptorInvocationLog.WhileHeld = null;
     }
 
     await Assert.That(held).IsEquivalentTo([true])
