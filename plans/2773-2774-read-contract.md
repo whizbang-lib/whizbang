@@ -29,7 +29,10 @@ Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implemen
 ## What was verified (PostgreSQL 17, pgvector image)
 
 1. A view that is `SELECT * FROM store` (one FROM item, every column a plain reference) is automatically updatable,
-   including `INSERT ... ON CONFLICT (id) DO UPDATE`, `UPDATE`, `DELETE` and `COPY ... FROM`. The store's own
+   including `INSERT ... ON CONFLICT (id) DO UPDATE`, `UPDATE` and `DELETE`. Correction (2026-12-03, found by the
+   integration tests): `COPY ... FROM` into a view is refused ("cannot copy to view") unless it has an INSTEAD OF INSERT
+   trigger. No writer copies into a read model's name (a rebuild's staging load copies into its shadow table), so the
+   window still keeps every earlier-release write. The store's own
    triggers (the shared-vector `BEFORE` trigger) fire on the rewritten statement.
 2. A view with a row-level `INSTEAD OF INSERT` trigger refuses `INSERT ... ON CONFLICT`
    (`there is no unique or exclusion constraint matching the ON CONFLICT specification`), whatever the trigger does.

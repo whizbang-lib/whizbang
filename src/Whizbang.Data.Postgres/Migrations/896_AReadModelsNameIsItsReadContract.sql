@@ -25,7 +25,7 @@
 --                opening        the schema pass (wh_follow_perspective_table_renames, before any table is created)
 --                               renames each table to its store and puts a plain view at its name in the same
 --                               statement: SELECT of every store column, one FROM item, no trigger. PostgreSQL rewrites
---                               an INSERT (ON CONFLICT included), UPDATE, DELETE or COPY through it onto the store, so
+--                               an INSERT (ON CONFLICT included), UPDATE or DELETE through it onto the store, so
 --                               an earlier release still writing c writes the store, and its writes and this release's
 --                               meet on the store's primary key. Every row keyed by c in a framework table moves to
 --                               the store's name, found from the catalog (every wh_ table with a table_name column).

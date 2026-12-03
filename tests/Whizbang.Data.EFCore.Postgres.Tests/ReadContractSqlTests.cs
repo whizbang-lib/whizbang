@@ -128,16 +128,15 @@ public class ReadContractSqlTests : EFCoreTestBase {
     await _upsertAsync(conn, CONTRACT, upserted, 1);
     await _upsertAsync(conn, CONTRACT, upserted, 2);
     await _executeAsync(conn, $"UPDATE {CONTRACT} SET version = version + 10 WHERE id = @id", ("id", upserted));
-    await using (var writer = await conn.BeginTextImportAsync(
-      $"COPY {CONTRACT} (id, data, metadata, scope, created_at, updated_at, version) FROM STDIN")) {
-      await writer.WriteLineAsync($"{copied}\t{{}}\t{{}}\t{{}}\t2026-12-03 00:00:00+00\t2026-12-03 00:00:00+00\t1");
-    }
+    // A plain insert as well as the upsert: an earlier release's set-based writer inserts new rows this way. (No writer
+    // COPYs into a read model's name: a rebuild's staging load copies into its shadow table.)
+    await _insertAsync(conn, CONTRACT, copied, null);
     var beforeDelete = await _scalarAsync<long>(conn, $"SELECT count(*) FROM {STORE}");
     await _executeAsync(conn, $"DELETE FROM {CONTRACT} WHERE id = @id", ("id", copied));
 
     await Assert.That(await _scalarAsync<int>(conn, $"SELECT version FROM {STORE} WHERE id = @id", ("id", upserted))).IsEqualTo(13)
       .Because("the second upsert met the row on its key, and the update added ten");
-    await Assert.That(beforeDelete).IsEqualTo(2L).Because("COPY into the view wrote the store");
+    await Assert.That(beforeDelete).IsEqualTo(2L).Because("the insert through the view wrote the store");
     await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM {STORE}")).IsEqualTo(1L);
   }
 
