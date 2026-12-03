@@ -394,4 +394,45 @@ public class LockDiscoveryGeneratorTests {
     await Assert.That(Candidate("[Whizbang.Core.Locks.HoldsLockAttribute<L>] class A {}")).IsTrue();
     await Assert.That(Candidate("[Holds<L>] class A {}")).IsFalse();
   }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_ADefinitionWithNoName_IsReportedAsBlankAsync() {
+    var result = GeneratorTestHelper.RunGenerator<LockDiscoveryGenerator>("""
+      using Whizbang.Core.Locks;
+      namespace MyApp;
+      [LockDefinition(Order = 1)] public sealed partial class Unnamed;
+      [LockDefinition(null, Order = 2)] public sealed partial class NullNamed;
+      """);
+
+    var messages = _diagnostics(result, "WHIZ184").ConvertAll(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+    await Assert.That(messages.Count).IsEqualTo(2);
+    await Assert.That(messages.All(m => m.Contains("blank", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_PropertiesItCannotRead_AndAGenericMessage_AreReported_AndInheritedOrNullableOnesAreUsedAsync() {
+    var result = _run("""
+
+      [TakesLock<FamilyActivationLock>(Key = nameof(Id))] public sealed record Generic<T>(Guid Id, T Value) : ICommand;
+      [TakesLock<FamilyActivationLock>(Key = nameof(Id), OperationId = nameof(Ids))] public sealed record ArrayOperation(Guid Id, Guid[] Ids) : ICommand;
+      [TakesLock<FamilyActivationLock>(Key = "Shared")] public sealed record StaticKey(Guid Id) : ICommand { public static string Shared => ""; }
+      [TakesLock<FamilyActivationLock>(Key = nameof(Id), OperationId = "Run")]
+      public sealed class WriteOnlyOperation : ICommand { public Guid Id { get; init; } public Guid Run { set { } } }
+      public abstract record InheritedBase(Guid Run, string Key) : ICommand;
+      [TakesLock<FamilyActivationLock>(Key = "Key", OperationId = "Run")] public sealed record Inherited(Guid Other) : InheritedBase(Other, "k");
+      [TakesLock<FamilyActivationLock>(Key = nameof(Id), OperationId = nameof(Run))] public sealed record NullableOperation(Guid Id, Guid? Run) : ICommand;
+      """);
+
+    var problems = _diagnostics(result, "WHIZ187").ConvertAll(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+    string[] expected = ["cannot name it", "'Ids' is a", "Key names 'Shared'", "OperationId names 'Run'"];
+    foreach (var fragment in expected) {
+      await Assert.That(problems.Any(p => p.Contains(fragment, StringComparison.Ordinal))).IsTrue().Because(fragment);
+    }
+    await Assert.That(problems.Any(p => p.Contains("Inherited", StringComparison.Ordinal) || p.Contains("NullableOperation", StringComparison.Ordinal))).IsFalse();
+    var registrations = GeneratorTestHelper.GetGeneratedSource(result, "LockRegistrations.g.cs");
+    await Assert.That(registrations).Contains("typeof(global::MyApp.Inherited)");
+    await Assert.That(registrations).Contains("typeof(global::MyApp.NullableOperation)");
+  }
 }

@@ -5,6 +5,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
+using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Locks;
@@ -266,5 +267,73 @@ public sealed class LockGateTests {
     await Assert.That((await kit.Store.HoldingsAsync(new LockFilter(OperationId: kept.OperationId), default)).Count).IsEqualTo(1);
     await Assert.That(await kit.Store.HoldingsAsync(new LockFilter(OperationId: failed.OperationId), default)).IsEmpty();
     await Assert.That(keptFrame.Held).IsNull();
+  }
+
+  private sealed record MixedContention(string Key, Guid OperationId);
+
+  private sealed record ParkByMessageId(string Note);
+
+  private sealed record ParkWithNoOperation(string Note);
+
+  [Test]
+  public async Task Enter_TakesThatDisagreeOnContention_EachResolveByItsOwnDefinition_SoAnyRejectRejectsAsync() {
+    LockUseRegistry.Register(typeof(MixedContention), new LockMessageUses([
+      new LockTakeUse(TestExclusiveLock.Definition, m => ((MixedContention)m).Key, m => ((MixedContention)m).OperationId, OnContention: LockContention.Reject),
+      new LockTakeUse(TestWaitingLock.Definition, m => ((MixedContention)m).Key, m => ((MixedContention)m).OperationId, OnContention: LockContention.Wait)],
+      [], []));
+    var kit = new LockTestKit();
+    var first = new MixedContention("mixed", (Guid)TrackedGuid.New());
+    var second = new MixedContention("mixed", (Guid)TrackedGuid.New());
+
+    var held = await kit.Locks.EnterAsync(first, LockTestKit.Envelope(first), default);
+    var refused = await Assert.That(async () => await kit.Locks.EnterAsync(second, LockTestKit.Envelope(second), default))
+      .Throws<LockContendedException>();
+
+    await Assert.That(held!.Acquired.Count).IsEqualTo(2);
+    await Assert.That(refused!.Refused.Code).IsEqualTo("lock-" + LockReasons.CONTENDED);
+    await Assert.That(await kit.Store.WaitersAsync(LockFilter.All, default)).IsEmpty();
+  }
+
+  [Test]
+  public async Task Park_ACommandNamingNoOperationOrKey_ParksAsItsMessageId_OnItsTenantsKeyAsync() {
+    LockUseRegistry.Register(typeof(ParkByMessageId), new LockMessageUses([
+      new LockTakeUse(TestTenantLock.Definition, null, _ => null, OnContention: LockContention.Wait, WaitTimeout: TimeSpan.FromSeconds(10))], [], []));
+    LockUseRegistry.Register(typeof(ParkWithNoOperation), new LockMessageUses([
+      new LockTakeUse(TestTenantLock.Definition, null, null, OnContention: LockContention.Wait, WaitTimeout: TimeSpan.FromSeconds(10))], [], []));
+    var kit = new LockTestKit();
+    var byNull = new ParkByMessageId("a");
+    var byNone = new ParkWithNoOperation("b");
+    var byNullEnvelope = LockTestKit.Envelope(byNull);
+    var byNoneEnvelope = LockTestKit.Envelope(byNone);
+    bool parkedByNull;
+    bool parkedByNone;
+    ScopeContextAccessor.CurrentContext = new TenantScope("tenant-park");
+    try {
+      _ = await kit.Locks.AcquireAsync<TestTenantLock>("tenant-park", (Guid)TrackedGuid.New());
+      parkedByNull = await kit.Locks.TryParkAsync(byNull, byNullEnvelope, default);
+      parkedByNone = await kit.Locks.TryParkAsync(byNone, byNoneEnvelope, default);
+    } finally {
+      ScopeContextAccessor.CurrentContext = null;
+    }
+
+    var waiters = await kit.Store.WaitersAsync(LockFilter.All, default);
+    await Assert.That(parkedByNull).IsTrue();
+    await Assert.That(parkedByNone).IsTrue();
+    await Assert.That(waiters.Select(w => w.OperationId)).IsEquivalentTo(
+      [(Guid?)byNullEnvelope.MessageId.Value, byNoneEnvelope.MessageId.Value], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(waiters.All(w => w.ScopeKey == "tenant-park" && w.LockKey == "tenant-park")).IsTrue();
+  }
+
+  [Test]
+  public async Task SagaLocks_UsesThatDisagreeOnContention_EachResolveByItsOwnDefinitionAsync() {
+    var kit = new LockTestKit();
+    var sagaId = (Guid)TrackedGuid.New();
+
+    var grants = await kit.Locks.AcquireSagaLocksAsync("mixed-saga", sagaId, (Guid)TrackedGuid.New(), [
+      new SagaLockUse(TestExclusiveLock.Definition, OnContention: LockContention.Reject),
+      new SagaLockUse(TestWaitingLock.Definition, OnContention: LockContention.Wait)], default);
+
+    await Assert.That(grants.Count).IsEqualTo(2);
+    await Assert.That(grants.All(g => g.OperationId == sagaId)).IsTrue();
   }
 }

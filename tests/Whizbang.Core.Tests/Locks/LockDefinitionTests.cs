@@ -77,4 +77,46 @@ public sealed class LockDefinitionTests {
     await Assert.That((renewed with { Reason = LockReasons.EXPIRED }).Renewed).IsFalse();
     await Assert.That(LockFilter.All).IsEqualTo(new LockFilter());
   }
+
+  [Test]
+  public async Task LockDefinitionAttribute_KeepsItsName_AndDefaultsToAnExclusiveTenantLockWithOnePermitAsync() {
+    var attribute = new LockDefinitionAttribute("orders");
+
+    await Assert.That(attribute.Name).IsEqualTo("orders");
+    await Assert.That(attribute.Kind).IsEqualTo(LockKind.Exclusive);
+    await Assert.That(attribute.Scope).IsEqualTo(LockScope.Tenant);
+    await Assert.That(attribute.Permits).IsEqualTo(1);
+    await Assert.That(attribute.Order).IsEqualTo(0);
+    await Assert.That(attribute.Lease).IsNull();
+    await Assert.That(attribute.OnContention).IsEqualTo(LockContention.Unspecified);
+    await Assert.That(attribute.WaitTimeout).IsNull();
+  }
+
+  [Test]
+  public async Task TakesLockAttribute_DefaultsToAnExclusiveUseOfOnePermitAsync() {
+    var attribute = new TakesLockAttribute<TestSlotsLock>();
+
+    await Assert.That(attribute.Mode).IsEqualTo(LockMode.Exclusive);
+    await Assert.That(attribute.Permits).IsEqualTo(1);
+    await Assert.That(attribute.Key).IsNull();
+    await Assert.That(attribute.KeyIsScope).IsFalse();
+    await Assert.That(attribute.OperationId).IsNull();
+    await Assert.That(attribute.OnContention).IsEqualTo(LockContention.Unspecified);
+    await Assert.That(attribute.WaitTimeout).IsNull();
+  }
+
+  [Test]
+  public async Task LockOrderViolationException_IsAnInvalidOperation_WithOrWithoutAMessageAndCauseAsync() {
+    var cause = new InvalidOperationException("cause");
+
+    var bare = new LockOrderViolationException();
+    var withMessage = new LockOrderViolationException("order");
+    var withCause = new LockOrderViolationException("order", cause);
+
+    await Assert.That(bare).IsAssignableTo<InvalidOperationException>();
+    await Assert.That(bare.InnerException).IsNull();
+    await Assert.That(withMessage.Message).IsEqualTo("order");
+    await Assert.That(withCause.Message).IsEqualTo("order");
+    await Assert.That(withCause.InnerException).IsSameReferenceAs(cause);
+  }
 }

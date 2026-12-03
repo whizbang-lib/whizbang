@@ -321,6 +321,56 @@ public sealed class LockAdministrationTests {
     await Assert.That(() => LockServiceCollectionExtensions.AddLockLostHandler<ExclusiveLostHandler>(null!)).Throws<ArgumentNullException>();
   }
 
+  [Test]
+  public async Task Explain_DrawsAnEdgeOnlyFromAnOperationsUngrantedWait_ToAnotherOperationsHoldingAsync() {
+    var kit = new LockTestKit();
+    var admin = new LockAdministration(kit.Locks, () => null);
+    var waiting = (Guid)TrackedGuid.New();
+    var granted = (Guid)TrackedGuid.New();
+    LockRequest request = new(TestSlotsLock.Definition, "", "x", LockMode.Exclusive, 1, TimeSpan.FromMinutes(1));
+    LockWaitCall Wait(Guid? op) => new(request, op, op is null ? LockHolderKind.Session : LockHolderKind.Operation, null,
+      Whizbang.Core.Priority.WorkBucket.Standard, null, TimeSpan.FromMinutes(1));
+    // A waiter granted at once (not yet picked up), a session's holding, and the waiting operation's own holding.
+    var grantedAtOnce = await kit.Store.EnqueueAsync(Wait(granted), default);
+    _ = await kit.Store.AcquireAsync(new LockAcquireCall([request], null, LockHolderKind.Session, null), default);
+    _ = await kit.Store.AcquireAsync(new LockAcquireCall([request], waiting, LockHolderKind.Operation, null), default);
+    _ = kit.Memory.EnqueueUnchecked(Wait(waiting));
+    _ = kit.Memory.EnqueueUnchecked(Wait(null));
+
+    var explained = await admin.ExplainAsync("test-slots", "", "x", default);
+
+    await Assert.That(grantedAtOnce.GrantedToken.HasValue).IsTrue();
+    await Assert.That(explained.Waiters.Count).IsEqualTo(3);
+    await Assert.That(explained.WaitsFor).IsEquivalentTo([(waiting, granted)]);
+  }
+
+  [Test]
+  public async Task Metrics_CountEachReapedWait_ByLockAndReasonAsync() {
+    using var meters = new TestMeterFactory();
+    using var reaped = new MetricCollector<long>(meters, LockMetrics.METER_NAME, "whizbang.locks.waiters_reaped");
+    var metrics = new LockMetrics(meters);
+
+    metrics.WaitsReaped([new LockRefusedWait(1, "a", "", "k", null, null, null, false, LockReasons.TIMEOUT)]);
+
+    var measurement = reaped.GetMeasurementSnapshot().Single();
+    await Assert.That(measurement.Tags["lock"]).IsEqualTo("a");
+    await Assert.That(measurement.Tags["reason"]).IsEqualTo(LockReasons.TIMEOUT);
+  }
+
+  [Test]
+  public async Task MaintenanceStep_AFailover_NamesTheHoldingsGrantedJustBeforeItAsSuspectAsync() {
+    var kit = new LockTestKit();
+    var epochs = new Epochs();
+    var step = new LockMaintenanceStep(kit.Locks, new LockMetrics(null), epochs, NullLogger<LockMaintenanceStep>.Instance);
+    await step.RunAsync(new ServiceCollection().BuildServiceProvider(), default);
+    var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("recent", (Guid)TrackedGuid.New());
+
+    epochs.Epoch = "timeline-2";
+    await step.RunAsync(new ServiceCollection().BuildServiceProvider(), default);
+
+    await Assert.That(kit.Sink.Of<LockStoreFailedOver>().Single().SuspectTokens).IsEquivalentTo([grant.Token]);
+  }
+
   private sealed class Epochs : ILockStoreEpochSource {
     public string Epoch { get; set; } = "timeline-1";
     public Task<string> CurrentEpochAsync(CancellationToken cancellationToken) => Task.FromResult(Epoch);

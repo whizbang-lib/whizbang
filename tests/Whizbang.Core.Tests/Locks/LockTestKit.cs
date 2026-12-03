@@ -135,16 +135,41 @@ internal sealed class FaultingLockStore(INamedLockStore inner) : INamedLockStore
   public bool FailRenew { get; set; }
   public bool FailReap { get; set; }
 
-  public Task<LockAcquireResult> AcquireAsync(LockAcquireCall acquire, CancellationToken cancellationToken) => inner.AcquireAsync(acquire, cancellationToken);
+  /// <summary>Answers every acquire with a contention that names no blocker, as a store may under a race.</summary>
+  public bool ContendWithoutBlockers { get; set; }
+
+  /// <summary>Runs before each enqueue reaches the store: what happens between a refused acquire and its enqueue.</summary>
+  public Func<Task>? BeforeEnqueue { get; set; }
+
+  /// <summary>Runs as each renewal reaches the store, before the store answers it.</summary>
+  public Action? OnRenew { get; set; }
+
+  /// <summary>The renewals that reached the store.</summary>
+  public int Renewals { get; private set; }
+
+  public Task<LockAcquireResult> AcquireAsync(LockAcquireCall acquire, CancellationToken cancellationToken) => ContendWithoutBlockers
+    ? Task.FromResult(new LockAcquireResult(LockAcquireOutcome.Contended, [], [], []))
+    : inner.AcquireAsync(acquire, cancellationToken);
   public Task<IReadOnlyList<LockVacancy>> ReleaseTokensAsync(IReadOnlyList<long> tokens, string reason, string actor, CancellationToken cancellationToken) =>
     inner.ReleaseTokensAsync(tokens, reason, actor, cancellationToken);
   public Task<IReadOnlyList<LockVacancy>> ReleaseOperationAsync(Guid operationId, string? lockName, string reason, string actor, CancellationToken cancellationToken) =>
     inner.ReleaseOperationAsync(operationId, lockName, reason, actor, cancellationToken);
-  public Task<IReadOnlyDictionary<long, DateTimeOffset>> RenewAsync(IReadOnlyList<long> tokens, CancellationToken cancellationToken) =>
-    FailRenew ? throw new InvalidOperationException("renew failed") : inner.RenewAsync(tokens, cancellationToken);
+  public Task<IReadOnlyDictionary<long, DateTimeOffset>> RenewAsync(IReadOnlyList<long> tokens, CancellationToken cancellationToken) {
+    if (FailRenew) {
+      throw new InvalidOperationException("renew failed");
+    }
+    Renewals++;
+    OnRenew?.Invoke();
+    return inner.RenewAsync(tokens, cancellationToken);
+  }
   public Task<int> RenewOperationAsync(Guid operationId, CancellationToken cancellationToken) => inner.RenewOperationAsync(operationId, cancellationToken);
   public Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken) => inner.IsHeldAsync(token, cancellationToken);
-  public Task<LockEnqueueResult> EnqueueAsync(LockWaitCall wait, CancellationToken cancellationToken) => inner.EnqueueAsync(wait, cancellationToken);
+  public async Task<LockEnqueueResult> EnqueueAsync(LockWaitCall wait, CancellationToken cancellationToken) {
+    if (BeforeEnqueue is { } before) {
+      await before();
+    }
+    return await inner.EnqueueAsync(wait, cancellationToken);
+  }
   public bool CanPark => inner.CanPark;
   public Task<LockEnqueueResult> ParkAsync(Guid messageId, LockWaitCall wait, CancellationToken cancellationToken) => inner.ParkAsync(messageId, wait, cancellationToken);
   public Task<LockPickup> PickupAsync(long requestSeq, CancellationToken cancellationToken) => inner.PickupAsync(requestSeq, cancellationToken);
@@ -160,4 +185,37 @@ internal sealed class FaultingLockStore(INamedLockStore inner) : INamedLockStore
     inner.CheckFailoverAsync(epoch, suspectWindow, tokenGap, cancellationToken);
   public Task<IReadOnlyList<LockDefinitionDrift>> DefinitionDriftAsync(IReadOnlyList<LockDefinition> definitions, CancellationToken cancellationToken) =>
     inner.DefinitionDriftAsync(definitions, cancellationToken);
+}
+
+/// <summary>
+/// A clock whose timers fire only when a test fires them, at any moment (even after they were disposed): how a test reaches
+/// a timer callback that races its owner's disposal or another callback.
+/// </summary>
+internal sealed class ManualTimerTimeProvider : TimeProvider {
+  private readonly FakeTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
+
+  public List<ManualTimer> Timers { get; } = [];
+
+  public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
+
+  public override long GetTimestamp() => _clock.GetTimestamp();
+
+  public override long TimestampFrequency => _clock.TimestampFrequency;
+
+  public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+    var timer = new ManualTimer(callback, state);
+    Timers.Add(timer);
+    return timer;
+  }
+
+  internal sealed class ManualTimer(TimerCallback callback, object? state) : ITimer {
+    public void Fire() => callback(state);
+
+    public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+    public void Dispose() {
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+  }
 }

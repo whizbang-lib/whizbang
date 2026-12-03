@@ -121,6 +121,34 @@ public class OperatingModeLocksTests {
     return (locks, store, options, engine);
   }
 
+  /// <summary>A lock event sink that drops every event.</summary>
+  private sealed class DiscardingLockEventSink : ILockEventSink {
+    public ValueTask PublishAsync(ILockEvent lockEvent, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+  }
+
+  [Test]
+  public async Task LockAdministration_AnOperatingModeHolding_IsReleasedThroughTheOperatingMode_WhenTheHostRunsOneAsync() {
+    var (modeLocks, modeStore, _, _) = _build(NORMAL);
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var memory = new InMemoryNamedLockStore(time);
+    var named = new NamedLocks(memory, new LockOptions(), time, () => _instance, () => null, new DiscardingLockEventSink(),
+      NullLogger<NamedLocks>.Instance);
+    var request = new LockRequest(new LockDefinition(OperatingModeLocks.CAPABILITY_LOCK, LockKind.Exclusive, 1), OperatingModeLocks.SCOPE, EMAIL,
+      LockMode.Exclusive, 1, TimeSpan.FromMinutes(1));
+    var held = (await memory.AcquireAsync(new LockAcquireCall([request], null, LockHolderKind.OperatingMode, _instance), CancellationToken.None))
+      .Grants.Single().Token;
+
+    var throughTheMode = await new LockAdministration(named, () => modeLocks).ForceReleaseAsync(held, "operator-1", "drill", CancellationToken.None);
+    var stillHeld = (await memory.HoldingsAsync(LockFilter.All, CancellationToken.None)).Count;
+    var withNoMode = await new LockAdministration(named, () => null).ForceReleaseAsync(held, "operator-1", "tidy", CancellationToken.None);
+
+    await Assert.That(throughTheMode).IsTrue();
+    await Assert.That(modeStore.Calls).Contains($"force:{held}:drill:operator-1");
+    await Assert.That(stillHeld).IsEqualTo(1);
+    await Assert.That(withNoMode).IsTrue();
+    await Assert.That(await memory.HoldingsAsync(LockFilter.All, CancellationToken.None)).IsEmpty();
+  }
+
   [Test]
   public async Task Park_HoldsTheCapabilitysKeyInTheParkItself_AndRemembersTheStreamAsync() {
     var (locks, store, _, _) = _build();

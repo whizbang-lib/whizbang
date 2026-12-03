@@ -386,4 +386,83 @@ public sealed class NamedLocksTests {
     await Assert.That(kit.Sink.Of<LockDeadlockDetected>().Single().StreamId).IsEqualTo(Guid.Empty);
     await Assert.That(kit.Sink.Of<LockRequestRefused>().Single().Code).IsEqualTo("lock-" + LockReasons.TIMEOUT);
   }
+
+  [Test]
+  public async Task Events_ADeadlockIsPublishedOnTheKeyItReleased_OrElseOnTheKeyOfAWaitItRefusedAsync() {
+    var kit = new LockTestKit();
+    var victim = (Guid)TrackedGuid.New();
+
+    await kit.Locks.PublishDeadlockAsync(new LockDeadlock([victim], victim,
+      [new LockVacancy(1, "a", "", "released", victim, LockHolderKind.Operation, LockReasons.DEADLOCK_VICTIM)], []), default);
+    await kit.Locks.PublishDeadlockAsync(new LockDeadlock([victim], victim, [],
+      [new LockRefusedWait(2, "b", "", "refused", victim, null, null, Parked: false, LockReasons.DEADLOCK)]), default);
+
+    var detected = kit.Sink.Of<LockDeadlockDetected>();
+    await Assert.That(detected.Select(d => d.Key)).IsEquivalentTo(["released", "refused"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(detected[0].StreamId).IsEqualTo(LockEventStreams.For("a", "", "released"));
+  }
+
+  [Test]
+  public async Task Acquire_AContentionThatNamesNoBlocker_IsRefusedOnTheFirstKeyAsked_AndPublishesNothingAsync() {
+    var faulting = new FaultingLockStore(new InMemoryNamedLockStore(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch))) {
+      ContendWithoutBlockers = true,
+    };
+    var kit = new LockTestKit(store: faulting);
+
+    var refused = await Assert.That(async () => await kit.Locks.AcquireAsync(
+        [new LockUse(TestExclusiveLock.Definition, "first"), new LockUse(TestSlotsLock.Definition, "second")], (Guid)TrackedGuid.New()))
+      .Throws<LockContendedException>();
+
+    await Assert.That(refused!.Refused.Key).IsEqualTo("first");
+    await Assert.That(refused.Refused.Blockers).IsEmpty();
+  }
+
+  [Test]
+  public async Task Wait_AKeyFreedBetweenTheRefusalAndTheEnqueue_IsGrantedByTheEnqueueItselfAsync() {
+    var faulting = new FaultingLockStore(new InMemoryNamedLockStore(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch)));
+    var kit = new LockTestKit(store: faulting);
+    var holder = (Guid)TrackedGuid.New();
+    var waiter = (Guid)TrackedGuid.New();
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
+    faulting.BeforeEnqueue = async () => {
+      faulting.BeforeEnqueue = null;
+      _ = await kit.Store.ReleaseOperationAsync(holder, null, LockReasons.RELEASED, "test", default);
+    };
+
+    var grant = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", waiter, _wait);
+
+    await Assert.That(grant.OperationId).IsEqualTo(waiter);
+    await Assert.That(grant.Reentered).IsFalse();
+    await Assert.That(await kit.Store.WaitersAsync(LockFilter.All, default)).IsEmpty();
+    await Assert.That((await kit.Store.HoldingsAsync(new LockFilter(Key: "k"), default)).Single().OperationId).IsEqualTo(waiter);
+  }
+
+  [Test]
+  public async Task Session_ATickWhileAnotherRenews_AfterTheLoss_OrAfterDisposal_DoesNothingAsync() {
+    var time = new ManualTimerTimeProvider();
+    var faulting = new FaultingLockStore(new InMemoryNamedLockStore(time));
+    var locks = new NamedLocks(faulting, new LockOptions(), time, () => Guid.Empty, () => null, new RecordingLockEventSink(),
+      Microsoft.Extensions.Logging.Abstractions.NullLogger<NamedLocks>.Instance);
+    var session = await locks.AcquireSessionAsync<TestSessionLock>("k");
+    var timer = time.Timers.Single();
+
+    faulting.OnRenew = () => {
+      faulting.OnRenew = null;
+      timer.Fire();
+    };
+    timer.Fire();
+    var renewalsWhileBusy = faulting.Renewals;
+    _ = await faulting.ReleaseTokensAsync([session.Token], LockReasons.FORCED, "test", default);
+    timer.Fire();
+    var lost = session.Lost.IsCancellationRequested;
+    timer.Fire();
+    var renewalsAfterLoss = faulting.Renewals;
+    await session.DisposeAsync();
+    timer.Fire();
+
+    await Assert.That(renewalsWhileBusy).IsEqualTo(1);
+    await Assert.That(lost).IsTrue();
+    await Assert.That(renewalsAfterLoss).IsEqualTo(2);
+    await Assert.That(faulting.Renewals).IsEqualTo(2);
+  }
 }
