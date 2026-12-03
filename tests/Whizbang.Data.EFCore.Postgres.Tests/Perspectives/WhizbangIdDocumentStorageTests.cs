@@ -825,9 +825,9 @@ public class WhizbangIdDocumentStorageTests {
   }
 
   /// <summary>
-  /// An id set by <c>ExecuteUpdate</c> that reaches the setter rewrite as a constant in the statement (here put there by an
-  /// application's postprocessor derived from Whizbang's, as no LINQ setter produces one): a null constant is set as JSON
-  /// null, and an id constant in the form the gate allows when the statement runs (#2518).
+  /// An id set by <c>ExecuteUpdate</c> that reaches the setter rewrite as a constant in the statement (here put there by a
+  /// test postprocessor between the provider's postprocessing and the setter rewrite, as no LINQ setter produces one): a
+  /// null constant is set as JSON null, and an id constant in the form the gate allows when the statement runs (#2518).
   /// </summary>
   [Test]
   public async Task Convention_ExecuteUpdateOfIdConstants_SetsNullAsJsonNull_AndTheIdInTheGatesFormAsync() {
@@ -874,14 +874,16 @@ public class WhizbangIdDocumentStorageTests {
   }
 
   /// <summary>
-  /// Before Whizbang's steps, turns the id each setter's <c>to_jsonb</c> reads into a constant: <see cref="Order"/> for the
-  /// variable named <c>constantOrder</c>, null for the one named <c>constantNull</c>.
+  /// The provider's postprocessing, then the id each setter's <c>to_jsonb</c> reads turned into a constant
+  /// (<see cref="Order"/> for the first, the <c>OrderId</c> setter, and null for the second, the <c>ParentId</c> one), then
+  /// Whizbang's setter rewrite, as <c>ContainmentPostprocessor</c> runs it.
   /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The provider's postprocessor has no public base, as for ContainmentPostprocessor.")]
   private sealed class ConstantSetterPostprocessor(
       Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
       Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessorDependencies relationalDependencies,
       Microsoft.EntityFrameworkCore.Query.RelationalQueryCompilationContext queryCompilationContext)
-      : Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.ContainmentPostprocessor(
+      : Npgsql.EntityFrameworkCore.PostgreSQL.Query.Internal.NpgsqlQueryTranslationPostprocessor(
         dependencies, relationalDependencies, queryCompilationContext) {
     private static int _replaced;
 
@@ -889,16 +891,30 @@ public class WhizbangIdDocumentStorageTests {
 
     public static int Replaced => Volatile.Read(ref _replaced);
 
-    public override System.Linq.Expressions.Expression Process(System.Linq.Expressions.Expression query) =>
-      base.Process(new ToConstant().Visit(query));
+    public override System.Linq.Expressions.Expression Process(System.Linq.Expressions.Expression query) {
+      var translated = new ToConstant().Visit(base.Process(query));
+      var mappings = RelationalDependencies.TypeMappingSource;
+      return new StrongIdSetterFormRewriter(
+        QueryCompilationContext, mappings.FindMapping(typeof(string))!, mappings.FindMapping(typeof(string), "jsonb")!,
+        mappings.FindMapping(typeof(bool))!).Visit(translated);
+    }
 
     private sealed class ToConstant : System.Linq.Expressions.ExpressionVisitor {
+      private int _seen;
+
       protected override System.Linq.Expressions.Expression VisitExtension(System.Linq.Expressions.Expression node) {
+        // An update's setters are not among its children; they are visited here, as the setter rewrite visits them.
+        if (node is Microsoft.EntityFrameworkCore.Query.SqlExpressions.UpdateExpression update) {
+          return update.Update(update.SelectExpression, [.. update.ColumnValueSetters.Select(setter =>
+            new Microsoft.EntityFrameworkCore.Query.SqlExpressions.ColumnValueSetter(
+              setter.Column, (Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlExpression)Visit(setter.Value)))]);
+        }
         if (node is Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlFunctionExpression {
           Name: "to_jsonb", Arguments: [Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlParameterExpression { TypeMapping: WhizbangIdTypeMapping } id]
-        } toJsonb && (id.Name.Contains("constantOrder", StringComparison.Ordinal) || id.Name.Contains("constantNull", StringComparison.Ordinal))) {
+        } toJsonb) {
           Interlocked.Increment(ref _replaced);
-          object? value = id.Name.Contains("constantOrder", StringComparison.Ordinal) ? Order : null;
+          // The setters nest in the order they were written, and the innermost is visited first: OrderId, then ParentId.
+          object? value = _seen++ == 0 ? Order : null;
           return toJsonb.Update(toJsonb.Instance, [new Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlConstantExpression(value, id.Type, id.TypeMapping)]);
         }
         return base.VisitExtension(node);
