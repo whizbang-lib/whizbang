@@ -1,6 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Whizbang.Generators.Shared.Utilities;
+
 namespace Whizbang.Generators.Sagas;
 
 /// <summary>
@@ -69,6 +74,37 @@ internal static class SagaEventShapes {
 
   /// <summary>Named argument on <c>[Saga]</c> that suppresses the two hook events.</summary>
   public const string INCLUDE_HOOKS_ARGUMENT = "IncludeHooks";
+
+  /// <summary>
+  /// The property every emitted event carries its stream id on: <c>SagaGenerator</c> declares
+  /// <c>[StreamId] SagaId</c> on each of them, so every event of a run is stored on the saga's own stream.
+  /// </summary>
+  public const string STREAM_ID_PROPERTY = "SagaId";
+
+  // Display forms of the two attributes; the generic one is matched by its prefix, whatever event base it names.
+  private const string SAGA_ATTRIBUTE_DISPLAY = "Whizbang.Sagas.SagaAttribute";
+  private const string SAGA_ATTRIBUTE_GENERIC_DISPLAY_PREFIX = "Whizbang.Sagas.SagaAttribute<";
+
+  /// <summary>
+  /// Whether <paramref name="type"/> is an event <c>SagaGenerator</c> emits that this compilation cannot see yet: an
+  /// unresolved type nested in a <c>[Saga]</c> class under the name of one of <see cref="All"/>.
+  /// </summary>
+  /// <remarks>
+  /// A consumer that declares a <c>[Saga]</c> and a perspective over its events in one project names the events before
+  /// they exist: the perspective generator reads the pre-generation compilation, where each is an error type whose
+  /// containing type is the saga class (#2745). Matched by name alone; the hook events omitted by
+  /// <c>IncludeHooks = false</c> are still recognized, because naming one is a compiler error of its own.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveDiscoverySagaEventTests.cs</tests>
+  public static bool IsUnresolvedGeneratedEvent(INamedTypeSymbol type) =>
+      type.TypeKind == TypeKind.Error
+      && type.ContainingType is { } saga
+      && Array.Exists(All, shape => string.Equals(shape.ClassName, TypeNameUtilities.SimpleName(type), StringComparison.Ordinal))
+      && saga.GetAttributes().Any(static attribute => _isSagaAttribute(TypeNameUtilities.DisplayOrEmpty(attribute.AttributeClass)));
+
+  private static bool _isSagaAttribute(string display) =>
+      string.Equals(display, SAGA_ATTRIBUTE_DISPLAY, StringComparison.Ordinal)
+      || display.StartsWith(SAGA_ATTRIBUTE_GENERIC_DISPLAY_PREFIX, StringComparison.Ordinal);
 
   private static SagaEventPropertyShape _sagaName() => new("SagaName", STRING, IsValueType: false);
   private static SagaEventPropertyShape _entityId() => new("EntityId", GUID, IsValueType: true);
