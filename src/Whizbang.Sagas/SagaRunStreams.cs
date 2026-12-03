@@ -10,7 +10,8 @@ namespace Whizbang.Sagas;
 /// <summary>
 /// Registers a saga's run stream as a run stream (<see cref="RunStreamDeclarations"/>, #2765): the stream its initiated
 /// event opens, closed once the run's retained closed claim (<see cref="Helpers.SagaClosedGuard"/>) exists. Called by the
-/// module initializer the saga generator emits for every <c>[Saga]</c>, so no host configures it.
+/// module initializer the saga generator emits for every <c>[Saga]</c>, and by <c>AddSagaService</c> for a hand-written saga
+/// (through <see cref="Services.ISagaRunStreamOwner"/>, #2772), so no host configures it.
 /// </summary>
 /// <remarks>
 /// A run's own lifecycle events (its completion, its closing, the abandonment) must land whenever they come. Registered as
@@ -23,7 +24,7 @@ namespace Whizbang.Sagas;
 public static class SagaRunStreams {
   /// <summary>Registers the run stream of the saga named <paramref name="sagaName"/>, opened by <typeparamref name="TInitiated"/>.</summary>
   /// <typeparam name="TInitiated">The saga's initiated event: the first event of every run's stream.</typeparam>
-  /// <param name="sagaName">The saga's name, as passed to its <c>[Saga("Name")]</c>.</param>
+  /// <param name="sagaName">The saga's name, as passed to its <c>[Saga("Name")]</c> or to <c>AddSagaService</c>.</param>
   /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
   [EditorBrowsable(EditorBrowsableState.Never)]
   public static void Register<TInitiated>(string sagaName) where TInitiated : ISagaInitiatedEvent =>

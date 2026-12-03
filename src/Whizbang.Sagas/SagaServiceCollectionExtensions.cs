@@ -181,13 +181,20 @@ public static class SagaServiceCollectionExtensions {
   /// registered saga service's name has no timeframe, naming the saga.
   /// </para>
   /// <para>
+  /// It registers the stream every run of the saga opens as a run stream (#2772), as a <c>[Saga]</c>'s generated code does:
+  /// <typeparamref name="TService"/> names it (<see cref="ISagaRunStreamOwner"/>; <c>BaseSagaService</c> names its
+  /// <c>TInit</c>), so an archived run restores for the run's own events and an open run is never archived for being
+  /// quiet, with nothing configured. Sagas sharing one initiated event share its stream type, each with its own closed
+  /// claim.
+  /// </para>
+  /// <para>
   /// It also registers the saga infrastructure when the container does not have it yet (<see cref="TryAddWhizbangSagas"/>),
   /// so this is all a hand-written saga needs; <see cref="AddWhizbangSagas"/> customizes it, before or after. A saga
   /// declared with <c>[Saga]</c> already has generated receivers and must not also be registered here, or every tick
   /// would be handled, and re-armed, twice.
   /// </para>
   /// </remarks>
-  /// <typeparam name="TService">The saga service.</typeparam>
+  /// <typeparam name="TService">The saga service: a <c>BaseSagaService</c>, or another participant that names its run stream.</typeparam>
   /// <param name="services">The service collection.</param>
   /// <param name="sagaName">The saga's name: the name the service publishes its events under.</param>
   /// <param name="abandonAfter">How long a run may go without an outcome before it is abandoned. Greater than zero.</param>
@@ -198,13 +205,15 @@ public static class SagaServiceCollectionExtensions {
   /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddSagaService_RegistersTheServiceAndItsWatchdogParticipationAsOneInstanceAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaAbandonDeclarationTests.cs:AddSagaService_ParticipantWithoutAbandonAfter_FailsHostStartAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaAbandonDeclarationTests.cs:AddSagaService_DeclaredTimeframe_IsTheHostsAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:AddSagaService_RegistersTheRunStreamOfTheServicesInitiatedEvent_WithTheSagasClosedClaimAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:TheHostsLifecycleOptions_ResolvedAfterAddSagaService_MakeEverySharedRunStreamARunStreamAsync</tests>
   // DynamicallyAccessedMembers keeps TService's public constructors through trimming so the container
   // can build it under native AOT — the same annotation AddScoped<TService> itself declares.
   public static IServiceCollection AddSagaService<
       [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors)] TService>(
       this IServiceCollection services, string sagaName, TimeSpan abandonAfter)
-      where TService : class, ISagaWatchdogParticipant {
+      where TService : class, ISagaWatchdogParticipant, ISagaRunStreamOwner {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
     ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(abandonAfter, TimeSpan.Zero);
@@ -212,6 +221,9 @@ public static class SagaServiceCollectionExtensions {
     services.AddScoped<TService>();
     services.AddScoped<ISagaWatchdogParticipant>(sp => sp.GetRequiredService<TService>());
     services.AddSingleton(new SagaAbandonDeclaration(sagaName, abandonAfter));
+    // The stream each run opens is a run stream (#2772), as a [Saga]'s is: registered now, before the host builds, so the
+    // lifecycle options the host resolves make it AutoRestore and wait for the run's closed claim.
+    TService.RegisterRunStream(sagaName);
     return services;
   }
 
