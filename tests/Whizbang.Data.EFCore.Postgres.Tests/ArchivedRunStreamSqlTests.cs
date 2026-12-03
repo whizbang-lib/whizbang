@@ -52,7 +52,7 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var run = await _ledgerStreamAsync(conn, RUN_TYPE);
     var plain = await _ledgerStreamAsync(conn, PLAIN_TYPE);
-    var policies = new[] { _policy(RUN_TYPE, trigger) with { ClosedClaimKeyPrefix = CLOSED_PREFIX }, _policy(PLAIN_TYPE, trigger) };
+    var policies = new[] { _policy(RUN_TYPE, trigger) with { ClosedClaimKeyPrefixes = [CLOSED_PREFIX] }, _policy(PLAIN_TYPE, trigger) };
 
     var whileOpen = await _ledger().GetPolicyCandidatesAsync(policies, _t0.AddDays(400), 10);
     await _claimAsync(conn, CLOSED_PREFIX + run);
@@ -68,7 +68,7 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
   public async Task TheVersionCap_StillCutsAnOpenRunsPrefix_WhichLeavesItAppendableAsync() {
     await using var conn = await _openAsync();
     var run = await _ledgerStreamAsync(conn, RUN_TYPE, events: 5);
-    var policy = new StreamEndOfLifePolicy(RUN_TYPE, null, null, 2, null, StreamLifecycleAction.Archive) { ClosedClaimKeyPrefix = CLOSED_PREFIX };
+    var policy = new StreamEndOfLifePolicy(RUN_TYPE, null, null, 2, null, StreamLifecycleAction.Archive) { ClosedClaimKeyPrefixes = [CLOSED_PREFIX] };
 
     var candidates = await _ledger().GetPolicyCandidatesAsync([policy], _t0, 10);
 

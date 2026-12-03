@@ -60,7 +60,7 @@ public sealed class StreamLifecycleOptions {
       .Where(t => t.Value.IdleTtl.HasValue || t.Value.MaxAge.HasValue || t.Value.KeepTailVersions.HasValue || t.Value.TenantByteCap.HasValue)
       .OrderBy(t => t.Key, StringComparer.Ordinal)
       .Select(t => new StreamEndOfLifePolicy(t.Key, t.Value.IdleTtl, t.Value.MaxAge, t.Value.KeepTailVersions, t.Value.TenantByteCap, t.Value.Action) {
-        ClosedClaimKeyPrefix = t.Value.ClosedClaimKeyPrefix,
+        ClosedClaimKeyPrefixes = t.Value.ClosedClaimKeyPrefixes,
       })];
 
   /// <summary>Every listed stream type's append-to-archived policy, ordered by type, as the write paths store it.</summary>
@@ -100,12 +100,14 @@ public sealed class StreamTypeLifecycleOptions {
   public StreamLifecycleAction Action { get; set; } = StreamLifecycleAction.Archive;
 
   /// <summary>
-  /// When the type is a run stream (<see cref="RunStreamDeclarations"/>, #2765), the key of a run's retained closed claim up
-  /// to the stream id; <see langword="null"/> for any other type. Set from the registered run, never from configuration.
+  /// When the type is a run stream (<see cref="RunStreamDeclarations"/>, #2765), the keys of a run's retained closed claim up
+  /// to the stream id, one per run that shares the type (#2772), ordered and without duplicates: a run is closed once any
+  /// of them followed by its stream id exists. Empty for any other type. Set from the registered runs, never from
+  /// configuration.
   /// </summary>
   /// <docs>fundamentals/events/archive-store#run-streams</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
-  public string? ClosedClaimKeyPrefix { get; internal set; }
+  public IReadOnlyList<string> ClosedClaimKeyPrefixes { get; internal set; } = [];
 }
 
 /// <summary>One stream type's end-of-life triggers and action (#1740), as the disposition step passes them to the ledger.</summary>
@@ -120,11 +122,33 @@ public sealed class StreamTypeLifecycleOptions {
 public sealed record StreamEndOfLifePolicy(
   string StreamType, TimeSpan? IdleTtl, TimeSpan? MaxAge, long? KeepTailVersions, long? TenantByteCap, StreamLifecycleAction Action) {
   /// <summary>
-  /// When the type is a run stream (#2765), the key of a run's retained closed claim up to the stream id: an open run (no
-  /// such claim) is never picked by <see cref="IdleTtl"/>, <see cref="MaxAge"/> or <see cref="TenantByteCap"/>, which end
-  /// the whole stream. <see langword="null"/> for any other type.
+  /// When the type is a run stream (#2765), the keys of a run's retained closed claim up to the stream id, one per run that
+  /// shares the type (#2772): an open run (none of <c>prefix + stream id</c> exists) is never picked by
+  /// <see cref="IdleTtl"/>, <see cref="MaxAge"/> or <see cref="TenantByteCap"/>, which end the whole stream. Empty for any
+  /// other type. Compared by value, so two policies with the same prefixes are equal.
   /// </summary>
   /// <docs>fundamentals/events/archive-store#run-streams</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
-  public string? ClosedClaimKeyPrefix { get; init; }
+  public IReadOnlyList<string> ClosedClaimKeyPrefixes { get; init; } = [];
+
+  /// <summary>Whether <paramref name="other"/> is the same policy: the same members and the same closed claim prefixes, in order.</summary>
+  /// <param name="other">The other policy.</param>
+  /// <returns><see langword="true"/> when they are equal.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:EndOfLifePolicies_AreEqualByValue_IncludingTheirClosedClaimPrefixesAsync</tests>
+  public bool Equals(StreamEndOfLifePolicy? other) =>
+    other is not null && _members().Equals(other._members()) && ClosedClaimKeyPrefixes.SequenceEqual(other.ClosedClaimKeyPrefixes, StringComparer.Ordinal);
+
+  /// <inheritdoc />
+  public override int GetHashCode() {
+    var hash = new HashCode();
+    hash.Add(_members());
+    foreach (var prefix in ClosedClaimKeyPrefixes) {
+      hash.Add(prefix, StringComparer.Ordinal);
+    }
+    return hash.ToHashCode();
+  }
+
+  // The positional members, compared as one tuple so the comparison adds no branch of its own.
+  private (string, TimeSpan?, TimeSpan?, long?, long?, StreamLifecycleAction) _members() =>
+    (StreamType, IdleTtl, MaxAge, KeepTailVersions, TenantByteCap, Action);
 }

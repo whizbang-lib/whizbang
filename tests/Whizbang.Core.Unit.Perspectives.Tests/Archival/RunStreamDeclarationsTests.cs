@@ -26,21 +26,66 @@ public class RunStreamDeclarationsTests {
     new ConfigurationBuilder().AddInMemoryCollection(values.Select(v => new KeyValuePair<string, string?>(v.Key, v.Value))).Build();
 
   [Test]
-  public async Task Register_KeepsTheFirstDeclarationOfAStreamType_OrderedByType_AndRefusesNullOrBlankAsync() {
+  public async Task Register_KeepsEveryDistinctPrefixOfAStreamType_OrderedByTypeThenPrefix_AndRefusesNullOrBlankAsync() {
     const string key = "Whizbang.Tests.RunRegisteredTwice";
 
+    RunStreamDeclarations.Register(new RunStreamDeclaration(key, "run-closed:Second:"));
     RunStreamDeclarations.Register(new RunStreamDeclaration(key, "run-closed:First:"));
     RunStreamDeclarations.Register(new RunStreamDeclaration(key, "run-closed:Second:"));
 
     var all = RunStreamDeclarations.All();
-    await Assert.That(all.Single(d => d.StreamType == key).ClosedClaimKeyPrefix).IsEqualTo("run-closed:First:");
-    await Assert.That(all.Select(d => d.StreamType)).IsEquivalentTo(all.Select(d => d.StreamType).Order(StringComparer.Ordinal),
-      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(all.Where(d => d.StreamType == key).Select(d => d.ClosedClaimKeyPrefix))
+      .IsEquivalentTo(["run-closed:First:", "run-closed:Second:"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("several sagas can share one initiated event, so one run stream type, each with its own closed claim (#2772)");
+    await Assert.That(all).IsEquivalentTo(
+      all.OrderBy(d => d.StreamType, StringComparer.Ordinal).ThenBy(d => d.ClosedClaimKeyPrefix, StringComparer.Ordinal),
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the order is deterministic whatever order the assemblies load in");
     await Assert.That(() => RunStreamDeclarations.Register(null!)).Throws<ArgumentNullException>();
     await Assert.That(() => RunStreamDeclarations.Register(new RunStreamDeclaration(" ", "run-closed:X:"))).Throws<ArgumentException>()
       .Because("a blank stream type names no stream the ledger records");
     await Assert.That(() => RunStreamDeclarations.Register(new RunStreamDeclaration("Whizbang.Tests.RunBlankPrefix", "")))
       .Throws<ArgumentException>().Because("a blank prefix would make every claim keyed by a stream id read as closed");
+  }
+
+  [Test]
+  public async Task ApplyRuns_ARunTypeSharedBySeveralRuns_CarriesEachPrefixOnce_OrderedByPrefixAsync() {
+    var options = new StreamLifecycleOptions();
+    options.Types["Shop.SagaInitiatedEvent"] = new StreamTypeLifecycleOptions { IdleTtl = TimeSpan.FromDays(30) };
+
+    ArchiveOptionsBinder.ApplyRuns([
+      new RunStreamDeclaration("Shop.SagaInitiatedEvent", "saga-closed:Refund:"),
+      new RunStreamDeclaration("Shop.SagaInitiatedEvent", "saga-closed:Checkout:"),
+    ], options);
+    ArchiveOptionsBinder.ApplyRuns([new RunStreamDeclaration("Shop.SagaInitiatedEvent", "saga-closed:Refund:")], options);
+
+    await Assert.That(options.Types["Shop.SagaInitiatedEvent"].ClosedClaimKeyPrefixes)
+      .IsEquivalentTo(["saga-closed:Checkout:", "saga-closed:Refund:"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a run of either saga is closed once that saga's closed claim exists for it (#2772)");
+    await Assert.That(options.EndOfLifePolicies().Single().ClosedClaimKeyPrefixes)
+      .IsEquivalentTo(["saga-closed:Checkout:", "saga-closed:Refund:"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the candidate query is given every prefix of the type");
+  }
+
+  [Test]
+  public async Task EndOfLifePolicies_AreEqualByValue_IncludingTheirClosedClaimPrefixesAsync() {
+    var policy = new StreamEndOfLifePolicy("Shop.Run", TimeSpan.FromDays(1), null, null, null, StreamLifecycleAction.Archive) {
+      ClosedClaimKeyPrefixes = ["saga-closed:A:", "saga-closed:B:"],
+    };
+    var same = policy with { ClosedClaimKeyPrefixes = ["saga-closed:A:", "saga-closed:B:"] };
+    var otherPrefixes = policy with { ClosedClaimKeyPrefixes = ["saga-closed:A:"] };
+    var otherTrigger = same with { IdleTtl = TimeSpan.FromDays(2) };
+
+    await Assert.That(same).IsEqualTo(policy).Because("two policies with the same prefixes are the same policy");
+    await Assert.That(same.GetHashCode()).IsEqualTo(policy.GetHashCode());
+    await Assert.That(otherPrefixes).IsNotEqualTo(policy);
+    await Assert.That(otherTrigger).IsNotEqualTo(policy).Because("the record's own members still count");
+    StreamEndOfLifePolicy? none = null;
+    var self = policy;
+    await Assert.That(policy.Equals(none)).IsFalse();
+    await Assert.That(policy.Equals(self)).IsTrue();
+    await Assert.That(new StreamEndOfLifePolicy("Shop.Plain", null, null, 1, null, StreamLifecycleAction.Archive).ClosedClaimKeyPrefixes)
+      .IsEmpty().Because("a stream type that is not a run has no closed claim to wait for");
   }
 
   [Test]
@@ -56,7 +101,7 @@ public class RunStreamDeclarationsTests {
 
     await Assert.That(options.Types["Shop.CheckoutSaga+InitiatedEvent"].AppendToArchived).IsEqualTo(AppendToArchivedPolicy.AutoRestore)
       .Because("a run's own events must always land: an archived run stream restores itself, with nothing configured");
-    await Assert.That(options.Types["Shop.CheckoutSaga+InitiatedEvent"].ClosedClaimKeyPrefix).IsEqualTo("saga-closed:Checkout:");
+    await Assert.That(options.Types["Shop.CheckoutSaga+InitiatedEvent"].ClosedClaimKeyPrefixes).IsEquivalentTo(["saga-closed:Checkout:"]);
     await Assert.That(options.Types["Shop.RefundSaga+InitiatedEvent"].AppendToArchived).IsEqualTo(AppendToArchivedPolicy.Refuse)
       .Because("an explicit AppendToArchived in configuration wins over the run's default");
     await Assert.That(options.AppendToArchivedPolicies()).Contains(
@@ -76,9 +121,9 @@ public class RunStreamDeclarationsTests {
     var policies = options.EndOfLifePolicies();
     var run = policies.Single(p => p.StreamType == "Shop.CheckoutSaga+InitiatedEvent");
     await Assert.That(run.IdleTtl).IsEqualTo(TimeSpan.FromDays(30)).Because("the run's declaration adds to the type's settings, it replaces none");
-    await Assert.That(run.ClosedClaimKeyPrefix).IsEqualTo("saga-closed:Checkout:")
+    await Assert.That(run.ClosedClaimKeyPrefixes).IsEquivalentTo(["saga-closed:Checkout:"])
       .Because("the candidate query picks a run stream for a whole-stream trigger only once its closed claim exists");
-    await Assert.That(policies.Single(p => p.StreamType == "Shop.Plain").ClosedClaimKeyPrefix).IsNull()
+    await Assert.That(policies.Single(p => p.StreamType == "Shop.Plain").ClosedClaimKeyPrefixes).IsEmpty()
       .Because("a stream type that is not a run has no closed claim to wait for");
   }
 
@@ -93,6 +138,6 @@ public class RunStreamDeclarationsTests {
     var options = provider.GetRequiredService<IOptions<StreamLifecycleOptions>>().Value;
 
     await Assert.That(options.Types[type].AppendToArchived).IsEqualTo(AppendToArchivedPolicy.AutoRestore);
-    await Assert.That(options.Types[type].ClosedClaimKeyPrefix).IsEqualTo("saga-closed:RegisteredRun:");
+    await Assert.That(options.Types[type].ClosedClaimKeyPrefixes).IsEquivalentTo(["saga-closed:RegisteredRun:"]);
   }
 }

@@ -92,7 +92,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
     command.Parameters.Add(_bigints(policies.Select(p => p.KeepTailVersions)));
     command.Parameters.Add(_bigints(policies.Select(p => p.TenantByteCap)));
     // #2765 (migration 895): a run stream type's closed claim prefix, so an open run is never ended by a whole-stream trigger.
-    var closedClaimPrefixes = policies.Select(p => p.ClosedClaimKeyPrefix).ToArray();
+    var closedClaimPrefixes = policies.Select(p => p.ClosedClaimKeyPrefixes.Count > 0 ? p.ClosedClaimKeyPrefixes[0] : null).ToArray();
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = closedClaimPrefixes });
     var candidates = new List<StreamPolicyCandidate>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
