@@ -8,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Notifications;
+using Whizbang.Core.Tests.Resilience;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -29,9 +30,19 @@ namespace Whizbang.Core.Tests.Workers;
 /// <item><description>Touch during POLLING → next iteration transitions back to ASLEEP.</description></item>
 /// <item><description>Disabled coordinator returns immediately from ExecuteAsync.</description></item>
 /// </list>
+/// <para>
+/// StartAsync only schedules the loop, so a test never advances the clock until the timer it means to fire is armed
+/// (<see cref="TimerRecordingClock"/>). An advance that lands first moves the clock under a timer that does not exist
+/// yet; the loop then arms its full idle wait from the advanced time and never wakes.
+/// </para>
 /// </summary>
 /// <docs>fundamentals/work-coordinator/backup-tick-coordinator</docs>
 public class BackupTickCoordinatorStateMachineTests {
+  private static readonly TimeSpan _safetyNet = TimeSpan.FromSeconds(30);
+
+  /// <summary>Completes once the loop has armed a timer for exactly <paramref name="due"/>.</summary>
+  private static Task<TimeSpan> _armedAsync(TimerRecordingClock time, TimeSpan due) =>
+    time.NextTimerAsync(d => d == due).WaitAsync(_safetyNet);
 
   private static BackupTickCoordinator _build(
       IBackupTickRegistry registry,
@@ -48,7 +59,7 @@ public class BackupTickCoordinatorStateMachineTests {
 
   [Test]
   public async Task BelowIdleThreshold_StaysAsleepAsync() {
-    var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-06-04T15:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    var time = new TimerRecordingClock();
     var tracker = new IdleActivityTracker(time);
     var registry = new BackupTickRegistry();
     var tickRan = false;
@@ -60,13 +71,11 @@ public class BackupTickCoordinatorStateMachineTests {
     var coordinator = _build(registry, tracker, options, time);
 
     using var cts = new CancellationTokenSource();
-    var execTask = coordinator.StartAsync(cts.Token);
-    await execTask;
-    // Advance only 10 s — below the 30 s idle threshold.
+    await coordinator.StartAsync(cts.Token);
+    // The loop is running and asleep for the whole idle threshold.
+    await _armedAsync(time, TimeSpan.FromSeconds(30));
+    // Advance only 10 s: below the 30 s idle threshold, so the armed sleep cannot have ended.
     time.Advance(TimeSpan.FromSeconds(10));
-    // Give the coordinator a chance to observe the clock. Yield so scheduled
-    // callbacks fire.
-    await Task.Yield();
 
     await Assert.That(tickRan).IsFalse()
       .Because("Coordinator must not engage POLLING while TimeSinceLastActivity is below IdleThreshold.");
@@ -77,7 +86,7 @@ public class BackupTickCoordinatorStateMachineTests {
 
   [Test]
   public async Task CrossingIdleThreshold_TransitionsToPollingAsync() {
-    var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-06-04T15:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    var time = new TimerRecordingClock();
     var tracker = new IdleActivityTracker(time);
     var registry = new BackupTickRegistry();
     var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -90,19 +99,20 @@ public class BackupTickCoordinatorStateMachineTests {
 
     using var cts = new CancellationTokenSource();
     await coordinator.StartAsync(cts.Token);
+    await _armedAsync(time, TimeSpan.FromSeconds(30));
     // Cross the idle threshold.
     time.Advance(TimeSpan.FromSeconds(31));
 
-    var signalled = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+    var signalled = await Task.WhenAny(tcs.Task, Task.Delay(_safetyNet));
     await Assert.That(signalled).IsEqualTo(tcs.Task)
-      .Because("Crossing IdleThreshold must fire one cycle of registered ticks. Test waits up to 5 s real-time for the completion signal — sufficient slack for any scheduler latency without depending on wall-clock timing.");
+      .Because("Crossing IdleThreshold must fire one cycle of registered ticks.");
 
     await coordinator.StopAsync(CancellationToken.None);
   }
 
   [Test]
   public async Task TouchDuringPolling_TransitionsBackToAsleepAsync() {
-    var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-06-04T15:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    var time = new TimerRecordingClock();
     var tracker = new IdleActivityTracker(time);
     var registry = new BackupTickRegistry();
     var firstCycleSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -122,18 +132,20 @@ public class BackupTickCoordinatorStateMachineTests {
 
     using var cts = new CancellationTokenSource();
     await coordinator.StartAsync(cts.Token);
+    await _armedAsync(time, TimeSpan.FromSeconds(30));
     time.Advance(TimeSpan.FromSeconds(31));
-    await firstCycleSeen.Task;
-    // Touch — should bring the coordinator back to ASLEEP.
+    await firstCycleSeen.Task.WaitAsync(_safetyNet);
+    // The cycle is done and the loop waits out its 1 s polling interval.
+    await _armedAsync(time, TimeSpan.FromSeconds(1));
+    // Touch: should bring the coordinator back to ASLEEP.
     tracker.Touch("test");
-    // Even if the clock advances by the polling interval, the next iteration
-    // sees the freshly-touched tracker and transitions to ASLEEP instead of
-    // firing another cycle.
+    // The polling wait ends; the next iteration sees the freshly touched tracker and goes back to sleep for the rest
+    // of the idle threshold instead of firing another cycle. Polling would arm 1 s; a sleep arms longer. That sleep
+    // is the transition's signal.
     time.Advance(TimeSpan.FromSeconds(2));
-    await Task.Yield();
+    await time.NextTimerAsync(d => d > TimeSpan.FromSeconds(1) && d <= TimeSpan.FromSeconds(30)).WaitAsync(_safetyNet);
     var cyclesBefore = totalCycles;
     time.Advance(TimeSpan.FromSeconds(5));  // still under IdleThreshold from the Touch
-    await Task.Yield();
 
     await Assert.That(totalCycles).IsEqualTo(cyclesBefore)
       .Because("Touch must transition the coordinator back to ASLEEP — no more ticks should fire until the new IdleThreshold elapses from the touch timestamp.");
