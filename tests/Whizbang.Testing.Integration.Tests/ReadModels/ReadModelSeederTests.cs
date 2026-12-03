@@ -112,6 +112,24 @@ public class ReadModelSeederTests {
     await Assert.That(refusal.InnerException).IsNotNull().Because("what the database reported travels with the refusal");
   }
 
+  private sealed class FixedClock(DateTimeOffset now) : TimeProvider {
+    public override DateTimeOffset GetUtcNow() => now;
+  }
+
+  [Test]
+  public async Task Seed_WithAClock_StampsTheRowsSystemTimesFromItAsync() {
+    await using var database = await LayoutDatabase.CreateAsync();
+    await using var context = await _schemaAsync(database, typeof(LayoutNote));
+    var at = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+    var id = Guid.CreateVersion7();
+
+    await ReadModelSeeder.SeedAsync(context, [new ReadModelSeedRow<LayoutNote> { Id = id, Model = new LayoutNote { Id = id } }],
+      timeProvider: new FixedClock(at));
+
+    await using var connection = await database.DataSource.OpenConnectionAsync();
+    await Assert.That(await ScalarAsync<DateTime>(connection, "SELECT sys_created_at FROM wh_per_layout_note")).IsEqualTo(at.UtcDateTime);
+  }
+
   private sealed class NoPerspectiveModel;
 
   private sealed class OtherContextModel;
