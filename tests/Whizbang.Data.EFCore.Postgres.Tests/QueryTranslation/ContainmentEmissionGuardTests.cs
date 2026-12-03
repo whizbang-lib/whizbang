@@ -266,6 +266,7 @@ public class ContainmentEmissionGuardTests {
       Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdTypeMapping.For(typeof(TestOrderId)), nullable: true);
 
   /// <summary>The value the first containment document is built from: <c>jsonb_build_object('OrderId', value)</c>.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The containment operator's expression type is the provider's internal one, as in the emission under test.")]
   private static SqlExpression _builtFrom(SqlExpression emitted) {
     var either = (SqlBinaryExpression)emitted;
     var contains = (Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal.PgUnknownBinaryExpression)either.Left;
