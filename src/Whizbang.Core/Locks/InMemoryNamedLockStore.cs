@@ -114,7 +114,9 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
       }
       return (LockAcquireOutcome.Granted, existing);
     }
-    var higher = _holdings.Values.Where(h => operationId is not null && h.OperationId == operationId && h.Order > request.Definition.Order).ToList();
+    var higher = operationId is { } holder
+      ? _holdings.Values.Where(h => h.OperationId == holder && h.Order > request.Definition.Order).ToList()
+      : [];
     if (higher.Count > 0) {
       blockers.AddRange(higher.Select(h => h.AsBlocker()));
       return (LockAcquireOutcome.OrderViolation, null);
@@ -122,7 +124,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
     if (_fits(key, request.EffectiveMode, request.Weight, operationId) && !_queued(key).Any()) {
       return (LockAcquireOutcome.Granted, null);
     }
-    blockers.AddRange(_holdingsOf(key).Where(h => operationId is null || h.OperationId != operationId).Select(h => h.AsBlocker()));
+    blockers.AddRange(_othersOf(key, operationId).Select(h => h.AsBlocker()));
     blockers.AddRange(_queued(key).Select(w => w.AsBlocker()));
     return (LockAcquireOutcome.Contended, null);
   }
@@ -333,7 +335,8 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
         _grantWaiters(holding.KeyOf, now, pickup);
         holdings.Add(holding.AsVacancy(reason));
       }
-      foreach (var waiter in _waiters.Values.Where(w => !w.Parked && w.GrantedToken is not null && w.PickupExpiresAt <= now)
+      // A pickup window is set only when an unparked waiter is granted, so having one past is a lapsed hand-off.
+      foreach (var waiter in _waiters.Values.Where(w => w.PickupExpiresAt <= now)
                  .Take(batch).ToList()) {
         _waiters.Remove(waiter.RequestSeq);
         if (_vacate(waiter.GrantedToken!.Value, LockReasons.STUCK_WAITER, now) is { } holding) {
@@ -388,7 +391,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
 
   private static bool _matches(LockFilter filter, string name, string scope, string key, Guid? operationId) =>
     (filter.LockName is null || filter.LockName == name) && (filter.ScopeKey is null || filter.ScopeKey == scope)
-    && (filter.Key is null || filter.Key == key) && (filter.OperationId is null || filter.OperationId == operationId);
+    && (filter.Key is null || filter.Key == key) && (filter.OperationId is not { } op || operationId == op);
 
   /// <inheritdoc />
   public Task<int> PurgeAsync(TimeSpan historyRetention, int batch, CancellationToken cancellationToken) {
@@ -455,13 +458,17 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   private IEnumerable<Holding> _holdingsOf((string Name, string Scope, string Key) key) =>
     _holdings.Values.Where(h => h.Name == key.Name && h.Scope == key.Scope && h.Key == key.Key);
 
+  /// <summary>The key's holdings of every holder but <paramref name="operationId"/> (all of them for no operation).</summary>
+  private IEnumerable<Holding> _othersOf((string Name, string Scope, string Key) key, Guid? operationId) =>
+    operationId is { } op ? _holdingsOf(key).Where(h => h.OperationId != op) : _holdingsOf(key);
+
   private IEnumerable<Waiter> _queued((string Name, string Scope, string Key) key) =>
     _waiters.Values.Where(w => w.GrantedToken is null && w.Name == key.Name && w.Scope == key.Scope && w.Key == key.Key);
 
   /// <summary>_wh_lock_fits: the kind's compatibility rule against other operations' holdings.</summary>
   private bool _fits((string Name, string Scope, string Key) key, LockMode mode, int weight, Guid? operationId) {
     var (kind, permits) = _keys[key];
-    var others = _holdingsOf(key).Where(h => operationId is null || h.OperationId != operationId).ToList();
+    var others = _othersOf(key, operationId).ToList();
     return kind switch {
       LockKind.Semaphore => others.Sum(h => h.Permits) + weight <= permits,
       LockKind.ReadWrite when mode == LockMode.Shared => others.TrueForAll(h => h.Mode == LockMode.Shared),

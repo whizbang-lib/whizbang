@@ -165,9 +165,8 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
   // -----------------------------------------------------------------------------------------------------------------
 
   private static LockMessageInfo? _usesOf(GeneratorSyntaxContext ctx, CancellationToken ct) {
-    if (ctx.SemanticModel.GetDeclaredSymbol(ctx.Node, ct) is not INamedTypeSymbol message) {
-      return null;
-    }
+    // The syntactic filter passes only type declarations, and a type declaration always declares a named type.
+    var message = ctx.SemanticModel.GetDeclaredSymbol((TypeDeclarationSyntax)ctx.Node, ct)!;
     var uses = new List<LockUseInfo>();
     var holds = new List<LockHoldInfo>();
     var problems = new List<string>();

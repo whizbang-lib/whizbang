@@ -333,10 +333,9 @@ public sealed partial class NamedLocks : ILocks {
           _ = await _store.AbandonWaitAsync(requestSeq, LockReasons.TIMEOUT, CancellationToken.None).ConfigureAwait(false);
           throw new LockContendedException(_refusal(request, LockReasons.TIMEOUT, "The wait timed out.", acquire, []));
         }
-        var wake = await wakes.WaitAsync(deadline - now < _options.WaitPollInterval ? deadline - now : _options.WaitPollInterval).ConfigureAwait(false);
-        if (wake.IsStopped) {
-          cancellationToken.ThrowIfCancellationRequested();
-        }
+        // The wake set stops only when the token is canceled, so a stopped wake is a canceled wait.
+        _ = await wakes.WaitAsync(deadline - now < _options.WaitPollInterval ? deadline - now : _options.WaitPollInterval).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
       }
     } catch (OperationCanceledException) {
       _ = await _store.AbandonWaitAsync(requestSeq, LockReasons.CANCELED, CancellationToken.None).ConfigureAwait(false);
