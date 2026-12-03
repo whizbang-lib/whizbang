@@ -151,7 +151,7 @@ public sealed partial class NamedLocks : ILocks {
   private readonly Func<ISignalBus?> _signalBus;
   private readonly ILockEventSink _events;
   private readonly ILogger _logger;
-  private readonly object _wakeGate = new();
+  private readonly Lock _wakeGate = new();
   private readonly System.Collections.Concurrent.ConcurrentDictionary<WakeSignal, byte> _waiting = new();
   private ISignalSubscription? _subscription;
 
@@ -309,8 +309,8 @@ public sealed partial class NamedLocks : ILocks {
 
   private async Task<long> _waitAsync(Acquire acquire, LockRequest request, DateTimeOffset deadline, CancellationToken cancellationToken) {
     _ensureSubscribed();
-    var seq = await _enqueueAsync(acquire, request, deadline, cancellationToken).ConfigureAwait(false);
-    if (seq.Granted is { } granted) {
+    var (requestSeq, alreadyGranted) = await _enqueueAsync(acquire, request, deadline, cancellationToken).ConfigureAwait(false);
+    if (alreadyGranted is { } granted) {
       return granted;
     }
     var signal = new WakeSignal();
@@ -320,13 +320,13 @@ public sealed partial class NamedLocks : ILocks {
     try {
       while (true) {
         signal.Consume();
-        var pickup = await _store.PickupAsync(seq.RequestSeq, cancellationToken).ConfigureAwait(false);
+        var pickup = await _store.PickupAsync(requestSeq, cancellationToken).ConfigureAwait(false);
         var now = _time.GetUtcNow();
         if (_ended(pickup, now, deadline, request, acquire) is { } token) {
           return token;
         }
         if (now >= deadline) {
-          _ = await _store.AbandonWaitAsync(seq.RequestSeq, LockReasons.TIMEOUT, CancellationToken.None).ConfigureAwait(false);
+          _ = await _store.AbandonWaitAsync(requestSeq, LockReasons.TIMEOUT, CancellationToken.None).ConfigureAwait(false);
           throw new LockContendedException(_refusal(request, LockReasons.TIMEOUT, "The wait timed out.", acquire, []));
         }
         var wake = await wakes.WaitAsync(deadline - now < _options.WaitPollInterval ? deadline - now : _options.WaitPollInterval).ConfigureAwait(false);
@@ -335,7 +335,7 @@ public sealed partial class NamedLocks : ILocks {
         }
       }
     } catch (OperationCanceledException) {
-      _ = await _store.AbandonWaitAsync(seq.RequestSeq, LockReasons.CANCELED, CancellationToken.None).ConfigureAwait(false);
+      _ = await _store.AbandonWaitAsync(requestSeq, LockReasons.CANCELED, CancellationToken.None).ConfigureAwait(false);
       throw;
     } finally {
       _ = _waiting.TryRemove(signal, out _);
@@ -517,7 +517,7 @@ public sealed partial class NamedLocks : ILocks {
       Victim = deadlock.Victim,
     }, cancellationToken).ConfigureAwait(false);
     await PublishVacanciesAsync(deadlock.Released, cancellationToken).ConfigureAwait(false);
-    await PublishRefusedWaitsAsync(deadlock.RefusedWaits.Where(w => w.Parked).ToList(), cancellationToken).ConfigureAwait(false);
+    await PublishRefusedWaitsAsync([.. deadlock.RefusedWaits.Where(w => w.Parked)], cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>Publishes the refusal of each parked command whose wait ended without a grant.</summary>

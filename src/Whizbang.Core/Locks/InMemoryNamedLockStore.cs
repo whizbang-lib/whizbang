@@ -15,7 +15,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   private const int MAX_CYCLE_DEPTH = 16;
   private static readonly TimeSpan _defaultPickup = TimeSpan.FromSeconds(30);
 
-  private readonly object _gate = new();
+  private readonly Lock _gate = new();
   private readonly TimeProvider _time;
   private readonly Dictionary<(string Name, string Scope, string Key), (LockKind Kind, int Permits)> _keys = [];
   private readonly SortedDictionary<long, Holding> _holdings = [];
@@ -250,12 +250,12 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   }
 
   private Waiter _addWaiter(LockWaitCall call, bool parked, DateTimeOffset now) {
-    var key = _key(call.Request);
+    var (name, scope, key) = _key(call.Request);
     var waiter = new Waiter {
       RequestSeq = ++_sequence,
-      Name = key.Name,
-      Scope = key.Scope,
-      Key = key.Key,
+      Name = name,
+      Scope = scope,
+      Key = key,
       Mode = call.Request.EffectiveMode,
       OperationId = call.OperationId,
       Parked = parked,

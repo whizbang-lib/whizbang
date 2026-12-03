@@ -10,30 +10,21 @@ namespace Whizbang.Core.Locks;
 /// </summary>
 /// <docs>fundamentals/locks/named-locks#contention</docs>
 /// <tests>tests/Whizbang.Core.Tests/Locks/NamedLocksTests.cs</tests>
+/// <param name="refusal">The refusal event.</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
   Justification = "A lock refusal always carries its refusal event, which the dispatch paths publish; a refusal without one would tell the sender nothing.")]
-public class LockContendedException : CommandRefusedException {
-  /// <summary>Creates the refusal.</summary>
-  /// <param name="refusal">The refusal event.</param>
-  public LockContendedException(LockRequestRefused refusal) : base(refusal) {
-    Refused = refusal;
-  }
-
+public class LockContendedException(LockRequestRefused refusal) : CommandRefusedException(refusal) {
   /// <summary>The refusal event.</summary>
-  public LockRequestRefused Refused { get; }
+  public LockRequestRefused Refused { get; } = refusal;
 }
 
 /// <summary>The request was a deadlock's victim (9.3): its wait was refused and its holdings in the cycle released.</summary>
 /// <docs>fundamentals/locks/waiting#deadlock</docs>
 /// <tests>tests/Whizbang.Core.Tests/Locks/NamedLocksTests.cs</tests>
+/// <param name="refusal">The refusal event.</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
   Justification = "A lock refusal always carries its refusal event, which the dispatch paths publish.")]
-public class LockDeadlockException : LockContendedException {
-  /// <summary>Creates the refusal.</summary>
-  /// <param name="refusal">The refusal event.</param>
-  public LockDeadlockException(LockRequestRefused refusal) : base(refusal) {
-  }
-}
+public class LockDeadlockException(LockRequestRefused refusal) : LockContendedException(refusal);
 
 /// <summary>
 /// A later step asked for a lock whose Order is not above every lock its operation already holds (9.1), or asked for a

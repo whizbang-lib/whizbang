@@ -949,23 +949,20 @@ AS $$
 DECLARE
   v_waiter RECORD;
 BEGIN
+  token := NULL; lease_expires_at := NULL;
   SELECT w.* INTO v_waiter FROM __SCHEMA__.wh_lock_waiters w WHERE w.request_seq = p_request_seq FOR UPDATE;
   IF NOT FOUND THEN
-    state := 'gone'; token := NULL; lease_expires_at := NULL;
-    RETURN NEXT;
-    RETURN;
+    state := 'gone';
+  ELSIF v_waiter.granted_token IS NULL THEN
+    state := 'pending';
+  ELSE
+    DELETE FROM __SCHEMA__.wh_lock_waiters w WHERE w.request_seq = p_request_seq;
+    UPDATE __SCHEMA__.wh_locks l SET waiters = GREATEST(l.waiters - 1, 0)
+    WHERE l.lock_name = v_waiter.lock_name AND l.scope_key = v_waiter.scope_key AND l.lock_key = v_waiter.lock_key;
+    state := 'granted';
+    token := v_waiter.granted_token;
+    SELECT h.lease_expires_at INTO lease_expires_at FROM __SCHEMA__.wh_lock_holdings h WHERE h.token = v_waiter.granted_token;
   END IF;
-  IF v_waiter.granted_token IS NULL THEN
-    state := 'pending'; token := NULL; lease_expires_at := NULL;
-    RETURN NEXT;
-    RETURN;
-  END IF;
-  DELETE FROM __SCHEMA__.wh_lock_waiters w WHERE w.request_seq = p_request_seq;
-  UPDATE __SCHEMA__.wh_locks l SET waiters = GREATEST(l.waiters - 1, 0)
-  WHERE l.lock_name = v_waiter.lock_name AND l.scope_key = v_waiter.scope_key AND l.lock_key = v_waiter.lock_key;
-  state := 'granted';
-  token := v_waiter.granted_token;
-  SELECT h.lease_expires_at INTO lease_expires_at FROM __SCHEMA__.wh_lock_holdings h WHERE h.token = v_waiter.granted_token;
   RETURN NEXT;
 END;
 $$;
@@ -1279,29 +1276,25 @@ DECLARE
   v_known TEXT;
 BEGIN
   SELECT e.epoch INTO v_known FROM __SCHEMA__.wh_lock_store_epoch e WHERE e.id = 1 FOR UPDATE;
-  IF NOT FOUND THEN
+  IF NOT FOUND OR v_known = p_epoch THEN
+    -- The first call records the timeline; the same timeline is nothing.
     INSERT INTO __SCHEMA__.wh_lock_store_epoch (id, epoch, observed_at) VALUES (1, p_epoch, now()) ON CONFLICT (id) DO NOTHING;
     failed_over := FALSE;
     RETURN NEXT;
-    RETURN;
-  END IF;
-  IF v_known = p_epoch THEN
-    failed_over := FALSE;
-    RETURN NEXT;
-    RETURN;
-  END IF;
-  UPDATE __SCHEMA__.wh_lock_store_epoch e SET epoch = p_epoch, observed_at = now() WHERE e.id = 1;
-  -- No token from a tail the old primary handed out and the new one never saw can repeat.
-  PERFORM setval('__SCHEMA__.wh_lock_tokens', nextval('__SCHEMA__.wh_lock_tokens') + p_gap);
-  RETURN QUERY
-    WITH marked AS (
-      UPDATE __SCHEMA__.wh_lock_holdings h SET failover_suspect = TRUE
-      WHERE h.acquired_at >= now() - p_window AND h.holder_kind <> 3
-      RETURNING h.token, h.operation_id, h.lock_name, h.scope_key, h.lock_key)
-    SELECT TRUE, m.token, m.operation_id, m.lock_name, m.scope_key, m.lock_key FROM marked m;
-  IF NOT FOUND THEN
-    failed_over := TRUE; suspect_token := NULL; operation_id := NULL; lock_name := NULL; scope_key := NULL; lock_key := NULL;
-    RETURN NEXT;
+  ELSE
+    UPDATE __SCHEMA__.wh_lock_store_epoch e SET epoch = p_epoch, observed_at = now() WHERE e.id = 1;
+    -- No token from a tail the old primary handed out and the new one never saw can repeat.
+    PERFORM setval('__SCHEMA__.wh_lock_tokens', nextval('__SCHEMA__.wh_lock_tokens') + p_gap);
+    RETURN QUERY
+      WITH marked AS (
+        UPDATE __SCHEMA__.wh_lock_holdings h SET failover_suspect = TRUE
+        WHERE h.acquired_at >= now() - p_window AND h.holder_kind <> 3
+        RETURNING h.token, h.operation_id, h.lock_name, h.scope_key, h.lock_key)
+      SELECT TRUE, m.token, m.operation_id, m.lock_name, m.scope_key, m.lock_key FROM marked m;
+    IF NOT FOUND THEN
+      failed_over := TRUE; suspect_token := NULL; operation_id := NULL; lock_name := NULL; scope_key := NULL; lock_key := NULL;
+      RETURN NEXT;
+    END IF;
   END IF;
 END;
 $$;
