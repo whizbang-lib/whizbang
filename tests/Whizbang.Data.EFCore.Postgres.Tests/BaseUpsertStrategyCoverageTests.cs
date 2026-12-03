@@ -276,7 +276,7 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
   /// <summary>The widget model's entry in the process-wide TTL registry, which these tests set and take away.</summary>
   internal const string WIDGET_TTL_KEY = "PerspectiveTtlRegistry.UpsertCoverageWidgetModel";
 
-  private const string WIDGET_TABLE = "wh_per_upsert_coverage_widget";
+  private const string WIDGET_TABLE = "wh_per_upsert_coverage_widget__store";
 
   [After(Test)]
   public Task ResetProcessWideStateAsync() {

@@ -98,7 +98,7 @@ public record FanOutReplayCustomerRenamed : IEvent {
 /// <summary>The fan-out entry the generator would emit for the perspective.</summary>
 public static class FanOutReplayOrderFanOut {
   /// <summary>The order table, as the schema names it.</summary>
-  public const string TABLE = "wh_per_fan_out_replay_order";
+  public const string TABLE = "wh_per_fan_out_replay_order__store";
 
   internal sealed record Spec(Expression<Action<ICollectiveSetters<FanOutReplayOrder>>> Setters) : ICollectiveSpec<FanOutReplayOrder>;
 

@@ -48,7 +48,7 @@ public abstract class StartupDriver {
   /// </summary>
   private sealed class EFCoreDriver : StartupDriver {
     public override string Name => "efcore";
-    public override string Table => "wh_per_document_index_opted_out";
+    public override string Table => "wh_per_document_index_opted_out__store";
     public override string Retired => "idx_document_index_opted_out_data_gin";
     public override string UpdatedAtIndex => "idx_document_index_opted_out_updated_at";
 

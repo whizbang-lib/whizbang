@@ -35,7 +35,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// </remarks>
 /// <docs>fundamentals/perspectives/perspectives</docs>
 public class DapperPerspectiveMetadataTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_metadata_test";
+  private const string TABLE_NAME = "wh_per_dapper_metadata_test__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   [Before(Test)]

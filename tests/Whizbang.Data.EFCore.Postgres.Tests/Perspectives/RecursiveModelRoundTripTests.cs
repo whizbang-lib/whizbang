@@ -30,7 +30,7 @@ public class RecursiveModelRoundTripTests {
   private const string LIST_TABLE = "wh_per_list_tree_document";
   private const string INTERFACE_TABLE = "wh_per_interface_tree_document";
   private const string IMMUTABLE_TABLE = "wh_per_immutable_tree_document";
-  private const string ARRAY_TABLE = "wh_per_array_tree_document";
+  private const string ARRAY_TABLE = "wh_per_array_tree_document__store";
   private const string MUTUAL_TABLE = "wh_per_mutual_tree_document";
 
   private string _databaseName = null!;

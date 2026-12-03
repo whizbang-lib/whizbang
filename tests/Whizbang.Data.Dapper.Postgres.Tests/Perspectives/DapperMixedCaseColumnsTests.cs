@@ -28,7 +28,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// </summary>
 /// <docs>fundamentals/perspectives/physical-fields#column-names</docs>
 public class DapperMixedCaseColumnsTests : PostgresTestBase {
-  private const string TABLE = "wh_per_dapper_mixed_case";
+  private const string TABLE = "wh_per_dapper_mixed_case__store";
 
   private static readonly JsonSerializerOptions _jsonOptions = new() {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(

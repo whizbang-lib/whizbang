@@ -39,7 +39,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/ServiceCollectionExtensions.cs</code-under-test>
 public class DapperDeclaredNameSpellingTests : PostgresTestBase {
-  private const string TABLE = "wh_per_dapper_declared_picture";
+  private const string TABLE = "wh_per_dapper_declared_picture__store";
   private const string EMPTY = "{}";
   private const string OLD_PICTURE =
     """{"Id":"__ID__","Title":"sketch","Objects":[{"Color":"red","Points":[{"X":327,"Y":362},{"X":330.7060738825059,"Y":362}]}]}""";

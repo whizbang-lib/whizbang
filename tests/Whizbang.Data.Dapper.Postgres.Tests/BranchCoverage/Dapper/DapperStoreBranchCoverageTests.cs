@@ -27,7 +27,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.BranchCoverage.DapperDriver;
 /// </summary>
 [NotInParallel("PerEventApplyHooks.Registry")] // swaps the process-wide apply-hook registry, and a racing swapper's restore would leave the other's hook installed
 public class DapperPerspectiveStoreBranchCoverageTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_branch_coverage";
+  private const string TABLE_NAME = "wh_per_dapper_branch_coverage__store";
 
   private static readonly JsonSerializerOptions _storeOptions = new() {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(

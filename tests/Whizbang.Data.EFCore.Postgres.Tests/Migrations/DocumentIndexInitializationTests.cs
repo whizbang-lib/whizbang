@@ -35,7 +35,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Shard1")]
 public class DocumentIndexInitializationTests {
   private const string UNDECLARED = "wh_per_document_index_undeclared";
-  private const string OPTED_OUT = "wh_per_document_index_opted_out";
+  private const string OPTED_OUT = "wh_per_document_index_opted_out__store";
   private const string METADATA = "wh_per_document_index_metadata";
 
   private string _databaseName = null!;
