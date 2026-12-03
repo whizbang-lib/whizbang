@@ -33,6 +33,8 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
   private const string RELEASES = "ReleasesLockAttribute";
   private const string REQUIRES = "RequiresLockAttribute";
   private const string HOLDS = "HoldsLockAttribute";
+  private const string HOLDS_LOCK_PREFIX = "HoldsLock<";
+  private const string NOT_POSITIVE_TIMESPAN = "' is not a positive TimeSpan";
   private const string SAGA_ATTRIBUTE = "SagaAttribute";
   private const string SAGAS_NAMESPACE = "Whizbang.Sagas";
   private const string EVENT_INTERFACE = "Whizbang.Core.IEvent";
@@ -112,10 +114,10 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
       return "only a semaphore has more than one permit";
     }
     if (data.Lease is not null && !_tryTicks(data.Lease, out _)) {
-      return "Lease '" + data.Lease + "' is not a positive TimeSpan";
+      return "Lease '" + data.Lease + NOT_POSITIVE_TIMESPAN;
     }
     return data.WaitTimeout is not null && !_tryTicks(data.WaitTimeout, out _)
-      ? "WaitTimeout '" + data.WaitTimeout + "' is not a positive TimeSpan"
+      ? "WaitTimeout '" + data.WaitTimeout + NOT_POSITIVE_TIMESPAN
       : null;
   }
 
@@ -212,7 +214,7 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
   /// <summary>One [HoldsLock&lt;T&gt;] on a saga: a lifetime lock, or a step range (5.1, 5.2).</summary>
   private static LockHoldInfo? _holdOf(ITypeSymbol lockType, AttributeData attribute, List<string> problems) {
     var lockName = TypeNameUtilities.SimpleName(lockType);
-    var use = "HoldsLock<" + lockName + ">";
+    var use = HOLDS_LOCK_PREFIX + lockName + ">";
     var definitionAttribute = lockType.GetAttributes().FirstOrDefault(static a => TypeNameUtilities.IsNamed(a.AttributeClass, DEFINITION_ATTRIBUTE));
     if (definitionAttribute is null) {
       problems.Add(use + ": " + lockName + " has no [LockDefinition]");
@@ -231,7 +233,7 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
     }
     var waitTimeout = Text("WaitTimeout");
     if (waitTimeout is not null && !_tryTicks(waitTimeout, out _)) {
-      problems.Add(use + ": WaitTimeout '" + waitTimeout + "' is not a positive TimeSpan");
+      problems.Add(use + ": WaitTimeout '" + waitTimeout + NOT_POSITIVE_TIMESPAN);
       waitTimeout = null;
     }
     var contention = Int("OnContention", 0);
@@ -267,7 +269,7 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
     }
     var waitTimeout = Text("WaitTimeout");
     if (waitTimeout is not null && !_tryTicks(waitTimeout, out _)) {
-      problems.Add(use + ": WaitTimeout '" + waitTimeout + "' is not a positive TimeSpan");
+      problems.Add(use + ": WaitTimeout '" + waitTimeout + NOT_POSITIVE_TIMESPAN);
       waitTimeout = null;
     }
     return new LockUseInfo(kind, TypeNameUtilities.FullyQualified(lockType), lockName, data, key, operation, mode, permits,
@@ -407,7 +409,7 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
       context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.LockUseInvalid, message.Location, message.TypeName,
         "generated code cannot name it; make it a non-generic internal or public type"));
     }
-    foreach (var problem in message.Problems.Where(static p => !p.StartsWith("HoldsLock<", StringComparison.Ordinal))) {
+    foreach (var problem in message.Problems.Where(static p => !p.StartsWith(HOLDS_LOCK_PREFIX, StringComparison.Ordinal))) {
       context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.LockUseInvalid, message.Location, message.TypeName, problem));
       ok = false;
     }
@@ -442,14 +444,14 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
   /// <summary>Problems on a type whose every lock attribute was unreadable: a saga's go to WHIZ192, a message's to WHIZ187.</summary>
   private static void _reportSagaProblems(SourceProductionContext context, LockMessageInfo message) {
     foreach (var problem in message.Problems) {
-      var descriptor = problem.StartsWith("HoldsLock<", StringComparison.Ordinal) ? DiagnosticDescriptors.SagaLockInvalid : DiagnosticDescriptors.LockUseInvalid;
+      var descriptor = problem.StartsWith(HOLDS_LOCK_PREFIX, StringComparison.Ordinal) ? DiagnosticDescriptors.SagaLockInvalid : DiagnosticDescriptors.LockUseInvalid;
       context.ReportDiagnostic(Diagnostic.Create(descriptor, message.Location, message.TypeName, problem));
     }
   }
 
   /// <summary>Reports what is wrong with a saga's locks (WHIZ192) and their order (WHIZ193); true when they can be registered.</summary>
   private static bool _checkSaga(SourceProductionContext context, LockMessageInfo saga) {
-    var problems = saga.Problems.Where(static p => p.StartsWith("HoldsLock<", StringComparison.Ordinal)).ToList();
+    var problems = saga.Problems.Where(static p => p.StartsWith(HOLDS_LOCK_PREFIX, StringComparison.Ordinal)).ToList();
     if (saga.SagaName is null) {
       problems.Add("it has no [Saga], so no saga run holds its locks");
     }
