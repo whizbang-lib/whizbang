@@ -180,8 +180,8 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await using var command = new NpgsqlCommand($$"""
-      CREATE TABLE wh_per_dapper_split_vector (id UUID PRIMARY KEY, data JSONB NOT NULL, embedding REAL[]);
-      INSERT INTO wh_per_dapper_split_vector (id, data, embedding) VALUES (@id, '{"Label":"v"}', {{embedding}});
+      CREATE TABLE wh_per_dapper_split_vector__store (id UUID PRIMARY KEY, data JSONB NOT NULL, embedding REAL[]);
+      INSERT INTO wh_per_dapper_split_vector__store (id, data, embedding) VALUES (@id, '{"Label":"v"}', {{embedding}});
       """, connection);
     command.Parameters.AddWithValue(nameof(id), id);
     await command.ExecuteNonQueryAsync();
@@ -197,8 +197,8 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await using (var connection = new NpgsqlConnection(ConnectionString)) {
       await connection.OpenAsync();
       await using var command = new NpgsqlCommand("""
-        CREATE TABLE wh_per_dapper_split_vector (id UUID PRIMARY KEY, data JSONB NOT NULL, "table" REAL[]);
-        INSERT INTO wh_per_dapper_split_vector (id, data, "table") VALUES (@id, '{"Label":"v"}', '{1,2,3}');
+        CREATE TABLE wh_per_dapper_split_vector__store (id UUID PRIMARY KEY, data JSONB NOT NULL, "table" REAL[]);
+        INSERT INTO wh_per_dapper_split_vector__store (id, data, "table") VALUES (@id, '{"Label":"v"}', '{1,2,3}');
         """, connection);
       command.Parameters.AddWithValue(nameof(id), id);
       await command.ExecuteNonQueryAsync();

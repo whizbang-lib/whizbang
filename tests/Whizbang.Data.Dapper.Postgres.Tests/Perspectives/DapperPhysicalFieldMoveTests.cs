@@ -57,6 +57,7 @@ public class DapperPhysicalFieldMoveTests : PostgresTestBase {
   private async Task _promoteExtractedAsync() {
     await _startAsync();
     await _execAsync($$"""
+      SELECT wh_drop_read_contract('{{PROMOTED}}');
       ALTER TABLE {{PROMOTED}} DROP COLUMN name, DROP COLUMN rank, DROP COLUMN lane, DROP COLUMN tags;
       INSERT INTO {{PROMOTED}} (id, data, metadata, scope, created_at, updated_at, version)
       SELECT gen_random_uuid(), jsonb_build_object('Name', 'item-' || g, 'Rank', g, 'Lane', g % 3,
@@ -178,6 +179,7 @@ public class DapperPhysicalFieldMoveTests : PostgresTestBase {
   public async Task ASplitPromotion_FillsAndSyncsOnTheSwappedInTableAsync() {
     await _startAsync();
     await _execAsync($$"""
+      SELECT wh_drop_read_contract('{{SPLIT}}');
       ALTER TABLE {{SPLIT}} DROP COLUMN title, DROP COLUMN points, DROP COLUMN watchers;
       INSERT INTO {{SPLIT}} (id, data, metadata, scope, created_at, updated_at, version)
       VALUES ('{{_row}}', '{"Id": "{{_row}}", "Title": "known", "Points": 7, "Watchers": ["{{_watcher}}"], "Score": 0, "Labels": null}',
