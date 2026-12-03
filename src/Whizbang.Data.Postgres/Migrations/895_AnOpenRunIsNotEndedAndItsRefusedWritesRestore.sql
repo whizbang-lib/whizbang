@@ -8,8 +8,8 @@
 --
 --              Run streams. A run stream type (a saga run's stream, registered by the framework that owns the run) is
 --              open until its retained closed claim exists: the claim key is the type's closed claim prefix followed by
---              the stream id (saga-closed:{sagaName}:{sagaId}). A new overload of wh_stream_policy_candidates takes one
---              prefix per policy (NULL for a type that is not a run). A run stream is picked by IdleTtl, MaxAge or
+--              the stream id (saga-closed:{sagaName}:{sagaId}). wh_stream_policy_candidates takes one prefix per policy
+--              (NULL for a type that is not a run) as a new last argument that defaults to NULL. A run stream is picked by IdleTtl, MaxAge or
 --              TenantByteCap, which end the whole stream, only once its closed claim exists: a quiet or old open run is a
 --              stall its watchdog and abandon deadline resolve, and archiving it left the run unable to record its own
 --              completion. VersionCap still applies, because a prefix cut leaves the stream active and appendable.
@@ -30,18 +30,22 @@
 --              are maintenance paths; neither touches a claim, inbox, outbox or emit path, and nothing here adds a write
 --              to one.
 --
---              Rolling deploys. The 7-argument wh_stream_policy_candidates is kept for an instance that has not upgraded;
---              the new overload and the new function are only called by this version. A dead letter moved here is one an
+--              Rolling deploys. The candidates function keeps a single overload: every framework function has exactly
+--              one, and a second makes every startup run the duplicate-overload sweep, so no restart takes the fast path.
+--              The new argument defaults to NULL, so an instance that has not upgraded still calls it with 7 arguments
+--              and gets the candidates it always got. The requeue function is only called by this version. A dead letter moved here is one an
 --              older instance holds for review anyway.
 --
 --              Number 895: above develop's 890 and every open pull request's migration (882).
 --
 -- Dependencies: 050 (wh_dead_letters), 060 (wh_unique_emission_claims), 260 (wh_stream_lifecycle), 271
 --               (wh_stream_type_policies, wh_archive_restore_requests, _wh_queue_archive_restores), 280
---               (disposition_due_at), 297 (wh_stream_policy_candidates, 7 arguments, kept)
+--               (disposition_due_at), 297 (wh_stream_policy_candidates, redefined here with an 8th argument that defaults to NULL)
 -- Objects: wh_stream_policy_candidates, wh_requeue_archived_dead_letters
--- Reversal: reversible (the down file drops the new overload and the new function; they hold no data)
+-- Reversal: reversible (the down file restores 297's candidates function and drops the requeue; they hold no data)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
+
+SELECT __SCHEMA__.drop_all_overloads('wh_stream_policy_candidates');
 
 -- The open streams an end-of-life trigger picks, as 297's 7-argument function picks them, except that a stream of a run
 -- type (p_closed_claim_prefixes not NULL for its policy) is picked by IdleTtl, MaxAge or TenantByteCap only once the claim
@@ -50,6 +54,7 @@
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:AWholeStreamTrigger_LeavesAnOpenRun_AndPicksItOnceItsClosedClaimExistsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:TheVersionCap_StillCutsAnOpenRunsPrefix_WhichLeavesItAppendableAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:WithNoRunType_TheCandidatesReadOnlyTheLifecycleLedger_AndARunTypeAddsOnlyTheClaimsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:TheCandidateFunction_HasOneOverload_AndAnInstanceBeforeThisVersion_StillCallsItWithSevenArgumentsAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_stream_policy_candidates(
   p_now TIMESTAMPTZ,
   p_limit INTEGER,
@@ -58,7 +63,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_stream_policy_candidates(
   p_max_age_us BIGINT[],
   p_keep_tail_versions BIGINT[],
   p_tenant_byte_caps BIGINT[],
-  p_closed_claim_prefixes TEXT[])
+  p_closed_claim_prefixes TEXT[] DEFAULT NULL)
 RETURNS TABLE(candidate_stream_id UUID, candidate_stream_type TEXT, end_of_life_trigger INTEGER, candidate_last_version BIGINT,
               through_version BIGINT) AS $$
 BEGIN

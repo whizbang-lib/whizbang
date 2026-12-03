@@ -92,6 +92,25 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
       .Because("the run check is a primary key probe of the claims, never a read of the event store");
   }
 
+  [Test]
+  public async Task TheCandidateFunction_HasOneOverload_AndAnInstanceBeforeThisVersion_StillCallsItWithSevenArgumentsAsync() {
+    await using var conn = await _openAsync();
+    var stream = await _ledgerStreamAsync(conn, RUN_TYPE);
+
+    var overloads = await _scalarAsync(conn,
+      "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace " +
+      "WHERE p.proname = 'wh_stream_policy_candidates' AND n.nspname = current_schema()");
+    var picked = await _scalarAsync(conn,
+      "SELECT count(*) FROM wh_stream_policy_candidates(@now, 100, ARRAY[@t]::text[], ARRAY[1]::bigint[], " +
+      "ARRAY[NULL]::bigint[], ARRAY[NULL]::bigint[], ARRAY[NULL]::bigint[]) WHERE candidate_stream_id = @s",
+      ("now", _t0.AddDays(400)), ("t", RUN_TYPE), ("s", stream));
+
+    await Assert.That(overloads).IsEqualTo(1)
+      .Because("a second overload makes every startup run the duplicate-overload sweep, so no restart takes the fast path");
+    await Assert.That(picked).IsEqualTo(1)
+      .Because("an instance that has not upgraded calls with seven arguments and gets the candidates it always got");
+  }
+
   // ===== Refused writes of a type that now restores =====
 
   [Test]
