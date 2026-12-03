@@ -113,4 +113,14 @@ public class HeartbeatRequestStoredFormLevelTests {
       .Because("migration 565's switch turns ownership by map on only once every live instance says level 1 or higher under this key (#2555)");
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY)).IsEqualTo(1);
   }
+
+  [Test]
+  public async Task ReadContractLevel_IsOne_TheLevelThatReadsReadContractsAsync() {
+    using var given = JsonDocument.Parse("""{"read_contract_level":0}""");
+    using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement).MetadataJson());
+
+    await Assert.That(json.RootElement.GetProperty("read_contract_level").GetInt32()).IsEqualTo(1)
+      .Because("migration 896 closes the read contract window only once every live instance says level 1 or higher under this key (#2773)");
+    await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.READ_CONTRACT_LEVEL_KEY)).IsEqualTo(1);
+  }
 }

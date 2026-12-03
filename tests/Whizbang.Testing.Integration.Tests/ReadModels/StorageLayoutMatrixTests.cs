@@ -30,9 +30,9 @@ public class StorageLayoutMatrixTests {
 
   private static async Task<(string State, long Inline, long Referenced)> _stateAsync(NpgsqlConnection connection) => (
     await ReadModelSeederTests.ScalarAsync<string>(connection,
-      "SELECT state FROM wh_shared_vector_fields WHERE table_name = 'wh_per_layout_article'"),
-    await ReadModelSeederTests.ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article WHERE embedding IS NOT NULL"),
-    await ReadModelSeederTests.ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article WHERE embedding_hash IS NOT NULL"));
+      "SELECT state FROM wh_shared_vector_fields WHERE table_name = 'wh_per_layout_article__store'"),
+    await ReadModelSeederTests.ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article__store WHERE embedding IS NOT NULL"),
+    await ReadModelSeederTests.ScalarAsync<long>(connection, "SELECT count(*) FROM wh_per_layout_article__store WHERE embedding_hash IS NOT NULL"));
 
   [Test]
   public async Task Matrix_RunsTheBodyUnderEveryLayout_InOrder_EachTheLayoutItNamesAsync() {
@@ -53,20 +53,47 @@ public class StorageLayoutMatrixTests {
   }
 
   [Test]
-  public async Task Matrix_ARawQueryOfTheBaseColumn_ReadsNothingOnceRowsConvert_Reproducing2773Async() {
+  public async Task Matrix_ARawQueryOfTheReadModel_ReadsEveryRowAndItsExactVector_UnderEveryLayout_Fixing2773Async() {
+    await using var database = await LayoutDatabase.CreateAsync();
+    await using var context = database.Context();
+    var seed = ReadModelSeederTests.Articles(ROWS).ToList();
+    var expected = seed.ToDictionary(r => r.Id, r => r.Model.Embedding!);
+    var layouts = 0;
+
+    // #2773: before the read contract, the base column emptied as rows converted and this query silently lost them.
+    await _runAsync(database, context, async (_, ct) => {
+      await using var connection = await database.DataSource.OpenConnectionAsync(ct);
+      await using var read = new NpgsqlCommand(
+        "SELECT id, embedding FROM wh_per_layout_article WHERE embedding IS NOT NULL", connection);
+      await using var reader = await read.ExecuteReaderAsync(ct);
+      var rows = 0;
+      while (await reader.ReadAsync(ct)) {
+        await Assert.That(reader.GetFieldValue<Vector>(1).ToArray().Select(BitConverter.SingleToInt32Bits))
+          .IsEquivalentTo(expected[reader.GetGuid(0)].Select(BitConverter.SingleToInt32Bits), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        rows++;
+      }
+      await Assert.That(rows).IsEqualTo(ROWS).Because("a consumer's raw SQL reads every row it seeded, whatever the layout");
+      layouts++;
+    }, seed: seed);
+
+    await Assert.That(layouts).IsEqualTo(StorageLayoutMatrix.All.Count);
+  }
+
+  [Test]
+  public async Task Matrix_ARawQueryOfTheStoresBaseColumn_StillReadsNothingOnceRowsConvert_SoTheMatrixSeesLayoutsAsync() {
     await using var database = await LayoutDatabase.CreateAsync();
     await using var context = database.Context();
 
     var failure = await Assert.That(() => _runAsync(database, context, async (_, ct) => {
       await using var connection = await database.DataSource.OpenConnectionAsync(ct);
       var withVector = await ReadModelSeederTests.ScalarAsync<long>(connection,
-        "SELECT count(*) FROM wh_per_layout_article WHERE embedding IS NOT NULL");
-      await Assert.That(withVector).IsEqualTo((long)ROWS).Because("a consumer's raw SQL expects every row it seeded");
+        "SELECT count(*) FROM wh_per_layout_article__store WHERE embedding IS NOT NULL");
+      await Assert.That(withVector).IsEqualTo((long)ROWS);
     })).Throws<StorageLayoutMatrixException>();
 
     await Assert.That(failure!.Layouts).IsEquivalentTo([StorageLayout.MidConversion, StorageLayout.Converted],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("#2773: the base column is emptied as rows convert, so the raw query silently loses them");
+      .Because("the store is internal: its layout changes, which is exactly what the read contract hides");
   }
 
   [Test]
@@ -121,7 +148,7 @@ public class StorageLayoutMatrixTests {
     var refusal = await Assert.That(() => _runAsync(database, context, (_, _) => Task.CompletedTask, rows: 1))
       .Throws<InvalidOperationException>();
 
-    await Assert.That(refusal!.Message).Contains("wh_per_layout_article.embedding");
+    await Assert.That(refusal!.Message).Contains("wh_per_layout_article__store.embedding");
   }
 
   [Test]

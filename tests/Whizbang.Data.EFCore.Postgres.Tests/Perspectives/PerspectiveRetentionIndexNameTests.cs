@@ -29,6 +29,14 @@ public class PerspectiveRetentionIndexNameTests {
   }
 
   [Test]
+  public async Task TheName_OnAStore_IsTheOneTheGeneratorsDeriveFromItsReadModelsNameAsync() {
+    var generated = PostgresIdentifiers.WithinLimit("idx_order_updated_at");
+
+    await Assert.That(PerspectiveRetentionIndexes.IndexName("wh_per_order__store")).IsEqualTo(generated)
+      .Because("#2773: the registry records the store, and every index keeps the name an earlier release gave it");
+  }
+
+  [Test]
   public async Task ALongName_IsShortenedWithinTheLimitAsync() {
     var name = PerspectiveRetentionIndexes.IndexName("wh_per_" + new string('x', 56));
 
