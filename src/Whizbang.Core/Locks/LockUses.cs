@@ -128,8 +128,9 @@ public static class LockUseRegistry {
   public static IReadOnlyList<Type> EndingsOf(string lockName) =>
     [.. _uses.Where(u => u.Value.Releases.Any(r => r.Definition.Name == lockName)).Select(u => u.Key)];
 
-  /// <summary>Every registered message type that takes, ends or requires a lock.</summary>
-  public static IReadOnlyCollection<Type> MessageTypes => [.. _uses.Keys];
+  /// <summary>A copy of every registered message type that takes, ends or requires a lock.</summary>
+  /// <returns>The message types.</returns>
+  public static IReadOnlyCollection<Type> GetMessageTypes() => [.. _uses.Keys];
 }
 
 /// <summary>How the generated extractors turn a property's value into a key.</summary>

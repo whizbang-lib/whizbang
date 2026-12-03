@@ -153,7 +153,7 @@ public sealed class InMemoryNamedLockStoreTests : LockStoreContractTests {
 
     _ = await store.ReleaseOperationAsync(op, null, LockReasons.COMPENSATED, "test", default);
 
-    await Assert.That(store.History).Contains((token, LockReasons.COMPENSATED));
+    await Assert.That(store.GetHistory()).Contains((token, LockReasons.COMPENSATED));
   }
 
   [Test]

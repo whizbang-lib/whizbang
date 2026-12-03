@@ -159,8 +159,9 @@ public static class LockDefinitionRegistry {
     }
   }
 
-  /// <summary>Every registered definition, by name.</summary>
-  public static IReadOnlyCollection<LockDefinition> All => [.. _definitions.Values.OrderBy(d => d.Name, StringComparer.Ordinal)];
+  /// <summary>A copy of every registered definition, ordered by name.</summary>
+  /// <returns>The definitions.</returns>
+  public static IReadOnlyCollection<LockDefinition> GetAll() => [.. _definitions.Values.OrderBy(d => d.Name, StringComparer.Ordinal)];
 
   /// <summary>The definition registered under <paramref name="name"/>, or null.</summary>
   /// <param name="name">The stored name.</param>

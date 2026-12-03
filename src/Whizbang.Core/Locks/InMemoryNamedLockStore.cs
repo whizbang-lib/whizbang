@@ -47,12 +47,11 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   /// <summary>Whether a session holder's instance is alive; null: every instance is.</summary>
   public Func<Guid, bool>? InstanceAlive { get; set; }
 
-  /// <summary>The history rows written so far, oldest first: token and reason.</summary>
-  public IReadOnlyList<(long Token, string Reason)> History {
-    get {
-      lock (_gate) {
-        return [.. _history.Select(h => (h.Token, h.Reason))];
-      }
+  /// <summary>A copy of the history rows written so far, oldest first: token and reason.</summary>
+  /// <returns>The rows, copied under the store's lock.</returns>
+  public IReadOnlyList<(long Token, string Reason)> GetHistory() {
+    lock (_gate) {
+      return [.. _history.Select(h => (h.Token, h.Reason))];
     }
   }
 

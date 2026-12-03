@@ -126,7 +126,7 @@ public sealed class LockGateTests {
 
     await Assert.That(afterReentered.Count).IsEqualTo(1);
     await Assert.That(await kit.Store.HoldingsAsync(new LockFilter(OperationId: op), default)).IsEmpty();
-    await Assert.That(kit.Memory.History.Single().Reason).IsEqualTo(LockReasons.COMPENSATED);
+    await Assert.That(kit.Memory.GetHistory().Single().Reason).IsEqualTo(LockReasons.COMPENSATED);
   }
 
   [Test]
@@ -236,7 +236,7 @@ public sealed class LockGateTests {
     await Assert.That(LockUseRegistry.For(typeof(TakeExclusive))!.Takes.Single().Definition).IsEqualTo(TestExclusiveLock.Definition);
     await Assert.That(LockUseRegistry.For(typeof(string))).IsNull();
     await Assert.That(LockUseRegistry.EndingsOf("test-exclusive")).Contains(typeof(ExclusiveDone));
-    await Assert.That(LockUseRegistry.MessageTypes).Contains(typeof(FencedStep));
+    await Assert.That(LockUseRegistry.GetMessageTypes()).Contains(typeof(FencedStep));
     await Assert.That(() => LockUseRegistry.Register(null!, new LockMessageUses([], [], []))).Throws<ArgumentNullException>();
     await Assert.That(() => LockUseRegistry.Register(typeof(string), null!)).Throws<ArgumentNullException>();
   }

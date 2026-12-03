@@ -268,7 +268,7 @@ public sealed partial class LockMaintenanceStep(NamedLocks locks, LockMetrics me
       // D13: a definition that changed applies at once; its first cycle names each lock whose stored keys still carry
       // the older kind or permits (the holdings granted under them keep them until they end).
       await _partAsync("drift", async ct => {
-        foreach (var drift in await locks.Store.DefinitionDriftAsync([.. LockDefinitionRegistry.All], ct).ConfigureAwait(false)) {
+        foreach (var drift in await locks.Store.DefinitionDriftAsync([.. LockDefinitionRegistry.GetAll()], ct).ConfigureAwait(false)) {
           LogDefinitionChanged(logger, drift.LockName, drift.StoredKind, drift.StoredPermits, drift.Keys, drift.Holdings);
         }
       }, cancellationToken).ConfigureAwait(false);

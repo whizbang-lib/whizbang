@@ -194,7 +194,7 @@ public sealed class LockAdministrationTests {
     await Assert.That(byOperation).IsEqualTo(1);
     await Assert.That(kit.Sink.Of<LockForceReleased>()[0].Actor).IsEqualTo("ops@example");
     await Assert.That(kit.Sink.Of<LockLost>().All(l => l.Reason == LockReasons.FORCED)).IsTrue();
-    await Assert.That(kit.Memory.History[0].Reason).IsEqualTo(LockReasons.FORCED + ": stuck import");
+    await Assert.That(kit.Memory.GetHistory()[0].Reason).IsEqualTo(LockReasons.FORCED + ": stuck import");
     await Assert.That(async () => await admin.ForceReleaseAsync(grant.Token, " ", "why", default)).Throws<ArgumentException>();
     await Assert.That(async () => await admin.ForceReleaseOperationAsync(op, "who", " ", default)).Throws<ArgumentException>();
   }

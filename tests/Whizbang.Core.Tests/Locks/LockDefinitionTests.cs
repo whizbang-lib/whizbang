@@ -38,7 +38,7 @@ public sealed class LockDefinitionTests {
     LockDefinitionRegistry.Register(definition with { });
 
     await Assert.That(LockDefinitionRegistry.Find(name)).IsEqualTo(definition);
-    await Assert.That(LockDefinitionRegistry.All).Contains(definition);
+    await Assert.That(LockDefinitionRegistry.GetAll()).Contains(definition);
     await Assert.That(LockDefinitionRegistry.Find(_name("missing"))).IsNull();
     await Assert.That(() => LockDefinitionRegistry.Register(definition with { Order = 6 })).Throws<InvalidOperationException>();
     await Assert.That(() => LockDefinitionRegistry.Register(null!)).Throws<ArgumentNullException>();
