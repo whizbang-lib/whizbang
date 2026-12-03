@@ -17,7 +17,14 @@ Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implemen
 | #2774: `ReadModelSeeder` (EF Core driver; store-prepared rows, binary copy) | done |
 | #2774: `StorageLayoutMatrix` (`Whizbang.Testing`) and the #2773 reproduction test | done |
 | #2774: docs page `operations/testing/read-model-sql` (docs worktree) | done |
-| #2773 slices (see [Slicing](#slicing)) | not started |
+| #2773 migration 896: store rename at the schema pass, contract views, keyed-row move, window close, `__read` alias, swap fence | done (tests in `ReadContractSqlTests`) |
+| #2773 generators: DDL and every framework statement on the store, names on the contract, `ExcludeFromMigrations`, `__rw` write view | done (tests in `ReadContractGenerationTests`) |
+| #2773 runtime: `PerspectiveStoreNames`, Dapper store and collective names, retention and managed-object names, vector table names | done |
+| #2773 heartbeat marker `read_contract_level` and the `read-contract-window` maintenance step | done |
+| #2773 consumer EF scaffolds leave read models alone (D4) | done (`ReadModelMigrationsTests`) |
+| #2773 matrix test flipped: a raw query of the read model reads every row and vector under every layout | done |
+| #2773 docs page `fundamentals/perspectives/read-contract`, vector-fields updated, changelog | done |
+| D2 as decided (handshake for the rename step) | **open, needs the owner**: see [D2 finding](#d2-finding) |
 
 ## What was verified (PostgreSQL 17, pgvector image)
 
@@ -170,6 +177,30 @@ The options as they were put to the owner follow.
 - (b) Leave the mapping visible and document the scaffolded `RenameTable` as one to delete.
 - Recommendation: (a), proven by a test that scaffolds from an old-layout snapshot and asserts no table operation on a
   perspective row.
+
+## D2 finding {#d2-finding}
+
+Found while implementing (2026-12-03): the migrator side of the standby handshake (`StandbyHandshake.RequestAsync` and
+`AwaitPeersStandingByAsync`) is not wired into any migration path. Nothing in `src/` calls it, so "only the rename step
+runs under the standby handshake" has no mechanism to stand on. What fences an earlier release today, as built:
+
+- **Restarts**: an earlier library that starts after migration 896 is in the ledger stands down at Assess (the rollback
+  gate), so it runs no schema pass and no registry reconcile.
+- **Serving instances**: once this release serves, the cluster-wide stand-down stops every older instance (signal, or
+  the 60 second re-assessment). A rebuild it has already claimed still finishes.
+- **Rebuild swaps**: implemented here without the handshake. A swap by a release that calls
+  `wh_drop_shared_vector_view` (every release since 770) is fenced in SQL: dropping the views of a name that is a read
+  contract raises, and the swap rolls back. Its rebuild of the store (found through the registry, which now names the
+  store) works and keeps the contract.
+- **Gap**: a release from before 770 (no `wh_drop_shared_vector_view` call in its swap) with `KeepPrevious` set, whose
+  rebuild was in flight when the contract opened, renames the contract view away (`ALTER TABLE ... RENAME` succeeds on a
+  view) and puts its rebuilt table at the read model's name. Silent divergence until noticed.
+
+Options: (a) wire the migrator handshake for the open step (new production capability: a migration declares it needs
+the handshake, the initializer requests standby, waits for live older peers, opens, clears); (b) accept the pre-770 gap
+and document "upgrade from a release with shared vectors (770+), or finish rebuilds before upgrading"; (c) have the open
+step refuse to rename while any rebuild an older library claimed is running (`wh_operations` / rebuild ledger), retrying
+on the next start. Recommendation: (c), small and in SQL, closing the gap for every older release.
 
 ## Slicing
 
