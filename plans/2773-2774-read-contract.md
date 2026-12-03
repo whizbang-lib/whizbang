@@ -12,7 +12,11 @@ Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implemen
 | PostgreSQL 17 probes of view write semantics (scratch database, results below) | done |
 | Design memo (this file) | done |
 | Owner decisions D1 to D4 | decided: the recommendation on each |
-| #2774 helpers (schema without a host, seeding through the store, layout matrix) | not started |
+| #2774: `PerspectiveRowForms` (generated runners register the row they write) | done |
+| #2774: generated `CreateWhizbangReadModelSchemaAsync` (framework schema as a held start, then the named models' SQL) | done |
+| #2774: `ReadModelSeeder` (EF Core driver; store-prepared rows, binary copy) | done |
+| #2774: `StorageLayoutMatrix` (`Whizbang.Testing`) and the #2773 reproduction test | done |
+| #2774: docs page `operations/testing/read-model-sql` (docs worktree) | done |
 | #2773 slices (see [Slicing](#slicing)) | not started |
 
 ## What was verified (PostgreSQL 17, pgvector image)
@@ -171,10 +175,11 @@ The options as they were put to the owner follow.
 
 The rename touches every writer, so it ships as one bundle with the matrix guarding it, in this order:
 
-1. #2774 helpers first, against today's layout: `ReadModelSchema.CreateAsync(connection, schema, models...)` from the
-   generated DDL, `ReadModelSeeder` through the store's own set-based write path (binary `COPY` for full-width
-   vectors), and `StorageLayoutMatrix` with the four states (unconverted, mid-conversion, converted, converted back).
-   A matrix test reproduces #2773: a raw `embeddings IS NOT NULL` query fails in the converted state.
+1. #2774 helpers first, against today's layout (done): the generated `CreateWhizbangReadModelSchemaAsync`,
+   `ReadModelSeeder` (in `Whizbang.Data.EFCore.Postgres`, so `Whizbang.Testing` stays free of EF Core and the helper
+   ships to consumers today), and `StorageLayoutMatrix` with the four states. The matrix reaches "unconverted" by
+   seeding shared, converting back out, and re-sharing, so it never drops shared objects. A matrix test reproduces
+   #2773: a raw `embedding IS NOT NULL` query loses rows under MidConversion and Converted.
 2. Migration: store rename, registry inversion, pass-through views, window bookkeeping.
 3. Writers and DDL to `StoreName` (generators, EF Core mapping, Dapper, swapper, maintenance, statistics).
 4. Window close: `LEFT JOIN` views, `__read` alias, raising triggers.
