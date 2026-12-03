@@ -2,8 +2,7 @@
 
 Branch `fix/2773-read-contract`, from develop `e7d1c1fb9`.
 
-Status: design memo. Implementation paused on the owner decisions in [Decisions needed](#decisions-needed); every
-other choice below is settled unless a decision changes it.
+Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implementation in progress, #2774 first.
 
 ## Progress
 
@@ -12,7 +11,7 @@ other choice below is settled unless a decision changes it.
 | Investigation: where perspective tables are created, written, read, swapped and maintained | done |
 | PostgreSQL 17 probes of view write semantics (scratch database, results below) | done |
 | Design memo (this file) | done |
-| Owner decisions D1 to D4 | waiting |
+| Owner decisions D1 to D4 | decided: the recommendation on each |
 | #2774 helpers (schema without a host, seeding through the store, layout matrix) | not started |
 | #2773 slices (see [Slicing](#slicing)) | not started |
 
@@ -114,7 +113,22 @@ would see `ToTable(wh_per_<model>)` become `ToTable(wh_per_<model>__store)` and 
 against a W!-managed database either fails or fights the view. #2629's `ToTable(<t>__read)` already has this problem
 for shared models today. See D4.
 
-## Decisions needed
+## Decisions
+
+Decided by the owner on 2026-12-03, the recommendation on each:
+
+- **D1: (a).** Two steps. The migration makes every read model a plain, trigger-free `SELECT * FROM store` view, so
+  every old-pod write lands during the deploy; once the fleet is uniform, shared-vector models get the `LEFT JOIN`
+  view and every contract view (and the `__read` alias) gets the raising `INSTEAD OF` trigger.
+- **D2: (a).** Only the rename step runs under the standby handshake; eviction fences old pods' rebuilds and restarts
+  afterwards.
+- **D3: (a).** Today's write-through view stays, under an internal name (`<t>__rw`), as the EF Core mapping target of a
+  shared-vector row; only W! writes it.
+- **D4: (a).** Perspective rows are `ExcludeFromMigrations()`, with a test proving a consumer's scaffold emits no table
+  operation for them.
+
+The options as they were put to the owner follow.
+
 
 **D1. The rolling-deploy mechanism.** The decided `INSTEAD OF` routing cannot carry `ON CONFLICT` upserts.
 - (a) Plain pass-through view for every model during the window, `LEFT JOIN` form and raising triggers when the fleet
