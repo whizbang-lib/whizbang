@@ -65,9 +65,14 @@ internal static class PostgresCoordinationRegistration {
       sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Core.OperatingMode.OperatingModeLocks>>()
         ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Core.OperatingMode.OperatingModeLocks>.Instance,
       sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
-    // The operator's surface is the operating mode's: it refuses to release its own holding of a capability that still
-    // holds (changing the mode does that), and passes everything else to the store.
-    services.TryAddSingleton<Whizbang.Core.Locks.ILockAdmin>(static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>());
+    // #1390: the named-lock engine in this database (it replaces the in-process one whichever registration ran first),
+    // the timeline its failover check compares, and the engine itself. The operator's surface routes the operating
+    // mode's own holdings to it, which refuses to release a capability that still holds (changing the mode does that).
+    services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.Locks.INamedLockStore>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>()));
+    services.TryAddSingleton<Whizbang.Core.Locks.ILockStoreEpochSource>(
+      static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
+    Whizbang.Core.Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IOperatingModeGate, Whizbang.Core.OperatingMode.OperatingModeLocks>(
       static sp => sp.GetRequiredService<Whizbang.Core.OperatingMode.OperatingModeLocks>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Health.IWhizbangHealthSource, Whizbang.Core.OperatingMode.OperatingModeLocks>(

@@ -56,6 +56,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private readonly IEventCascader? _eventCascader;
   private IWorkCoordinatorStrategy? _outboxStrategyInstance;
   private bool _outboxStrategyResolved;
+  private readonly Locks.NamedLocks? _namedLocks;
   private readonly IPerspectiveSyncAwaiter? _syncAwaiter;
   private readonly HashSet<string> _ownedDomains;
   private readonly string? _serviceName;
@@ -153,6 +154,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     _firingObserver = scopedProvider.GetService<IReceptorFiringObserver>();
 
     _receptorInterceptors = ReceptorInterceptorGate.ForInvocation(scopedProvider);
+
+    // #1390: the named-lock engine, when the host has one: the gate before every receptor, and the endings' releases.
+    _namedLocks = scopedProvider.GetService<Locks.NamedLocks>();
   }
 
   /// <summary>Whether any receptor interceptor (#1996) or admission recorder (#2470) is registered, so receptor invocations pass the gate.</summary>
@@ -293,6 +297,10 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       ScopeContextAccessor.CurrentContext = extracted.Scope;
     }
 
+    // #1390 (7.2): an event that ends a lock releases its operation's holding at its PostLifecycle, in the service that
+    // owns the holding; before the receptors, which may be none.
+    await _endLocksAsync(stage, message, envelope, cancellationToken).ConfigureAwait(false);
+
     // Registry already has categorized receptors at compile time
     var receptors = _registry.GetReceptorsFor(messageType, stage);
 
@@ -349,6 +357,13 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
 
     // Process message tags after all receptors complete at the current lifecycle stage
     await _processTagsAsync(message, messageType, stage, scopeForTags, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
+  }
+
+  /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
+  private async ValueTask _endLocksAsync(LifecycleStage stage, object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {
+    if (stage == LifecycleStage.PostLifecycleInline && _namedLocks is not null) {
+      _ = await _namedLocks.EndAsync(message, envelope, cancellationToken).ConfigureAwait(false);
+    }
   }
 
   /// <summary>
@@ -961,6 +976,29 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// propagate so the outer catch can flag the activity and rethrow.
   /// </summary>
   private async ValueTask _invokeReceptorBodyAsync(
+      ReceptorInfo receptor,
+      ReceptorInvocationContext ctx,
+      Activity? receptorActivity,
+      Stopwatch stopwatch,
+      CancellationToken cancellationToken) {
+    // #1390 (7.1): the locks the message takes are acquired before its receptor runs (a refusal ends as a command
+    // refusal), and a receptor that fails gives back what it acquired (D6). Its grants ride what it causes (D4).
+    var held = _namedLocks is null ? null : await _namedLocks.EnterAsync(ctx.Message, ctx.Envelope, cancellationToken).ConfigureAwait(false);
+    if (held is null) {
+      await _invokeReceptorBodyUnlockedAsync(receptor, ctx, receptorActivity, stopwatch, cancellationToken).ConfigureAwait(false);
+      return;
+    }
+    using var grants = Locks.LockGrantCarrier.Enter(held.Grants);
+    try {
+      await _invokeReceptorBodyUnlockedAsync(receptor, ctx, receptorActivity, stopwatch, cancellationToken).ConfigureAwait(false);
+    } catch {
+      await _namedLocks!.CompensateAsync(held).ConfigureAwait(false);
+      throw;
+    }
+  }
+
+  /// <summary>The receptor body, sync wait, invocation, cascade and dedup record, under whatever locks the caller holds.</summary>
+  private async ValueTask _invokeReceptorBodyUnlockedAsync(
       ReceptorInfo receptor,
       ReceptorInvocationContext ctx,
       Activity? receptorActivity,

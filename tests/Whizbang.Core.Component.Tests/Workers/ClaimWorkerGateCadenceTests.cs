@@ -53,6 +53,12 @@ public class ClaimWorkerGateCadenceTests {
     private TaskCompletionSource? _nextCall;
 
     /// <summary>
+    /// Runs inside a claim, with the 1-based call number, before the claim returns. Lets a test
+    /// land an event in the window between the claim and the loop's next wait, by construction.
+    /// </summary>
+    public Action<int>? DuringClaim { get; set; }
+
+    /// <summary>
     /// Arms a one-shot signal for the NEXT claim. Lets a test wait for a poll it is about to
     /// provoke without reading <see cref="ClaimCallTimes"/> from another thread, and without
     /// measuring elapsed wall-clock — the arrival itself is the evidence.
@@ -65,6 +71,11 @@ public class ClaimWorkerGateCadenceTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
+      int callNumber;
+      lock (_lock) {
+        callNumber = ClaimCallTimes.Count + 1;
+      }
+      DuringClaim?.Invoke(callNumber);
       lock (_lock) {
         ClaimCallTimes.Add(DateTimeOffset.UtcNow);
         if (ClaimCallTimes.Count == 1) {
@@ -252,6 +263,40 @@ public class ClaimWorkerGateCadenceTests {
     // ONCE, and a flapping gate cannot multiply into a claim storm.
     await Assert.That(coord.ClaimCallTimes.Count).IsEqualTo(3)
       .Because("each gate transition must wake exactly one poll, and the cadence must wake none");
+  }
+
+  [Test]
+  public async Task GateFlipsToAvailableWhileClaimIsInFlight_StillWakesTheLoopAsync() {
+    // #2770 lost wakeup. A gate flip wakes the loop by releasing the permit AND canceling the
+    // spacing nap, but the cancel reaches only a nap that has already published its token. A flip
+    // that lands after the claim began and before the nap starts (here: inside the claim itself)
+    // released a permit the nap never looked at, and with the gate now available the empty poll
+    // took the spacing nap for the full interval. The flip is placed in that window by
+    // construction: the coordinator performs it while claim 1 is in flight. With an hour-long
+    // interval, a second claim inside the safety net can come only from the flip's wake.
+    var (worker, coord, gate) = _newWorker(
+      pollingIntervalMilliseconds: 3_600_000,
+      pollingMaxIntervalMilliseconds: 3_600_000,
+      gateAvailable: false);
+    coord.DuringClaim = callNumber => {
+      if (callNumber == 1) {
+        gate.Set(true);
+      }
+    };
+    var safetyNet = TimeSpan.FromSeconds(30);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await coord.FirstCallSignal.Task.WaitAsync(safetyNet);
+
+    await coord.SecondCallSignal.Task.WaitAsync(safetyNet)
+      .ConfigureAwait(false);   // hangs to the safety net if the in-flight flip's wake was lost
+
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(coord.ClaimCallTimes.Count).IsEqualTo(2)
+      .Because("the flip during claim 1 wakes exactly one more claim, and the cadence wakes none");
   }
 
   [Test]

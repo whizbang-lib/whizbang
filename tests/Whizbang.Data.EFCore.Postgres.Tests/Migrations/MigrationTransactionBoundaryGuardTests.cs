@@ -98,6 +98,10 @@ public partial class MigrationTransactionBoundaryGuardTests {
       "871 (#2714): reads attempts, instance_id and lease_expiry from wh_inbox_state (alias s) to refund the claim's "
       + "attempt; wh_inbox supplies the message by message_id and its stream_id, message_type, body, priority and "
       + "arrival_position, none of which moved",
+    ["wh_lock_park_request"] =
+      "882 (#1390): 871's park for a named-lock waiter: reads attempts, instance_id and lease_expiry from wh_inbox_state "
+      + "(alias s) to refund the claim's attempt; wh_inbox supplies the message by message_id and its stream_id, message_type, "
+      + "body and arrival_position, none of which moved",
     ["wh_reconcile_redelivered_bundle_by_first_hop"] =
       "253 (#1843, #1844): reads error from wh_inbox_state (alias ist) to find the children store_inbox_messages "
       + "refused to restore; wh_inbox supplies only stream_id, scope and message_type, none of which moved",

@@ -131,6 +131,12 @@ public sealed class SagaOptions {
   /// <summary>The clock the stranded-saga sweep reads; replaced only by tests.</summary>
   internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
+  /// <summary>
+  /// The lock engine a saga's <c>[HoldsLock]</c> declarations use (#1390); set from the container when the options first
+  /// resolve, or by tests.
+  /// </summary>
+  internal Whizbang.Core.Locks.NamedLocks? Locks { get; set; }
+
   private int _closingSummaryFailureLimit = 1000;
 
   /// <summary>

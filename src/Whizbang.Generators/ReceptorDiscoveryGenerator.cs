@@ -1794,8 +1794,12 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
     if (!receptor.IsVoid) {
       sb.AppendLine($"              {receptor.ResponseType} result;");
     }
-    sb.AppendLine($"              using (EnterLocalReceptorHandling(\"{receptor.ClassName}\")) {{");
-    sb.AppendLine(receptor.IsVoid ? $"                {call};" : $"                result = {call};");
+    // #1390: the body runs under the locks its admission acquired; a body that throws gives them back
+    sb.AppendLine("              await using (var receptorLocks = EnterReceptorLocks(scope.ServiceProvider)) {");
+    sb.AppendLine($"                using (EnterLocalReceptorHandling(\"{receptor.ClassName}\")) {{");
+    sb.AppendLine(receptor.IsVoid ? $"                  {call};" : $"                  result = {call};");
+    sb.AppendLine("                }");
+    sb.AppendLine("                receptorLocks.Complete();");
     sb.AppendLine("              }");
   }
 

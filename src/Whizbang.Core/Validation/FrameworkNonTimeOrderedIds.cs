@@ -61,6 +61,9 @@ public static class FrameworkNonTimeOrderedIds {
     new("src/Whizbang.Core/OperatingMode/Fleet/OperatingModeEvents.cs:For", 5, NonTimeOrderedIdUse.StreamId,
       "The stream of one service's operating-mode events, derived from the service name so every instance appends to the "
       + "same stream (#2713); the events' own message ids are minted."),
+    new("src/Whizbang.Core/Locks/LockEvents.cs:For", 5, NonTimeOrderedIdUse.StreamId,
+      "The stream of one locked key's events, derived from the lock, scope and key so every instance appends to the same "
+      + "stream (#1390); the events' own message ids are minted."),
     new("src/Whizbang.Sagas/SagaItemStreams.cs:Of", 5, NonTimeOrderedIdUse.StreamId,
       "A saga item's stream, derived from the saga and the item (open item 1 on #2528)."),
     new("src/Whizbang.Core/ValueObjects/NameBasedGuid.cs:V5", 5, NonTimeOrderedIdUse.NotAMessageId,

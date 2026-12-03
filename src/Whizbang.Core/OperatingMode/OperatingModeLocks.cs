@@ -31,7 +31,7 @@ namespace Whizbang.Core.OperatingMode;
 /// </remarks>
 /// <docs>operations/operating-mode/app-hooks#parked-messages</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingModeLocksTests.cs</tests>
-public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource, ILockAdmin,
+public sealed partial class OperatingModeLocks : BackgroundService, IOperatingModeGate, IWhizbangHealthSource,
     Whizbang.Core.Observability.IDbMechanismOwner {
   /// <summary>The lock a held capability is an exclusive holding of; the key is the capability.</summary>
   public const string CAPABILITY_LOCK = "whizbang.capability";
@@ -292,11 +292,22 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
     }
   }
 
-  /// <inheritdoc />
+  /// <summary>Every holding, or those of one lock.</summary>
+  /// <param name="lockName">The lock, or null for every lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The holdings.</returns>
   public Task<IReadOnlyList<LockHolding>> ListHoldingsAsync(string? lockName, CancellationToken cancellationToken) =>
     _store.ListHoldingsAsync(lockName, cancellationToken);
 
-  /// <inheritdoc />
+  /// <summary>
+  /// Releases a holding as an operator (the store records who and why); the operating mode's holding of a capability that
+  /// still resolves to Hold is refused. <see cref="LockAdministration"/> routes an operating-mode holding here.
+  /// </summary>
+  /// <param name="token">The holding.</param>
+  /// <param name="actor">Who.</param>
+  /// <param name="reason">Why.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether it was held and is now released.</returns>
   /// <exception cref="InvalidOperationException">
   /// The holding is the operating mode's and its capability still resolves to Hold: what it parked would only be held
   /// again, so the way to release it is to change the operating mode.

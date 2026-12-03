@@ -1257,6 +1257,176 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
+  // WHIZ183-WHIZ193: Named locks (#1390)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ183: A [LockDefinition] class must be a top-level partial class.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz183</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_ADefinitionThatIsNotPartial_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockDefinitionNotPartial = new(
+      id: "WHIZ183",
+      title: "A [LockDefinition] class must be a top-level partial class",
+      messageFormat: "{0} carries [LockDefinition], but the generator can only add its Definition to a top-level, non-generic partial class. Declare it 'public sealed partial class'.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A lock is referenced by its type everywhere; the generator writes the type's static Definition into the class itself, which needs a partial, top-level, non-generic declaration."
+  );
+
+  /// <summary>
+  /// WHIZ184: A lock definition is invalid.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz184</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidDefinition_IsReportedWithItsProblemAsync</tests>
+  public static readonly DiagnosticDescriptor LockDefinitionInvalid = new(
+      id: "WHIZ184",
+      title: "A lock definition is invalid",
+      messageFormat: "Lock definition {0} is invalid: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A lock's name is its stored identity and must not be blank; only a semaphore has more than one permit; Lease and WaitTimeout must be positive TimeSpan texts. The definition is checked when it is built so it never fails at its first use."
+  );
+
+  /// <summary>
+  /// WHIZ185: Two lock definitions share a name.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz185</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoDefinitionsWithOneName_AreReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockNameNotUnique = new(
+      id: "WHIZ185",
+      title: "Two lock definitions share a name",
+      messageFormat: "{0} and {1} are both named '{2}'; a lock's name is its stored identity and must be unique",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Holdings are stored by lock name. Two definitions with one name would share keys while disagreeing about kind, order or lease."
+  );
+
+  /// <summary>
+  /// WHIZ186: Two lock definitions share an Order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz186</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoDefinitionsWithOneOrder_AreReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockOrderTie = new(
+      id: "WHIZ186",
+      title: "Two lock definitions share an Order",
+      messageFormat: "{0} and {1} share Order {2}; give every lock its own Order so the acquisition order is total",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A later step may only take a lock with a higher Order than every lock its operation holds, which prevents deadlock only when the order is total; a tie makes it partial."
+  );
+
+  /// <summary>
+  /// WHIZ187: A lock use cannot be registered.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz187</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidUse_IsReportedWithItsProblemAsync</tests>
+  public static readonly DiagnosticDescriptor LockUseInvalid = new(
+      id: "WHIZ187",
+      title: "A lock use cannot be registered",
+      messageFormat: "{0}: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A [TakesLock], [ReleasesLock] or [RequiresLock] the generator cannot register would be silently ignored at run time, so every problem it can see (a missing or unreadable key or operation property, an operation id that is not a Guid, a session lock taken declaratively, an event taking a lock, a mode or a permit count the lock does not allow) stops the build."
+  );
+
+  /// <summary>
+  /// WHIZ188: A lock use waits without a timeout.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz188</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AWaitWithNoTimeout_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockWaitWithoutTimeout = new(
+      id: "WHIZ188",
+      title: "A lock use waits without a timeout",
+      messageFormat: "{0} waits for lock {1} on contention, but neither the use nor the lock names a WaitTimeout",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A wait is bounded: a use that resolves to Wait must say how long, on the use or on its definition (3.1 of the plan)."
+  );
+
+  /// <summary>
+  /// WHIZ189: A command's locks disagree about contention.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz189</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_MixedContention_IsAWarningAsync</tests>
+  public static readonly DiagnosticDescriptor LockMixedContention = new(
+      id: "WHIZ189",
+      title: "A command's locks disagree about contention",
+      messageFormat: "{0} takes {1} with different contention policies; the whole acquire waits only when every lock resolves to Wait, otherwise it is refused at once",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A multi-lock acquire is one all-or-nothing call with one policy, so mixing Wait and Reject behaves as Reject."
+  );
+
+  /// <summary>
+  /// WHIZ190: A command takes one read-write lock both shared and exclusive.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz190</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TakingOneLockSharedAndExclusive_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockUpgrade = new(
+      id: "WHIZ190",
+      title: "A command takes one read-write lock both shared and exclusive",
+      messageFormat: "{0} takes lock {1} both shared and exclusive; a shared holding is never upgraded",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Two readers upgrading is the textbook deadlock, so a shared holding is never upgraded to exclusive (D11)."
+  );
+
+  /// <summary>
+  /// WHIZ191: A fenced step takes a lock out of order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz191</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AFencedStepTakingALowerOrder_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockStepOrder = new(
+      id: "WHIZ191",
+      title: "A fenced step takes a lock out of order",
+      messageFormat: "{0} requires lock {1} (Order {2}) and takes lock {3} (Order {4}); a later step may only take a lock with a higher Order than the locks its operation holds",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A fenced step runs while its operation holds the required lock; taking a lower-ordered lock then can wait in a cycle no single acquire sees."
+  );
+
+  /// <summary>
+  /// WHIZ192: A saga's lock is invalid.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz192</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidSagaLock_IsReportedAndNotRegisteredAsync</tests>
+  public static readonly DiagnosticDescriptor SagaLockInvalid = new(
+      id: "WHIZ192",
+      title: "A saga's lock is invalid",
+      messageFormat: "[HoldsLock] on {0} cannot be registered: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A saga holds a lock for its life or over a range of its hooks (5 of the plan); a declaration the generator cannot register would leave the saga running without the lock."
+  );
+
+  /// <summary>
+  /// WHIZ193: A saga takes a step-range lock out of order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz193</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AStepRangeLockOrderedBelowALifetimeLock_IsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoStepRangesSharingAStep_WithTheLaterOneOrderedLower_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor SagaLockOrder = new(
+      id: "WHIZ193",
+      title: "A saga takes a step-range lock out of order",
+      messageFormat: "{0} takes lock {1} (Order {2}) at hook '{3}' while it holds lock {4} (Order {5}); a step range's lock must have a higher Order than every lock the run holds when it starts",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A run's id is the operation for all its locks, so the run-time order rule refuses a step range whose lock is ordered at or below a lock the run already holds; the build reports it instead."
+  );
+
+  // ==========================================================================
   // WHIZ182: An external-effect decorator the generator cannot write
   // ==========================================================================
 

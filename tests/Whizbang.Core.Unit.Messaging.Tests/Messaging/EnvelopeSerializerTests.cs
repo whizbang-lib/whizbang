@@ -71,6 +71,40 @@ public partial class EnvelopeSerializerTests {
   }
 
   [Test]
+  [NotInParallel(nameof(ReceptorInvocationLog))]
+  public async Task SerializeEnvelope_CopiesTheReceptorInvocationsWhileHoldingTheListAsync() {
+    // #2771: a serialization concurrent with an append (a Detached stage recording against the same envelope) can copy
+    // a torn list: a counted slot whose record is not written yet, or a missing record. The hook runs where the copy
+    // touches the list, so the assertion is on the lock being held right then.
+    var serializer = new EnvelopeSerializer(_createTestJsonOptions());
+    var envelope = new MessageEnvelope<EnvelopeTestMsg> {
+      MessageId = MessageId.New(),
+      Payload = new EnvelopeTestMsg("TestValue"),
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
+    };
+    var record = new ReceptorInvocationRecord {
+      ReceptorId = "PreOutboxReceptor",
+      Stage = LifecycleStage.PreOutboxInline,
+      CompletedAt = DateTimeOffset.UnixEpoch,
+      Duration = TimeSpan.Zero,
+      ServiceName = "test-service"
+    };
+    envelope.GetOrCreateReceptorInvocations().Add(record);
+    var held = new List<bool>();
+
+    SerializedEnvelope serialized;
+    using (ReceptorInvocationLog.ObserveWhileHeld(list => held.Add(Monitor.IsEntered(list)))) {
+      serialized = serializer.SerializeEnvelope(envelope);
+    }
+
+    await Assert.That(held).IsEquivalentTo([true])
+      .Because("the copy must be taken while holding the list, as every append is");
+    await Assert.That(serialized.JsonEnvelope.ReceptorInvocations).IsNotSameReferenceAs(envelope.ReceptorInvocations);
+    await Assert.That(serialized.JsonEnvelope.ReceptorInvocations).IsEquivalentTo([record]);
+  }
+
+  [Test]
   public async Task SerializeEnvelope_WithNullEnvelope_ThrowsArgumentNullExceptionAsync() {
     // Arrange
     var options = _createTestJsonOptions();

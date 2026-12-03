@@ -67,7 +67,7 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       MessageId = envelope.MessageId,
       Payload = payloadJson,
       Hops = envelope.CopyHops(),
-      ReceptorInvocations = envelope.ReceptorInvocations?.ToList(),
+      ReceptorInvocations = ReceptorInvocationLog.Snapshot(envelope.ReceptorInvocations),
       DispatchContext = envelope.DispatchContext,
       // A directed envelope stays directed through the conversion — dropping Target here would
       // broadcast a point-to-point message (stream-integrity R0).

@@ -107,7 +107,28 @@ public partial class LocalReceptorHandlingEmissionTests {
       .Because("a result cascades after the body's handling ends, as the receptor invoker cascades one");
   }
 
-  [System.Text.RegularExpressions.GeneratedRegex(@"result = await r\.HandleAsync\(typedEvt[^;]*\);\s*\}\s*await CascadeLocalResultAsync\(result, typedEvt")]
+  /// <summary>
+  /// #1390: every local body runs under the locks its admission acquired, and completes them when it returns, so a body
+  /// that throws gives them back (acquire, then compensate).
+  /// </summary>
+  [Test]
+  public async Task EveryLocalBody_RunsUnderItsReceptorLocks_AndCompletesThemWhenItReturnsAsync() {
+    var dispatcher = await _generatedAsync();
+
+    var entered = _locksEntered().Count(dispatcher);
+    var completed = _locksCompleted().Count(dispatcher);
+
+    await Assert.That(entered).IsGreaterThan(0);
+    await Assert.That(completed).IsEqualTo(entered);
+  }
+
+  [System.Text.RegularExpressions.GeneratedRegex(@"await using \(var receptorLocks = EnterReceptorLocks\(scope\.ServiceProvider\)\)")]
+  private static partial System.Text.RegularExpressions.Regex _locksEntered();
+
+  [System.Text.RegularExpressions.GeneratedRegex(@"receptorLocks\.Complete\(\);")]
+  private static partial System.Text.RegularExpressions.Regex _locksCompleted();
+
+  [System.Text.RegularExpressions.GeneratedRegex(@"result = await r\.HandleAsync\(typedEvt[^;]*\);\s*\}\s*receptorLocks\.Complete\(\);\s*\}\s*await CascadeLocalResultAsync\(result, typedEvt")]
   private static partial System.Text.RegularExpressions.Regex _resultCascadesAfterTheHandling();
 
   [System.Text.RegularExpressions.GeneratedRegex(@"\b(receptor|r)\.(HandleAsync|Handle)\(typed(Msg|Evt)")]
