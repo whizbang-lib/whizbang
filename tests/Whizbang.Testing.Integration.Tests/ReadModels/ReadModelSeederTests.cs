@@ -141,8 +141,8 @@ public class ReadModelSeederTests {
 
   [Test]
   public async Task Seed_ThroughAContextThatDoesNotWriteThroughNpgsql_IsRefusedAsync() {
-    var options = new DbContextOptionsBuilder<LayoutDbContext>().UseInMemoryDatabase(Guid.CreateVersion7().ToString()).Options;
-    await using var context = new LayoutDbContext(options);
+    var options = new DbContextOptionsBuilder().UseInMemoryDatabase(Guid.CreateVersion7().ToString()).Options;
+    await using var context = new DbContext(options);
     var id = Guid.CreateVersion7();
 
     var refusal = await Assert.That(() => ReadModelSeeder.SeedAsync(context,

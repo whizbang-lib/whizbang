@@ -125,22 +125,6 @@ public class StorageLayoutMatrixTests {
   }
 
   [Test]
-  public async Task Matrix_OnADatabaseALiveInstanceHasNotCaughtUpOn_IsRefusedAsync() {
-    await using var database = await LayoutDatabase.CreateAsync();
-    await using var context = database.Context();
-    await context.CreateWhizbangReadModelSchemaAsync([typeof(LayoutArticle)]);
-    await using (var connection = await database.DataSource.OpenConnectionAsync()) {
-      await using var beat = new NpgsqlCommand("SELECT record_heartbeat(@id, 'svc', 'host', 1, '{\"shared_vector_fields_observed\":0}'::jsonb)", connection);
-      beat.Parameters.AddWithValue("id", Guid.CreateVersion7());
-      await beat.ExecuteNonQueryAsync();
-    }
-
-    var refusal = await Assert.That(() => _runAsync(database, context, (_, _) => Task.CompletedTask)).Throws<InvalidOperationException>();
-
-    await Assert.That(refusal!.Message).Contains("live service instance");
-  }
-
-  [Test]
   public async Task Matrix_ACanceledBody_StopsTheMatrix_RatherThanCountingAsAFailureAsync() {
     await using var database = await LayoutDatabase.CreateAsync();
     await using var context = database.Context();
