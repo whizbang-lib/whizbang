@@ -80,6 +80,7 @@ public class PhysicalFieldPromotionTests {
   /// </summary>
   internal static async Task PromoteAsync(string connectionString) {
     await ExecAsync(connectionString, $"""
+      SELECT wh_drop_read_contract('{TABLE}');
       ALTER TABLE {TABLE} DROP COLUMN name, DROP COLUMN code, DROP COLUMN rank;
       INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version)
       SELECT gen_random_uuid(), jsonb_build_object('Name', 'item-' || g, 'Code', 'CODE-' || g, 'Rank', g),

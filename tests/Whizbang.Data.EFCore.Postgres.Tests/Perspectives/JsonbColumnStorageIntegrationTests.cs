@@ -476,6 +476,7 @@ public class JsonbColumnStorageIntegrationTests {
     const string DOCUMENT = """{"GridFilter": {"region": ["north"]}}""";
     const string EMPTY = "{}";
     await _execAsync($"""
+      SELECT wh_drop_read_contract('{TABLE}');
       ALTER TABLE {TABLE} DROP COLUMN grid_filter;
       ALTER TABLE {TABLE} ADD COLUMN grid_filter TEXT;
       INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version, grid_filter, labels, tags, stamp)
@@ -508,6 +509,7 @@ public class JsonbColumnStorageIntegrationTests {
     const string EMPTY = "{}";
     var id = Guid.NewGuid();
     await _execAsync($"""
+      SELECT wh_drop_read_contract('{SPLIT}');
       ALTER TABLE {SPLIT} DROP COLUMN labels;
       ALTER TABLE {SPLIT} ADD COLUMN labels TEXT;
       INSERT INTO {SPLIT} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version, labels)

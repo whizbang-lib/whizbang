@@ -130,6 +130,7 @@ public class ReservedWordColumnsTests {
   public async Task AnExistingTable_GainsTheReservedWordColumnsAsync() {
     await _initializeAsync();
     await _executeAsync($$"""
+      SELECT wh_drop_read_contract('{{TABLE}}');
       ALTER TABLE {{TABLE}} DROP COLUMN "only", DROP COLUMN "order";
       INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version)
       VALUES (gen_random_uuid(), '{"Only":"o","Order":7}', '{}', '{}', now(), now(), now(), now(), 1);
