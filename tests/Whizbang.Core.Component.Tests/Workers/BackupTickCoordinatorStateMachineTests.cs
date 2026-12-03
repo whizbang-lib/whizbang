@@ -103,9 +103,12 @@ public class BackupTickCoordinatorStateMachineTests {
     // Cross the idle threshold.
     time.Advance(TimeSpan.FromSeconds(31));
 
-    var signalled = await Task.WhenAny(tcs.Task, Task.Delay(_safetyNet));
-    await Assert.That(signalled).IsEqualTo(tcs.Task)
-      .Because("Crossing IdleThreshold must fire one cycle of registered ticks.");
+    // Crossing IdleThreshold must fire one cycle of registered ticks; the safety net only bounds a broken run.
+    await tcs.Task.WaitAsync(_safetyNet);
+    // The loop arms its polling wait only after the cycle completes and is counted.
+    await _armedAsync(time, TimeSpan.FromMinutes(5));
+    await Assert.That(coordinator.TotalTickCycles).IsEqualTo(1L)
+      .Because("Crossing IdleThreshold must fire exactly one cycle of registered ticks.");
 
     await coordinator.StopAsync(CancellationToken.None);
   }
