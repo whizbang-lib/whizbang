@@ -352,8 +352,9 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
 
     // A blue-green rebuild redirects this flow's writes to its shadow table. Only the atomic path takes the table
     // by name; the Entity Framework paths write the mapped (live) table, which the rebuild must never touch.
-    var mappedTable = args.TableName;
-    args = args with { TableName = PerspectiveTableRedirect.Resolve(args.TableName) };
+    // A caller that names the read model writes its store (#2773).
+    var mappedTable = PerspectiveRowTables.StoreOf<TModel>(context, args.TableName);
+    args = args with { TableName = PerspectiveTableRedirect.Resolve(mappedTable) };
     return (args, hookPlan, expiresAt, applyAnchor.UtcDateTime, mappedTable);
   }
 

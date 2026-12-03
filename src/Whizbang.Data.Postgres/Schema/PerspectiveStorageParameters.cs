@@ -143,7 +143,9 @@ public static partial class PerspectiveStorageParameters {
   public static IReadOnlyList<string> ManualTables(string? setting) =>
     setting is null
       ? []
-      : [.. setting.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+      // An operator names the read model (#2773); its rows, and the settings, are its store's.
+      : [.. setting.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+          .Select(Whizbang.Core.Perspectives.PerspectiveStoreNames.Of)];
 
   /// <summary>What a table needs to match its declaration, or null when it already does.</summary>
   /// <param name="declared">The table's declaration.</param>

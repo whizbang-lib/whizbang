@@ -657,13 +657,23 @@ public sealed class PostgresSchemaInitializer {
   /// </summary>
   private static async Task _closeReadContractWindowAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
+    var function = PgIdentifier.Qualify(schema, "wh_close_read_contract_window");
+    // Only where migration 896 has run: an initializer given its own migration set (or none) has no window to close.
+    await using (var exists = connection.CreateCommand()) {
+      exists.CommandText = "SELECT to_regprocedure(@p_function) IS NOT NULL";
+      exists.Parameters.AddWithValue("p_function", function + "()");
+      if (await exists.ExecuteScalarAsync(cancellationToken) is not true) {
+        return;
+      }
+    }
     await using var close = connection.CreateCommand();
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it.
-    close.CommandText = $"SELECT {PgIdentifier.Qualify(schema, "wh_close_read_contract_window")}()";
+    close.CommandText = $"SELECT {function}()";
 #pragma warning restore S2077
     close.CommandTimeout = 30;
     await close.ExecuteScalarAsync(cancellationToken);
   }
+
 
   /// <summary>
   /// Reconciles each registered payload into <c>wh_perspective_registry</c> through the shared

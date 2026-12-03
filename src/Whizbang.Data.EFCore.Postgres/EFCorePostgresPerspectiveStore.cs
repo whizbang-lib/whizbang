@@ -34,7 +34,9 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     where TModel : class {
 
   private readonly DbContext _context = context ?? throw new ArgumentNullException(nameof(context));
-  private readonly string _tableName = tableName ?? throw new ArgumentNullException(nameof(tableName));
+  // A caller that names the read model writes its store (#2773); the context's mapping says which store that is.
+  private readonly string _tableName = PerspectiveRowTables.StoreOf<TModel>(
+    context!, tableName ?? throw new ArgumentNullException(nameof(tableName)));
   private readonly IDbUpsertStrategy _upsertStrategy = upsertStrategy ?? new PostgresUpsertStrategy();
 
   private static PerspectiveMetadata _defaultMetadata => new() {
