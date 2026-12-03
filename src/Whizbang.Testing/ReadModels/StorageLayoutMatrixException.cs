@@ -22,8 +22,8 @@ public sealed class StorageLayoutMatrixException : Exception {
   /// <summary>Creates the exception over the failures, in the order the layouts ran.</summary>
   /// <param name="failures">Each failing layout with what the body threw.</param>
   public StorageLayoutMatrixException(IReadOnlyList<KeyValuePair<StorageLayout, Exception>> failures)
-    : base(_message(failures), failures?.Count > 0 ? failures[0].Value : null) {
-    Failures = failures!;
+    : base(_message(failures), failures.Count > 0 ? failures[0].Value : null) {
+    Failures = failures;
   }
 
   /// <summary>Each failing layout with what the body threw, in the order the layouts ran.</summary>
