@@ -599,6 +599,21 @@
       "SoftwareExtravaganza.Whizbang.Rules": {
         "type": "Project"
       },
+      "SoftwareExtravaganza.Whizbang.Sagas": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.15, )",
+          "Microsoft.Extensions.Logging.Abstractions": "[10.0.15, )",
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
+          "SoftwareExtravaganza.Whizbang.Sagas.Contracts": "[0.100.0-local.111, )"
+        }
+      },
+      "SoftwareExtravaganza.Whizbang.Sagas.Contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Testing": {
         "type": "Project",
         "dependencies": {
@@ -1258,6 +1273,19 @@
       },
       "SoftwareExtravaganza.Whizbang.Rules": {
         "type": "Project"
+      },
+      "SoftwareExtravaganza.Whizbang.Sagas": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
+          "SoftwareExtravaganza.Whizbang.Sagas.Contracts": "[0.100.0-local.111, )"
+        }
+      },
+      "SoftwareExtravaganza.Whizbang.Sagas.Contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )"
+        }
       },
       "SoftwareExtravaganza.Whizbang.Testing": {
         "type": "Project",

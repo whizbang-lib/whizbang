@@ -10,12 +10,15 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
+using Whizbang.Sagas;
+using Whizbang.Sagas.Services;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -24,7 +27,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// stream type registered as a run stream (as the saga generator registers every saga's) is stored with AppendToArchived
 /// AutoRestore from the host's own lifecycle options, so a completion published to its archived stream waits for the
 /// stream's restore and is redriven into it. A write refused before the type was a run stream (a run stuck by an earlier
-/// version) recovers the same way after the upgrade, through the restore step, with no operator step.
+/// version) recovers the same way after the upgrade, through the restore step, with no operator step, and so does one on
+/// the run stream of a hand-written saga registered with <c>AddSagaService</c> (#2772).
 /// </summary>
 /// <docs>fundamentals/events/archive-store#run-streams</docs>
 /// <docs>fundamentals/sagas/closing-the-books#archived-runs</docs>
@@ -65,6 +69,31 @@ public class DapperArchivedRunStreamTests : PostgresTestBase {
 
     await Assert.That(await _storedEventsAsync(stream)).IsEqualTo(2L)
       .Because("the step moved the held completion onto the restore, restored the stream, and recovery stored it");
+  }
+
+  [Test]
+  public async Task AHandWrittenSagaRegisteredWithAddSagaService_RecoversItsRefusedWriteAfterTheUpgrade_WithNothingConfiguredAsync() {
+    var runType = TypeNameFormatter.FormatClrTypeName(typeof(HandWrittenRunInitiated));
+    var coordinator = _coordinator();
+    await ((IWorkCoordinator)coordinator).SyncStreamTypePoliciesAsync([]);
+    var stream = await _archivedRunAsync(coordinator, runType);
+    var completion = (Guid)TrackedGuid.New();
+    await coordinator.StoreOutboxMessagesAsync([_outbox(stream, completion, runType)], partitionCount: 10000);
+    await Assert.That(await _deadLetterReasonAsync(completion)).IsEqualTo((int)MessageFailureReason.StreamArchived)
+      .Because("the control: before the upgrade a hand-written saga's run stream refused, and the completion was held for review");
+
+    // The upgraded host: the saga is registered as it always was, and the host's own lifecycle options are synced at start.
+    var services = new ServiceCollection();
+    services.AddSagaService<HandWrittenRunSaga>(HandWrittenRunSaga.NAME, TimeSpan.FromHours(1));
+    services.AddWhizbangWorkers();
+    await using (var host = services.BuildServiceProvider()) {
+      await ((IWorkCoordinator)coordinator).SyncStreamTypePoliciesAsync(
+        host.GetRequiredService<IOptions<StreamLifecycleOptions>>().Value.AppendToArchivedPolicies());
+    }
+    await _restoreAndRedriveAsync(completion);
+
+    await Assert.That(await _storedEventsAsync(stream)).IsEqualTo(2L)
+      .Because("AddSagaService made the run stream AutoRestore, so the step moved the held completion onto the restore (#2772)");
   }
 
   // ===== Helpers =====
@@ -124,6 +153,28 @@ public class DapperArchivedRunStreamTests : PostgresTestBase {
 
   private DapperWorkCoordinator _coordinator() =>
     new(ConnectionString, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions(), NullLogger<DapperWorkCoordinator>.Instance);
+
+  /// <summary>The initiated event of <see cref="HandWrittenRunSaga"/>: the first event of every run's stream.</summary>
+  internal sealed class HandWrittenRunInitiated : ISagaInitiatedEvent {
+    public string SagaName { get; set; } = HandWrittenRunSaga.NAME;
+    public Guid EntityId { get; set; }
+    public IReadOnlyList<string> ItemIdentifiers { get; set; } = [];
+    public int TotalItems { get; set; }
+    public IReadOnlyList<string>? HookNames { get; set; }
+  }
+
+  /// <summary>A hand-written saga service as a host registers one; only its registration is exercised.</summary>
+  internal sealed class HandWrittenRunSaga : ISagaWatchdogParticipant, ISagaRunStreamOwner {
+    public const string NAME = "DapperHandWrittenRun";
+    public string SagaName => NAME;
+    static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) => SagaRunStreams.Register<HandWrittenRunInitiated>(sagaName);
+    public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken) =>
+      throw new NotSupportedException("only the registration is exercised");
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) =>
+      throw new NotSupportedException("only the registration is exercised");
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) =>
+      throw new NotSupportedException("only the registration is exercised");
+  }
 
   private static OutboxMessage _outbox(Guid streamId, Guid messageId, string runType) => new() {
     MessageId = messageId,
