@@ -72,7 +72,7 @@ public static class WhizbangIdConvention {
   private static string _missingPostprocessor(DbContext context, IDbContextOptions options) {
     var name = Whizbang.Core.TypeNameFormatter.SimpleName(context.GetType());
     const string RISK = "so an ExecuteUpdate could write an id in a document in a form the fleet cannot read yet (#2518).";
-    var own = options.FindExtension<CoreOptionsExtension>()?.ReplacedServices?
+    var own = _replacedServices(options)?
       .FirstOrDefault(r => r.Key.Item1 == typeof(IQueryTranslationPostprocessorFactory)).Value;
     if (own is not null) {
       return $"{name} maps strongly-typed ids, but its options replace the query postprocessor with "
@@ -90,7 +90,7 @@ public static class WhizbangIdConvention {
   /// <param name="options">The options.</param>
   /// <returns>True when they do.</returns>
   internal static bool CarriesThePostprocessor(IDbContextOptions options) =>
-    options.FindExtension<CoreOptionsExtension>()?.ReplacedServices?.Any(r =>
+    _replacedServices(options)?.Any(r =>
       r.Key.Item1 == typeof(IQueryTranslationPostprocessorFactory)
       && typeof(ContainmentPostprocessorFactory).IsAssignableFrom(r.Value)) == true;
 
@@ -121,7 +121,7 @@ public static class WhizbangIdConvention {
     if (options.IsFrozen || !options.Extensions.OfType<RelationalOptionsExtension>().Any()) {
       return;
     }
-    var replaced = options.FindExtension<CoreOptionsExtension>()?.ReplacedServices;
+    var replaced = _replacedServices(options);
     if (replaced?.Keys.Any(k => k.Item1 == typeof(IQueryTranslationPostprocessorFactory)) != true) {
       optionsBuilder.ReplaceService<IQueryTranslationPostprocessorFactory, ContainmentPostprocessorFactory>();
     }
@@ -138,11 +138,15 @@ public static class WhizbangIdConvention {
   /// </summary>
   /// <param name="optionsBuilder">The options builder.</param>
   internal static void ReplaceMigrationsModelDiffer(DbContextOptionsBuilder optionsBuilder) {
-    var replaced = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.ReplacedServices;
+    var replaced = _replacedServices(optionsBuilder.Options);
     if (replaced?.Keys.Any(k => k.Item1 == typeof(IMigrationsModelDiffer)) != true) {
       optionsBuilder.ReplaceService<IMigrationsModelDiffer, WhizbangIdMigrationsModelDiffer>();
     }
   }
+
+  /// <summary>The services options replace, or null when they replace none (or carry no core options at all).</summary>
+  private static IReadOnlyDictionary<(Type, Type?), Type>? _replacedServices(IDbContextOptions options) =>
+    options.FindExtension<CoreOptionsExtension>()?.ReplacedServices;
 
   private static int _apply(IMutableComplexType type) {
     var replaced = 0;

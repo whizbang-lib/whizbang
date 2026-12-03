@@ -67,7 +67,7 @@ internal sealed class StrongIdToleranceRewriter(
       ShapedQueryExpression shaped => shaped.Update(Visit(shaped.QueryExpression), shaped.ShaperExpression),
 
       JsonScalarExpression { TypeMapping: WhizbangIdTypeMapping mapping } json => _eitherForm(
-        new JsonScalarExpression(Visit(json.Json) as SqlExpression ?? json.Json, json.Path, typeof(string), text, json.IsNullable),
+        new JsonScalarExpression((SqlExpression)Visit(json.Json), json.Path, typeof(string), text, json.IsNullable),
         json.Type,
         mapping),
 

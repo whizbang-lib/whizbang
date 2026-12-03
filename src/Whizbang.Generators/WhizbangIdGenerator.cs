@@ -185,7 +185,8 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
         Versions: _versionsOf(whizbangIdAttr),
         DeclaresVersions: _declaresVersions(whizbangIdAttr),
         OutOfRangeVersionBits: _outOfRangeVersionBitsOf(whizbangIdAttr),
-        DeclaresIsAccepted: _declaresIsAccepted(structSymbol)
+        // The symbol a struct declaration declares is its type.
+        DeclaresIsAccepted: _declaresIsAccepted((INamedTypeSymbol)structSymbol)
     );
 
     return (idInfo, null, null);
@@ -235,8 +236,8 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
   /// Whether the id type, as written, declares a member named <c>IsAccepted</c>: the generated id declares one for its
   /// version rule (WHIZ045). The generator's own output is not in the compilation it reads, so only the user's count.
   /// </summary>
-  private static bool _declaresIsAccepted(ISymbol type) =>
-    type is INamespaceOrTypeSymbol declared && declared.GetMembers(IS_ACCEPTED).Length > 0;
+  private static bool _declaresIsAccepted(INamespaceOrTypeSymbol type) =>
+    type.GetMembers(IS_ACCEPTED).Length > 0;
 
   /// <summary>The name of the generated member that says whether the id's rule accepts a value.</summary>
   private const string IS_ACCEPTED = "IsAccepted";
@@ -547,9 +548,10 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
     }
 
     // An empty list is reported where it is written; lists that only fail together are reported at one that was
-    // written, not at a declaration that took the default.
+    // written, not at a declaration that took the default. One was written: a declaration that writes no Versions takes
+    // UUIDv7, so lists that all took the default have UUIDv7 in common.
     if (common == 0 && listed.All(id => id.Versions != 0)) {
-      var written = listed.FirstOrDefault(id => id.DeclaresVersions) ?? listed[0];
+      var written = listed.First(id => id.DeclaresVersions);
       context.ReportDiagnostic(Diagnostic.Create(
           DiagnosticDescriptors.WhizbangIdAcceptsNoVersion,
           written.Location,
