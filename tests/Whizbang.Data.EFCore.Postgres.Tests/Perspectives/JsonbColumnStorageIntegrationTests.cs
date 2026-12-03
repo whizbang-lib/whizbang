@@ -61,7 +61,7 @@ public class JsonbColumnStorageIntegrationTests {
     await Assert.That(await _scalarAsync(
         $"SELECT array_to_string(t.reloptions, ',') FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid WHERE c.oid = '{TABLE}'::regclass"))
       .IsEqualTo("autovacuum_vacuum_threshold=300").Because("a toast.* setting lands on the TOAST relation (#1584).");
-    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{TABLE}_grid_filter_size'"))
+    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size'"))
       .Contains("pg_column_size(grid_filter) <= 4096");
   }
 
@@ -209,7 +209,7 @@ public class JsonbColumnStorageIntegrationTests {
     await Assert.That(log.Entries.Count(e => e.Level == LogLevel.Information && e.Message.Contains("perspective_storage_manual_tables", StringComparison.Ordinal)))
       .IsEqualTo(1).Because("the tables under the override are listed once per start.");
     await Assert.That(log.Entries.Single(e => e.Level == LogLevel.Information && e.Message.Contains("perspective_storage_manual_tables", StringComparison.Ordinal)).Message)
-      .Contains($"wh_per_other, {TABLE}");
+      .Contains($"wh_per_other__store, {TABLE}").Because("#2773: an operator names a read model; its store is what is left alone");
     var warning = log.Entries.Single(e => e.Level == LogLevel.Warning && e.Message.Contains(TABLE, StringComparison.Ordinal)).Message;
     await Assert.That(warning).Contains("fillfactor=90").And.Contains("autovacuum_vacuum_threshold=500")
       .And.Contains("perspective_storage_manual_tables");
@@ -435,14 +435,14 @@ public class JsonbColumnStorageIntegrationTests {
   [Test]
   public async Task AChangedBudget_ReplacesTheConstraintAsync() {
     await _execAsync($"""
-      ALTER TABLE {TABLE} DROP CONSTRAINT ck_{TABLE}_grid_filter_size;
-      ALTER TABLE {TABLE} ADD CONSTRAINT ck_{TABLE}_grid_filter_size CHECK (pg_column_size(grid_filter) <= 10) NOT VALID;
+      ALTER TABLE {TABLE} DROP CONSTRAINT ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size;
+      ALTER TABLE {TABLE} ADD CONSTRAINT ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size CHECK (pg_column_size(grid_filter) <= 10) NOT VALID;
       DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
       """);
 
     await _initializeAsync();
 
-    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{TABLE}_grid_filter_size'"))
+    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size'"))
       .Contains("<= 4096");
   }
 
@@ -462,7 +462,7 @@ public class JsonbColumnStorageIntegrationTests {
       store.UpsertWithPhysicalFieldsAsync(id, model, new Dictionary<string, object?> { ["grid_filter"] = model.GridFilter }));
 
     await Assert.That(refused!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
-    await Assert.That(refused.ConstraintName).IsEqualTo($"ck_{TABLE}_grid_filter_size");
+    await Assert.That(refused.ConstraintName).IsEqualTo($"ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size");
   }
 
   /// <summary>

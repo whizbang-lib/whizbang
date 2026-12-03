@@ -62,7 +62,7 @@ public class DeclaredKeyShapesTests {
       .And.Contains("\"color\"").And.Contains($"\"Points\":[{POINT}]");
     await Assert.That(table.Columns.Select(c => c.Column)).Contains("scope")
       .Because("the framework's own documents are documents like any other");
-    await Assert.That(table.JournalName).StartsWith("declared-names:wh_per_declared_picture:");
+    await Assert.That(table.JournalName).StartsWith("declared-names:wh_per_declared_picture__store:");
   }
 
   [Test]
