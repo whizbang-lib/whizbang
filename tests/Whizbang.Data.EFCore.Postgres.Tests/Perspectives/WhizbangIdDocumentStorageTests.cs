@@ -824,6 +824,88 @@ public class WhizbangIdDocumentStorageTests {
       .And.Contains("ContainmentPostprocessorFactory").And.Contains("ContainmentPostprocessor").And.Contains("base.Process");
   }
 
+  /// <summary>
+  /// An id set by <c>ExecuteUpdate</c> that reaches the setter rewrite as a constant in the statement (here put there by an
+  /// application's postprocessor derived from Whizbang's, as no LINQ setter produces one): a null constant is set as JSON
+  /// null, and an id constant in the form the gate allows when the statement runs (#2518).
+  /// </summary>
+  [Test]
+  public async Task Convention_ExecuteUpdateOfIdConstants_SetsNullAsJsonNull_AndTheIdInTheGatesFormAsync() {
+    var row = _row(TestOrderId.New(), TestOrderId.New(), TestOrderId.New());
+    await using var db = new ConventionContext(new DbContextOptionsBuilder()
+      .UseNpgsql(_dataSource!)
+      .ReplaceService<Microsoft.EntityFrameworkCore.Query.IQueryTranslationPostprocessorFactory, ConstantSetterPostprocessorFactory>()
+      .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
+      .Options);
+    db.Rows.Add(row);
+    await db.SaveChangesAsync();
+    TestOrderId constantOrder = ConstantSetterPostprocessor.Order;
+    TestOrderId? constantNull = TestOrderId.New();
+    async Task setAsync() => await db.Rows.Where(r => r.Id == row.Id).ExecuteUpdateAsync(s => s
+      .SetProperty(r => r.Data.OrderId, constantOrder)
+      .SetProperty(r => r.Data.ParentId, constantNull));
+    var before = ConstantSetterPostprocessor.Replaced;
+
+    using (StrongIdDocumentForms.ScopeTo(uuidString: false)) {
+      await setAsync();
+    }
+    var objectForm = await _storedTextAsync(row.Id);
+    using (StrongIdDocumentForms.ScopeTo(uuidString: true)) {
+      await setAsync();
+    }
+
+    await Assert.That(ConstantSetterPostprocessor.Replaced - before).IsEqualTo(2).Because("both setters' ids became constants");
+    await Assert.That(objectForm).Contains($"\"OrderId\": {{\"Value\": \"{ConstantSetterPostprocessor.Order.Value}\"}}");
+    await Assert.That(objectForm).Contains("\"ParentId\": null");
+    var stored = await _storedTextAsync(row.Id);
+    await Assert.That(stored).Contains($"\"OrderId\": \"{ConstantSetterPostprocessor.Order.Value}\"");
+    await Assert.That(stored).Contains("\"ParentId\": null");
+  }
+
+  /// <summary>Builds <see cref="ConstantSetterPostprocessor"/>.</summary>
+  private sealed class ConstantSetterPostprocessorFactory(
+      Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessorDependencies relationalDependencies)
+      : Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.ContainmentPostprocessorFactory(dependencies, relationalDependencies) {
+    public override Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessor Create(
+        Microsoft.EntityFrameworkCore.Query.QueryCompilationContext queryCompilationContext) =>
+      new ConstantSetterPostprocessor(Dependencies, RelationalDependencies,
+        (Microsoft.EntityFrameworkCore.Query.RelationalQueryCompilationContext)queryCompilationContext);
+  }
+
+  /// <summary>
+  /// Before Whizbang's steps, turns the id each setter's <c>to_jsonb</c> reads into a constant: <see cref="Order"/> for the
+  /// variable named <c>constantOrder</c>, null for the one named <c>constantNull</c>.
+  /// </summary>
+  private sealed class ConstantSetterPostprocessor(
+      Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryTranslationPostprocessorDependencies relationalDependencies,
+      Microsoft.EntityFrameworkCore.Query.RelationalQueryCompilationContext queryCompilationContext)
+      : Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.ContainmentPostprocessor(
+        dependencies, relationalDependencies, queryCompilationContext) {
+    private static int _replaced;
+
+    public static TestOrderId Order { get; } = new(new Guid("01a203cc-54ef-7441-8295-5a6cdae706e6"));
+
+    public static int Replaced => Volatile.Read(ref _replaced);
+
+    public override System.Linq.Expressions.Expression Process(System.Linq.Expressions.Expression query) =>
+      base.Process(new ToConstant().Visit(query));
+
+    private sealed class ToConstant : System.Linq.Expressions.ExpressionVisitor {
+      protected override System.Linq.Expressions.Expression VisitExtension(System.Linq.Expressions.Expression node) {
+        if (node is Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlFunctionExpression {
+          Name: "to_jsonb", Arguments: [Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlParameterExpression { TypeMapping: WhizbangIdTypeMapping } id]
+        } toJsonb && (id.Name.Contains("constantOrder", StringComparison.Ordinal) || id.Name.Contains("constantNull", StringComparison.Ordinal))) {
+          Interlocked.Increment(ref _replaced);
+          object? value = id.Name.Contains("constantOrder", StringComparison.Ordinal) ? Order : null;
+          return toJsonb.Update(toJsonb.Instance, [new Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlConstantExpression(value, id.Type, id.TypeMapping)]);
+        }
+        return base.VisitExtension(node);
+      }
+    }
+  }
+
   /// <summary>An application's query postprocessor factory of its own, not derived from Whizbang's.</summary>
   private sealed class OwnPostprocessorFactory(
       Microsoft.EntityFrameworkCore.Query.QueryTranslationPostprocessorDependencies dependencies,
