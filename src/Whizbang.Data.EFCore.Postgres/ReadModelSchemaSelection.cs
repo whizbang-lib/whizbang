@@ -24,6 +24,41 @@ public static class ReadModelSchemaSelection {
       IEnumerable<Type> models,
       IReadOnlyList<(Type Model, string Table)> readModels,
       IReadOnlyList<(string Name, string Sql)> entries,
-      string contextName) =>
-    throw new NotImplementedException();
+      string contextName) {
+    ArgumentNullException.ThrowIfNull(models);
+    ArgumentNullException.ThrowIfNull(readModels);
+    ArgumentNullException.ThrowIfNull(entries);
+    var statements = new List<string>();
+    var tables = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var model in models) {
+      var table = _tableOf(model, readModels)
+        ?? throw new ArgumentException(
+          $"{Whizbang.Core.TypeNameFormatter.ForLog(model)} is not the read model of any perspective of {contextName}.", nameof(models));
+      if (!tables.Add(table)) {
+        continue;
+      }
+      var sql = _sqlOf(table, entries)
+        ?? throw new InvalidOperationException($"The read model table {table} of {contextName} has no generated schema.");
+      statements.Add(sql);
+    }
+    return statements;
+  }
+
+  private static string? _tableOf(Type model, IReadOnlyList<(Type Model, string Table)> readModels) {
+    foreach (var (candidate, table) in readModels) {
+      if (candidate == model) {
+        return table;
+      }
+    }
+    return null;
+  }
+
+  private static string? _sqlOf(string table, IReadOnlyList<(string Name, string Sql)> entries) {
+    foreach (var (name, sql) in entries) {
+      if (string.Equals(name, table, StringComparison.Ordinal)) {
+        return sql;
+      }
+    }
+    return null;
+  }
 }

@@ -2771,6 +2771,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         _ensureRequiredExtensionsStatement(dbContext, matchingPerspectives.Any(p => p.PhysicalFields.Any(f => f.IsVector))));
       // Replace PERSPECTIVE_ENTRIES region with per-perspective (name, sql) tuples for hash tracking
       template = TemplateUtilities.ReplaceRegion(template, "PERSPECTIVE_ENTRIES", perspectiveEntriesCode);
+      // #2774: each read model with its table, so a test can create the schema of the models it names.
+      template = TemplateUtilities.ReplaceRegion(template, "READ_MODEL_TABLES", _generateReadModelTablesCode(matchingPerspectives));
       // The objects that SQL builds, declared to the managed-object ledger so the reconcile can retire the rest.
       template = TemplateUtilities.ReplaceRegion(template, "MANAGED_OBJECTS",
         _generateManagedObjectsCode(matchingPerspectives, dbContext.Schema));
@@ -3780,6 +3782,16 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/RecursivePerspectiveRebuildNoticeGenerationTests.cs:EveryPerspectiveOverARecursiveModel_IsListedWithItsTableAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/RecursivePerspectiveRebuildNoticeGenerationTests.cs:AContextWithNoRecursiveModel_ListsNothingAsync</tests>
+  /// <summary>Each perspective's read model with its table, one line per model (#2774).</summary>
+  private static string _generateReadModelTablesCode(IReadOnlyList<PerspectiveModelInfo> perspectives) {
+    var sb = new StringBuilder();
+    foreach (var perspective in perspectives.GroupBy(p => p.ModelTypeName, StringComparer.Ordinal).Select(g => g.First())
+               .OrderBy(p => p.ModelTypeName, StringComparer.Ordinal)) {
+      sb.AppendLine($"      (typeof({perspective.ModelTypeName}), {SymbolDisplay.FormatLiteral(perspective.TableName, quote: true)}),");
+    }
+    return sb.ToString();
+  }
+
   private static string _generateRecursivePerspectivesCode(IReadOnlyList<PerspectiveModelInfo> perspectives) {
     var sb = new StringBuilder();
     foreach (var perspective in perspectives.Where(p => p.IsRecursive).OrderBy(p => p.PerspectiveClrTypeName, StringComparer.Ordinal)) {

@@ -87,6 +87,46 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       dbContext, logger, initConnectionString, serviceProvider, commandTimeoutSeconds, cancellationToken);
   }
 
+  /// <summary>
+  /// Creates the real schema of the named read models in this context's database, without a host (#2774): the
+  /// framework's own schema, applied as a start that holds the application's schema applies it, then each named model's
+  /// table from the same generated SQL the schema pass runs, with every index, side table and view its storage layout
+  /// declares. No other read model's table is created.
+  /// </summary>
+  /// <remarks>
+  /// For a test of SQL that reads read models directly: the layout is the framework's, never a copy of it. Idempotent;
+  /// calling it again re-applies the named models' SQL, as a later start would.
+  /// </remarks>
+  /// <param name="dbContext">The __DBCONTEXT_CLASS__ instance.</param>
+  /// <param name="models">The read model types to create, each the model of one of this context's perspectives.</param>
+  /// <param name="logger">Optional logger.</param>
+  /// <param name="initConnectionString">Optional direct connection string, as for EnsureWhizbangDatabaseInitializedAsync.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>operations/testing/read-model-sql#creating-the-real-schema</docs>
+  public static async Task CreateWhizbangReadModelSchemaAsync(
+    this __DBCONTEXT_FQN__ dbContext,
+    global::System.Collections.Generic.IEnumerable<Type> models,
+    ILogger? logger = null,
+    string? initConnectionString = null,
+    CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(dbContext);
+    var statements = global::Whizbang.Data.EFCore.Postgres.ReadModelSchemaSelection.Select(models, GetReadModelTables(), GetPerspectiveEntries(), "__DBCONTEXT_CLASS__");
+    await using (var turn = await Whizbang.Data.EFCore.Postgres.SchemaInitializationBarrier.EnterAsync(
+      dbContext, null, "__SCHEMA__", logger, cancellationToken)) {
+      await _ensureWhizbangDatabaseInitializedCoreAsync(
+        dbContext, logger, initConnectionString, null, null, cancellationToken, frameworkOnly: true);
+    }
+    var segmentConnectionFactory = Whizbang.Data.EFCore.Postgres.SchemaBoundaryConnections.Resolve(dbContext, initConnectionString, null);
+    await dbContext.Database.OpenConnectionAsync(cancellationToken);
+    try {
+      foreach (var sql in statements) {
+        await _applySchemaSqlAsync(dbContext, segmentConnectionFactory, sql, logger, cancellationToken);
+      }
+    } finally {
+      await dbContext.Database.CloseConnectionAsync();
+    }
+  }
+
   /// <summary>The initialization itself, run inside the in-process barrier.</summary>
   private static async Task _ensureWhizbangDatabaseInitializedCoreAsync(
     __DBCONTEXT_FQN__ dbContext,
@@ -94,7 +134,8 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     string? initConnectionString,
     IServiceProvider? serviceProvider,
     int? commandTimeoutSeconds,
-    CancellationToken cancellationToken) {
+    CancellationToken cancellationToken,
+    bool frameworkOnly = false) {
 
     // The managed-object reconcile's settings, read before anything touches the database: a setting that is not one
     // fails the start here, before this instance registers itself or migrates, as on the Dapper driver.
@@ -110,7 +151,8 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     var incompatibilityOverride = assessment?.OverriddenReason;
     // #2553: W! first. The application's schema stood down, or is served as it is: this start applies the W! migrations
     // alone, and leaves every perspective table, association, registry and stored form as it is.
-    var applicationHeld = assessment?.HoldsApplication == true;
+    // #2774: a test's creation of named read models applies the framework's schema alone, as a held application does.
+    var applicationHeld = assessment?.HoldsApplication == true || frameworkOnly;
     _applicationHeld.Value = applicationHeld;
     _schemaCommandTimeout.Value = commandTimeoutSeconds ?? Whizbang.Data.Postgres.SchemaCommandTimeout.Resolve(initConnectionString);
     _ledgerApplicationVersion.Value = Whizbang.Data.Postgres.SchemaLedgerVersion.ApplicationVersionOf(serviceProvider);
@@ -1591,6 +1633,18 @@ END $$;
   /// <docs>fundamentals/perspectives/vector-fields#pgvector-extension</docs>
   public static global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Capabilities.ActiveCapabilityRequirement> GetCapabilityRequirements() =>
     global::Whizbang.Data.Postgres.PostgresSchemaRequirements.From(__VECTOR_COLUMNS__, GetPerspectiveEntries());
+
+  /// <summary>
+  /// Each perspective's read model with the table its schema SQL is recorded under (#2774), embedded by the source
+  /// generator.
+  /// </summary>
+  private static (Type Model, string Table)[] GetReadModelTables() {
+    return new (Type Model, string Table)[] {
+      #region READ_MODEL_TABLES
+      // Read models and their tables will be embedded here by the source generator
+      #endregion
+    };
+  }
 
   /// <summary>
   /// Returns per-perspective (name, sql) entries for individual hash tracking.
