@@ -392,8 +392,9 @@ BEGIN
      AND EXISTS (
        SELECT 1 FROM __SCHEMA__.wh_service_instances si
        WHERE si.instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l)
-         AND NOT (jsonb_typeof(si.metadata -> 'read_contract_level') = 'number'
-                  AND (si.metadata ->> 'read_contract_level')::NUMERIC >= 1)) THEN
+         -- An instance with no marker is an earlier release: the comparison is null for it, so it is spelled out.
+         AND NOT COALESCE(jsonb_typeof(si.metadata -> 'read_contract_level') = 'number'
+                          AND (si.metadata ->> 'read_contract_level')::NUMERIC >= 1, false)) THEN
     RAISE EXCEPTION USING
       ERRCODE = 'lock_not_available',
       MESSAGE = format('Whizbang: the read contract of %s waits for a rebuild an earlier release is running (its shadow '

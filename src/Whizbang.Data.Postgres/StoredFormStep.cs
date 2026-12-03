@@ -274,11 +274,15 @@ public sealed class StoredFormStep {
       }
       sb.Append(CultureInfo.InvariantCulture, $"    SELECT count(*) INTO v_count FROM {c.QualifiedTable} WHERE {col} IS NOT NULL;\n");
       // The views over the store (its read contract, #2773) depend on the column; they go and are defined again.
+      sb.Append(CultureInfo.InvariantCulture, $"    IF to_regprocedure({SqlText.Literal(SqlText.Identifier(c.Schema) + ".wh_drop_shared_vector_view(text)")}) IS NOT NULL THEN\n");
       sb.Append(CultureInfo.InvariantCulture,
-        $"    PERFORM {SqlText.Identifier(c.Schema)}.wh_drop_shared_vector_view({SqlText.Literal(c.TableName)});\n");
+        $"      PERFORM {SqlText.Identifier(c.Schema)}.wh_drop_shared_vector_view({SqlText.Literal(c.TableName)});\n");
+      sb.Append("    END IF;\n");
       sb.Append(CultureInfo.InvariantCulture, $"    ALTER TABLE {c.QualifiedTable} ALTER COLUMN {col} TYPE {columnType} USING ({conversion});\n");
+      sb.Append(CultureInfo.InvariantCulture, $"    IF to_regprocedure({SqlText.Literal(SqlText.Identifier(c.Schema) + ".wh_define_shared_vector_view(text)")}) IS NOT NULL THEN\n");
       sb.Append(CultureInfo.InvariantCulture,
-        $"    PERFORM {SqlText.Identifier(c.Schema)}.wh_define_shared_vector_view({SqlText.Literal(c.TableName)});\n");
+        $"      PERFORM {SqlText.Identifier(c.Schema)}.wh_define_shared_vector_view({SqlText.Literal(c.TableName)});\n");
+      sb.Append("    END IF;\n");
       sb.Append("    v_touched := v_touched + v_count;\n");
       sb.Append("    v_changed := true;\n");
       sb.Append(END_IF);

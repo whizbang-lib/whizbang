@@ -221,7 +221,7 @@ public class PhysicalColumnBackfillIntegrationTests {
   public async Task AddColumn_OnATableThatPredatesIt_AddsTheColumn_AndIsIdempotentAsync() {
     await using var conn = new NpgsqlConnection(_connectionString);
     await conn.OpenAsync();
-    await conn.ExecuteAsync($"SELECT wh_drop_read_contract('{TABLE}'); ALTER TABLE {TABLE} DROP COLUMN count");
+    await conn.ExecuteAsync($"ALTER TABLE {TABLE} DROP COLUMN count");
 
     await conn.ExecuteAsync(PhysicalColumnSql.AddColumn(TABLE, "count", "INTEGER"));
     await conn.ExecuteAsync(PhysicalColumnSql.AddColumn(TABLE, "count", "INTEGER"));

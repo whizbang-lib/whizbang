@@ -77,7 +77,7 @@ public class JsonbColumnStorageIntegrationTests {
       ColumnType: "jsonb", Storage: "MAIN", MaxBytes: 4096);
     var statements = ColumnStorageSql.ForTable(TABLE, new TableStorageInfo("lz4", 512,
         AutovacuumVacuumThreshold: 500, AutovacuumVacuumScaleFactor: 0, ToastAutovacuumVacuumThreshold: 300, FillFactor: 90))
-      .Concat(ColumnStorageSql.ForColumn(TABLE, TABLE, field));
+      .Concat(ColumnStorageSql.ForColumn(TABLE, Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE), field));
 
     await _execAsync("""
       CREATE TABLE ddl_seen (tag text, identity text);
@@ -113,7 +113,7 @@ public class JsonbColumnStorageIntegrationTests {
     }
     await _execAsync($"""
       ALTER TABLE {TABLE} SET (fillfactor = 70);
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
 
     await _initializeAsync();
@@ -125,7 +125,7 @@ public class JsonbColumnStorageIntegrationTests {
 
     await _execAsync($"""
       UPDATE wh_settings SET setting_value = '' WHERE setting_key = 'pending_table_rewrites';
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
     await _initializeAsync();
 
@@ -437,7 +437,7 @@ public class JsonbColumnStorageIntegrationTests {
     await _execAsync($"""
       ALTER TABLE {TABLE} DROP CONSTRAINT ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size;
       ALTER TABLE {TABLE} ADD CONSTRAINT ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size CHECK (pg_column_size(grid_filter) <= 10) NOT VALID;
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
 
     await _initializeAsync();
@@ -482,7 +482,7 @@ public class JsonbColumnStorageIntegrationTests {
       INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version, grid_filter, labels, tags, stamp)
       VALUES ('{id}', '{DOCUMENT}', '{EMPTY}', '{EMPTY}', now(), now(), now(), now(), 1,
               'System.Collections.Generic.Dictionary`2[System.String,System.String[]]', '[]', '[]', now());
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
 
     await _initializeAsync();
@@ -495,7 +495,7 @@ public class JsonbColumnStorageIntegrationTests {
     await Assert.That(await _scalarAsync($"SELECT grid_filter::text FROM {TABLE} WHERE id = '{id}'"))
       .IsEqualTo("{\"region\": [\"north\"]}");
 
-    await _execAsync($"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}'");
+    await _execAsync($"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}'");
     await _initializeAsync();
 
     await Assert.That(await _scalarAsync($"SELECT count(*) FROM pg_attribute WHERE attrelid = '{TABLE}'::regclass AND attname LIKE 'grid_filter%' AND NOT attisdropped"))
@@ -514,7 +514,7 @@ public class JsonbColumnStorageIntegrationTests {
       ALTER TABLE {SPLIT} ADD COLUMN labels TEXT;
       INSERT INTO {SPLIT} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version, labels)
       VALUES ('{id}', '{EMPTY}', '{EMPTY}', '{EMPTY}', now(), now(), now(), now(), 1, 'System.Collections.Generic.List`1[Label]');
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{SPLIT}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(SPLIT)}';
       """);
 
     await _initializeAsync();

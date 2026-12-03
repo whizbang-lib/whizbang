@@ -239,8 +239,8 @@ public class StoredFormMigrationTests {
 
   [Test]
   public async Task RetypeColumn_ToText_AndToANumber_BlockingWhatCannotConvertAsync() {
-    await _executeAsync("ALTER TABLE wh_per_thing__store ADD COLUMN status integer, ADD COLUMN qty text, ADD COLUMN stage integer");
-    await _executeAsync("INSERT INTO wh_per_thing__store (id, data, status, qty, stage) VALUES (1, '{}', 7, '12', 0), (2, '{}', NULL, NULL, 2), (3, '{}', 8, '4.0', 9)");
+    await _executeAsync("ALTER TABLE wh_per_thing ADD COLUMN status integer, ADD COLUMN qty text, ADD COLUMN stage integer");
+    await _executeAsync("INSERT INTO wh_per_thing (id, data, status, qty, stage) VALUES (1, '{}', 7, '12', 0), (2, '{}', NULL, NULL, 2), (3, '{}', 8, '4.0', 9)");
 
     var log = await _applyAsync(
       _generated("wh_per_thing.Status:Int32->String", StoredFormStep.RetypeColumn("status", "TEXT", number: null)),
@@ -260,8 +260,8 @@ public class StoredFormMigrationTests {
 
   [Test]
   public async Task RetypeColumn_AValueThatIsNotANumber_BlocksNamingTheColumnAsync() {
-    await _executeAsync("ALTER TABLE wh_per_thing__store ADD COLUMN qty text");
-    await _executeAsync("INSERT INTO wh_per_thing__store (id, data, qty) VALUES (1, '{}', '12'), (2, '{}', 'lots'), (3, '{}', '2.5')");
+    await _executeAsync("ALTER TABLE wh_per_thing ADD COLUMN qty text");
+    await _executeAsync("INSERT INTO wh_per_thing (id, data, qty) VALUES (1, '{}', '12'), (2, '{}', 'lots'), (3, '{}', '2.5')");
 
     var failure = await Assert.That(() => _applyOnlyAsync(_generated("wh_per_thing.Qty:String->Int32",
       StoredFormStep.RetypeColumn("qty", "INTEGER", StoredNumber.Int32)))).Throws<StoredFormConversionBlockedException>();
@@ -275,8 +275,8 @@ public class StoredFormMigrationTests {
 
   [Test]
   public async Task RetypeColumn_ToADecimal_KeepsTheFractionAsync() {
-    await _executeAsync("ALTER TABLE wh_per_thing__store ADD COLUMN price text");
-    await _executeAsync("INSERT INTO wh_per_thing__store (id, data, price) VALUES (1, '{}', '2.50')");
+    await _executeAsync("ALTER TABLE wh_per_thing ADD COLUMN price text");
+    await _executeAsync("INSERT INTO wh_per_thing (id, data, price) VALUES (1, '{}', '2.50')");
 
     await _applyAsync(_generated("wh_per_thing.Price:String->Decimal", StoredFormStep.RetypeColumn("price", "NUMERIC", StoredNumber.Decimal)));
 
@@ -285,8 +285,8 @@ public class StoredFormMigrationTests {
 
   [Test]
   public async Task RenameColumn_RenamesOnlyWhenTheOldExistsAndTheNewDoesNotAsync() {
-    await _executeAsync("ALTER TABLE wh_per_thing__store ADD COLUMN name text");
-    await _executeAsync("INSERT INTO wh_per_thing__store (id, data, name) VALUES (1, '{}', 'a')");
+    await _executeAsync("ALTER TABLE wh_per_thing ADD COLUMN name text");
+    await _executeAsync("INSERT INTO wh_per_thing (id, data, name) VALUES (1, '{}', 'a')");
 
     var log = await _applyAsync(_generated("wh_per_thing.DisplayName:renamed-from:Name", StoredFormStep.RenameColumn("name", "display_name")));
 
@@ -477,9 +477,9 @@ public class StoredFormMigrationTests {
 
     await Assert.That(built).IsEqualTo(2);
     await Assert.That(await _indexDefinitionAsync("idx_thing_stage_json")).IsEqualTo(
-      "CREATE INDEX idx_thing_stage_json ON public.wh_per_thing__store USING btree (((data ->> 'Stage'::text)))");
+      "CREATE INDEX idx_thing_stage_json ON public.wh_per_thing USING btree (((data ->> 'Stage'::text)))");
     await Assert.That(await _indexDefinitionAsync("idx_thing_stage_label")).IsEqualTo(
-      "CREATE INDEX idx_thing_stage_label ON public.wh_per_thing__store USING btree (((data ->> 'Stage'::text)), ((data ->> 'Label'::text)))");
+      "CREATE INDEX idx_thing_stage_label ON public.wh_per_thing USING btree (((data ->> 'Stage'::text)), ((data ->> 'Label'::text)))");
     await Assert.That(string.Join("\n", rebuildLog.Messages)).Contains("built idx_thing_stage_json on public.wh_per_thing concurrently");
     await _seedAsync("""{"Stage": "Open"}""");
 
@@ -493,7 +493,7 @@ public class StoredFormMigrationTests {
     await _executeAsync($"CREATE INDEX idx_thing_qty_json ON {TABLE} (((data ->> 'Qty')::bigint))");
     await _executeAsync($"CREATE INDEX operator_qty ON {TABLE} (((data ->> 'Qty')::integer))");
     await _executeAsync($"CREATE INDEX idx_thing_other_json ON {TABLE} (((data ->> 'Other')::integer))");
-    const string CREATE = "CREATE INDEX IF NOT EXISTS {0} ON public.wh_per_thing__store (((data ->> 'Qty')::bigint));";
+    const string CREATE = "CREATE INDEX IF NOT EXISTS {0} ON public.wh_per_thing (((data ->> 'Qty')::bigint));";
 
     var log = await _applyAsync(_generated("wh_per_thing.Qty:Int32->Int64",
       StoredFormStep.ReplaceIndex("Qty", "bigint", "idx_thing_qty_json", string.Format(System.Globalization.CultureInfo.InvariantCulture, CREATE, "idx_thing_qty_json")),
@@ -542,7 +542,7 @@ public class StoredFormMigrationTests {
   [Test]
   public async Task Rebuild_ForATableNotCreatedYet_IsSkipped_AndWithNothingToRebuildOpensNothingAsync() {
     var migration = StoredFormMigrationSql.Generated("public", "wh_per_absent", "m", StoredFormStep.ReplaceIndex("Label", null, "idx_absent_label_json",
-      "CREATE INDEX IF NOT EXISTS idx_absent_label_json ON public.wh_per_absent__store ((data ->> 'Label'));"), StoredFormStep.ToText("Label"));
+      "CREATE INDEX IF NOT EXISTS idx_absent_label_json ON public.wh_per_absent ((data ->> 'Label'));"), StoredFormStep.ToText("Label"));
 
     await Assert.That(await StoredFormIndexRebuild.ApplyAsync(() => new NpgsqlConnection(_connectionString), [migration], TIMEOUT_SECONDS))
       .IsEqualTo(0);

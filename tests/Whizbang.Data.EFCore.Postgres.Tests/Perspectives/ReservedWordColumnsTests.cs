@@ -134,7 +134,7 @@ public class ReservedWordColumnsTests {
       ALTER TABLE {{TABLE}} DROP COLUMN "only", DROP COLUMN "order";
       INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version)
       VALUES (gen_random_uuid(), '{"Only":"o","Order":7}', '{}', '{}', now(), now(), now(), now(), 1);
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{{TABLE}}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}}';
       """);
 
     await _initializeAsync();
