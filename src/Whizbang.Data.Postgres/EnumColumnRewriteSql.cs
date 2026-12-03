@@ -106,6 +106,8 @@ public static class EnumColumnRewriteSql {
               'Column %s of %s holds values that are neither {expected} of %s nor a number, so it cannot be converted to the number the enumeration is now stored as: %s. Correct or clear those values, then restart.',
               '{column}', '{schema}.{table}', '{enumName}', wh_bad);
           END IF;
+          -- The views over the store (its read contract, #2773) depend on the column; they go and are defined again.
+          PERFORM {SqlText.Identifier(schema)}.wh_drop_shared_vector_view('{table}');
           BEGIN
             ALTER TABLE {qualified} ALTER COLUMN {col} TYPE {columnType}
               USING ({conversion});
@@ -113,6 +115,7 @@ public static class EnumColumnRewriteSql {
             RAISE EXCEPTION USING ERRCODE = '{BLOCKED_SQL_STATE}', MESSAGE = format(
               'Column %s of %s could not be converted to %s: %s', '{column}', '{schema}.{table}', '{columnType}', SQLERRM);
           END;
+          PERFORM {SqlText.Identifier(schema)}.wh_define_shared_vector_view('{table}');
           {IndexStatistics.MarkRewrittenSql($"'{schema}'", $"'{table}'")}
           RAISE NOTICE '%: column % converted from enumeration names to numbers', '{table}', '{column}';
         END IF;
