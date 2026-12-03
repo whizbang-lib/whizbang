@@ -51,7 +51,7 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
         predicate: static (node, _) => node is ClassDeclarationSyntax,
         transform: static (ctx, ct) => _definitionOf(ctx, ct));
     var uses = context.SyntaxProvider.CreateSyntaxProvider(
-        predicate: IsLockUseCandidate,
+        predicate: static (node, _) => IsLockUseCandidate(node),
         transform: static (ctx, ct) => _usesOf(ctx, ct))
       .Where(static info => info is not null);
 
@@ -64,9 +64,8 @@ public class LockDiscoveryGenerator : IIncrementalGenerator {
   /// HoldsLock (generic), so the semantic pass runs on almost nothing else.
   /// </summary>
   /// <param name="node">The node.</param>
-  /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Whether it may declare a lock use.</returns>
-  public static bool IsLockUseCandidate(SyntaxNode node, CancellationToken cancellationToken) =>
+  public static bool IsLockUseCandidate(SyntaxNode node) =>
     node is TypeDeclarationSyntax { AttributeLists.Count: > 0 } type
     && type.AttributeLists.SelectMany(static l => l.Attributes).Any(static a => _lastName(a.Name) is { } name
       && (name.StartsWith("TakesLock", StringComparison.Ordinal) || name.StartsWith("ReleasesLock", StringComparison.Ordinal)

@@ -89,10 +89,4 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       _ = await CancelSagaAsync(ctx, "lost lock " + string.Join(", ", fatal), cancellationToken).ConfigureAwait(false);
     }
   }
-
-  [LoggerMessage(EventId = 15, Level = LogLevel.Error, Message = "Could not release the locks of {SagaName} {SagaId} after its ending was decided; the run still ended, and its holdings are freed once their leases run out")]
-  private static partial void LogLockReleaseFailed(ILogger logger, string SagaName, Guid SagaId, Exception exception);
-
-  [LoggerMessage(EventId = 14, Level = LogLevel.Warning, Message = "{SagaName} {SagaId} lost lock {LockName}, which another holder took; its loss rule is {OnLost}")]
-  private static partial void LogLockLost(ILogger logger, string SagaName, Guid SagaId, string LockName, SagaLockLoss OnLost, Exception? exception);
 }

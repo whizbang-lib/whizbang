@@ -2159,6 +2159,13 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   // ── LoggerMessage source-gen partials ────────────────────────────────
 
+  [LoggerMessage(EventId = 15, Level = LogLevel.Error, Message = "Could not release the locks of {SagaName} {SagaId} after its ending was decided; the run still ended, and its holdings are freed once their leases run out")]
+  private static partial void LogLockReleaseFailed(ILogger logger, string SagaName, Guid SagaId, Exception exception);
+
+  [LoggerMessage(EventId = 14, Level = LogLevel.Warning, Message = "{SagaName} {SagaId} lost lock {LockName}, which another holder took; its loss rule is {OnLost}")]
+  private static partial void LogLockLost(ILogger logger, string SagaName, Guid SagaId, string LockName, SagaLockLoss OnLost, Exception? exception);
+
+
   [LoggerMessage(EventId = 6, Level = LogLevel.Warning, Message = "Stranded-saga sweep could not check {SagaName} saga {SagaId} in tenant {TenantId}; the other sagas were still swept and this one retries next cycle")]
   private static partial void LogStrandedSagaSweepFailed(ILogger logger, string SagaName, Guid SagaId, string? TenantId, Exception exception);
 

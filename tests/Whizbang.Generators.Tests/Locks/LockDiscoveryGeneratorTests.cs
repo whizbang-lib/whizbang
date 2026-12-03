@@ -257,7 +257,7 @@ public class LockDiscoveryGeneratorTests {
   [Test]
   public async Task IsLockUseCandidate_MatchesTheThreeGenericAttributes_QualifiedOrNot_AndNothingElseAsync() {
     static bool Candidate(string source) => CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes()
-      .Any(n => LockDiscoveryGenerator.IsLockUseCandidate(n, default));
+      .Any(n => LockDiscoveryGenerator.IsLockUseCandidate(n));
 
     await Assert.That(Candidate("[TakesLock<L>] record A;")).IsTrue();
     await Assert.That(Candidate("[Whizbang.Core.Locks.ReleasesLock<L>] class A {}")).IsTrue();
@@ -388,7 +388,7 @@ public class LockDiscoveryGeneratorTests {
   [Test]
   public async Task IsSagaLockCandidate_MatchesHoldsLock_QualifiedOrNot_AndNothingElseAsync() {
     static bool Candidate(string source) => CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes()
-      .Any(n => LockDiscoveryGenerator.IsLockUseCandidate(n, default));
+      .Any(n => LockDiscoveryGenerator.IsLockUseCandidate(n));
 
     await Assert.That(Candidate("[HoldsLock<L>] partial class A;")).IsTrue();
     await Assert.That(Candidate("[Whizbang.Core.Locks.HoldsLockAttribute<L>] class A {}")).IsTrue();
