@@ -235,12 +235,12 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_balance"));
+            "wh_per_rebuild_balance__store"));
 
     services.AddScoped<IPerspectiveStore<RebuildInventoryModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_inventory"));
+            "wh_per_rebuild_inventory__store"));
 
     // Register the perspectives and their source-generated runners. Use reflection to locate
     // the generated runner types so this file compiles even when the generator hasn't produced
@@ -308,11 +308,11 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_balance"));
+            "wh_per_rebuild_balance__store"));
     services.AddScoped<IPerspectiveStore<RebuildInventoryModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_inventory"));
+            "wh_per_rebuild_inventory__store"));
 
     services.AddScoped<RebuildBalancePerspective>();
     services.AddScoped<RebuildInventoryPerspective>();

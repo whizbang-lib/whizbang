@@ -27,10 +27,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard3")]
 public partial class SetBasedPerspectiveWriteSinkTests : EFCoreTestBase {
-  private const string ACTION_TABLE = "wh_per_action_test";
-  private const string VERSIONED_TABLE = "wh_per_versioned_item";
-  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted";
-  private const string SPLIT_TABLE = "wh_per_init_only_split";
+  private const string ACTION_TABLE = "wh_per_action_test__store";
+  private const string VERSIONED_TABLE = "wh_per_versioned_item__store";
+  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted__store";
+  private const string SPLIT_TABLE = "wh_per_init_only_split__store";
 
   // A fixed event time, so stored metadata and business time are the same on every run.
   private static readonly DateTime _eventAt = new(2026, 11, 10, 12, 0, 0, DateTimeKind.Utc);

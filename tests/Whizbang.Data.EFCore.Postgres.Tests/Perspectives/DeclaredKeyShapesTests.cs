@@ -55,7 +55,7 @@ public class DeclaredKeyShapesTests {
     await using var context = _context();
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)
-      .Single(t => t.Table == "wh_per_declared_picture");
+      .Single(t => t.Table == "wh_per_declared_picture__store");
 
     var data = table.Columns.Single(c => c.Column == "data").Shape.Describe();
     await Assert.That(data).Contains("\"title\"").And.Contains("\"Objects\":[{")
@@ -70,7 +70,7 @@ public class DeclaredKeyShapesTests {
     await using var context = _context();
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)
-      .Single(t => t.Table == "wh_per_declared_sketch");
+      .Single(t => t.Table == "wh_per_declared_sketch__store");
 
     await Assert.That(table.Columns.Single(c => c.Column == "data").Shape.Describe())
       .Contains("\"Points\":[{").And.Contains("\"x\"!").And.Contains("\"y\"!").And.Contains("\"title\"");
@@ -97,7 +97,7 @@ public class DeclaredKeyShapesTests {
       .Options);
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)
-      .Single(t => t.Table == "wh_per_jsonb_extracted_item");
+      .Single(t => t.Table == "wh_per_jsonb_extracted_item__store");
 
     await Assert.That(table.Columns.Select(c => c.Column)).Contains("labels").And.Contains("place")
       .Because("a column holding objects is read by the serializer, so its keys are declared ones");
@@ -118,7 +118,7 @@ public class DeclaredKeyShapesTests {
   [Test]
   public async Task AModelNothingDescribes_HasNoTableAsync() {
     var tables = DeclaredKeyTable.ForSerializedModels(
-      [new PerspectiveDocumentModel("wh_per_unknown", typeof(DeclaredKeyShapesTests))], PerspectiveDocumentSerialization.Options);
+      [new PerspectiveDocumentModel("wh_per_unknown__store", typeof(DeclaredKeyShapesTests))], PerspectiveDocumentSerialization.Options);
 
     await Assert.That(tables.Single().Columns.Select(c => c.Column)).DoesNotContain("data")
       .Because("a type the serializer cannot describe contributes no document");
@@ -126,9 +126,9 @@ public class DeclaredKeyShapesTests {
 
   [Test]
   public async Task TheJournalName_ChangesWithTheShapeAsync() {
-    var a = new DeclaredKeyTable("wh_per_a", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
-    var b = new DeclaredKeyTable("wh_per_a", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x", IsRequired: true)))]);
-    var c = new DeclaredKeyTable("wh_per_a", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
+    var a = new DeclaredKeyTable("wh_per_a__store", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
+    var b = new DeclaredKeyTable("wh_per_a__store", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x", IsRequired: true)))]);
+    var c = new DeclaredKeyTable("wh_per_a__store", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
 
     await Assert.That(a.JournalName).IsNotEqualTo(b.JournalName)
       .Because("a model that declares something new is checked again, once");

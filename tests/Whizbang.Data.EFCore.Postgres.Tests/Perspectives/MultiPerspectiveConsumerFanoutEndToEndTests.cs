@@ -93,15 +93,15 @@ public class MultiPerspectiveConsumerFanoutEndToEndTests : EFCoreTestBase {
     });
 
     await using var sharedContext = CreateDbContext();
-    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar");
-    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list");
+    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar__store");
+    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list__store");
 
     var sp = _buildPerspectiveSp();
     var scalarRunner = CreateRunnerByName("ConsumerScalarPerspectiveRunner", sp, eventStore, scalarStore);
     var listRunner = CreateRunnerByName("ConsumerListPerspectiveRunner", sp, eventStore, listStore);
 
-    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar", null, ct);
-    await listRunner.RunAsync(streamId, "wh_per_consumer_list", null, ct);
+    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar__store", null, ct);
+    await listRunner.RunAsync(streamId, "wh_per_consumer_list__store", null, ct);
 
     await using var verify = CreateDbContext();
     var savedScalar = await verify.Set<PerspectiveRow<ConsumerScalarModel>>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == streamId, ct);
@@ -135,14 +135,14 @@ public class MultiPerspectiveConsumerFanoutEndToEndTests : EFCoreTestBase {
 
     var sp = _buildPerspectiveSp();
     await using (var scalarContext = CreateDbContext()) {
-      var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(scalarContext, "wh_per_consumer_scalar");
+      var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(scalarContext, "wh_per_consumer_scalar__store");
       var scalarRunner = CreateRunnerByName("ConsumerScalarPerspectiveRunner", sp, eventStore, scalarStore);
-      await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar", null, ct);
+      await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar__store", null, ct);
     }
     await using (var listContext = CreateDbContext()) {
-      var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(listContext, "wh_per_consumer_list");
+      var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(listContext, "wh_per_consumer_list__store");
       var listRunner = CreateRunnerByName("ConsumerListPerspectiveRunner", sp, eventStore, listStore);
-      await listRunner.RunAsync(streamId, "wh_per_consumer_list", null, ct);
+      await listRunner.RunAsync(streamId, "wh_per_consumer_list__store", null, ct);
     }
 
     await using var verify = CreateDbContext();
@@ -169,17 +169,17 @@ public class MultiPerspectiveConsumerFanoutEndToEndTests : EFCoreTestBase {
     });
 
     await using var sharedContext = CreateDbContext();
-    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar");
-    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list");
+    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar__store");
+    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list__store");
 
     var sp = _buildPerspectiveSp();
     var scalarRunner = CreateRunnerByName("ConsumerScalarPerspectiveRunner", sp, eventStore, scalarStore);
     var listRunner = CreateRunnerByName("ConsumerListPerspectiveRunner", sp, eventStore, listStore);
 
     // List FIRST
-    await listRunner.RunAsync(streamId, "wh_per_consumer_list", null, ct);
+    await listRunner.RunAsync(streamId, "wh_per_consumer_list__store", null, ct);
     // Then scalar
-    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar", null, ct);
+    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar__store", null, ct);
 
     await using var verify = CreateDbContext();
     var savedScalar = await verify.Set<PerspectiveRow<ConsumerScalarModel>>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == streamId, ct);
@@ -212,15 +212,15 @@ public class MultiPerspectiveConsumerFanoutEndToEndTests : EFCoreTestBase {
     });
 
     await using var sharedContext = CreateDbContext();
-    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar");
-    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list");
+    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar__store");
+    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list__store");
 
     var sp = _buildPerspectiveSp();
     var scalarRunner = CreateRunnerByName("ConsumerScalarPerspectiveRunner", sp, eventStore, scalarStore);
     var listRunner = CreateRunnerByName("ConsumerListPerspectiveRunner", sp, eventStore, listStore);
 
-    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar", null, ct);
-    await listRunner.RunAsync(streamId, "wh_per_consumer_list", null, ct);
+    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar__store", null, ct);
+    await listRunner.RunAsync(streamId, "wh_per_consumer_list__store", null, ct);
 
     await using var verify = CreateDbContext();
     var savedScalar = await verify.Set<PerspectiveRow<ConsumerScalarModel>>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == streamId, ct);
@@ -251,15 +251,15 @@ public class MultiPerspectiveConsumerFanoutEndToEndTests : EFCoreTestBase {
     });
 
     await using var sharedContext = CreateDbContext();
-    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar");
-    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list");
+    var scalarStore = new EFCorePostgresPerspectiveStore<ConsumerScalarModel>(sharedContext, "wh_per_consumer_scalar__store");
+    var listStore = new EFCorePostgresPerspectiveStore<ConsumerListModel>(sharedContext, "wh_per_consumer_list__store");
 
     var sp = _buildPerspectiveSp();
     var scalarRunner = CreateRunnerByName("ConsumerScalarPerspectiveRunner", sp, eventStore, scalarStore);
     var listRunner = CreateRunnerByName("ConsumerListPerspectiveRunner", sp, eventStore, listStore);
 
-    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar", null, ct);
-    await listRunner.RunAsync(streamId, "wh_per_consumer_list", null, ct);
+    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar__store", null, ct);
+    await listRunner.RunAsync(streamId, "wh_per_consumer_list__store", null, ct);
 
     await using var verifyAfterFirst = CreateDbContext();
     var firstScalar = await verifyAfterFirst.Set<PerspectiveRow<ConsumerScalarModel>>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == streamId, ct);
@@ -268,8 +268,8 @@ public class MultiPerspectiveConsumerFanoutEndToEndTests : EFCoreTestBase {
     var firstListVersion = firstList!.Version;
 
     // Re-run both — idempotency guard should make this a no-op
-    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar", null, ct);
-    await listRunner.RunAsync(streamId, "wh_per_consumer_list", null, ct);
+    await scalarRunner.RunAsync(streamId, "wh_per_consumer_scalar__store", null, ct);
+    await listRunner.RunAsync(streamId, "wh_per_consumer_list__store", null, ct);
 
     await using var verifyAfterRerun = CreateDbContext();
     var afterScalar = await verifyAfterRerun.Set<PerspectiveRow<ConsumerScalarModel>>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == streamId, ct);

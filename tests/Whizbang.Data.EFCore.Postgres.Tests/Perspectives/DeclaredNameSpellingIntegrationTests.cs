@@ -35,7 +35,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Shard1")]
 public class DeclaredNameSpellingIntegrationTests {
   private const string PICTURE = "wh_per_declared_picture__store";
-  private const string SKETCH = "wh_per_declared_sketch";
+  private const string SKETCH = "wh_per_declared_sketch__store";
   private const string EMPTY = "{}";
 
   private const string OLD_PICTURE =

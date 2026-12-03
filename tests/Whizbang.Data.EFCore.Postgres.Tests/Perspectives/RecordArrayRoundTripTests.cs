@@ -22,8 +22,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard4")]
 public class RecordArrayRoundTripTests {
-  private const string TABLE = "wh_per_record_array_document";
-  private const string PRIMITIVE_TABLE = "wh_per_primitive_array_document";
+  private const string TABLE = "wh_per_record_array_document__store";
+  private const string PRIMITIVE_TABLE = "wh_per_primitive_array_document__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;

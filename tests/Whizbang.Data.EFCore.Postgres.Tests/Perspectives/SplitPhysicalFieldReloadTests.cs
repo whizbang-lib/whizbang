@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <remarks>Driven through the generated runner, so the load, the apply and the write are the ones an application runs.</remarks>
 [Category("Shard2")]
 public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
-  private const string TABLE_NAME = "wh_per_split_reload";
+  private const string TABLE_NAME = "wh_per_split_reload__store";
 
   private static SplitReloadPerspectiveRunner _runner(InMemoryEventStore eventStore, WorkCoordinationDbContext context) {
     var services = new ServiceCollection();

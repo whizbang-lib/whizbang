@@ -30,8 +30,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [SuppressMessage("Readability", "RCS1118:Mark local variable as const",
   Justification = "Captured on purpose: a const local is inlined as a literal and the parameterized path would go untested.")]
 public class PhysicalJsonbContainmentIntegrationTests {
-  private const string EXTRACTED_TABLE = "wh_per_jsonb_extracted_item";
-  private const string SPLIT_TABLE = "wh_per_jsonb_split_item";
+  private const string EXTRACTED_TABLE = "wh_per_jsonb_extracted_item__store";
+  private const string SPLIT_TABLE = "wh_per_jsonb_split_item__store";
   private static readonly string[] _northEast = ["north", "east"];
   private static readonly string[] _west = ["west"];
 

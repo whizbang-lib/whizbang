@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class ReservedWordColumnsTests {
-  private const string TABLE = "wh_per_keyword_columns";
+  private const string TABLE = "wh_per_keyword_columns__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;
@@ -175,9 +175,9 @@ public class ReservedWordColumnsTests {
       VALUES ('{{id}}', '{}', '{}', '{}', now(), now(), 1, 'o', 7);
       """);
 
-    using (PerspectiveTableRedirect.Begin("wh_per_keyword_split", "wh_per_keyword_split_bg")) {
+    using (PerspectiveTableRedirect.Begin("wh_per_keyword_split__store", "wh_per_keyword_split_bg")) {
       await using var context = _context();
-      var store = new EFCorePostgresPerspectiveStore<KeywordSplitModel>(context, "wh_per_keyword_split");
+      var store = new EFCorePostgresPerspectiveStore<KeywordSplitModel>(context, "wh_per_keyword_split__store");
 
       var model = await store.GetByStreamIdAsync(id);
 

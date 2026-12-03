@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class JsonbColumnStorageIntegrationTests {
-  private const string TABLE = "wh_per_jsonb_extracted_item";
+  private const string TABLE = "wh_per_jsonb_extracted_item__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;
@@ -504,7 +504,7 @@ public class JsonbColumnStorageIntegrationTests {
   /// <summary>A Split model's document has no copy: the text column is kept as legacy and the jsonb column starts empty.</summary>
   [Test]
   public async Task AnEarlierTextColumnOnASplitModel_IsKeptAsLegacy_AndLeftForARebuildAsync() {
-    const string SPLIT = "wh_per_jsonb_split_item";
+    const string SPLIT = "wh_per_jsonb_split_item__store";
     const string EMPTY = "{}";
     var id = Guid.NewGuid();
     await _execAsync($"""
