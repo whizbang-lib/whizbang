@@ -30,6 +30,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 public class StrongIdContainmentTests {
   private const string TABLE = "wh_per_id_containment";
 
+  /// <summary>An empty JSON document, the default of the row's metadata and scope.</summary>
+  private const string EMPTY_DOCUMENT = "{}";
+
   private readonly TestOrderId _oldOrder = TestOrderId.New();
   private readonly TestOrderId _oldParent = TestOrderId.New();
   private readonly TestOrderId _newOrder = TestOrderId.New();
@@ -123,7 +126,7 @@ public class StrongIdContainmentTests {
     await using var command = new NpgsqlCommand($"""
       CREATE TABLE {TABLE} (
         id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
-        version integer NOT NULL DEFAULT 1, data jsonb NOT NULL, metadata jsonb NOT NULL DEFAULT '{"{}"}', scope jsonb NOT NULL DEFAULT '{"{}"}');
+        version integer NOT NULL DEFAULT 1, data jsonb NOT NULL, metadata jsonb NOT NULL DEFAULT '{EMPTY_DOCUMENT}', scope jsonb NOT NULL DEFAULT '{EMPTY_DOCUMENT}');
       INSERT INTO {TABLE} (id, data) VALUES
         ('{_oldRow}', jsonb_build_object('OrderId', jsonb_build_object('Value', '{_oldOrder.Value}'),
                                          'ParentId', jsonb_build_object('Value', '{_oldParent.Value}'), 'Status', 'old')),
