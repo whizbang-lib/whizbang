@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -77,8 +78,10 @@ public class MappedDocumentReadFailureTests {
   }
 
   private static IEntityType _rowType() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     using var context = new ProbeContext(new DbContextOptionsBuilder<ProbeContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
     return context.Model.FindEntityType(typeof(Row))!;
   }

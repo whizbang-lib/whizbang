@@ -3,6 +3,7 @@
 
 #nullable disable
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -28,8 +29,9 @@ public class DbContextNotificationConnectionStringFallbackTests {
   [Test]
   public async Task GetConnectionString_WithNpgsqlConfiguredDbContext_ReturnsConnectionStringAsync() {
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<FallbackTestDbContext>(o =>
-      o.UseNpgsql("Host=test.local;Database=mydb;Username=u;Password=p"));
+      o.UseNpgsql("Host=test.local;Database=mydb;Username=u;Password=p").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
@@ -42,8 +44,9 @@ public class DbContextNotificationConnectionStringFallbackTests {
   [Test]
   public async Task GetConnectionString_CachesAfterFirstCallAsync() {
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<FallbackTestDbContext>(o =>
-      o.UseNpgsql("Host=test;Database=mydb"));
+      o.UseNpgsql("Host=test;Database=mydb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
 
@@ -59,7 +62,8 @@ public class DbContextNotificationConnectionStringFallbackTests {
     // InMemory provider has no connection string — fallback returns null and resolver
     // treats it as "no fallback available" (precedence falls through to None).
     var services = new ServiceCollection();
-    services.AddDbContext<FallbackTestDbContext>(o => o.UseInMemoryDatabase("test"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<FallbackTestDbContext>(o => o.UseInMemoryDatabase("test").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
@@ -108,7 +112,8 @@ public class DbContextNotificationConnectionStringFallbackTests {
     const string originalConnString =
       "Host=stripped.example.com;Database=mydb;Username=u;Password=secret;Include Error Detail=true";
     var services = new ServiceCollection();
-    services.AddDbContext<FallbackTestDbContext>(o => o.UseNpgsql(originalConnString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<FallbackTestDbContext>(o => o.UseNpgsql(originalConnString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     // Touch the connection so Npgsql strips the password from
@@ -132,8 +137,9 @@ public class DbContextNotificationConnectionStringFallbackTests {
     // End-to-end through NotificationConnectionStringResolver: no explicit config, fallback
     // picks up the DbContext's connection string and reports DbContextFallback as source.
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<FallbackTestDbContext>(o =>
-      o.UseNpgsql("Host=dbcontext.local;Database=resolved"));
+      o.UseNpgsql("Host=dbcontext.local;Database=resolved").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
 
@@ -156,7 +162,8 @@ public class DbContextNotificationConnectionStringFallbackTests {
   public async Task GetDataSource_UseNpgsqlDataSource_ReturnsTheDbContextsDataSourceAsync() {
     await using var dataSource = Npgsql.NpgsqlDataSource.Create("Host=test.local;Database=mydb;Username=u;Password=p");
     var services = new ServiceCollection();
-    services.AddDbContext<FallbackTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<FallbackTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     Whizbang.Data.Postgres.Notifications.INotificationDataSourceFallback fallback =
       new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
@@ -171,8 +178,9 @@ public class DbContextNotificationConnectionStringFallbackTests {
     // A string-configured context has no data source to lend; the string path already carries
     // credentials for it (layer 1 of the resolution above).
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<FallbackTestDbContext>(o =>
-      o.UseNpgsql("Host=test.local;Database=mydb;Username=u;Password=p"));
+      o.UseNpgsql("Host=test.local;Database=mydb;Username=u;Password=p").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
 
@@ -182,7 +190,8 @@ public class DbContextNotificationConnectionStringFallbackTests {
   [Test]
   public async Task GetDataSource_InMemoryDbContext_ReturnsNullAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<FallbackTestDbContext>(o => o.UseInMemoryDatabase("no-data-source"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<FallbackTestDbContext>(o => o.UseInMemoryDatabase("no-data-source").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
 
@@ -193,7 +202,8 @@ public class DbContextNotificationConnectionStringFallbackTests {
   public async Task GetDataSource_CachesAfterFirstCallAsync() {
     await using var dataSource = Npgsql.NpgsqlDataSource.Create("Host=test.local;Database=mydb;Username=u;Password=p");
     var services = new ServiceCollection();
-    services.AddDbContext<FallbackTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<FallbackTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(FallbackTestDbContext));
 

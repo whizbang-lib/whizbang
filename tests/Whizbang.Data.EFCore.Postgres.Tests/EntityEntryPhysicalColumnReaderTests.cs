@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Pgvector;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -34,8 +35,10 @@ public class EntityEntryPhysicalColumnReaderTests {
     }
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static ProbeDbContext _context() => new(new DbContextOptionsBuilder<ProbeDbContext>()
       .UseNpgsql("Host=unused", o => o.UseVector())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   [Test]

@@ -74,10 +74,16 @@ WHIZ035 | active | Whizbang.Generators | IHasStreamId Is Written Instead Of A St
 WHIZ036 | active | Whizbang.Generators | Stream ID Is Ambiguous
 WHIZ037 | active | Whizbang.Generators | A Constructed Or Parsed Guid Flows Into An Id
 WHIZ038 | active | Whizbang.Sagas.Generators | Saga declares no abandon timeframe
+WHIZ039 | active | Whizbang.Generators | WhizbangId AcceptAnyVersion With Versions
 WHIZ040 | active | Whizbang.Generators | User Service Discovered
 WHIZ041 | active | Whizbang.Generators | Abstract Class Skipped
 WHIZ042 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
+WHIZ043 | active | Whizbang.Generators | WhizbangId Accepts No Version
+WHIZ044 | active | Whizbang.Generators | WhizbangId Versions Outside 1 To 8
+WHIZ045 | active | Whizbang.Generators | WhizbangId Declares IsAccepted
+WHIZ046 | active | Whizbang.Generators | DeriveFrom On A WhizbangId That Refuses UUIDv7
 WHIZ047 | active | Whizbang.Generators | Saga projection does not apply how a run ends
+WHIZ048 | active | Whizbang.Generators | WhizbangId Versions Narrowed
 WHIZ050 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
 WHIZ051 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
 WHIZ052 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
@@ -193,6 +199,7 @@ WHIZ707 | active | Whizbang.Core | Unknown or reserved operating mode
 WHIZ708 | active | Whizbang.Core | Undeclared operating capability
 WHIZ709 | active | Whizbang.Core | Operating mode request refused: it would loosen past a source it does not own
 WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
+WHIZ711 | active | Whizbang.Data.EFCore.Postgres.Generators | DbContext overrides OnConfiguring
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

@@ -255,4 +255,43 @@ public class ContainmentEmissionGuardTests {
   public async Task ASetTranslationOverAnArrayPositionThrowsAsync() =>
     await Assert.That(() => JsonbContainment.EmitSet([_positionalMember(), _value(7)]))
       .Throws<InvalidOperationException>();
+
+  // ============================================================
+  // JsonbContainment.Emit: a strongly-typed id's compared value (#2518)
+  // ============================================================
+
+  /// <summary>A strongly-typed id inside the document, mapped the way the convention maps one.</summary>
+  private static JsonScalarExpression _idMember() =>
+    new(_dataColumn(_jsonMapping), [new PathSegment("OrderId")], typeof(TestOrderId),
+      Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdTypeMapping.For(typeof(TestOrderId)), nullable: true);
+
+  /// <summary>The value the first containment document is built from: <c>jsonb_build_object('OrderId', value)</c>.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The containment operator's expression type is the provider's internal one, as in the emission under test.")]
+  private static SqlExpression _builtFrom(SqlExpression emitted) {
+    var either = (SqlBinaryExpression)emitted;
+    var contains = (Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal.PgUnknownBinaryExpression)either.Left;
+    return ((SqlFunctionExpression)contains.Right).Arguments![1];
+  }
+
+  /// <summary>
+  /// The rewriter reaches the id's Guid through a conversion. Around a parameter or a constant it is dropped and the id's
+  /// own mapping applied; around anything else, which no query the rewriter accepts produces, the value is used as it
+  /// came, conversion and all, rather than guessed at.
+  /// </summary>
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The containment operator's expression type is the provider's internal one, as in the emission under test.")]
+  public async Task Emit_AnIdComparedThroughAConversionOfNeitherAParameterNorAConstant_UsesTheValueAsItCameAsync() {
+    var mapping = Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdTypeMapping.For(typeof(TestOrderId))!;
+    var otherColumn = new ColumnExpression("other_id", "p", typeof(TestOrderId), mapping, nullable: false);
+    var converted = new SqlUnaryExpression(System.Linq.Expressions.ExpressionType.Convert, otherColumn, typeof(Guid), typeMapping: null);
+    var parameter = new SqlParameterExpression("p0", "p0", typeof(TestOrderId), false, null, null);
+    var convertedParameter = new SqlUnaryExpression(System.Linq.Expressions.ExpressionType.Convert, parameter, typeof(Guid), typeMapping: null);
+
+    var fromColumn = _builtFrom(JsonbContainment.Emit([_idMember(), converted]));
+    var fromParameter = _builtFrom(JsonbContainment.Emit([_idMember(), convertedParameter]));
+
+    await Assert.That(fromColumn).IsSameReferenceAs(converted);
+    await Assert.That(fromParameter).IsTypeOf<SqlParameterExpression>();
+    await Assert.That(fromParameter.TypeMapping).IsSameReferenceAs(mapping);
+  }
 }

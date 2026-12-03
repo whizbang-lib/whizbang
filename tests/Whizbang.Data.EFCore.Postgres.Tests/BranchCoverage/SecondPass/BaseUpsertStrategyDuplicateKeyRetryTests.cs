@@ -66,9 +66,11 @@ public class BaseUpsertStrategyDuplicateKeyRetryTests {
       .Because("only a duplicate key is a race a second pass can win");
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static RetryDbContext _context(FailingSaveInterceptor interceptor) =>
     new(new DbContextOptionsBuilder<RetryDbContext>()
       .UseInMemoryDatabase($"upsert-retry-{Guid.NewGuid()}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .AddInterceptors(interceptor)
       .Options);
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -59,15 +60,19 @@ public class SchemaBoundaryConnectionsTests {
   }
 
   /// <summary>A context configured the way the turnkey registration configures one.</summary>
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private WorkCoordinationDbContext _dataSourceContext() =>
     new(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
       .UseNpgsql(_dataSource)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   /// <summary>A context configured with a string, which some hosts still do.</summary>
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private WorkCoordinationDbContext _connectionStringContext() =>
     new(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
       .UseNpgsql(_connectionString)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   /// <summary>The factory opens a connection that actually authenticates.</summary>
@@ -156,8 +161,9 @@ public class SchemaBoundaryConnectionsTests {
   /// </remarks>
   [Test]
   public async Task NothingAvailableAnswersNothingAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new WorkCoordinationDbContext(
-      new DbContextOptionsBuilder<WorkCoordinationDbContext>().UseNpgsql().Options);
+      new DbContextOptionsBuilder<WorkCoordinationDbContext>().UseNpgsql().ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
     var factory = SchemaBoundaryConnections.Resolve(
       context, initConnectionString: null, serviceProvider: null);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -54,8 +55,9 @@ public class PerspectiveRowVersionSqlTests {
 
   private sealed class EmptyContext(DbContextOptions<EmptyContext> options) : DbContext(options) { }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static DbContextOptions<T> _npgsql<T>() where T : DbContext =>
-    new DbContextOptionsBuilder<T>().UseNpgsql("Host=localhost;Database=unused").Options;
+    new DbContextOptionsBuilder<T>().UseNpgsql("Host=localhost;Database=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
 
   [Test]
   public async Task QualifiedTable_InTheDefaultSchema_IsTheQuotedTableAsync() {
@@ -92,8 +94,9 @@ public class PerspectiveRowVersionSqlTests {
   [Test]
   public async Task Supports_OnlyThePostgresProviderAsync() {
     await using var npgsql = new EmptyContext(_npgsql<EmptyContext>());
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var inMemory = new EmptyContext(
-      new DbContextOptionsBuilder<EmptyContext>().UseInMemoryDatabase($"supports-{Guid.NewGuid():N}").Options);
+      new DbContextOptionsBuilder<EmptyContext>().UseInMemoryDatabase($"supports-{Guid.NewGuid():N}").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
     await Assert.That(PerspectiveRowVersionSql.Supports(npgsql)).IsTrue();
     await Assert.That(PerspectiveRowVersionSql.Supports(inMemory)).IsFalse();

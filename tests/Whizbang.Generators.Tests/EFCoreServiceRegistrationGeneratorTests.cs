@@ -609,6 +609,113 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   }
 
   /// <summary>
+  /// The generated context's OnConfiguring calls the base context's, then the consumer's hook, then gives the options what
+  /// strongly-typed ids need when they lack the Whizbang options extension (#2518): last, so it sees a provider the hook
+  /// sets. Its OnModelCreating hands the convention the context, which refuses options it could not reach.
+  /// </summary>
+  [Test]
+  public async Task Generator_WithDiscoveredDbContext_GeneratesOnConfiguringThatConfiguresAfterTheBaseAndTheHookAsync() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    var onConfiguring = sourceText.IndexOf("protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {", StringComparison.Ordinal);
+    var baseCall = sourceText.IndexOf("base.OnConfiguring(optionsBuilder);", StringComparison.Ordinal);
+    var hook = sourceText.IndexOf("OnConfiguringExtended(optionsBuilder);", StringComparison.Ordinal);
+    var configure = sourceText.IndexOf("WhizbangIdConvention.Configure(optionsBuilder);", StringComparison.Ordinal);
+    await Assert.That(onConfiguring).IsGreaterThan(0);
+    await Assert.That(baseCall).IsGreaterThan(onConfiguring);
+    await Assert.That(hook).IsGreaterThan(baseCall);
+    await Assert.That(configure).IsGreaterThan(hook);
+    await Assert.That(sourceText).Contains("partial void OnConfiguringExtended(DbContextOptionsBuilder optionsBuilder);");
+    await Assert.That(sourceText).Contains("WhizbangIdConvention.Apply(modelBuilder, this);");
+  }
+
+  /// <summary>
+  /// A context that overrides OnConfiguring itself gets WHIZ711 at its override, naming the hook, and no second override
+  /// from the generator (#2518).
+  /// </summary>
+  [Test]
+  public async Task Generator_WithDbContextThatOverridesOnConfiguring_ReportsWhiz711Async() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var whiz711 = result.Diagnostics.Where(d => d.Id == "WHIZ711").ToList();
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    await Assert.That(whiz711).Count().IsEqualTo(1);
+    await Assert.That(whiz711[0].Severity).IsEqualTo(Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+    await Assert.That(whiz711[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("OnConfiguringExtended");
+    await Assert.That(whiz711[0].Location.SourceTree).IsNotNull().Because("it points at the consumer's override");
+    await Assert.That(sourceText).DoesNotContain("void OnConfiguring(");
+  }
+
+  /// <summary>
+  /// Only an override of Entity Framework's <c>OnConfiguring(DbContextOptionsBuilder)</c> is the consumer's own: a method
+  /// that only shares its name, one that overrides nothing or one that overrides an overload with another parameter list,
+  /// gets no WHIZ711, and the generated context still overrides <c>OnConfiguring</c> (#2518).
+  /// </summary>
+  [Test]
+  [Arguments("public void OnConfiguring(string reason) { }", "")]
+  [Arguments(
+    "protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder, int attempt) { }",
+    "public abstract class AttemptingContext : DbContext {\n  protected AttemptingContext(DbContextOptions options) : base(options) { }\n  protected virtual void OnConfiguring(DbContextOptionsBuilder optionsBuilder, int attempt) { }\n}")]
+  public async Task Generator_WithAnOnConfiguringThatIsNotEntityFrameworksOverride_ReportsNoWhiz711Async(
+      string member, string baseContext) {
+    var baseType = baseContext.Length == 0 ? "DbContext" : "AttemptingContext";
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      {{baseContext}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : {{baseType}} {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+
+        {{member}}
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ711")).IsEmpty();
+    await Assert.That(sourceText).Contains("protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {");
+  }
+
+  /// <summary>
   /// Test that generated code includes required using directives.
   /// Must include Whizbang.Data.EFCore.Postgres.Generated for ConfigureWhizbang() extension.
   /// </summary>

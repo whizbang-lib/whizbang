@@ -5,6 +5,7 @@
 
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
@@ -88,8 +89,10 @@ public class CollectiveEventApplierCoverageTests {
   }
 
   private static Ctx _newCtx() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<Ctx>()
       .UseInMemoryDatabase($"applier-coverage-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     return new Ctx(options);
   }

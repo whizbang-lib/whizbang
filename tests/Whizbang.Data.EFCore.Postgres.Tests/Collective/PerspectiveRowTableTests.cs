@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -73,9 +74,11 @@ public class PerspectiveRowTableTests {
   }
 
   private sealed class Ctx(DbContextOptions<Ctx> options, bool asView) : DbContext(options) {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     public static Ctx Create(bool asView) => new(
       new DbContextOptionsBuilder<Ctx>()
         .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         // The two mappings differ, so each needs its own cached model.
         .ReplaceService<Microsoft.EntityFrameworkCore.Infrastructure.IModelCacheKeyFactory, ViewKeyFactory>()
         .Options,

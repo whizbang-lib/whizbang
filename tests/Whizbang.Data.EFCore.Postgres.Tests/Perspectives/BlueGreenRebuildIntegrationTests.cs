@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -168,7 +169,8 @@ public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
     services.AddScoped(_ => new WorkCoordinationDbContext(DbContextOptions));
     await using var sp = services.BuildServiceProvider();
     var inMemory = new ServiceCollection();
-    inMemory.AddDbContext<InMemoryContext>(o => o.UseInMemoryDatabase("swapper-factory"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    inMemory.AddDbContext<InMemoryContext>(o => o.UseInMemoryDatabase("swapper-factory").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var inMemorySp = inMemory.BuildServiceProvider();
 
     var swapper = EFCorePerspectiveTableSwapperFactory.Create(sp, typeof(WorkCoordinationDbContext));

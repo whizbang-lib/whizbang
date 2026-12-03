@@ -3,6 +3,7 @@
 
 #nullable disable
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -41,8 +42,9 @@ public class InMemoryDriverExtensionsTests {
   public async Task InMemory_WithValidEFCoreSelector_ReturnsWhizbangPerspectiveBuilderAsync() {
     // Arrange
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InMemoryTestDbContext>(options =>
-        options.UseInMemoryDatabase("TestDb"));
+        options.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<InMemoryTestDbContext>();
@@ -59,8 +61,9 @@ public class InMemoryDriverExtensionsTests {
   public async Task InMemory_ReturnedBuilder_HasSameServicesAsync() {
     // Arrange
     var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InMemoryTestDbContext>(options =>
-        options.UseInMemoryDatabase("TestDb"));
+        options.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<InMemoryTestDbContext>();

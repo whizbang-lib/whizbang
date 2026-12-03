@@ -4,6 +4,7 @@
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -126,8 +127,10 @@ public class BaseUpsertStrategyCoverageTests {
       PerEventApplyHooks.Registry = WhizbangApplyHooks.CreatePerEventWithDefaults()
         .Register<HookableModel>(new RecordingSetPropertyHook((b, _) => b.SetProperty(m => m.Status, "HookApplied")));
 
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       var options = new DbContextOptionsBuilder<HookableDbContext>()
         .UseInMemoryDatabase($"hookable-{Guid.NewGuid()}")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
       await using var context = new HookableDbContext(options);
       var strategy = new InMemoryUpsertStrategy();
@@ -162,8 +165,10 @@ public class BaseUpsertStrategyCoverageTests {
       PerEventApplyHooks.Registry = WhizbangApplyHooks.CreatePerEventWithDefaults()
         .Register<HookableModel>(new RecordingSetPropertyHook((b, _) => b.SetColumn(ApplyHookColumns.UPDATED_AT, null)));
 
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       var options = new DbContextOptionsBuilder<HookableDbContext>()
         .UseInMemoryDatabase($"hookable-{Guid.NewGuid()}")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
       await using var context = new HookableDbContext(options);
       var strategy = new InMemoryUpsertStrategy();
@@ -199,8 +204,10 @@ public class BaseUpsertStrategyCoverageTests {
       PerEventApplyHooks.Registry = WhizbangApplyHooks.CreatePerEventWithDefaults()
         .Register<HookableModel>(new RecordingSetPropertyHook((b, _) => b.SetColumn(ApplyHookColumns.UPDATED_AT, sentinel)));
 
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       var options = new DbContextOptionsBuilder<HookableDbContext>()
         .UseInMemoryDatabase($"hookable-{Guid.NewGuid()}")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
       await using var context = new HookableDbContext(options);
       var strategy = new InMemoryUpsertStrategy();
@@ -296,7 +303,8 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
   }
 
   private UpsertCoverageWidgetDbContext _createWidgetDbContext(EntityFrameworkCommandCounter? counter = null) {
-    var builder = new DbContextOptionsBuilder<UpsertCoverageWidgetDbContext>().UseNpgsql(ConnectionString);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var builder = new DbContextOptionsBuilder<UpsertCoverageWidgetDbContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
     if (counter is not null) {
       builder.AddInterceptors(counter);
     }
@@ -537,8 +545,9 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
   [Test]
   public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_WritesTheNamedTableViaTheAtomicPathAsync() {
     await _createWidgetTableAsync();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new UnmappedDbContext(
-      new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(ConnectionString).Options);
+      new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     var strategy = new PostgresUpsertStrategy();
     var testId = Guid.CreateVersion7();
     var reference = Guid.CreateVersion7();

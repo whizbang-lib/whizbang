@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
@@ -129,8 +130,9 @@ public class EffectiveExpiryLadderTests : EFCoreTestBase {
         + "before the row's own business time — expiring the fleet the moment an operator disables expiry");
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private LadderDbContext _createContext() =>
-    new(new DbContextOptionsBuilder<LadderDbContext>().UseNpgsql(ConnectionString).Options);
+    new(new DbContextOptionsBuilder<LadderDbContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   internal sealed class LadderDbContext(DbContextOptions<LadderDbContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {

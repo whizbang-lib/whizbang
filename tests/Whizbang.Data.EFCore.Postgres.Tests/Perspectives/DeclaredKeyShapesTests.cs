@@ -3,6 +3,7 @@
 
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -42,9 +43,11 @@ public sealed record DeclaredHistoryStrokesDrawn([property: StreamId] Guid Id, L
 public class DeclaredKeyShapesTests {
   private const string POINT = "{\"x\"!,\"y\"!}";
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static DeclaredNamesDbContext _context() =>
     new(new DbContextOptionsBuilder<DeclaredNamesDbContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   [Test]
@@ -87,8 +90,10 @@ public class DeclaredKeyShapesTests {
 
   [Test]
   public async Task APromotedJsonbColumn_IsADocument_UnlessItIsADictionaryAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new JsonbColumnsDbContext(new DbContextOptionsBuilder<JsonbColumnsDbContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)

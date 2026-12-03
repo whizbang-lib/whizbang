@@ -1,0 +1,202 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Messaging;
+
+namespace Whizbang.Data.Dapper.Postgres.Tests;
+
+/// <summary>
+/// #2518 (rounds 9 and 10): each feature that waits for the whole fleet gates on a heartbeat marker of its own. #2625 and
+/// #2518 both raised <c>stored_form_level</c> from 1 to 2, git merged the identical edits without a conflict, and a mixed
+/// fleet could have opened the strong-id gate for instances that cannot read the new form. A marker one feature owns cannot
+/// collide that way, and a release that carries one feature never claims another. <c>stored_form_level</c> is frozen at 2,
+/// with the two features already on it.
+/// </summary>
+/// <remarks>
+/// <see cref="_owners"/> names the feature behind every marker level a migration gates on, and the migration files that
+/// hold its gate. <see cref="_problemsIn"/> reads one file: every gate in it must be declared for that file, so a later
+/// migration that reads another feature's marker fails even while its own marker is read elsewhere in the file, and every
+/// read of a <c>..._level</c> marker must be a form the reader recognizes (a numeric gate, its <c>jsonb_typeof</c> guard,
+/// or a reported column), so no other spelling slips past.
+/// </remarks>
+/// <code-under-test>src/Whizbang.Core/Messaging/HeartbeatRequest.cs</code-under-test>
+/// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
+[Category("Unit")]
+public partial class HeartbeatMarkerGateGuardTests {
+  private sealed record Gate(string Marker, int Level, string Feature, string[] Files);
+
+  private const string STRONG_ID_MIGRATION = "562_StrongIdsStoredAsUuidStrings.sql";
+
+  /// <summary>Every marker level a migration gates on, the one feature it belongs to, and the files that hold its gate.</summary>
+  private static readonly Gate[] _owners = [
+    new(HeartbeatRequest.STORED_FORM_LEVEL_KEY, 1, "#2323 stored metadata trim",
+      ["537_StoredMetadataLeavesOutWhatTheRowHolds.sql"]),
+    new(HeartbeatRequest.STORED_FORM_LEVEL_KEY, 2, "#2625 packed vectors", [
+      "720_VectorEventBodiesArePackedOnceEveryInstanceReadsThem.sql",
+      "750_StoredVectorHistoryIsPackedAndCanBeUnpackedForADowngrade.sql",
+      "750_StoredVectorHistoryIsPackedAndCanBeUnpackedForADowngrade.down.sql"]),
+    new(HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY, 1, "#2555 partition ownership by map",
+      ["565_PartitionsAreOwnedByThePublishedMap.sql"]),
+    new(HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, 1, "#2518 strong ids stored as UUID strings", [STRONG_ID_MIGRATION]),
+  ];
+
+  /// <summary>The marker shared before this rule; the features already on it stay, and no other joins them.</summary>
+  private static readonly string[] _frozenSharedMarkerFeatures = ["#2323 stored metadata trim", "#2625 packed vectors"];
+
+  /// <summary>Any read of a <c>..._level</c> key from an instance's metadata, in any operator.</summary>
+  [GeneratedRegex(@"metadata\s*(?:->>|->|#>>|#>|\?)\s*'\{?([a-z_]+_level)\b", RegexOptions.IgnoreCase)]
+  private static partial Regex _anyLevelRead();
+
+  /// <summary>A numeric gate: <c>(x.metadata -&gt;&gt; 'key')::NUMERIC &gt;= n</c>.</summary>
+  [GeneratedRegex(@"\(\s*[a-z_.]*metadata\s*->>\s*'([a-z_]+_level)'\s*\)\s*::\s*NUMERIC\s*>=\s*(\d+)", RegexOptions.IgnoreCase)]
+  private static partial Regex _numericGate();
+
+  /// <summary>A gate's guard: <c>jsonb_typeof(x.metadata -&gt; 'key') = 'number'</c>.</summary>
+  [GeneratedRegex(@"jsonb_typeof\(\s*[a-z_.]*metadata\s*->\s*'([a-z_]+_level)'\s*\)\s*=\s*'number'", RegexOptions.IgnoreCase)]
+  private static partial Regex _typeGuard();
+
+  /// <summary>A reported column: the key read as text as the last column before <c>FROM</c>, never compared.</summary>
+  [GeneratedRegex(@"[a-z_.]*metadata\s*->>\s*'([a-z_]+_level)'\s*\n\s*FROM\b", RegexOptions.IgnoreCase)]
+  private static partial Regex _reportedColumn();
+
+  private static string _migrationsDirectory() => Path.GetFullPath(Path.Combine(
+    AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Whizbang.Data.Postgres", "Migrations"));
+
+  private static async Task<Dictionary<string, string>> _migrationsAsync() {
+    var files = new Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var path in Directory.GetFiles(_migrationsDirectory(), "*.sql").Order(StringComparer.Ordinal)) {
+      files[Path.GetFileName(path)] = await File.ReadAllTextAsync(path);
+    }
+    return files;
+  }
+
+  private static int _int(Group group) => int.Parse(group.Value, System.Globalization.CultureInfo.InvariantCulture);
+
+  /// <summary>The gates one file holds, as (marker, level).</summary>
+  private static IEnumerable<(string Marker, int Level)> _gatesIn(string sql) =>
+    _numericGate().Matches(sql).Select(m => (m.Groups[1].Value, _int(m.Groups[2])));
+
+  /// <summary>
+  /// What is wrong with one migration file: a gate not declared for it, a guard or reported column of a marker the file is
+  /// not declared to gate on, or a read of a <c>..._level</c> marker in a form the reader does not recognize.
+  /// </summary>
+  private static List<string> _problemsIn(string file, string sql) {
+    var problems = new List<string>();
+    var declared = _owners.Where(o => o.Files.Contains(file, StringComparer.Ordinal)).ToList();
+    foreach (var (marker, level) in _gatesIn(sql)) {
+      if (!declared.Any(o => o.Marker == marker && o.Level == level)) {
+        problems.Add($"{file}: gates on {marker} >= {level}, which is not declared for this file");
+      }
+    }
+    var recognized = new List<(int Start, int End)>();
+    foreach (var (form, regex) in new[] { ("gate", _numericGate()), ("guard", _typeGuard()), ("reported column", _reportedColumn()) }) {
+      foreach (Match m in regex.Matches(sql)) {
+        recognized.Add((m.Index, m.Index + m.Length));
+        if (form != "gate" && !declared.Any(o => o.Marker == m.Groups[1].Value)) {
+          problems.Add($"{file}: a {form} of {m.Groups[1].Value}, which this file is not declared to gate on");
+        }
+      }
+    }
+    foreach (Match read in _anyLevelRead().Matches(sql)) {
+      if (!recognized.Any(r => r.Start <= read.Index && read.Index < r.End)) {
+        var line = sql.AsSpan(0, read.Index).Count('\n') + 1;
+        problems.Add($"{file}:{line}: reads {read.Groups[1].Value} in a form the guard does not recognize: '{read.Value}'");
+      }
+    }
+    return problems;
+  }
+
+  [Test]
+  public async Task TheGuard_ReadsTheRealGatesAsync() {
+    var files = await _migrationsAsync();
+
+    await Assert.That(files.Count(f => _gatesIn(f.Value).Any())).IsGreaterThanOrEqualTo(6)
+      .Because("a guard over no gates proves nothing");
+    await Assert.That(_gatesIn(files[STRONG_ID_MIGRATION])).Contains((HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, 1));
+  }
+
+  [Test]
+  public async Task EveryMigration_GatesOnlyOnTheMarkersDeclaredForIt_InFormsTheGuardRecognizesAsync() {
+    var files = await _migrationsAsync();
+
+    var problems = files.SelectMany(f => _problemsIn(f.Key, f.Value)).ToList();
+    var unheld = _owners.SelectMany(o => o.Files
+        .Where(f => !files.TryGetValue(f, out var sql) || !_gatesIn(sql).Contains((o.Marker, o.Level)))
+        .Select(f => $"{o.Marker} {o.Level} ({o.Feature}) is declared for {f}, which holds no such gate"))
+      .ToList();
+
+    await Assert.That(problems).IsEmpty();
+    await Assert.That(unheld).IsEmpty().Because("a declaration names the files whose gate it is");
+  }
+
+  /// <summary>
+  /// Round 10: the collision this guard exists for, made in the strong-id migration's latch alone. The file still reads its
+  /// own marker in its other two functions, so a guard that only asked whether each gate is declared somewhere passed it.
+  /// </summary>
+  [Test]
+  public async Task AStrongIdGateThatReadsTheStoredFormLevel_IsFound_EvenBesideItsOwnMarkerAsync() {
+    var sql = (await _migrationsAsync())[STRONG_ID_MIGRATION];
+    var gate = sql.IndexOf("CREATE OR REPLACE FUNCTION __SCHEMA__.wh_strong_id_document_gate()", StringComparison.Ordinal);
+    var body = sql.IndexOf("$$ LANGUAGE", gate, StringComparison.Ordinal);
+    var latch = sql[gate..body]
+      .Replace("'strong_id_document_level'", "'stored_form_level'", StringComparison.Ordinal)
+      .Replace("::NUMERIC >= 1", "::NUMERIC >= 2", StringComparison.Ordinal);
+    await Assert.That(latch).Contains("(si.metadata ->> 'stored_form_level')::NUMERIC >= 2")
+      .Because("the mutation must reach the latch, or the test proves nothing");
+
+    var problems = _problemsIn(STRONG_ID_MIGRATION, sql[..gate] + latch + sql[body..]);
+
+    await Assert.That(problems).Contains(p => p.Contains("stored_form_level >= 2, which is not declared for this file", StringComparison.Ordinal));
+  }
+
+  /// <summary>A marker read in a spelling the guard does not parse fails it, rather than passing unseen.</summary>
+  [Test]
+  [Arguments("AND (si.metadata->>'stored_form_level')::int >= 2")]
+  [Arguments("AND (si.metadata #>> '{strong_id_document_level}')::NUMERIC >= 1")]
+  [Arguments("AND si.metadata ? 'partition_ownership_level'")]
+  public async Task AMarkerReadTheGuardCannotParse_FailsItAsync(string read) {
+    var problems = _problemsIn(STRONG_ID_MIGRATION, $"SELECT count(*) FROM wh_service_instances si WHERE true {read};");
+
+    await Assert.That(problems).Contains(p => p.Contains("in a form the guard does not recognize", StringComparison.Ordinal));
+  }
+
+  [Test]
+  public async Task NoTwoFeatures_GateOnTheSameMarkerAsync() {
+    var shared = _owners.GroupBy(o => o.Marker)
+      .Where(g => g.Select(o => o.Feature).Distinct().Count() > 1
+                  && (g.Key != HeartbeatRequest.STORED_FORM_LEVEL_KEY
+                      || !g.Select(o => o.Feature).Order(StringComparer.Ordinal).SequenceEqual(_frozenSharedMarkerFeatures)))
+      .Select(g => $"{g.Key}: {string.Join(", ", g.Select(o => o.Feature).Distinct())}").ToList();
+    var twoAtOneLevel = _owners.GroupBy(o => (o.Marker, o.Level)).Where(g => g.Count() > 1)
+      .Select(g => $"{g.Key.Marker} {g.Key.Level}").ToList();
+    var twoInOneFile = _owners.SelectMany(o => o.Files.Select(f => (File: f, o.Feature))).GroupBy(x => x.File)
+      .Where(g => g.Select(x => x.Feature).Distinct().Count() > 1)
+      .Select(g => $"{g.Key}: {string.Join(", ", g.Select(x => x.Feature).Distinct())}").ToList();
+
+    await Assert.That(shared).IsEmpty()
+      .Because("a feature that waits for the fleet announces itself under a marker of its own; stored_form_level is "
+        + "frozen with the two features already on it");
+    await Assert.That(twoAtOneLevel).IsEmpty().Because("two features at one level of one marker collide silently in a merge");
+    await Assert.That(twoInOneFile).IsEmpty().Because("a migration gates for the one feature it belongs to");
+  }
+
+  [Test]
+  public async Task TheHeartbeat_AnnouncesEachMarker_AtTheHighestLevelGatedOnItAsync() {
+    using var heartbeat = JsonDocument.Parse(new HeartbeatRequest(Guid.Empty, "svc", "host", 1).MetadataJson());
+
+    var wrong = _owners.GroupBy(o => o.Marker)
+      .Select(g => (Marker: g.Key, Highest: g.Max(o => o.Level),
+        Announced: heartbeat.RootElement.TryGetProperty(g.Key, out var v) ? v.GetInt32() : (int?)null))
+      .Where(m => m.Announced != m.Highest)
+      .Select(m => $"{m.Marker}: gated up to {m.Highest}, announced {m.Announced?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "never"}")
+      .ToList();
+
+    await Assert.That(wrong).IsEmpty()
+      .Because("a gate whose level no build announces never opens, and a level no gate asks for announces nothing");
+  }
+}

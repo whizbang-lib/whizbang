@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -238,7 +239,8 @@ public class InstanceAssignmentDriverParityTests : EFCoreTestBase {
     } else {
       services.AddSingleton(instance);
     }
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     return services.BuildServiceProvider();
   }

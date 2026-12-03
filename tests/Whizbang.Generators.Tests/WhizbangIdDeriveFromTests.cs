@@ -172,6 +172,76 @@ public class WhizbangIdDeriveFromTests {
       .Because("the kept pin does not depend on the order the routes are discovered in");
   }
 
+  private const string A_CALL = """
+
+    public static class Use {
+      public static ProductId Make() => ProductId.DeriveFrom(Whizbang.Core.Messaging.Handling.Current, "product");
+    }
+    """;
+
+  /// <summary>
+  /// The generator's and the <c>DeriveFrom</c> analyzer's WHIZ046 for <paramref name="source"/>: the analyzer runs on the
+  /// generator's output, so it sees the members the generator really emits.
+  /// </summary>
+  [RequiresAssemblyFiles]
+  private static async Task<(List<Diagnostic> Generator, List<Diagnostic> Analyzer)> _whiz046Async(string source) {
+    var (generator, output) = GeneratorTestHelper.RunGeneratorWithFullReferences(new WhizbangIdGenerator(), source);
+    var analyzer = await AnalyzerTestHelper.GetDiagnosticsAsync<Whizbang.Generators.Analyzers.StrongIdDeriveFromAnalyzer>(output);
+    return ([.. generator.Diagnostics.Where(d => d.Id == "WHIZ046")], [.. analyzer.Where(d => d.Id == "WHIZ046")]);
+  }
+
+  private static string _source(string declaration, bool withACall) =>
+    "using Whizbang.Core;\nnamespace MyApp.Domain;\n" + declaration.Replace("__PIN__", PIN, StringComparison.Ordinal)
+    + (withACall ? A_CALL : string.Empty);
+
+  /// <summary>
+  /// <c>DeriveFrom</c> always derives a UUIDv7, so a call to it on a pinned id whose <c>Versions</c> leave out version 7
+  /// would derive an id that id's own <c>From</c> refuses. WHIZ046 is reported at the call, not at the pin (#2516, #2604):
+  /// a pin is not only for <c>DeriveFrom</c>.
+  /// </summary>
+  [Test]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4 | UuidVersions.V5), Whizbang.Core.Attributes.PinnedId(\"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("public record CreateProduct([WhizbangId(Versions = UuidVersions.V4, PinnedId = \"__PIN__\")] ProductId Id);")]
+  [RequiresAssemblyFiles()]
+  public async Task ADeriveFromCall_OnAPinnedIdThatRefusesUuidV7_ReportsWhiz046AtTheCallAsync(string declaration) {
+    var (generator, analyzer) = await _whiz046Async(_source(declaration, withACall: true));
+
+    await Assert.That(generator).IsEmpty().Because("the pin alone is not an error");
+    await Assert.That(analyzer).Count().IsEqualTo(1);
+    await Assert.That(analyzer[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
+    await Assert.That(analyzer[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+      .Contains("ProductId.DeriveFrom").And.Contains("UUIDv7").And.Contains("UUIDv4").And.Contains("V7");
+    await Assert.That((await analyzer[0].Location.SourceTree!.GetTextAsync()).ToString(analyzer[0].Location.SourceSpan))
+      .StartsWith("ProductId.DeriveFrom(").Because("it is reported at the call");
+  }
+
+  /// <summary>A pinned id that refuses UUIDv7 and is never derived is not an error: nothing derives an id it refuses.</summary>
+  [Test]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("public record CreateProduct([WhizbangId(Versions = UuidVersions.V4, PinnedId = \"__PIN__\")] ProductId Id);")]
+  [RequiresAssemblyFiles()]
+  public async Task APinnedIdThatRefusesUuidV7_WithNoDeriveFromCall_StaysQuietAsync(string declaration) {
+    var (generator, analyzer) = await _whiz046Async(_source(declaration, withACall: false));
+
+    await Assert.That(generator).IsEmpty();
+    await Assert.That(analyzer).IsEmpty();
+  }
+
+  /// <summary>A call on an id that accepts version 7, or that is not pinned (WHIZ118's), is not WHIZ046.</summary>
+  [Test]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V7 | UuidVersions.V4, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(AcceptAnyVersion = true, PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(PinnedId = \"__PIN__\")] public readonly partial struct ProductId;")]
+  [Arguments("[WhizbangId(Versions = UuidVersions.V4)] public readonly partial struct ProductId;")]
+  [RequiresAssemblyFiles()]
+  public async Task ADeriveFromCall_OnAnIdThatAcceptsUuidV7_OrIsNotPinned_IsNotWhiz046Async(string declaration) {
+    var (generator, analyzer) = await _whiz046Async(_source(declaration, withACall: true));
+
+    await Assert.That(generator).IsEmpty();
+    await Assert.That(analyzer).IsEmpty();
+  }
+
   [Test]
   [RequiresAssemblyFiles()]
   public async Task TwoNamesWithOnePin_DeriveThroughTheSameInput_SoARenameKeepsTheIdsAsync() {

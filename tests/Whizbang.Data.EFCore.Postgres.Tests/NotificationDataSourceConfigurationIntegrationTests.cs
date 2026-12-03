@@ -4,6 +4,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -68,7 +69,8 @@ public class NotificationDataSourceConfigurationIntegrationTests : EFCoreTestBas
     var efDataSource = new NpgsqlDataSourceBuilder(ConnectionString).Build();
     var services = new ServiceCollection();
     services.AddLogging();
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(efDataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(efDataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     // 2. The fix: register a SEPARATE notification data source. A consumer wires this
     // by passing the same connection string — the helper builds its own pool
@@ -177,7 +179,8 @@ public class NotificationDataSourceConfigurationIntegrationTests : EFCoreTestBas
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<IConfiguration>(config);
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(efDataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(efDataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     // Notice: NO AddWhizbangNotificationDataSource call here. The platform
     // should figure it out from IConfiguration.

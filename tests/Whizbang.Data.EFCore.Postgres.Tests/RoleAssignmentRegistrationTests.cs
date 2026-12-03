@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -68,7 +69,8 @@ public class RoleAssignmentRegistrationTests : EFCoreTestBase {
     if (roleAssignmentFirst) {
       services.AddWhizbangRoleAssignment(o => o.CooldownAfterLapse = TimeSpan.FromSeconds(15));
     }
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     if (!roleAssignmentFirst) {
       services.AddWhizbangRoleAssignment(o => o.CooldownAfterLapse = TimeSpan.FromSeconds(15));
@@ -179,7 +181,8 @@ public class RoleAssignmentRegistrationTests : EFCoreTestBase {
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings ?? new Dictionary<string, string?>()).Build());
     services.AddSingleton<IServiceInstanceProvider>(pod);
     before?.Invoke(services);
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     return services;
   }

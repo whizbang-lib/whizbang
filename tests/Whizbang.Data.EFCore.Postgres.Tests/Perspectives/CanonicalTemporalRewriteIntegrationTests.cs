@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using TUnit.Assertions;
@@ -98,9 +99,11 @@ public class CanonicalTemporalRewriteIntegrationTests {
     await command.ExecuteNonQueryAsync();
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static RewriteContext _context() =>
     new(new DbContextOptionsBuilder<RewriteContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p", npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   private static ImmutableArray<(string Name, string Sql)> _rewrites() {

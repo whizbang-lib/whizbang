@@ -244,14 +244,108 @@ public static class DiagnosticDescriptors {
   /// </summary>
   /// <docs>operations/diagnostics/whiz029</docs>
   /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdAcceptAnyVersionTests.cs:RoutesThatDisagree_KeepTheUuidV7RuleAndReportWhiz029AtTheOptInAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:AcceptAnyVersionAgainstAList_TakesTheListAndReportsWhiz029Async</tests>
   public static readonly DiagnosticDescriptor WhizbangIdAcceptAnyVersionDisagrees = new(
       id: "WHIZ029",
       title: "WhizbangId AcceptAnyVersion Disagrees",
-      messageFormat: "AcceptAnyVersion = true on this [WhizbangId] is ignored: another [WhizbangId] for '{0}' does not set it, so the id keeps the UUIDv7 rule. Set AcceptAnyVersion the same on every [WhizbangId] for this id.",
+      messageFormat: "AcceptAnyVersion = true on this [WhizbangId] is ignored: another [WhizbangId] for '{0}' does not set it, so the id accepts {1} only. Set AcceptAnyVersion the same on every [WhizbangId] for this id.",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
-      description: "The same strongly-typed id is declared through more than one [WhizbangId] (the type, a property or a parameter), and only some of them set AcceptAnyVersion. The generated id takes UUIDv7 only, whatever order the attributes are found in."
+      description: "The same strongly-typed id is declared through more than one [WhizbangId] (the type, a property or a parameter), and only some of them set AcceptAnyVersion. The generated id takes the versions the others accept (UUIDv7, or their Versions list), whatever order the attributes are found in."
+  );
+
+  /// <summary>
+  /// WHIZ048: Warning - A [WhizbangId] Versions list is narrowed by another [WhizbangId] for the same id (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz048</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:RoutesThatDisagree_TakeTheCommonVersionsAndReportWhiz048AtTheNarrowedListAsync</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdVersionsNarrowed = new(
+      id: "WHIZ048",
+      title: "WhizbangId Versions Narrowed",
+      messageFormat: "The Versions on this [WhizbangId] are narrowed: the [WhizbangId] declarations for '{0}' list different versions, so the id accepts the ones they have in common, {1}. List the same Versions on every [WhizbangId] for this id.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "The same strongly-typed id is declared through more than one [WhizbangId] (the type, a property or a parameter), and they list different Versions (an omitted Versions is UUIDv7). The generated id accepts only the versions every declaration lists, whatever order the attributes are found in."
+  );
+
+  /// <summary>
+  /// WHIZ039: Error - A [WhizbangId] writes both AcceptAnyVersion = true and Versions (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz039</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:AcceptAnyVersionAndVersions_ReportWhiz039AtTheAttributeAsync</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdAcceptAnyVersionWithVersions = new(
+      id: "WHIZ039",
+      title: "WhizbangId AcceptAnyVersion With Versions",
+      messageFormat: "This [WhizbangId] for '{0}' writes both AcceptAnyVersion = true and Versions. Write Versions to list the accepted versions, or AcceptAnyVersion = true to accept any non-empty Guid, not both.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "AcceptAnyVersion = true accepts any non-empty Guid and Versions lists the accepted UUID versions; together they contradict each other."
+  );
+
+  /// <summary>
+  /// WHIZ045: Error - A [WhizbangId] type declares a member named IsAccepted, which the generated id declares (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz045</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:AnIdThatDeclaresIsAccepted_ReportsWhiz045Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdDeclaresIsAccepted = new(
+      id: "WHIZ045",
+      title: "WhizbangId Declares IsAccepted",
+      messageFormat: "'{0}' declares a member named IsAccepted, which the generated id declares to say whether its version rule accepts a value. Rename the member.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Every generated WhizbangId declares public static bool IsAccepted(Guid), which the stream-id report and an allow-list id's From use. A member of the same name on the id type, as written, collides with it."
+  );
+
+  /// <summary>
+  /// WHIZ046: Error - <c>DeriveFrom</c> is called on a pinned [WhizbangId] that refuses UUIDv7, the version it derives
+  /// (#2516, #2604). Reported at the call; a pinned id that is never derived is not an error.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz046</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:ADeriveFromCall_OnAPinnedIdThatRefusesUuidV7_ReportsWhiz046AtTheCallAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:APinnedIdThatRefusesUuidV7_WithNoDeriveFromCall_StaysQuietAsync</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdDerivesARefusedVersion = new(
+      id: "WHIZ046",
+      title: "DeriveFrom On A WhizbangId That Refuses UUIDv7",
+      messageFormat: "'{0}.DeriveFrom' derives a UUIDv7, but '{0}' accepts only {1}, so its own From would refuse every id it derives. Add UuidVersions.V7 to its Versions, or create these ids another way.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "DeriveFrom(handling, purpose) derives every id as a UUIDv7 from the id type's pin. Called on a pinned id whose Versions leave out version 7, it would derive values that id's own From, Parse and JSON reader refuse, so the call is an error. The pin alone is not: a pinned id that is never derived reports nothing."
+  );
+
+  /// <summary>
+  /// WHIZ043: Error - A [WhizbangId] accepts no UUID version (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz043</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:EmptyVersions_ReportWhiz043Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:RoutesWithNoVersionInCommon_ReportWhiz043Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdAcceptsNoVersion = new(
+      id: "WHIZ043",
+      title: "WhizbangId Accepts No Version",
+      messageFormat: "'{0}' accepts no UUID version: {1}. List at least one version in Versions, the same on every [WhizbangId] for this id.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A strongly-typed id must accept at least one UUID version through From, Parse, the explicit cast and JSON. Its Versions list is empty, or the [WhizbangId] declarations for it (the type, a property, a parameter) list no version in common."
+  );
+
+  /// <summary>
+  /// WHIZ044: Error - A [WhizbangId] Versions value has bits outside versions 1 to 8 (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz044</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:VersionsWithBitsOutsideOneToEight_ReportWhiz044Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdVersionsOutOfRange = new(
+      id: "WHIZ044",
+      title: "WhizbangId Versions Outside 1 To 8",
+      messageFormat: "'{0}' lists bits {1} in Versions that name no UUID version. Use the UuidVersions flags (V1 to V8) only.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Each UuidVersions flag is the bit of its version number, 1 to 8. A cast such as (UuidVersions)1 or a bit above 8 names no version and would otherwise be dropped without a word, leaving an id that accepts fewer versions than written."
   );
 
   /// <summary>

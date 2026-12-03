@@ -6,6 +6,10 @@
      #2742 (2026-12-02, pre-1.0 break under the owner's standing rule): the idle ledger re-check's claim,
      IntegrityClaimLedgerRecheckAsync, takes the re-arm (IntegrityGivenUpRearm) that lets it ask again for a row repair gave
      up on, so the old signature is gone. -->
+<!-- #2518: removed on purpose before 1.0, each in changelog.d/2565.md. WhizbangIdProviderRegistry.RegisterValueMember and
+     GetValueMembers only let the GraphQL id filter reach an id's Value, which a document no longer stores. StoredFormFallbacks
+     .ScalarIdentifierRead counted reads of the scalar form, which is now the stored form; ObjectFormIdentifierRead counts
+     the object form instead. -->
 <!-- #2752 (2026-12-02, pre-1.0 break under the owner's standing rule): IMaintenanceStep.RunAsync takes the
      MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
      old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
@@ -201,6 +205,13 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.StoredFormFallbacks.ScalarIdentifierRead(System.String)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Routing.MessageDiscardPolicy.#ctor(Whizbang.Core.Messaging.IConsumerRegistry,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Routing.MessageDiscardPolicy},System.Diagnostics.Metrics.Meter,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Routing.RoutingOptions},Whizbang.Core.IEventMarkerResolver,Whizbang.Core.Configuration.WhizbangCoreOptions)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
@@ -216,6 +227,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Versioning.UpgradeOrder.AppliedSince(Whizbang.Core.Versioning.VersionSighting,System.Collections.Generic.IEnumerable{Whizbang.Core.Versioning.AppliedSchemaChange})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.WhizbangIdProviderRegistry.GetValueMembers</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.WhizbangIdProviderRegistry.RegisterValueMember``1(System.Linq.Expressions.Expression{System.Func{``0,System.Guid}})</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -383,6 +408,13 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.StoredFormFallbacks.ScalarIdentifierRead(System.String)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Routing.MessageDiscardPolicy.#ctor(Whizbang.Core.Messaging.IConsumerRegistry,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Routing.MessageDiscardPolicy},System.Diagnostics.Metrics.Meter,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Routing.RoutingOptions},Whizbang.Core.IEventMarkerResolver,Whizbang.Core.Configuration.WhizbangCoreOptions)</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
@@ -398,6 +430,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Versioning.UpgradeOrder.AppliedSince(Whizbang.Core.Versioning.VersionSighting,System.Collections.Generic.IEnumerable{Whizbang.Core.Versioning.AppliedSchemaChange})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.WhizbangIdProviderRegistry.GetValueMembers</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.WhizbangIdProviderRegistry.RegisterValueMember``1(System.Linq.Expressions.Expression{System.Func{``0,System.Guid}})</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

@@ -3,6 +3,7 @@
 
 #nullable disable
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -32,8 +33,9 @@ public class PostgresDriverExtensions_DeadLetterRegistrationTests {
     // IDeadLetterStore? — registration must satisfy a singleton consumer.
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<PostgresTestDbContext>(options =>
-        options.UseInMemoryDatabase("DlqRegistrationDb"));
+        options.UseInMemoryDatabase("DlqRegistrationDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<PostgresTestDbContext>();
@@ -55,8 +57,9 @@ public class PostgresDriverExtensions_DeadLetterRegistrationTests {
     // Register as Scoped so it composes with the consumer's scoped DbContext.
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<PostgresTestDbContext>(options =>
-        options.UseInMemoryDatabase("DlqRegistrationDb"));
+        options.UseInMemoryDatabase("DlqRegistrationDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<PostgresTestDbContext>();

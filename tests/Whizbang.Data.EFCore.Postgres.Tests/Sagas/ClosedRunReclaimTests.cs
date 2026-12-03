@@ -77,7 +77,9 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
   public async Task Driver_RegistersTheClosedRunReclaimerAsync() {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
-    services.AddDbContext<ReclaimRegistrationDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<ReclaimRegistrationDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused")
+      .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create("Host=localhost;Database=unused"));
     var selector = new WhizbangPerspectiveBuilder(services).WithEFCore<ReclaimRegistrationDbContext>();
     _ = selector.WithDriver.Postgres;

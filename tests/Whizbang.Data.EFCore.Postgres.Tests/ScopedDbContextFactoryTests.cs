@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -33,8 +34,9 @@ public class ScopedDbContextFactoryTests {
   private static ServiceProvider _provider() {
     var services = new ServiceCollection();
     services.AddScoped<ScopeProbe>();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<ProbeContext>(
-      options => options.UseNpgsql("Host=127.0.0.1;Database=never_connected"),
+      options => options.UseNpgsql("Host=127.0.0.1;Database=never_connected").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)),
       ServiceLifetime.Scoped);
     return services.BuildServiceProvider();
   }
