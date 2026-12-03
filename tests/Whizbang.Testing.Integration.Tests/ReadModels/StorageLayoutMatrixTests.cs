@@ -141,13 +141,13 @@ public class StorageLayoutMatrixTests {
   [Test]
   public async Task Matrix_InvalidArguments_ThrowAsync() {
     await using var dataSource = NpgsqlDataSource.Create("Host=unused");
-    Func<CancellationToken, Task> step = _ => Task.CompletedTask;
-    Func<StorageLayout, CancellationToken, Task> body = (_, _) => Task.CompletedTask;
+    static Task Step(CancellationToken _) => Task.CompletedTask;
+    static Task Body(StorageLayout _, CancellationToken __) => Task.CompletedTask;
 
-    await Assert.That(() => StorageLayoutMatrix.RunAsync(null!, step, step, body)).Throws<ArgumentNullException>();
-    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, null!, step, body)).Throws<ArgumentNullException>();
-    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, step, null!, body)).Throws<ArgumentNullException>();
-    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, step, step, null!)).Throws<ArgumentNullException>();
-    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, step, step, body, schema: " ")).Throws<ArgumentException>();
+    await Assert.That(() => StorageLayoutMatrix.RunAsync(null!, Step, Step, Body)).Throws<ArgumentNullException>();
+    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, null!, Step, Body)).Throws<ArgumentNullException>();
+    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, Step, null!, Body)).Throws<ArgumentNullException>();
+    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, Step, Step, null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => StorageLayoutMatrix.RunAsync(dataSource, Step, Step, Body, schema: " ")).Throws<ArgumentException>();
   }
 }
