@@ -140,6 +140,18 @@ jobs:
       # so a scan can never end without the build it analyzes.
       - name: Download the analysis state
         if: inputs.sonar
+        id: download-sonar-state
+        timeout-minutes: 5
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sonar-state-${{ github.run_id }}
+          path: ${{ runner.temp }}/sonar-state
+
+      - name: Download the analysis state (retry)
+        if: steps.download-sonar-state.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sonar-state-${{ github.run_id }}
@@ -285,6 +297,19 @@ jobs:
 
       - name: Download All Coverage Artifacts
         if: inputs.coverage-run-id == ''
+        id: download-coverage
+        timeout-minutes: 5
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: coverage
+          merge-multiple: true
+
+      - name: Download All Coverage Artifacts (retry)
+        if: steps.download-coverage.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
@@ -293,6 +318,21 @@ jobs:
 
       - name: Download Coverage from the Covering Run
         if: inputs.coverage-run-id != ''
+        id: download-covering-coverage
+        timeout-minutes: 5
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: coverage
+          merge-multiple: true
+          run-id: ${{ inputs.coverage-run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download Coverage from the Covering Run (retry)
+        if: steps.download-covering-coverage.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*

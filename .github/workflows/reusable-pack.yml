@@ -45,7 +45,8 @@ jobs:
   pack:
     name: Pack without rebuilding
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Two 8-minute attempts at the tested build's download plus about four minutes of setup and packing (#2784).
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read   # download another run's build artifact
@@ -64,6 +65,20 @@ jobs:
         run: dotnet restore --locked-mode
 
       - name: Download the tested build
+        id: download-build
+        # The build is about 4.7 GB and has taken up to four minutes; one stalled for 19 (#2784). A stall fails here and
+        # the retry below runs, instead of the job timeout canceling the run.
+        timeout-minutes: 8
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-${{ inputs.build-run-id || github.run_id }}
+          run-id: ${{ inputs.build-run-id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download the tested build (retry)
+        if: steps.download-build.outcome == 'failure'
+        timeout-minutes: 8
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-${{ inputs.build-run-id || github.run_id }}

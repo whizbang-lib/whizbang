@@ -103,6 +103,14 @@ Describe 'The build artifact carries what pack validates (#2605)' {
     $Upload | Should -Contain '            tools/**/obj/Release'
   }
 
+  # Pack is the only job that downloads this artifact: every test suite downloads its own slice. With every project's
+  # bin/Release in it, it was about 4.7 GB, and on a slow storage account the download outlasted the Pack job (#2784).
+  It 'uploads only the packable projects'' output, which is all pack reads (#2784)' {
+    $Upload | Should -Contain '            src/**/bin/Release'
+    $Upload | Should -Contain '            tools/**/bin/Release'
+    ($Upload | Where-Object { $_ -match '^\s+\*\*/bin/Release\s*$' }) | Should -BeNullOrEmpty -Because 'test, sample and benchmark output is not packed, and each test suite downloads its own slice'
+  }
+
   It 'keeps the reference assemblies, which package validation reads from each framework''s obj/Release folder' {
     ($Upload | Where-Object { $_ -match '^\s+!.*/ref/' }) | Should -BeNullOrEmpty -Because 'without them every library stops on MSB4018 and its API is never compared'
   }

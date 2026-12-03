@@ -208,17 +208,18 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Test jobs execute test modules directly from bin/ (Run-Tests.ps1 -NoBuild uses
-          # --test-modules, no MSBuild), so only PACKABLE projects (src/ + tools/: CLI,
-          # Migrate) need obj/ intermediates for pack's dotnet pack --no-build.
-          # Test/sample/benchmark intermediates are dead weight in the artifact.
+          # Pack is the only job that downloads this artifact: every test suite downloads its own slice
+          # (below). So it holds only the PACKABLE projects (src/ + tools/: CLI, Migrate), their bin/ and the
+          # obj/ intermediates pack's dotnet pack --no-build reads. Test, sample and benchmark output made it
+          # about 4.7 GB, and on a slow storage account its download outlasted the Pack job (#2784).
           # The reference assemblies (obj/Release/<tfm>/ref) stay: package validation compares each library's
           # public API through them, and without them every library stopped on MSB4018 and nothing was compared
           # (#2605). refint is only the compiler's incremental-build input, so it is still left out.
           # PackageValidation.Tests.ps1 (script-tests) fails if ref is excluded again.
           name: build-${{ github.run_id }}
           path: |
-            **/bin/Release
+            src/**/bin/Release
+            tools/**/bin/Release
             src/**/obj/Release
             tools/**/obj/Release
             !**/obj/Release/**/refint/**
