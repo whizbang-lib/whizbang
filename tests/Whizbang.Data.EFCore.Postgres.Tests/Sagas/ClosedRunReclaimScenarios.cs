@@ -236,7 +236,7 @@ internal static class ClosedRunReclaimScenarios {
 
     var deferred = await _reclaimAsync(connectionString, run, _grace);
 
-    await Assert.That(deferred.Status.ToString()).IsEqualTo("AwaitingReplay");
+    await Assert.That(deferred.Status).IsEqualTo(ClosedRunReclaimStatus.AwaitingReplay);
     await Assert.That(deferred.IsDeferred).IsTrue();
     await Assert.That(await _snapshotAsync(conn, run)).IsEquivalentTo(before);
 

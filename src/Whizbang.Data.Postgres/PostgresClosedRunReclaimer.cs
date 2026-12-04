@@ -81,5 +81,6 @@ public sealed class PostgresClosedRunReclaimer(
       ["cursor_behind"] = ClosedRunReclaimStatus.CursorBehind,
       ["awaiting_seal"] = ClosedRunReclaimStatus.AwaitingSeal,
       ["no_closing_event"] = ClosedRunReclaimStatus.NoClosingEvent,
+      ["awaiting_replay"] = ClosedRunReclaimStatus.AwaitingReplay,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 }

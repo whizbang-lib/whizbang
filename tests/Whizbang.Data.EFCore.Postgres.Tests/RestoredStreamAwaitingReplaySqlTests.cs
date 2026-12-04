@@ -39,7 +39,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
   private const string EVENT_TYPE = "Probe.Replay.Happened, Probe.Replay";
   private const string STREAM_TYPE = "Probe.Replay.Happened";
-  private const string AWAITING_REPLAY = "awaiting_replay";
   private const int AWAITING_RESTORE = 27;
 
   private static readonly DateTimeOffset _t0 = new(2026, 12, 4, 6, 0, 0, TimeSpan.Zero);
@@ -115,9 +114,9 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     var cut = await _truncateAsync(conn, stream, 1);
     var controlCut = await _truncateAsync(conn, control, 1);
 
-    await Assert.That(whole.Status).IsEqualTo(AWAITING_REPLAY);
-    await Assert.That(prefix.Status).IsEqualTo(AWAITING_REPLAY).Because("a prefix archive cuts through the truncate's guards");
-    await Assert.That(cut).IsEqualTo(AWAITING_REPLAY);
+    await Assert.That(whole.Status).IsEqualTo(ArchiveStatus.AWAITING_REPLAY);
+    await Assert.That(prefix.Status).IsEqualTo(ArchiveStatus.AWAITING_REPLAY).Because("a prefix archive cuts through the truncate's guards");
+    await Assert.That(cut).IsEqualTo(ArchiveStatus.AWAITING_REPLAY);
     await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L, 3L]).Because("nothing moved");
     await Assert.That(controlCut).IsEqualTo("truncated").Because("a stream with no restore request is cut as before");
   }
@@ -139,9 +138,9 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     var readiness = await _ledger().GetReadinessAsync([stream, control]);
     var due = await _ledger().GetDueAsync(_t0.AddDays(1), 10);
 
-    await Assert.That((int)readiness[stream]).IsEqualTo(4).Because("its waiting append is due for replay");
+    await Assert.That(readiness[stream]).IsEqualTo(StreamDispositionReadiness.AwaitingReplay).Because("its waiting append is due for replay");
     await Assert.That(readiness[control]).IsEqualTo(StreamDispositionReadiness.Ready);
-    await Assert.That((int)due.Single(d => d.StreamId == sealedWaiting).Readiness).IsEqualTo(4)
+    await Assert.That(due.Single(d => d.StreamId == sealedWaiting).Readiness).IsEqualTo(StreamDispositionReadiness.AwaitingReplay)
       .Because("a scheduled disposition reads the same rule");
   }
 

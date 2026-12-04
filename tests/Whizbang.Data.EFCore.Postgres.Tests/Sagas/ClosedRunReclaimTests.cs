@@ -136,7 +136,8 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
   [Test]
   public async Task Result_OnlyTheGuardsOfTheRemovalAndAnUnknownStatusAreDeferralsAsync() {
     ClosedRunReclaimStatus[] deferred = [ClosedRunReclaimStatus.DebugSkipped, ClosedRunReclaimStatus.Blocked, ClosedRunReclaimStatus.Held,
-      ClosedRunReclaimStatus.CursorBehind, ClosedRunReclaimStatus.AwaitingSeal, ClosedRunReclaimStatus.Unrecognized];
+      ClosedRunReclaimStatus.CursorBehind, ClosedRunReclaimStatus.AwaitingSeal, ClosedRunReclaimStatus.AwaitingReplay,
+      ClosedRunReclaimStatus.Unrecognized];
     foreach (var status in Enum.GetValues<ClosedRunReclaimStatus>()) {
       await Assert.That(new ClosedRunReclaimResult(status, null, 0, 0).IsDeferred).IsEqualTo(deferred.Contains(status))
         .Because($"{status} is {(deferred.Contains(status) ? "" : "not ")}a deferral");
