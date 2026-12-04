@@ -61,6 +61,7 @@ END
 $down$;
 
 SELECT __SCHEMA__.drop_all_overloads('wh_close_read_contract_window');
+SELECT __SCHEMA__.drop_all_overloads('wh_clear_read_models');
 SELECT __SCHEMA__.drop_all_overloads('wh_open_read_contract');
 SELECT __SCHEMA__.drop_all_overloads('wh_drop_read_contract');
 SELECT __SCHEMA__.drop_all_overloads('wh_define_read_contract');

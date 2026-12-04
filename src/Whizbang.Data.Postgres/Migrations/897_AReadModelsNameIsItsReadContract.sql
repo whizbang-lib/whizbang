@@ -53,6 +53,10 @@
 --              name that is now a contract raises, and that swap rolls back instead of replacing the contract with a
 --              table nothing writes.
 --
+--              Clearing read models (a test's reset): a TRUNCATE or DELETE of a read model's name meets its view. The
+--              supported reset is wh_clear_read_models(names), which resolves each read model's name (or its store's) to
+--              the store, refuses any name that is not a read model, and truncates the stores.
+--
 --              Hot paths: none. Reads of a plain contract are inlined by the planner. Writes address the store.
 --
 --              Number 897: the next free number after 896.
@@ -63,7 +67,7 @@
 --               (wh_live_instance_ids)
 -- Objects: wh_read_contracts, wh_read_contract_window, _wh_read_contract_window_closed, _wh_refuse_read_contract_write,
 --          _wh_define_write_through_view, _wh_refuse_swap_of_a_contract, wh_define_read_contract, wh_drop_read_contract, wh_open_read_contract,
---          wh_close_read_contract_window, wh_follow_perspective_table_renames, wh_define_shared_vector_view,
+--          wh_close_read_contract_window, wh_clear_read_models, wh_follow_perspective_table_renames, wh_define_shared_vector_view,
 --          wh_drop_shared_vector_view
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
@@ -76,6 +80,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_define_read_contract');
 SELECT __SCHEMA__.drop_all_overloads('wh_drop_read_contract');
 SELECT __SCHEMA__.drop_all_overloads('wh_open_read_contract');
 SELECT __SCHEMA__.drop_all_overloads('wh_close_read_contract_window');
+SELECT __SCHEMA__.drop_all_overloads('wh_clear_read_models');
 SELECT __SCHEMA__.drop_all_overloads('wh_follow_perspective_table_renames');
 SELECT __SCHEMA__.drop_all_overloads('wh_define_shared_vector_view');
 SELECT __SCHEMA__.drop_all_overloads('wh_drop_shared_vector_view');
@@ -498,6 +503,48 @@ COMMENT ON FUNCTION __SCHEMA__.wh_close_read_contract_window() IS
   'Issue #2773: closes the read contract window once every live instance reads contracts, and defines every contract '
   'in its final form, as the role that migrated the schema (SECURITY DEFINER). Called at the end of each schema pass and '
   'by the read-contract-window maintenance step.';
+
+-- Empties the read models named (every read model of the schema when none is), a test's reset (#2773): each name is a read model's (its contract) or its store's, and
+-- is resolved through wh_read_contracts to the store, which is truncated with whatever references it. A name that is not
+-- a read model is refused, naming it, so a reset cannot reach a framework table. Returns how many read models it cleared.
+-- <docs>fundamentals/perspectives/read-contract#tests-that-clear-read-models</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:ClearReadModels_EmptiesEachStore_NamedByItsReadModel_AndTheContractStillRefusesWritesAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:ClearReadModels_RefusesANameThatIsNoReadModel_NamingItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:ClearReadModels_WithNoNames_EmptiesEveryReadModelOfTheSchemaAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_clear_read_models(p_names TEXT[] DEFAULT NULL)
+RETURNS INTEGER AS $$
+DECLARE
+  v_schema TEXT := __SCHEMA__._wh_shared_vector_schema();
+  v_unknown TEXT;
+  v_stores TEXT;
+  v_count INTEGER;
+BEGIN
+  SELECT string_agg(n.name, ', ' ORDER BY n.name) INTO v_unknown
+  FROM unnest(p_names) AS n(name)
+  WHERE p_names IS NOT NULL AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_read_contracts rc
+                    WHERE rc.contract_name = n.name OR rc.store_name = n.name);
+  IF v_unknown IS NOT NULL THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'undefined_table',
+      MESSAGE = format('Whizbang: %s is not a read model in schema %s; wh_clear_read_models clears read models only.',
+        v_unknown, v_schema);
+  END IF;
+
+  SELECT string_agg(format('%I.%I', v_schema, s.store_name), ', ' ORDER BY s.store_name), count(*)
+    INTO v_stores, v_count
+  FROM (SELECT DISTINCT rc.store_name FROM __SCHEMA__.wh_read_contracts rc
+        WHERE (p_names IS NULL OR rc.contract_name = ANY(p_names) OR rc.store_name = ANY(p_names))
+          AND to_regclass(format('%I.%I', v_schema, rc.store_name)) IS NOT NULL) s;
+  IF v_count > 0 THEN
+    EXECUTE 'TRUNCATE TABLE ' || v_stores || ' CASCADE';
+  END IF;
+  RETURN v_count;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_clear_read_models(TEXT[]) IS
+  'Issue #2773: empties the read models named (by their names or their stores''), or all of them when none is named, '
+  'a test''s reset; refuses any other name.';
 
 -- 243's definition, with each read model's contract opened first (#2773): an entry that names its ContractName has its
 -- table renamed to its store (TableName) and a view put at its name before anything else follows it, and the index
