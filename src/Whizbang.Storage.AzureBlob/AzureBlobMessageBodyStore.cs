@@ -163,6 +163,9 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
     return buffer.ToArray();
   }
 
+  /// <summary>SCAFFOLD</summary>
+  public bool StoresCipherDescriptors => false;
+
   /// <inheritdoc />
   public async Task DeleteAsync(
       MessageBodyClaim claim, MessageBodyDeleteOptions? options = null,
