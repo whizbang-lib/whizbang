@@ -331,7 +331,7 @@ public class StoredCipherDescriptorTests {
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       MessageId = MessageId.New(),
       Payload = new BodyClaimEnvelopePayload(claim, "application/json", typeof(MessageEnvelope<JsonElement>).AssemblyQualifiedName!),
-      Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
+      Hops = [new MessageHop { Type = HopType.Current, Timestamp = StoredCipherDescriptorTestClock.SentAt, ServiceInstance = ServiceInstanceInfo.Unknown }],
     };
     await using (receiver) {
       return await BodyClaimRehydrator.MaybeRehydrateAsync(envelope, envelope.GetType().AssemblyQualifiedName, _jsonOptions(), receiver, CancellationToken.None);
@@ -345,7 +345,7 @@ public class StoredCipherDescriptorTests {
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       MessageId = MessageId.New(),
       Payload = JsonElement.Parse("{}"),
-      Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
+      Hops = [new MessageHop { Type = HopType.Current, Timestamp = StoredCipherDescriptorTestClock.SentAt, ServiceInstance = ServiceInstanceInfo.Unknown }],
     };
     return new PostSerializeContext(envelope, envelope.GetType().AssemblyQualifiedName!, bytes, "application/json", null,
       new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() }, new TransportDestination("test"));
@@ -366,7 +366,7 @@ public class StoredCipherDescriptorTests {
       _bodies[key] = (copy, options?.Cipher is { } c ? MessageBodyCipherDescriptorCodec.Encode(c) : null, 1);
       UploadCount++;
       LastUploadCipher = options?.Cipher;
-      return Task.FromResult(new MessageBodyClaim(ProviderName, key, copy.Length, "sha256-" + Convert.ToHexString(SHA256.HashData(copy)), contentType, DateTimeOffset.UtcNow));
+      return Task.FromResult(new MessageBodyClaim(ProviderName, key, copy.Length, "sha256-" + Convert.ToHexString(SHA256.HashData(copy)), contentType, StoredCipherDescriptorTestClock.SentAt));
     }
 
     public Task<ReadOnlyMemory<byte>> DownloadAsync(MessageBodyClaim claim, MessageBodyDownloadOptions? options = null, CancellationToken cancellationToken = default) =>
@@ -410,7 +410,7 @@ public class StoredCipherDescriptorTests {
       var key = $"test://{Guid.NewGuid():N}";
       var copy = body.ToArray();
       _bodies[key] = copy;
-      return Task.FromResult(new MessageBodyClaim(ProviderName, key, copy.Length, "sha256-" + Convert.ToHexString(SHA256.HashData(copy)), contentType, DateTimeOffset.UtcNow));
+      return Task.FromResult(new MessageBodyClaim(ProviderName, key, copy.Length, "sha256-" + Convert.ToHexString(SHA256.HashData(copy)), contentType, StoredCipherDescriptorTestClock.SentAt));
     }
 
     public Task<ReadOnlyMemory<byte>> DownloadAsync(MessageBodyClaim claim, MessageBodyDownloadOptions? options = null, CancellationToken cancellationToken = default) =>
@@ -424,4 +424,9 @@ public class StoredCipherDescriptorTests {
     public ValueTask<SealedBody> SealAsync(ReadOnlyMemory<byte> body, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public ValueTask<ReadOnlyMemory<byte>> OpenAsync(ReadOnlyMemory<byte> sealedBody, MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default) => throw new NotSupportedException();
   }
+}
+
+/// <summary>A fixed instant for hop and claim timestamps, so no test reads the real clock.</summary>
+internal static class StoredCipherDescriptorTestClock {
+  public static readonly DateTimeOffset SentAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 }
