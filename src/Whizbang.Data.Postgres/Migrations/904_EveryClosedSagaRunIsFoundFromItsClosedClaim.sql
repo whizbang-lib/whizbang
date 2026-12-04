@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 901_EveryClosedSagaRunIsFoundFromItsClosedClaim.sql
+-- Migration: 904_EveryClosedSagaRunIsFoundFromItsClosedClaim.sql
 -- Date: 2026-12-04
 -- Description: Every closed saga run whose reclaim trigger was never armed is found straight from the claim table
 --              (#2762), whatever saga it belongs to: a [Saga]-declared saga, which the stranded-saga sweep never
@@ -27,7 +27,7 @@
 --              instance never calls the function and keeps claiming exactly as before. Building the index takes the
 --              claim table's SHARE lock for as long as the build lasts, once, while the migration runs.
 --
---              Number 901: above develop's 900.
+--              Number 904: above develop's 900 and the 901-903 an open pull request takes.
 --
 -- Dependencies: 060 (wh_unique_emission_claims), 072/078 (wh_event_body), wh_event_store (scope)
 -- Objects: wh_scan_closed_saga_runs, idx_wh_unique_emission_claims_saga_closed
