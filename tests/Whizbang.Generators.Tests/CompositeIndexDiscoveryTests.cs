@@ -60,6 +60,34 @@ public class CompositeIndexDiscoveryTests {
     return JsonIndexDiscovery.CompositesFrom(model);
   }
 
+  /// <summary>
+  /// A strong id in a composite is built over the expression its queries compare, as its own index is (#2560).
+  /// </summary>
+  /// <remarks>
+  /// A strong id had no cast before, so a composite naming one was dropped whole: there is no earlier composite over
+  /// another expression to replace.
+  /// </remarks>
+  [Test]
+  public async Task AStrongIdInAComposite_IsBuiltOverTheExpressionItsQueriesCompareAsync() {
+    var found = _discover(
+      """
+      [Whizbang.Core.WhizbangId]
+      public readonly partial struct OrderId;
+
+      [PerspectiveIndex("OrderId", "Rank")]
+      """,
+      """
+        public OrderId OrderId { get; init; }
+        public int Rank { get; init; }
+      """);
+
+    await Assert.That(found).Count().IsEqualTo(1);
+    await Assert.That(found[0].Elements[0].Element).IsEqualTo(
+      "((CASE WHEN (data ->> 'OrderId') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'OrderId')::jsonb, 'Value') "
+      + "ELSE (data ->> 'OrderId') END)::uuid)");
+    await Assert.That(found[0].Elements[1].Element).IsEqualTo("((data ->> 'Rank')::integer)");
+  }
+
   [Test]
   public async Task AnExplicitlyNonUniqueDeclaration_IsNotUniqueAsync() {
     var found = _discover(

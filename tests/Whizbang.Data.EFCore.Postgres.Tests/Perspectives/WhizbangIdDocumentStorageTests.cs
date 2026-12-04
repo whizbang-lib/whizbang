@@ -33,7 +33,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 public class WhizbangIdDocumentStorageTests {
   /// <summary>How a query reads <c>OrderId</c>: the UUID string, or the <c>Value</c> of the object an earlier release stored.</summary>
   private const string _EITHER_FORM_ORDER_ID =
-    "CAST(CASE\n    WHEN w.data ->> 'OrderId' LIKE '{%' THEN jsonb_extract_path_text(CAST(w.data ->> 'OrderId' AS jsonb), 'Value')\n    ELSE w.data ->> 'OrderId'\nEND AS uuid)";
+    "uuid(CASE\n    WHEN w.data ->> 'OrderId' LIKE '{%' THEN jsonb_extract_path_text(CAST(w.data ->> 'OrderId' AS jsonb), 'Value')\n    ELSE w.data ->> 'OrderId'\nEND)";
   private string? _databaseName;
   private NpgsqlDataSource? _dataSource;
 
@@ -552,7 +552,7 @@ public class WhizbangIdDocumentStorageTests {
     await Assert.That(loaded.Data.ParentId).IsEqualTo(row.Data.ParentId);
     await Assert.That(loaded.Data.Lines[0].LineId).IsEqualTo(row.Data.Lines[0].LineId);
     await Assert.That(loaded.Data.Shipment.Carrier.CarrierId).IsEqualTo(carrierId);
-    await Assert.That(query.ToQueryString()).Contains("AS uuid)");
+    await Assert.That(query.ToQueryString()).Contains("uuid(CASE");
     await Assert.That(await query.Select(r => r.Id).ToListAsync()).IsEquivalentTo([row.Id]);
 
     // Every id set: a null member is the one difference, pinned on its own below.

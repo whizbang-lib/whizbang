@@ -25,15 +25,16 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// </para>
 /// <list type="bullet">
 /// <item>An id read out of a document, in a predicate, an ordering or a projection: the text it holds, and for an
-/// object (text starting with <c>{</c>) its <c>Value</c>, cast to uuid.</item>
+/// object (text starting with <c>{</c>) its <c>Value</c>, cast to uuid. An <c>[Indexed]</c> id's index is built over
+/// exactly this read (#2560).</item>
 /// <item>An id read out of a collection's elements (<c>jsonb_to_recordset</c>, for <c>Lines.Any(l =&gt; l.LineId == x)</c>):
 /// the column is read as text and then the same way.</item>
 /// <item>A collection of ids tested for an id: also tested for the object holding it.</item>
 /// </list>
 /// <para>
 /// Containment over a whole document (<c>MatchOnAnyField</c>) takes the object form in
-/// <see cref="QueryTranslation.JsonbContainment"/>. An id predicate was not answered by an index before this either
-/// (the cast expression has none), so taking either form costs nothing an index gave.
+/// <see cref="QueryTranslation.JsonbContainment"/>. An id predicate on a field declared <c>[Indexed]</c> is answered
+/// by the index built over this read (#2560).
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
@@ -87,9 +88,22 @@ internal sealed class StrongIdToleranceRewriter(
 
   /// <summary>
   /// The id the text holds: the text itself, or for an object the text of its <c>Value</c>, cast to uuid.
-  /// <c>CAST(CASE WHEN t LIKE '{%' THEN jsonb_extract_path_text(CAST(t AS jsonb), 'Value') ELSE t END AS uuid)</c>.
+  /// <c>uuid(CASE WHEN t LIKE '{%' THEN jsonb_extract_path_text(CAST(t AS jsonb), 'Value') ELSE t END)</c>.
   /// </summary>
-  private SqlUnaryExpression _eitherForm(SqlExpression stored, Type idType, WhizbangIdTypeMapping mapping) {
+  /// <remarks>
+  /// <para>
+  /// This is the expression an <c>[Indexed]</c> strong id's index is built over (<c>JsonIndexSql.Expression</c>), so
+  /// every comparison of the id is answered by that index (#2560). PostgreSQL parses the function-style cast
+  /// <c>uuid(x)</c> into the same coercion as <c>x::uuid</c>, and matches an index by that parsed tree.
+  /// </para>
+  /// <para>
+  /// It is written as a function whose argument does not propagate its nullability, rather than as a <c>CAST</c>,
+  /// because Entity Framework's null-semantics pass rewrites <c>CAST(x AS uuid) IS NULL</c> to <c>x IS NULL</c>: the
+  /// cast is dropped, the expression is no longer the index's, and a null test on a nullable id scanned the table.
+  /// The function is left whole, so <c>== null</c> stays <c>uuid(...) IS NULL</c> and the index answers it.
+  /// </para>
+  /// </remarks>
+  private SqlFunctionExpression _eitherForm(SqlExpression stored, Type idType, WhizbangIdTypeMapping mapping) {
     var isObject = new LikeExpression(
       stored, new SqlConstantExpression("{%", typeof(string), text), escapeChar: null, boolean);
     var inner = new SqlFunctionExpression(
@@ -101,7 +115,8 @@ internal sealed class StrongIdToleranceRewriter(
       typeof(string),
       text);
     var guidText = new CaseExpression([new CaseWhenClause(isObject, inner)], stored);
-    return new SqlUnaryExpression(ExpressionType.Convert, guidText, idType, mapping);
+    return new SqlFunctionExpression(
+      "uuid", [guidText], nullable: true, argumentsPropagateNullability: [false], idType, mapping);
   }
 
   /// <summary>The record set with each id column read as text, remembered so the columns that read it follow.</summary>

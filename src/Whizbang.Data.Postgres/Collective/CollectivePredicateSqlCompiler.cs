@@ -190,7 +190,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     if (left is { } correlatedLeft && right is { } correlatedRight) {
       // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). No parameter.
-      sql.Append(correlatedLeft.Sql).Append(' ').Append(op).Append(' ').Append(correlatedRight.Sql);
+      sql.Append(_comparableWith(correlatedLeft, correlatedRight)).Append(' ').Append(op).Append(' ')
+        .Append(_comparableWith(correlatedRight, correlatedLeft));
       return;
     }
     if (left is { } leftColumn) {
@@ -224,6 +225,12 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     parameters[paramName] = _bind(value, column);
     sql.Append(columnSql).Append(' ').Append(op).Append(" @").Append(paramName);
   }
+
+  // A column's SQL as compared with another column. A strong id reads as a uuid, and Postgres refuses `uuid = text`
+  // (42883), so a text extraction compared with one (a Guid member, which converts implicitly from the id) is read as a
+  // uuid too. Every other pair compares as it reads.
+  private static string _comparableWith(in ResolvedColumn column, in ResolvedColumn other) =>
+    column.Kind == ColumnKind.JsonText && other.Kind == ColumnKind.StrongId ? $"({column.Sql})::uuid" : column.Sql;
 
   // An ordering comparison: each side is an ordered column (optionally coalesced) or a value; at least one is a
   // column. The operands keep their order, so `5 < r.Data.X` stays `@p < (data->>'X')::numeric`.
@@ -425,6 +432,12 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     /// <summary>A <c>[PhysicalField]</c> column, so the value binds as the scalar the column stores.</summary>
     Physical,
+
+    /// <summary>
+    /// A strong id (<see cref="IWhizbangId"/>) in a jsonb document, read in either stored form as a uuid, so the
+    /// value binds as its <see cref="Guid"/>.
+    /// </summary>
+    StrongId,
   }
 
   // The value to bind against <paramref name="column"/>. A jsonb extraction is text and takes the text conversion
@@ -443,7 +456,9 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   /// </summary>
   private static string _withDeclaredDefault(
       in ResolvedColumn column, string prefix, Dictionary<string, object?> parameters) {
-    if (column.Kind != ColumnKind.JsonText || column.Physical is not null
+    // A document read only: a physical column (the only kind that carries its declaration) and the row id are left
+    // alone by their kind.
+    if (column.Kind is not (ColumnKind.JsonText or ColumnKind.StrongId)
         || !PerspectiveMemberDefaultRegistry.TryResolve(typeof(TModel), column.PropName, out var declared)) {
       return column.Sql;
     }
@@ -463,6 +478,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
         $"A predicate on the row id compares it with '{TypeNameFormatter.ForLog(value.GetType())}'. The id column is a uuid, so the " +
         "value has to be a Guid, or a string that parses as one."),
     },
+    // An id binds as its Guid; a Guid compared with an id (which converts to one implicitly) binds as itself.
+    { Kind: ColumnKind.StrongId } => value is IWhizbangId id ? id.ToGuid() : value,
     _ => _toJsonbText(value),
   };
 
@@ -623,6 +640,10 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     // is [JsonPropertyName("t")], so it persists as scope->>'t', NOT scope->>'TenantId'. Emit the short key
     // (matches EF's own translation for the native path). The PARAMETER name stays the property name.
     var jsonKey = jprop.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? jprop.Name;
+    if (!numeric && _isStrongId(jprop.PropertyType)) {
+      return _strongIdColumn(jprop, jp, jq, col, jsonKey, ctx, refs);
+    }
+
     // An ordering comparison reads the key as a number, and it is that expression an index would have to carry.
     var unqualified = numeric ? $"({col}->>'{jsonKey}')::numeric" : $"{col}->>'{jsonKey}'";
     var columnSql = numeric ? $"({jq}{col}->>'{jsonKey}')::numeric" : $"{jq}{unqualified}";
@@ -632,6 +653,30 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       refs.Add(new ReferencedJsonPath(table, unqualified));
     }
     return new ResolvedColumn(columnSql, jprop.Name, ColumnKind.JsonText, MemberType: jprop.PropertyType);
+  }
+
+  // Whether a member's type is a strong id, nullable or not.
+  private static bool _isStrongId(Type type) =>
+    typeof(IWhizbangId).IsAssignableFrom(Nullable.GetUnderlyingType(type) ?? type);
+
+  // A strong id read the way Entity Framework reads one (StrongIdToleranceRewriter) and the way an [Indexed] strong
+  // id's index is built (JsonIndexSql.Expression), term for term, so the index answers the comparison (#2560): the
+  // UUID string, or for the object {"Value": ...} an earlier release wrote, its Value, cast to uuid.
+  private static ResolvedColumn _strongIdColumn(
+      PropertyInfo jprop, ParameterExpression jp, string jq, string col, string jsonKey, Ctx ctx, List<ReferencedJsonPath> refs) {
+    if (_tableOf(jp, ctx) is { } table) {
+      refs.Add(new ReferencedJsonPath(table, _strongIdRead(col, jsonKey)));
+    }
+    return new ResolvedColumn(_strongIdRead(jq + col, jsonKey), jprop.Name, ColumnKind.StrongId, MemberType: jprop.PropertyType);
+  }
+
+  // A strong id at a key of a jsonb column, read in either stored form as a uuid:
+  // ((CASE WHEN (c ->> 'k') LIKE '{%' THEN jsonb_extract_path_text((c ->> 'k')::jsonb, 'Value') ELSE (c ->> 'k') END)::uuid).
+  // The expression an [Indexed] strong id's index is built over, kept identical to the schema's: StrongIdJsonIndexUsageTests
+  // plans each comparison against that index and compares the recorded path with the schema's expression.
+  private static string _strongIdRead(string column, string jsonKey) {
+    var text = $"({column} ->> '{jsonKey}')";
+    return $"((CASE WHEN {text} LIKE '{{%' THEN jsonb_extract_path_text({text}::jsonb, 'Value') ELSE {text} END)::uuid)";
   }
 
   // The table a row param reads, or null when its context has no table name.

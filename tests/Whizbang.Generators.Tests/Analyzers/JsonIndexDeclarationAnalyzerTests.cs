@@ -114,6 +114,40 @@ public class JsonIndexDeclarationAnalyzerTests {
   }
 
   /// <summary>
+  /// A strong id is indexed over the expression its queries compare, so declaring an index on one is not reported
+  /// (#2560). It was refused before, as a type no cast reached.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("ShipmentId")]
+  [Arguments("ShipmentId?")]
+  public async Task AStrongId_IsNotReportedAsync(string type) {
+    var source = $$"""
+      using System;
+      using Whizbang.Core;
+      using Whizbang.Core.Perspectives;
+
+      namespace TestApp;
+
+      [WhizbangId]
+      public readonly partial struct ShipmentId;
+
+      public record OrderModel {
+        [StreamId]
+        public Guid OrderId { get; init; }
+
+        [Indexed]
+        public {{type}} Shipment { get; init; }
+      }
+      """;
+
+    var diagnostics = await AnalyzerTestHelper.GetDiagnosticsAsync<JsonIndexDeclarationAnalyzer>(source);
+
+    await Assert.That(_whiz303(diagnostics)).IsEmpty()
+      .Because("a strong id is read as a uuid in either stored form, and that expression can carry an index");
+  }
+
+  /// <summary>
   /// An enumeration is carried by whichever integer it is stored as, so it is indexable.
   /// </summary>
   [Test]
