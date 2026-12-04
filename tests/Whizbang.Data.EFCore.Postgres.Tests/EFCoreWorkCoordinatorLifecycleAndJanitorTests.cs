@@ -216,6 +216,30 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await Assert.That(orphans).IsEmpty();
   }
 
+  /// <summary>
+  /// #2801: a cursor has passed an event when its own event is at or after that event's place in the stream (its version),
+  /// never by comparing ids. The cursor's event here is at version 2 with an id that sorts below the version 1 event's.
+  /// </summary>
+  [Test]
+  public async Task GetOrphanedLifecycleEventsAsync_ACursorPastTheEventByVersion_HasCaughtUp_WhateverTheIdsAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openConnectionAsync(dbContext);
+
+    var streamId = (Guid)TrackedGuid.New();
+    var later = (Guid)TrackedGuid.New();
+    var earlier = (Guid)TrackedGuid.New();
+    await _insertEventStoreRowAsync(connection, earlier, streamId, "Whizbang.Tests.OrphanEvent", version: 1);
+    await _insertEventStoreRowAsync(connection, later, streamId, "Whizbang.Tests.OtherEvent", version: 2);
+    await _insertCursorAsync(connection, streamId, "P.One", later, status: 1);
+
+    var orphans = await _createCoordinator(dbContext).GetOrphanedLifecycleEventsAsync(
+      new Dictionary<string, IReadOnlyList<string>> { ["Whizbang.Tests.OrphanEvent"] = _onePerspective },
+      TimeSpan.FromHours(1));
+
+    await Assert.That(orphans.Select(o => o.EventId)).IsEquivalentTo([earlier])
+      .Because("the cursor is at version 2, past the event at version 1, though its id sorts below that event's");
+  }
+
   [Test]
   public async Task GetOrphanedLifecycleEventsAsync_GlobalCapBoundsBatchAcrossTypesAsync() {
     // The reconcile batch is capped GLOBALLY (oldest first) across every registered type — the
@@ -675,12 +699,12 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
 
   private static async Task _insertEventStoreRowAsync(
       NpgsqlConnection connection, Guid eventId, Guid streamId, string eventType,
-      string eventData = "{}", string scope = "{}") {
+      string eventData = "{}", string scope = "{}", int version = 1) {
     await using var ins = connection.CreateCommand();
     ins.CommandText = @"
       INSERT INTO wh_event_store
         (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, created_at)
-      VALUES (@evt, @stream, @stream, 'agg', @type, @scope::jsonb, 1, NOW());
+      VALUES (@evt, @stream, @stream, 'agg', @type, @scope::jsonb, @version, NOW());
       INSERT INTO wh_event_body (event_id, event_data, metadata)
       VALUES (@evt, @data::jsonb, '{}'::jsonb)";
     ins.Parameters.AddWithValue("evt", eventId);
@@ -688,6 +712,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     ins.Parameters.AddWithValue("type", eventType);
     ins.Parameters.AddWithValue("data", eventData);
     ins.Parameters.AddWithValue(nameof(scope), scope);
+    ins.Parameters.AddWithValue(nameof(version), version);
     await ins.ExecuteNonQueryAsync();
   }
 

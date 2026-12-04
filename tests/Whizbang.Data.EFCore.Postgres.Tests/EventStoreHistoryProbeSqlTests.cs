@@ -111,6 +111,32 @@ public class EventStoreHistoryProbeSqlTests : EFCoreTestBase {
     await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, waking, [typeof(HistoryProbeContracts.HandledEvent)])).IsTrue();
   }
 
+  /// <summary>
+  /// #2801: "before" the incoming event is before its place in the stream (its version) when the stream holds it, never
+  /// by its id: an event derived inside a cascade can carry an id that sorts below its cause's. Here the earlier event (v1)
+  /// has the higher id, so by id the stream has no history before v2.
+  /// </summary>
+  [Test]
+  public async Task Probes_AnEarlierVersionWithAHigherId_IsHistoryBeforeTheStoredEventAsync() {
+    await using var context = CreateDbContext();
+    var conn = await _openAsync(context);
+    var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var streamId = Guid.NewGuid();
+    var effect = Guid.CreateVersion7(DateTimeOffset.UtcNow.AddDays(-62));
+    var cause = Guid.CreateVersion7(DateTimeOffset.UtcNow.AddDays(-61));
+    var handledType = TypeNameFormatter.Format(typeof(HistoryProbeContracts.HandledEvent));
+    await _seedPointerAsync(conn, cause, streamId, 1, handledType);
+    await _seedPointerAsync(conn, effect, streamId, 2, handledType);
+
+    await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, effect)).IsTrue()
+      .Because("the cause is at version 1, before the effect at version 2, whatever their ids");
+    await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, effect, [typeof(HistoryProbeContracts.HandledEvent)])).IsTrue();
+    await Assert.That(await store.StreamsWithEventsBeforeAsync([(streamId, effect)], [typeof(HistoryProbeContracts.HandledEvent)]))
+      .Contains(streamId);
+    await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, cause)).IsFalse()
+      .Because("nothing is before version 1, though the effect's id sorts below the cause's");
+  }
+
   [Test]
   public async Task TypedProbe_NoCandidateTypes_ReturnsFalseAsync() {
     await using var context = CreateDbContext();
