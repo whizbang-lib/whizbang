@@ -239,11 +239,19 @@ public sealed partial class IntegrityManifestRequestReceptor(
         }
         nothingSettledAbove = true;
       }
+      if (windowed is { Digests.Count: > 0 } && message.Level == ManifestLevel.Types) {
+        // #2813: a window seals only from an answer that arrives whole, in one chunk; shorten it until it fits one.
+        var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, message.SinceSequence, windowed, settle,
+          cancellationToken).ConfigureAwait(false);
+        windowCapped = !ReferenceEquals(fitted, windowed);
+        windowed = fitted;
+      }
       if (windowed is not null) {
         digests = windowed.Digests;
         computedThrough = windowed.ComputedThrough;
-        // #2107: the answer stopped at the cap, not at the settled head: more settled history follows.
-        windowCapped = capEnd is long cap && windowed.ComputedThrough == cap;
+        // #2107: the answer stopped at the cap, not at the settled head: more settled history follows. #2813: or was
+        // shortened to fit one chunk, with the same meaning.
+        windowCapped |= capEnd is long cap && windowed.ComputedThrough == cap;
         resumeAfter = windowed.ResumeAfterStreamId;
         recomputed = true;   // windowed answers are compute-class by construction
         answeredWindowed = true;
@@ -474,6 +482,34 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.ConsumerSeal.cs</tests>
   private static long? _sealTheConsumerHolds(RequestIntegrityManifest message) =>
     message.ConsumerSealedThrough ?? (message.WindowNumber <= 1 ? message.SinceSequence : null);
+
+  /// <summary>
+  /// #2813: a type-level window whose answer would take more than one chunk, shortened by halves from its start until
+  /// the answer (the digests this origin reports) fits one. Chunks carry no assembly protocol, and a partial set must
+  /// never seal, so only a one-chunk answer seals its window; a type-rich origin's whole window never did. Shortening at
+  /// the origin keeps the consumer stateless: a lost, skipped or reordered answer is simply asked again. The fold is
+  /// repeated at most once per halving, each over half the positions of the last. The window is answered as it was when
+  /// it is one position wide, or when the engine cannot fold the shorter window or has nothing settled in it.
+  /// </summary>
+  /// <returns>The shorter fold, or <paramref name="windowed"/> itself when it was not shortened.</returns>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.OneChunkWindow.cs</tests>
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One fold of the asked window: the scope's services, the coordinator, the options, the asked types and start, the fold to shorten, the settle horizon and cancellation.")]
+  private static async Task<WindowedDigestResult> _fitOneChunkAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IReadOnlyList<string>? eventTypes,
+      long since, WindowedDigestResult windowed, TimeSpan settle, CancellationToken cancellationToken) {
+    var fitted = windowed;
+    while (_ownedOnly(services, fitted.Digests).Count > options.MaxDigestsPerManifest && fitted.ComputedThrough - since > 1) {
+      var shorter = await coordinator.ComputeTypeDigestsWindowedAsync(
+        null, eventTypes, since, since + ((fitted.ComputedThrough - since) / 2), settle, cancellationToken).ConfigureAwait(false);
+      if (shorter is null || shorter.ComputedThrough <= since) {
+        break;
+      }
+      fitted = shorter;
+    }
+    return fitted;
+  }
 
   private static IReadOnlyList<StreamDigest> _ownedOnly(IServiceProvider services, IReadOnlyList<StreamDigest> digests) {
     var owned = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains;
@@ -1495,7 +1531,8 @@ public sealed partial class IntegrityManifestReceptor(
       // #80-C seal advance — only when the whole window PROVABLY passed: every bucket matched,
       // the answer was one complete chunk, and no resume cursor was pending. Chunks carry no
       // assembly protocol, so a multi-chunk window can never be certified from one chunk — it
-      // still compared and repaired above, it just does not move the seal.
+      // still compared and repaired above, it just does not move the seal. #2813: the origin shortens a type-level window
+      // until its answer fits one chunk, so only an origin that predates that answers a window in several.
       // #2107: a quiet answer verifies its window only when this service holds nothing there either; and the window must
       // start at or below the seal, or sealing it would certify the history beneath it unverified (a seal reset while a
       // continuation was in flight). #2814: what this service holds there counts only in the types the origin reports.

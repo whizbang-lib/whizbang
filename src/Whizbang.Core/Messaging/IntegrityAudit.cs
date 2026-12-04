@@ -221,7 +221,8 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// #80-C: total chunks in this answer (0 = a legacy answer that never said). Chunks carry no
   /// assembly protocol, so a receiver can only certify a window it provably saw ALL of — the seal
   /// advances only on a single-chunk (<c>ChunkCount == 1</c>) clean window. Multi-chunk windows
-  /// still compare and repair; they just never certify.
+  /// still compare and repair; they just never certify. #2813: an origin shortens a windowed type-level answer until it
+  /// fits one chunk, so every such window can seal.
   /// </summary>
   public int ChunkCount { get; init; }
 
@@ -250,9 +251,10 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public long? RewrittenFrom { get; init; }
 
   /// <summary>
-  /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>:
-  /// <see cref="ComputedThrough"/> is the end of the slice it answered, not its settled head, and more settled history
-  /// follows. A consumer that seals a clean capped window asks for the next one from <see cref="ComputedThrough"/>.
+  /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>,
+  /// or (#2813) so that a type-level answer fits one chunk: <see cref="ComputedThrough"/> is the end of the slice it
+  /// answered, not its settled head, and more settled history follows. A consumer that seals a clean capped window asks
+  /// for the next one from <see cref="ComputedThrough"/>.
   /// False on an uncapped answer and on an answer from an origin that predates the cap.
   /// </summary>
   /// <docs>resilience/stream-integrity#windowed-manifests</docs>
