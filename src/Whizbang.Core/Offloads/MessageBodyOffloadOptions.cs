@@ -90,4 +90,7 @@ public sealed class MessageBodyOffloadOptions {
   /// message) instead of stalling the consumer indefinitely on a hung blob call. Default: 100s.
   /// </summary>
   public TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(100);
+
+  /// <summary>SCAFFOLD</summary>
+  public double KeyWrapBudgetWarningFraction { get; set; }
 }

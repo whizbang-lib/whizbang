@@ -25,6 +25,9 @@ public interface IMessageBodyKeyWrapper {
   /// </summary>
   string WrapAlgorithm { get; }
 
+  /// <summary>SCAFFOLD</summary>
+  long? WrapLimit => null;
+
   /// <summary>Wraps a data key under the current key encryption key.</summary>
   /// <param name="dataKey">The per-body data key.</param>
   /// <param name="associatedData">What the wrap must authenticate beside the key id (the cipher binds its name and

@@ -135,6 +135,10 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     throw firstFailure!;
   }
 
+  /// <summary>SCAFFOLD</summary>
+  public ValueTask<MessageBodyCipherDescriptor> RewrapAsync(MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
+
   // The wrappers that may hold the descriptor's data key: the one its wrap algorithm names, or, for a format 1
   // descriptor written before the wrap algorithm was recorded, every wrapper with the sealing one first.
   private IMessageBodyKeyWrapper[] _wrappersFor(MessageBodyCipherDescriptor descriptor) {
@@ -208,4 +212,7 @@ public sealed class AesGcmEnvelopeCipherOptions {
   /// move from one wrap scheme to another. DEFAULT: none.
   /// </summary>
   public IReadOnlyList<IMessageBodyKeyWrapper> OpenOnlyWrappers { get; init; } = [];
+
+  /// <summary>SCAFFOLD</summary>
+  public MessageBodyKeyWrapBudget? WrapBudget { get; init; }
 }

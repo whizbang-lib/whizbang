@@ -60,6 +60,14 @@ public sealed class RotatingAesKeyWrapper : IMessageBodyKeyWrapper {
     }
   }
 
+  /// <summary>SCAFFOLD</summary>
+  public RotatingAesKeyWrapper(AesKeyEncryptionKey current, IEnumerable<AesKeyEncryptionKey> retiredKeys) : this(current.KeyId, current.KeyEncryptionKey, null, null) {
+    _ = retiredKeys;
+  }
+
+  /// <summary>SCAFFOLD</summary>
+  public IReadOnlyList<string> RetiredKeyIds => [];
+
   /// <inheritdoc />
   public string KeyId => _current.KeyId;
 
@@ -84,3 +92,6 @@ public sealed class RotatingAesKeyWrapper : IMessageBodyKeyWrapper {
         : $"The claim was sealed under key '{keyId}', but this wrapper holds '{_current.KeyId}' and '{_previous.KeyId}'.");
   }
 }
+
+/// <summary>SCAFFOLD</summary>
+public sealed record AesKeyEncryptionKey(string KeyId, ReadOnlyMemory<byte> KeyEncryptionKey);
