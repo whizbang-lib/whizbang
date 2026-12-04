@@ -53,6 +53,9 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
   public Task Reclaim_DestructionHold_DefersAsync() => ClosedRunReclaimScenarios.DestructionHold_DefersAsync(ConnectionString);
 
   [Test]
+  public Task Reclaim_AnItemStreamWaitingForItsReplay_DefersAsync() => ClosedRunReclaimScenarios.AnItemStreamWaitingForItsReplay_DefersAsync(ConnectionString);
+
+  [Test]
   public Task Reclaim_Redelivered_IsANoOpAsync() => ClosedRunReclaimScenarios.Redelivered_IsANoOpAsync(ConnectionString);
 
   [Test]
