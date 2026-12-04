@@ -68,6 +68,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     public long? CommitSequence { get; init; }
     public Guid? OriginServiceId { get; init; }
     public long? OriginCommitSequence { get; init; }
+    public long? OriginStreamVersion { get; init; }
     public JsonElement? EventData { get; init; }
     public EnvelopeMetadata? Metadata { get; init; }
     public PerspectiveScope? Scope { get; init; }
@@ -99,6 +100,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       CommitSequence = e.CommitSequence,
       OriginServiceId = e.OriginServiceId,
       OriginCommitSequence = e.OriginCommitSequence,
+      OriginStreamVersion = e.OriginStreamVersion,
       Scope = e.Scope,
       // #13b4-3 (078): the inline columns are dropped — the body table IS the body. A missing body
       // row (reaped ephemeral) surfaces as NULL and the caller skips it.
@@ -258,29 +260,24 @@ public sealed class EFCoreEventStore<TDbContext>(
   }
 
   /// <summary>
-  /// Reads events from a stream with strong typing starting after a specific event ID.
-  /// Returns events in UUIDv7 order (time-ordered) - no sequence numbers needed.
-  /// Supports perspective checkpoint processing where last processed event ID is tracked.
-  /// Uses IAsyncEnumerable for efficient streaming of large event sequences.
+  /// Reads events from a stream with strong typing starting after a specific event, in the order the stream was written
+  /// (its version) and after that event's place in it (#2801). An id is identity, never a stream position: ids derived
+  /// inside one cascade sort by a hash. An anchor the stream does not hold has no place in it, so the read keeps the order
+  /// it always had for one: after its id.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:ReadAsync_ByEventId_AfterAnEventTheStreamDoesNotHold_ReadsAfterItsIdAsync</tests>
   [SuppressMessage("Major Bug", "S2955:Generic could be value type", Justification = "Event payload types in Whizbang are always reference types (records/classes implementing IEvent). Adding `class` constraint would break IEventStore.ReadAsync public contract.")]
   public async IAsyncEnumerable<MessageEnvelope<TMessage>> ReadAsync<TMessage>(
       Guid streamId,
       Guid? fromEventId,
       [EnumeratorCancellation] CancellationToken cancellationToken = default) {
 
-    // Query events from the specified event ID onwards (body-aware).
-    // UUIDv7 is time-ordered, so we can order by Id directly
-    var query = _bodyAwareRows(fromEventId == null
-      ? _context.Set<EventStoreRecord>()
-          .AsNoTracking()
-          .Where(e => e.StreamId == streamId)
-          .OrderBy(e => e.Id)
-      : _context.Set<EventStoreRecord>()
-          .AsNoTracking()
-          .Where(e => e.StreamId == streamId && e.Id.CompareTo(fromEventId.Value) > 0)
-          .OrderBy(e => e.Id))
-      .AsAsyncEnumerable();
+    // #2801: in stream order, after the anchor's place in the stream (body-aware).
+    var pointers = fromEventId is { } from
+      ? _afterInStream(streamId, from)
+      : _context.Set<EventStoreRecord>().AsNoTracking().Where(e => e.StreamId == streamId);
+    var query = _bodyAwareRows(pointers.OrderBy(e => e.Version).ThenBy(e => e.Id)).AsAsyncEnumerable();
 
     await foreach (var record in query.WithCancellation(cancellationToken)) {
       if (record.EventData is null || record.Metadata is null) {
@@ -676,6 +673,8 @@ public sealed class EFCoreEventStore<TDbContext>(
       // local-commit order and re-applies stragglers last.
       SourceServiceId = record.OriginServiceId ?? Guid.Empty,
       SourceCommitSequence = record.OriginCommitSequence ?? 0,
+      // #2800: and the version its origin appended it at, which places an event received before its origin's stamp.
+      SourceStreamVersion = record.OriginStreamVersion,
     };
 
     return envelope;
