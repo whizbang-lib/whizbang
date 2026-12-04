@@ -98,6 +98,11 @@ public partial class PerspectiveWorker {
       _cursorCache.Invalidate(streamId, perspectiveName);
       PerspectiveCursorCompletion result;
       try {
+        // #2788: a strict pair's rewind writes carry the generation the flag was read under.
+        using var fence = PerspectiveCursorFences.Enter(
+          PerspectiveOrderGuarantees.NeverShowsStaleOrder(perspectiveName, _options.OrderGuarantee)
+            ? new PerspectiveCursorFence(streamId, perspectiveName, generation ?? 0)
+            : null);
         result = await _rewindAndCountAsync(
           runner,
           new RewindRequest(streamId, perspectiveName, trigger, TriggerCommitSequence: null, EventsBehind: null,

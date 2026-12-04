@@ -756,6 +756,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       state!.DisposeSnapshots();
       throw new global::Whizbang.Core.Perspectives.PartitionOwnershipLostException(mine.StreamId);
     }
+    if (status == global::Whizbang.Core.Perspectives.PerspectiveWriteStatus.CursorMoved) {
+      // #2788: a strict perspective's cursor moved on since the worker read it, so nothing was written; the worker reads
+      // the cursor again and redoes the stream through the rewind. Never re-run per pair: that write would be stopped too.
+      state!.DisposeSnapshots();
+      throw new global::Whizbang.Core.Perspectives.PerspectiveCursorMovedException(mine.StreamId, mine.PerspectiveName);
+    }
     if (status is global::Whizbang.Core.Perspectives.PerspectiveWriteStatus.Conflict
         or global::Whizbang.Core.Perspectives.PerspectiveWriteStatus.Failed) {
       state!.DisposeSnapshots();

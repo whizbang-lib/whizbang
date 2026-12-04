@@ -39,6 +39,8 @@ public partial class PerspectiveWorker {
     public bool RewindFlagged { get; set; }
     /// <summary>#2788: the cursor generation the pair read; its completion names it.</summary>
     public long Generation { get; set; }
+    /// <summary>#2788: the pair was redone once after its strict write was stopped; another stop is a failure.</summary>
+    public bool CursorRedone { get; set; }
     public long StartTicks { get; set; }
 
     /// <summary>The pair this drain pair applies in a set-based batch.</summary>
@@ -155,6 +157,8 @@ public partial class PerspectiveWorker {
       await LeaseDispatchExecutor.RunWithLeaseAsync(lease, leaseCt => apply = applyUnderLeaseAsync(leaseCt)).ConfigureAwait(false);
 
       async Task applyUnderLeaseAsync(CancellationToken leaseCt) {
+        // #2788: a strict pair's row writes carry the cursor generation it read.
+        using var fence = PerspectiveCursorFences.Enter(_cursorFenceOf(pair));
         var result = pair.InversionAnchor.HasValue
           ? await _rewindDrainPairAsync(pair, leaseCt).ConfigureAwait(false)
           : await pair.Runner.RunWithEventsAsync(
@@ -566,8 +570,57 @@ public partial class PerspectiveWorker {
     await _completionStrategy.ReportFailureAsync(failure, pair.WorkCoordinator, ct).ConfigureAwait(false);
   }
 
+  /// <summary>
+  /// #2788: the cursor fence a pair's row writes carry: the generation it read, when its perspective never shows a stale
+  /// order (its declared guarantee, else the service's); none otherwise, and its writes read nothing extra.
+  /// </summary>
+  private PerspectiveCursorFence? _cursorFenceOf(DrainPair pair) =>
+    PerspectiveOrderGuarantees.NeverShowsStaleOrder(pair.PerspectiveName, _options.OrderGuarantee)
+      ? new PerspectiveCursorFence(pair.StreamId, pair.PerspectiveName, pair.Generation)
+      : null;
+
+  /// <summary>
+  /// #2788: a strict pair's write landed nowhere because its cursor moved on (a rewind was asked for while it applied).
+  /// That is no failure: the cursor is read again and the pair redone once, through the rewind the cursor now asks for
+  /// (or live, when it asks for none), under the generation read. A second such stop takes the failure path.
+  /// </summary>
+  private async Task _redoAfterCursorMovedAsync(DrainPair pair, CancellationToken ct) {
+    var (streamId, perspectiveName) = (pair.StreamId, pair.PerspectiveName);
+    pair.CursorRedone = true;
+    _metrics?.CursorGenerationMismatches.Add(1, new KeyValuePair<string, object?>("perspective_name", perspectiveName));
+    _cursorCache.Invalidate(streamId, perspectiveName);
+    var stored = await pair.WorkCoordinator.GetPerspectiveCursorAsync(streamId, perspectiveName, ct).ConfigureAwait(false);
+    pair.LastProcessedEventId = stored?.LastEventId;
+    pair.LastProcessedCommitSequence = stored?.LastCommitSequence;
+    if (stored is not null) {
+      _hydrateCursorCacheEntry(_cursorCache, stored);
+    }
+    pair.Generation = stored?.Generation ?? 0;
+    pair.InversionAnchor = _cursorCache.TryGetRewindRequest(streamId, perspectiveName, out var trigger) ? trigger : null;
+    pair.RewindFlagged = pair.InversionAnchor.HasValue;
+    using var lease = _drainLease(streamId, ct);
+    try {
+      PerspectiveCursorCompletion result;
+      using (PerspectiveCursorFences.Enter(_cursorFenceOf(pair))) {
+        result = pair.InversionAnchor.HasValue
+          ? await _rewindDrainPairAsync(pair, lease.Token).ConfigureAwait(false)
+          : await pair.Runner.RunWithEventsAsync(streamId, perspectiveName, pair.LastProcessedEventId, pair.FilteredEvents, lease.Token)
+            .ConfigureAwait(false);
+      }
+      await _finishDrainModePerspectiveAsync(pair, result, lease.Token).ConfigureAwait(false);
+    } catch (OperationCanceledException leaseExpired) when (IsLeaseExpiry(lease.Token, ct)) {
+      await _failDrainPairOnLeaseExpiryAsync(pair, leaseExpired, ct).ConfigureAwait(false);
+    } catch (Exception redoFailed) when (redoFailed is not OperationCanceledException) {
+      await _failDrainPairAsync(pair, redoFailed, ct).ConfigureAwait(false);
+    }
+  }
+
   /// <summary>A drain pair whose apply failed: its rows are parked (or the stored form recorded) and the failure reported.</summary>
   private async Task _failDrainPairAsync(DrainPair pair, Exception ex, CancellationToken ct) {
+    if (ex is PerspectiveCursorMovedException && !pair.CursorRedone) {
+      await _redoAfterCursorMovedAsync(pair, ct).ConfigureAwait(false);
+      return;
+    }
     var (streamId, perspectiveName) = (pair.StreamId, pair.PerspectiveName);
     var leasedRows = _drainGroupWorkIds(pair.FilteredEvents, pair.BatchContext, perspectiveName).ToList();
     var storedForm = await _tryRecordStoredFormFailureAsync(ex, streamId, perspectiveName, leasedRows, ct).ConfigureAwait(false);
@@ -726,7 +779,9 @@ public partial class PerspectiveWorker {
     if (pair.InversionAnchor is null) {
       pair.StartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
       pair.BatchPair = new PerspectiveApplyBatch.Pair(
-        pair.StreamId, pair.PerspectiveName, pair.Runner, pair.LastProcessedEventId, pair.FilteredEvents);
+        pair.StreamId, pair.PerspectiveName, pair.Runner, pair.LastProcessedEventId, pair.FilteredEvents) {
+        CursorFence = _cursorFenceOf(pair),
+      };
       candidates.Enqueue(pair);
       return;
     }
@@ -737,7 +792,10 @@ public partial class PerspectiveWorker {
       pair.StartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
       _markAffinityPhase(pair.StreamId, pair.PerspectiveName, APPLY_PHASE);
       try {
-        var result = await _rewindDrainPairAsync(pair, lease.Token).ConfigureAwait(false);
+        PerspectiveCursorCompletion result;
+        using (PerspectiveCursorFences.Enter(_cursorFenceOf(pair))) {
+          result = await _rewindDrainPairAsync(pair, lease.Token).ConfigureAwait(false);
+        }
         await _finishDrainModePerspectiveAsync(pair, result, lease.Token).ConfigureAwait(false);
       } catch (OperationCanceledException leaseExpired) when (IsLeaseExpiry(lease.Token, ct)) {
         await _failDrainPairOnLeaseExpiryAsync(pair, leaseExpired, ct).ConfigureAwait(false);

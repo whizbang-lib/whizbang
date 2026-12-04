@@ -62,7 +62,8 @@ public static class PerspectiveOrderGuarantees {
   /// <param name="serviceDefault">The service's guarantee (<c>PerspectiveWorkerOptions.OrderGuarantee</c>).</param>
   /// <returns>True for <see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/>.</returns>
   public static bool NeverShowsStaleOrder(string perspectiveName, PerspectiveOrderGuarantee serviceDefault) =>
-    _declared.ContainsKey(perspectiveName) && serviceDefault == PerspectiveOrderGuarantee.RepairsAfter;
+    (_declared.TryGetValue(perspectiveName, out var declared) ? declared : serviceDefault)
+      == PerspectiveOrderGuarantee.NeverShowsStaleOrder;
 }
 
 /// <summary>

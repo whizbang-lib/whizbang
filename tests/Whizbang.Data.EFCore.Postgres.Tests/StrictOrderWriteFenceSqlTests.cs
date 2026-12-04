@@ -50,7 +50,7 @@ public class StrictOrderWriteFenceSqlTests : EFCoreTestBase {
     var stream = Guid.CreateVersion7();
     await _cursorAsync(conn, stream, generation: 3);
     await new EFCorePostgresPerspectiveWriteSink(context).WriteAsync([_write(context, stream)]);
-    var xmin = Convert.ToInt64(await _scalarAsync(conn, $"SELECT xmin::text::bigint FROM {ACTION_TABLE} WHERE id = @id", ("id", stream)),
+    var xmin = Convert.ToInt64(await _scalarAsync(conn, $"SELECT xmin::text::bigint FROM {ACTION_TABLE}__store WHERE id = @id", ("id", stream)),
       System.Globalization.CultureInfo.InvariantCulture);
 
     PendingPerspectiveWrite update, purge;

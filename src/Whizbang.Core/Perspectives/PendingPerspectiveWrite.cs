@@ -188,7 +188,7 @@ public sealed class PendingPerspectiveWrite {
     };
     // #2788: a strict pair's write carries the fence in scope for its row, wherever it is prepared.
     return new PendingPerspectiveWrite(table, streamId, operation, expectedVersion, row) {
-      CursorFence = null,
+      CursorFence = PerspectiveCursorFences.For(streamId),
     };
   }
 
@@ -199,7 +199,7 @@ public sealed class PendingPerspectiveWrite {
   public static PendingPerspectiveWrite Purge(string table, Guid streamId) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
     return new PendingPerspectiveWrite(table, streamId, PerspectiveWriteOperation.Purge, PerspectiveRowVersion.Unchecked, null) {
-      CursorFence = null,
+      CursorFence = PerspectiveCursorFences.For(streamId),
     };
   }
 }

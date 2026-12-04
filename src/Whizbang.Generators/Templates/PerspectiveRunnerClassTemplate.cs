@@ -62,6 +62,11 @@ internal sealed class __RUNNER_CLASS_NAME__ : global::Whizbang.Core.Perspectives
   // [PerspectiveWriteMode], or null for the service's), so the worker knows which pairs it can write set-based.
   #endregion
 
+  #region ORDER_GUARANTEE_REGISTRATION
+  // Generated (#2788): a [ModuleInitializer] registering the order guarantee the perspective declares with
+  // [PerspectiveOrderGuarantee]; none when it declares none (it then takes the service's).
+  #endregion
+
   #region PHYSICAL_FIELD_REGISTRATION
   // Generated: a model with [PhysicalField]/[VectorField] properties registers each column and the model's
   // storage mode via a [ModuleInitializer], so a collective apply can write and filter the column without
