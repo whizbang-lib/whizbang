@@ -177,7 +177,8 @@ internal static class CoordinatorCatalogSql {
         RewindTriggerEventId = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(4),
         LastCommitSequence = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
         ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
-        Generation = await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(7)
+        // The select coalesces a missing live cursor to generation 0, so the column is never null.
+        Generation = reader.GetInt64(7)
       });
     }
     return results;

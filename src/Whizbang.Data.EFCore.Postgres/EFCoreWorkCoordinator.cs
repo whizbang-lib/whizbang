@@ -7635,9 +7635,9 @@ internal class CheckpointDiagnostic {
 /// Used by GetPerspectiveCursorAsync.
 /// </summary>
 internal class CursorQueryResult {
-  /// <summary>#2788: the live cursor's generation; null for a parked cursor.</summary>
+  /// <summary>#2788: the live cursor's generation; 0 for a parked cursor (the select coalesces it, so it is never null).</summary>
   [Column("generation")]
-  public long? Generation { get; set; }
+  public long Generation { get; set; }
 
   [Column("stream_id")]
   public Guid StreamId { get; set; }

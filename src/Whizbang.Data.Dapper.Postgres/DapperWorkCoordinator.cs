@@ -1816,7 +1816,8 @@ internal class CursorQueryResult {
   public short status { get; set; }
   public Guid? rewind_trigger_event_id { get; set; }
   public long? replayed_through_commit_sequence { get; set; }
-  public long? generation { get; set; }
+  // #2788: COALESCE(lc.generation, 0) in the select, so never null.
+  public long generation { get; set; }
 }
 
 /// <summary>
