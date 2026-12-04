@@ -469,11 +469,26 @@ public class EFCorePostgresPerspectiveStore<TModel>(
         _defaultMetadata, scope, forceUpdateScope, cancellationToken);
 
   /// <summary>
-  /// Converts a partition key of any type to a Guid for storage.
-  /// Supports Guid (identity), string (deterministic hash), int, etc.
+  /// The perspective row id for a partition key: a <see cref="Guid"/> key is the id as-is; any other key is the MD5 of
+  /// its <see cref="object.ToString"/> in UTF-8, read as a <see cref="Guid"/>.
   /// </summary>
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5351:Do Not Use Broken Cryptographic Algorithms", Justification = "MD5 used for deterministic GUID generation, not for cryptographic security")]
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S4790:Using weak hashing algorithms is security-sensitive", Justification = "MD5 used for deterministic partition key hashing, not for cryptographic security. Partition keys are user-controlled identifiers, not secrets.")]
+  /// <remarks>
+  /// The id is persisted row identity, so changing the algorithm (or the text a key type renders) is a versioned
+  /// migration that re-keys every existing row, not a code change. MD5 has no security role: the id locates a row,
+  /// authenticates nothing and protects no secret. Two keys that hashed alike would share a row; an MD5 collision has
+  /// to be crafted, and both colliding values would have to be accepted as keys of the same perspective, so a
+  /// perspective keyed by text taken verbatim from untrusted input should key by a <see cref="Guid"/> instead. The
+  /// Dapper and EF Core stores derive the same id from the same key.
+  /// </remarks>
+  /// <docs>fundamentals/identity/whizbang-ids#hash-derived-ids</docs>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5351:Do Not Use Broken Cryptographic Algorithms",
+    Justification = "MD5 maps a partition key to the perspective row's id; it authenticates nothing and protects no secret, so its " +
+      "collision resistance is not what keeps the data safe. The id is persisted row identity: changing the algorithm is a " +
+      "versioned migration that re-keys every existing row, never a lint fix (fundamentals/identity/whizbang-ids#hash-derived-ids, #2797).")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S4790:Using weak hashing algorithms is security-sensitive",
+    Justification = "MD5 maps a partition key to the perspective row's id; it authenticates nothing and protects no secret, so its " +
+      "collision resistance is not what keeps the data safe. The id is persisted row identity: changing the algorithm is a " +
+      "versioned migration that re-keys every existing row, never a lint fix (fundamentals/identity/whizbang-ids#hash-derived-ids, #2797).")]
   private static Guid _convertPartitionKeyToGuid<TPartitionKey>(TPartitionKey partitionKey)
       where TPartitionKey : notnull {
 
@@ -484,7 +499,6 @@ public class EFCorePostgresPerspectiveStore<TModel>(
 
     // If string, create deterministic Guid from hash
     if (partitionKey is string str) {
-      // Use MD5 for deterministic Guid generation (not cryptographic)
       var hash = System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(str));
       return new Guid(hash);
     }
