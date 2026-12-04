@@ -151,6 +151,22 @@ public class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
     await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([c, a, b], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
+  /// <summary>#2800: a cascade stored against its origin versions is marked and stored in them, whatever its ids.</summary>
+  [Test]
+  public async Task Resequence_ACascadeStoredAgainstItsOriginVersions_IsStoredInThemAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, c) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(a, 1, _originA), new Seed(b, 2, _originA), new Seed(c, 3, _originA));
+    await _originVersionsAsync(conn, (a, 3), (b, 1), (c, 2));
+
+    var report = await _resequencer().ResequenceAsync(_request());
+
+    await Assert.That(report.Resequenced).Count().IsEqualTo(1);
+    await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([b, c, a], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the origin wrote them in version order; their ids would have kept the stream as it was");
+  }
+
   [Test]
   public async Task Window_AStreamInItsOriginVersionOrder_IsNotMarked_WhateverItsIdsAsync() {
     await using var conn = await _openAsync();

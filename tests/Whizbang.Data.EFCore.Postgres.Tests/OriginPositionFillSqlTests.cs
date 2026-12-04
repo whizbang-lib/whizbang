@@ -392,6 +392,35 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     await Assert.That(p2).IsNotEqualTo(Guid.Empty);
   }
 
+  /// <summary>
+  /// #2800: an event received before its origin stamped it is placed by its origin stream version, so a fill that gives
+  /// it the position its version already placed it at changes nothing and rewinds nothing. Its id sorts below both
+  /// positioned events, so placed by id it would have moved.
+  /// </summary>
+  [Test]
+  public async Task Fill_WhereTheOriginVersionAlreadyPlacedTheEvent_RewindsNothingAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var u = await _seedAsync(conn, origin, null, minutesAgo: 10, stream: stream, version: 2);
+    var p1 = await _seedAsync(conn, origin, 10, minutesAgo: 10, stream: stream, version: 1);
+    var p2 = await _seedAsync(conn, origin, 30, minutesAgo: 10, stream: stream, version: 3);
+    _ = await _scalarAsync(conn, $"""
+      WITH v AS (UPDATE wh_event_store SET origin_stream_version = CASE event_id WHEN '{p1}' THEN 1 WHEN '{u}' THEN 2 ELSE 3 END
+                 WHERE stream_id = '{stream}' RETURNING 1)
+      SELECT count(*) FROM v
+      """);
+    await _associateAsync(conn, TYPE, READS_TYPE);
+    await _cursorAsync(conn, stream, READS_TYPE, p2);
+
+    var result = await _store().FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [new(u, 20)] },
+      _t0, CancellationToken.None);
+
+    await Assert.That(result.Filled).IsEqualTo(1);
+    await Assert.That(await _flagAsync(conn, stream, READS_TYPE)).IsEqualTo(0L)
+      .Because("the version placed it between the two positioned events, where its position puts it too");
+  }
+
   [Test]
   public async Task Fill_ThatKeepsTheStreamsOrder_ButReordersAPerspectivesOwnEvents_RewindsThatPerspectiveAsync() {
     await using var conn = await _openAsync();
