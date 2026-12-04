@@ -551,7 +551,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
                 infraChanged = true;
               } else {
                 // Hashes cannot see a declared object dropped by hand either. The tables missing one have their
-                // hashes forgotten, so the slow path's pass builds them again (the managed-object ledger, #1252).
+                // hashes forgotten (each keyed by its read model's name; the ledger names the store, #2773), so the slow path's pass builds them again (the managed-object ledger, #1252).
                 // #2553: those tables are the application's; a held application schema is left as it is.
                 global::System.Collections.Generic.IReadOnlyList<string> tablesMissingObjects = applicationHeld
                   ? []
@@ -560,7 +560,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
                 if (tablesMissingObjects.Count > 0) {
                   await using (var forget = new Npgsql.NpgsqlCommand(
                     @"DELETE FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = ANY(@keys)", connection)) {
-                    forget.Parameters.AddWithValue("keys", tablesMissingObjects.Select(t => "perspective:" + t).ToArray());
+                    forget.Parameters.AddWithValue("keys", tablesMissingObjects.Select(t => "perspective:" + global::Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(t)).ToArray());
                     await forget.ExecuteNonQueryAsync(cancellationToken);
                   }
                   logger?.LogInformation(
