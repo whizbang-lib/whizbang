@@ -151,11 +151,11 @@ public class AesGcmEnvelopeCipherTests {
   [Test]
   public async Task LocalAesKeyWrapper_TamperedWrappedKey_ThrowsAsync() {
     var wrapper = new LocalAesKeyWrapper("kek-1", _kek);
-    var wrapped = (await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32))).ToArray();
+    var wrapped = (await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32), ReadOnlyMemory<byte>.Empty)).ToArray();
     wrapped[^1] ^= 0x01;
 
-    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-1")).Throws<CryptographicException>();
-    await Assert.That(async () => await wrapper.UnwrapAsync(new byte[10], "kek-1")).Throws<CryptographicException>();
+    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-1", ReadOnlyMemory<byte>.Empty)).Throws<CryptographicException>();
+    await Assert.That(async () => await wrapper.UnwrapAsync(new byte[10], "kek-1", ReadOnlyMemory<byte>.Empty)).Throws<CryptographicException>();
   }
 
   [Test]
@@ -184,7 +184,7 @@ public class AesGcmEnvelopeCipherTests {
   public async Task Open_ZeroesTheBufferTheWrapperReturnedAsync() {
     var sealingCipher = _cipher();
     var sealedBody = await sealingCipher.SealAsync("body"u8.ToArray());
-    var dataKey = (await new LocalAesKeyWrapper("kek-1", _kek).UnwrapAsync(sealedBody.Descriptor.WrappedKey, "kek-1")).ToArray();
+    var dataKey = (await new LocalAesKeyWrapper("kek-1", _kek).UnwrapAsync(sealedBody.Descriptor.WrappedKey, "kek-1", ReadOnlyMemory<byte>.Empty)).ToArray();
     var wrapper = new FixedKeyWrapper("kek-1", dataKey);
     var cipher = new AesGcmEnvelopeCipher("kv-test", wrapper);
 
@@ -208,9 +208,10 @@ public class AesGcmEnvelopeCipherTests {
   // Hands back the same buffer on every unwrap, so a test can see whether the cipher zeroed it.
   private sealed class FixedKeyWrapper(string keyId, byte[] unwrapped) : IMessageBodyKeyWrapper {
     public string KeyId { get; } = keyId;
-    public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, CancellationToken cancellationToken = default)
+    public string WrapAlgorithm => LocalAesKeyWrapper.WRAP_ALGORITHM;
+    public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default)
       => ValueTask.FromResult<ReadOnlyMemory<byte>>(new byte[] { 1 });
-    public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, CancellationToken cancellationToken = default)
+    public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default)
       => ValueTask.FromResult<ReadOnlyMemory<byte>>(unwrapped);
   }
 

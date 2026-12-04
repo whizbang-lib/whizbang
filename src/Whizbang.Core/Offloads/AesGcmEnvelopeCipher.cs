@@ -36,9 +36,11 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
   /// <summary>Creates the cipher under a registered name with the wrapper that protects data keys.</summary>
   /// <param name="cipherName">The name sender and receiver register the cipher under.</param>
   /// <param name="keyWrapper">The key encryption key holder that wraps per-body data keys.</param>
-  public AesGcmEnvelopeCipher(string cipherName, IMessageBodyKeyWrapper keyWrapper) {
+  /// <param name="options">SCAFFOLD</param>
+  public AesGcmEnvelopeCipher(string cipherName, IMessageBodyKeyWrapper keyWrapper, AesGcmEnvelopeCipherOptions? options = null) {
     ArgumentException.ThrowIfNullOrWhiteSpace(cipherName);
     ArgumentNullException.ThrowIfNull(keyWrapper);
+    _ = options;
     CipherName = cipherName;
     _keyWrapper = keyWrapper;
   }
@@ -53,7 +55,7 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     var nonce = new byte[NONCE_BYTES];
     RandomNumberGenerator.Fill(nonce);
     var keyId = _keyWrapper.KeyId;
-    var wrappedKey = await _keyWrapper.WrapAsync(dataKey, cancellationToken).ConfigureAwait(false);
+    var wrappedKey = await _keyWrapper.WrapAsync(dataKey, ReadOnlyMemory<byte>.Empty, cancellationToken).ConfigureAwait(false);
 
     var sealedBytes = new byte[body.Length + TAG_BYTES];
     using (var aes = new AesGcm(dataKey, TAG_BYTES)) {
@@ -76,7 +78,7 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     if (sealedBody.Length < TAG_BYTES) {
       throw new CryptographicException("The sealed body is too short to carry an authentication tag.");
     }
-    var dataKey = await _keyWrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, cancellationToken).ConfigureAwait(false);
+    var dataKey = await _keyWrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, ReadOnlyMemory<byte>.Empty, cancellationToken).ConfigureAwait(false);
     try {
       // AES-GCM also accepts 16- and 24-byte keys, so the length is the only thing that holds the
       // descriptor's AES-256 claim on the open path (#2789).
@@ -96,4 +98,12 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
   }
 
   private byte[] _associatedData(string keyId) => Encoding.UTF8.GetBytes($"whizbang.body:{CipherName}:{keyId}");
+}
+
+/// <summary>SCAFFOLD</summary>
+public sealed class AesGcmEnvelopeCipherOptions {
+  /// <summary>SCAFFOLD</summary>
+  public int SealFormatVersion { get; init; } = MessageBodyCipherDescriptor.FORMAT_VERSION_1;
+  /// <summary>SCAFFOLD</summary>
+  public IReadOnlyList<IMessageBodyKeyWrapper> OpenOnlyWrappers { get; init; } = [];
 }

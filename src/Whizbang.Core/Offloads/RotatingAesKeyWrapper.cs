@@ -64,16 +64,19 @@ public sealed class RotatingAesKeyWrapper : IMessageBodyKeyWrapper {
   public string KeyId => _current.KeyId;
 
   /// <inheritdoc />
-  public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, CancellationToken cancellationToken = default)
-    => _current.WrapAsync(dataKey, cancellationToken);
+  public string WrapAlgorithm => LocalAesKeyWrapper.WRAP_ALGORITHM;
 
   /// <inheritdoc />
-  public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, CancellationToken cancellationToken = default) {
+  public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default)
+    => _current.WrapAsync(dataKey, associatedData, cancellationToken);
+
+  /// <inheritdoc />
+  public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {
     if (string.Equals(keyId, _current.KeyId, StringComparison.Ordinal)) {
-      return _current.UnwrapAsync(wrappedDataKey, keyId, cancellationToken);
+      return _current.UnwrapAsync(wrappedDataKey, keyId, associatedData, cancellationToken);
     }
     if (_previous is not null && string.Equals(keyId, _previous.KeyId, StringComparison.Ordinal)) {
-      return _previous.UnwrapAsync(wrappedDataKey, keyId, cancellationToken);
+      return _previous.UnwrapAsync(wrappedDataKey, keyId, associatedData, cancellationToken);
     }
     throw new CryptographicException(
       _previous is null

@@ -18,10 +18,14 @@ public interface IMessageBodyKeyWrapper {
   /// <summary>Identifies the key encryption key on the claim; a vault key URI or a rotation label, never the key.</summary>
   string KeyId { get; }
 
+  /// <summary>SCAFFOLD</summary>
+  string WrapAlgorithm { get; }
+
   /// <summary>Wraps a data key under the current key encryption key.</summary>
   /// <param name="dataKey">The per-body data key.</param>
+  /// <param name="associatedData">SCAFFOLD</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, CancellationToken cancellationToken = default);
+  ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Unwraps a data key wrapped under the key encryption key identified by <paramref name="keyId"/>.
@@ -30,8 +34,9 @@ public interface IMessageBodyKeyWrapper {
   /// </summary>
   /// <param name="wrappedDataKey">The wrapped data key from the claim.</param>
   /// <param name="keyId">The key identifier from the claim.</param>
+  /// <param name="associatedData">SCAFFOLD</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, CancellationToken cancellationToken = default);
+  ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -43,6 +48,10 @@ public interface IMessageBodyKeyWrapper {
 /// </summary>
 /// <docs>fundamentals/offloads/message-body-store</docs>
 public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
+#pragma warning disable CA1707
+  /// <summary>SCAFFOLD</summary>
+  public const string WRAP_ALGORITHM = "A256GCMKW";
+#pragma warning restore CA1707
   private const int KEY_BYTES = 32;
   private const int NONCE_BYTES = 12;
   private const int TAG_BYTES = 16;
@@ -64,7 +73,10 @@ public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
   public string KeyId { get; }
 
   /// <inheritdoc />
-  public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, CancellationToken cancellationToken = default) {
+  public string WrapAlgorithm => WRAP_ALGORITHM;
+
+  /// <inheritdoc />
+  public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     var wrapped = new byte[NONCE_BYTES + dataKey.Length + TAG_BYTES];
     var nonce = wrapped.AsSpan(0, NONCE_BYTES);
@@ -75,7 +87,7 @@ public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
   }
 
   /// <inheritdoc />
-  public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, CancellationToken cancellationToken = default) {
+  public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     if (!string.Equals(keyId, KeyId, StringComparison.Ordinal)) {
       throw new CryptographicException($"The claim was sealed under key '{keyId}', but this wrapper holds '{KeyId}'.");

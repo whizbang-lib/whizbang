@@ -75,5 +75,14 @@ public sealed record MessageBodyCipherDescriptor(
   string Algorithm,
   string KeyId,
   ReadOnlyMemory<byte> Nonce,
-  ReadOnlyMemory<byte> WrappedKey
-);
+  ReadOnlyMemory<byte> WrappedKey,
+  int FormatVersion = MessageBodyCipherDescriptor.FORMAT_VERSION_1,
+  string? WrapAlgorithm = null
+) {
+#pragma warning disable CA1707
+  /// <summary>SCAFFOLD</summary>
+  public const int FORMAT_VERSION_1 = 1;
+  /// <summary>SCAFFOLD</summary>
+  public const int FORMAT_VERSION_2 = 2;
+#pragma warning restore CA1707
+}

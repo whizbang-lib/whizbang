@@ -25,9 +25,9 @@ public class RotatingAesKeyWrapperTests {
     var wrapper = new RotatingAesKeyWrapper("kek-new", _current, "kek-old", _previous);
     var dataKey = RandomNumberGenerator.GetBytes(32);
 
-    var wrapped = await wrapper.WrapAsync(dataKey);
+    var wrapped = await wrapper.WrapAsync(dataKey, ReadOnlyMemory<byte>.Empty);
     var currentOnly = new LocalAesKeyWrapper("kek-new", _current);
-    var unwrapped = await currentOnly.UnwrapAsync(wrapped, "kek-new");
+    var unwrapped = await currentOnly.UnwrapAsync(wrapped, "kek-new", ReadOnlyMemory<byte>.Empty);
 
     await Assert.That(wrapper.KeyId).IsEqualTo("kek-new");
     await Assert.That(unwrapped.ToArray()).IsEquivalentTo(dataKey)
@@ -38,10 +38,10 @@ public class RotatingAesKeyWrapperTests {
   public async Task Unwrap_UnderThePreviousKeyId_UsesThePreviousKeyAsync() {
     var previousOnly = new LocalAesKeyWrapper("kek-old", _previous);
     var dataKey = RandomNumberGenerator.GetBytes(32);
-    var wrappedUnderOld = await previousOnly.WrapAsync(dataKey);
+    var wrappedUnderOld = await previousOnly.WrapAsync(dataKey, ReadOnlyMemory<byte>.Empty);
     var wrapper = new RotatingAesKeyWrapper("kek-new", _current, "kek-old", _previous);
 
-    var unwrapped = await wrapper.UnwrapAsync(wrappedUnderOld, "kek-old");
+    var unwrapped = await wrapper.UnwrapAsync(wrappedUnderOld, "kek-old", ReadOnlyMemory<byte>.Empty);
 
     await Assert.That(unwrapped.ToArray()).IsEquivalentTo(dataKey);
   }
@@ -49,9 +49,9 @@ public class RotatingAesKeyWrapperTests {
   [Test]
   public async Task Unwrap_UnderAnUnknownKeyId_ThrowsCryptographicAsync() {
     var wrapper = new RotatingAesKeyWrapper("kek-new", _current, "kek-old", _previous);
-    var wrapped = await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32));
+    var wrapped = await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32), ReadOnlyMemory<byte>.Empty);
 
-    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-retired"))
+    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-retired", ReadOnlyMemory<byte>.Empty))
       .Throws<CryptographicException>()
       .Because("a key id outside the window is unknown; the caller dead-letters rather than guessing a key");
   }
@@ -59,10 +59,10 @@ public class RotatingAesKeyWrapperTests {
   [Test]
   public async Task WithoutAPreviousKey_BehavesAsASingleKeyWrapperAsync() {
     var wrapper = new RotatingAesKeyWrapper("kek-new", _current, previousKeyId: null, previousKeyEncryptionKey: null);
-    var wrapped = await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32));
+    var wrapped = await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32), ReadOnlyMemory<byte>.Empty);
 
     await Assert.That(wrapper.KeyId).IsEqualTo("kek-new");
-    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-old")).Throws<CryptographicException>();
+    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-old", ReadOnlyMemory<byte>.Empty)).Throws<CryptographicException>();
   }
 
   [Test]
