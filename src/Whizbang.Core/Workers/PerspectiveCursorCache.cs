@@ -50,6 +50,9 @@ public sealed class PerspectiveCursorCache {
   /// <summary>#2366: the rewind the stored cursor asks for (its RewindRequired trigger), as the cursor was last read.</summary>
   private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), Guid> _rewindRequests = new();
 
+  /// <summary>#2788: the cursor generation each (stream, perspective) held when its cursor was last read.</summary>
+  private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), long> _generations = new();
+
   /// <summary>The most events remembered per (stream, perspective); past it the set starts over.</summary>
   internal const int MAX_REPLAYED_EVENTS_PER_PAIR = 4096;
 
@@ -157,6 +160,7 @@ public sealed class PerspectiveCursorCache {
     _commitSeqCache.TryRemove((streamId, perspectiveName), out _);
     // The rewind that invalidates the pair is the one the stored flag asked for.
     _rewindRequests.TryRemove((streamId, perspectiveName), out _);
+    _generations.TryRemove((streamId, perspectiveName), out _);
   }
 
   /// <summary>
@@ -216,6 +220,31 @@ public sealed class PerspectiveCursorCache {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheReplayedThroughTests.cs</tests>
   public bool TryGetRewindRequest(Guid streamId, string perspectiveName, out Guid triggerEventId) =>
     _rewindRequests.TryGetValue((streamId, perspectiveName), out triggerEventId);
+
+  /// <summary>
+  /// #2788: records the generation the stored cursor had when it was read (0 for a pair with no cursor).
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="generation">The cursor's generation.</param>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheGenerationTests.cs</tests>
+  public void SetGeneration(Guid streamId, string perspectiveName, long generation) {
+    _touch(streamId);
+    _generations[(streamId, perspectiveName)] = generation;
+  }
+
+  /// <summary>
+  /// #2788: the generation recorded when the pair's cursor was last read; 0 when none was recorded (no cursor, or a
+  /// driver that does not read one).
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <returns>The generation.</returns>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheGenerationTests.cs</tests>
+  public long GenerationOf(Guid streamId, string perspectiveName) =>
+    _generations.TryGetValue((streamId, perspectiveName), out var generation) ? generation : 0;
 
   /// <summary>
   /// #1361 — records that a completed rewind applied <paramref name="eventIds"/> for (stream, perspective).
@@ -302,6 +331,9 @@ public sealed class PerspectiveCursorCache {
     foreach (var key in _rewindRequests.Keys.Where(k => k.StreamId == streamId).ToList()) {
       _rewindRequests.TryRemove(key, out _);
     }
+    foreach (var key in _generations.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _generations.TryRemove(key, out _);
+    }
   }
 
   /// <summary>
@@ -321,6 +353,7 @@ public sealed class PerspectiveCursorCache {
     _replayed.Clear();
     _replayedThrough.Clear();
     _rewindRequests.Clear();
+    _generations.Clear();
     _streamLastActivityTicks.Clear();
   }
 

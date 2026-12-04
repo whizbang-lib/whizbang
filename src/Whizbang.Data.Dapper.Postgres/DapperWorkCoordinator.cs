@@ -423,7 +423,7 @@ public partial class DapperWorkCoordinator(
       _jsonOptions.GetTypeInfo(typeof(Guid[])));
 
     await connection.ExecuteAsync(
-      $"SELECT {prefix}complete_perspective_cursor_work(@StreamId, @PerspectiveName, @LastEventId, @ProcessedEventIds::jsonb, @Status, @Error, @ReplayedThrough::bigint)",
+      $"SELECT {prefix}complete_perspective_cursor_work(@StreamId, @PerspectiveName, @LastEventId, @ProcessedEventIds::jsonb, @Status, @Error, @ReplayedThrough::bigint, @Generation::bigint)",
       new {
         completion.StreamId,
         completion.PerspectiveName,
@@ -432,7 +432,9 @@ public partial class DapperWorkCoordinator(
         Status = (short)completion.Status,
         Error = (string?)null,
         // #2366: the replay frontier, stored on the cursor.
-        ReplayedThrough = completion.ReplayedThroughCommitSequence
+        ReplayedThrough = completion.ReplayedThroughCommitSequence,
+        // #2788: the cursor generation the run read; a stale one leaves the cursor as it is.
+        completion.Generation
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
   }
@@ -495,8 +497,9 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     var now = DateTimeOffset.UtcNow;
     var results = await connection.QueryAsync<StreamEventRow>(
-      // 576 (#2551): the read that carries each event's version, its stream position.
-      $"SELECT * FROM {prefix}get_stream_events_in_stream_order(@p_instance_id, @p_stream_ids, @p_now)",
+      // 576 (#2551): the read that carries each event's version, its stream position; 902 (#2788): and each row's cursor
+      // generation.
+      $"SELECT * FROM {prefix}get_stream_events_with_cursor_generation(@p_instance_id, @p_stream_ids, @p_now)",
       new { p_instance_id = instanceId, p_stream_ids = streamIds, p_now = now },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
@@ -514,6 +517,7 @@ public partial class DapperWorkCoordinator(
       Attempts = r.out_attempts,
       Failures = r.out_failures,
       Version = r.out_version,
+      CursorGeneration = r.out_cursor_generation,
     })], cancellationToken).ConfigureAwait(false);
 
     // #2556: each fetched piece of work is recorded under its stream's claimed tenure, which its result then names.
@@ -877,7 +881,8 @@ public partial class DapperWorkCoordinator(
     var result = await connection.QueryFirstOrDefaultAsync<CursorQueryResult>(
       // #1734: the live cursor, else the one a whole-stream archive parked (a NewGeneration stream resumes after it).
       // #2366: and the frontier a completed replay read through, from the live cursor.
-      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence "
+      // #2788: and the live cursor's generation, which the drain compares with the one each fetched row names.
+      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, COALESCE(lc.generation, 0) AS generation "
       + $"FROM {prefix}wh_perspective_resume_cursors(ARRAY[@StreamId]::uuid[], @PerspectiveName) c "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name",
       new { StreamId = streamId, PerspectiveName = perspectiveName },
@@ -893,7 +898,8 @@ public partial class DapperWorkCoordinator(
       LastEventId = result.last_event_id,
       Status = (PerspectiveProcessingStatus)result.status,
       RewindTriggerEventId = result.rewind_trigger_event_id,
-      ReplayedThroughCommitSequence = result.replayed_through_commit_sequence
+      ReplayedThroughCommitSequence = result.replayed_through_commit_sequence,
+      Generation = result.generation
     };
   }
 
@@ -1793,6 +1799,10 @@ internal class StreamEventRow {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
     Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
   public long? out_version { get; set; }
+  // 902 (#2788): the pair's cursor generation; null when it has no cursor.
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
+    Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
+  public long? out_cursor_generation { get; set; }
 }
 
 /// <summary>
@@ -1806,6 +1816,8 @@ internal class CursorQueryResult {
   public short status { get; set; }
   public Guid? rewind_trigger_event_id { get; set; }
   public long? replayed_through_commit_sequence { get; set; }
+  // #2788: COALESCE(lc.generation, 0) in the select, so never null.
+  public long generation { get; set; }
 }
 
 /// <summary>

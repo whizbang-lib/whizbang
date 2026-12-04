@@ -136,6 +136,18 @@ public sealed class PerspectiveMetrics {
   /// <docs>fundamentals/perspectives/rewind#a-repeated-rewind-is-settled</docs>
   public PassiveCounter<long> RewindRepeats { get; }
 
+  /// <summary>
+  /// Fetched work whose cursor generation was newer than the cursor the worker held (#2788). Tags: perspective_name.
+  /// </summary>
+  /// <remarks>
+  /// A writer asked for a rewind after the worker read the cursor (the receive chain's declaration, the position fill, a
+  /// repair). The worker reads the cursor again, once for the pair in that batch. A rate close to the rate of rewinds
+  /// asked for by other writers is expected; one far above it names a writer that raises the generation with no rewind
+  /// following.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  public PassiveCounter<long> CursorGenerationMismatches { get; }
+
   /// <summary>Rewinds that threw. Tags: perspective_name.</summary>
   /// <remarks>
   /// Distinct from the generic <see cref="Errors"/> counter, which mixes every processing failure
@@ -276,6 +288,8 @@ public sealed class PerspectiveMetrics {
     Rewinds = meter.CreatePassiveCounter<long>("whizbang.perspective.rewinds", description: "Rewind operations that completed");
     RewindsTriggered = meter.CreatePassiveCounter<long>("whizbang.perspective.rewinds_triggered", description: "Rewinds started");
     RewindsFailed = meter.CreatePassiveCounter<long>("whizbang.perspective.rewinds_failed", description: "Rewinds that threw");
+    CursorGenerationMismatches = meter.CreatePassiveCounter<long>("whizbang.perspective.cursor_generation_mismatches",
+      description: "Fetched work whose cursor generation was newer than the cursor the worker held");
     RewindRepeats = meter.CreatePassiveCounter<long>("whizbang.perspective.rewind_repeats",
       description: "Rewinds asked for again with the same trigger on an unchanged stream, settled without running");
     StragglersDropped = meter.CreatePassiveCounter<long>("whizbang.perspective.stragglers_dropped",

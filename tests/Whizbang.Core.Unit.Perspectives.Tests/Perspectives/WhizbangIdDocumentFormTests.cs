@@ -208,19 +208,28 @@ public class WhizbangIdDocumentFormTests {
 
   [Test]
   public async Task AScope_SetsTheFormForItsFlow_AndRestoresTheOneBeforeAsync() {
-    var processForm = WhizbangIdDocumentForm.ProcessWritesUuidString;
+    // The form a scope restores is pinned to schemas only this test touches. The process-wide form is shared with every
+    // test in the assembly that opens or holds a gate, so reading it before the scopes and again after raced them.
+    var database = "form_" + Guid.CreateVersion7().ToString("N");
+    WhizbangIdDocumentForm.Open(database, "opened");
+    WhizbangIdDocumentForm.Hold(database, "held");
 
-    bool inner;
-    bool outer;
-    using (WhizbangIdDocumentForm.ScopeTo(true)) {
-      using (WhizbangIdDocumentForm.ScopeTo(false)) {
-        inner = WhizbangIdDocumentForm.WritesUuidString;
+    foreach (var (schema, before) in new[] { ("opened", true), ("held", false) }) {
+      using (WhizbangIdDocumentForm.WritingTo(database, schema)) {
+        bool inner;
+        bool outer;
+        using (WhizbangIdDocumentForm.ScopeTo(!before)) {
+          using (WhizbangIdDocumentForm.ScopeTo(before)) {
+            inner = WhizbangIdDocumentForm.WritesUuidString;
+          }
+          outer = WhizbangIdDocumentForm.WritesUuidString;
+        }
+        var after = WhizbangIdDocumentForm.WritesUuidString;
+
+        await Assert.That(inner).IsEqualTo(before).Because($"the innermost scope decides ({schema})");
+        await Assert.That(outer).IsEqualTo(!before).Because($"disposing a scope restores the scope around it ({schema})");
+        await Assert.That(after).IsEqualTo(before).Because($"disposing the last scope restores the target's form ({schema})");
       }
-      outer = WhizbangIdDocumentForm.WritesUuidString;
     }
-
-    await Assert.That(inner).IsFalse();
-    await Assert.That(outer).IsTrue();
-    await Assert.That(WhizbangIdDocumentForm.WritesUuidString).IsEqualTo(processForm);
   }
 }

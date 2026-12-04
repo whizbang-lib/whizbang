@@ -159,7 +159,9 @@ internal static class CoordinatorCatalogSql {
     cmd.CommandText =
         "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, e.commit_sequence, "
       // #2366: the frontier a completed replay read through, from the live cursor (a parked one resumes without it).
-      + "lc.replayed_through_commit_sequence "
+      + "lc.replayed_through_commit_sequence, "
+      // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
+      + "COALESCE(lc.generation, 0) AS generation "
       + $"FROM {prefix}wh_perspective_resume_cursors(@p_stream_ids, NULL) c "
       + $"LEFT JOIN {prefix}wh_event_store e ON e.event_id = c.last_event_id "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -174,7 +176,9 @@ internal static class CoordinatorCatalogSql {
         Status = (PerspectiveProcessingStatus)reader.GetInt32(3),
         RewindTriggerEventId = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(4),
         LastCommitSequence = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
-        ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6)
+        ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
+        // The select coalesces a missing live cursor to generation 0, so the column is never null.
+        Generation = reader.GetInt64(7)
       });
     }
     return results;

@@ -4865,6 +4865,15 @@ public record PerspectiveCursorInfo {
   /// </summary>
   /// <docs>fundamentals/perspectives/rewind#one-order-for-a-stream</docs>
   public long? ReplayedThroughCommitSequence { get; init; }
+
+  /// <summary>
+  /// The cursor's generation (#2788): raised each time a writer asks for a rewind on it (sets the flag, names a trigger,
+  /// restamps the flag times or clears the replay frontier), never by a completion that settles one. Null for a driver or
+  /// revision that does not read it.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
+  public long? Generation { get; init; }
 }
 
 /// <summary>
@@ -5755,6 +5764,16 @@ public record PerspectiveCursorCompletion {
   public long? ReplayedThroughCommitSequence { get; init; }
 
   /// <summary>
+  /// The cursor generation the worker read before it applied what this completion reports (#2788); null when the caller
+  /// does not track one (a rebuild, an older instance), and then the completion is written as before. When the stored
+  /// generation has moved on, a writer asked for a rewind in the meantime: the cursor is left as it is, flag and position
+  /// included, and the stream is redone through the rewind.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
+  public long? Generation { get; init; }
+
+  /// <summary>
   /// Whether this batch actually changed the row: it was written, or it was purged.
   /// </summary>
   /// <remarks>
@@ -6026,6 +6045,16 @@ public record StreamEventData {
   /// <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FetchInboxBatchStreamOrderSqlTests.cs</tests>
   public long? Version { get; init; }
+
+  /// <summary>
+  /// The generation of the stream's cursor for this row's perspective when the row was fetched
+  /// (<c>get_stream_events_in_stream_order.out_cursor_generation</c>, #2788); null when the pair has no cursor yet, or for a
+  /// driver or function revision that does not return it. A writer that asks for a rewind raises it, so a worker whose
+  /// cached cursor names a lower generation reads the cursor again before it applies anything.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
+  public long? CursorGeneration { get; init; }
 
   /// <summary>
   /// What a driver says, in <see cref="UnreadableReason"/>, about an ephemeral event whose body is gone: the reap deleted

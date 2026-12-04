@@ -603,6 +603,10 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
       services, typeof(WorkCoordinationDbContext), typeof(ItemTrail), "wh_per_item_trail__store",
       new PostgresUpsertStrategy());
+    // #2788: a model that keeps no row for a stream it has not seen created.
+    EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
+      services, typeof(WorkCoordinationDbContext), typeof(LateCreatedItem), "wh_per_late_created_item",
+      new PostgresUpsertStrategy());
     services.AddMetrics();
     if (snapshots) {
       // A rewind that applied something snapshots its result (#1002), and the next rewind starts from a snapshot.

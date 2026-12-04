@@ -37,6 +37,8 @@ public partial class PerspectiveWorker {
     public Guid? InversionAnchor { get; set; }
     // #2366: the anchor is the stored cursor's RewindRequired trigger, not an inversion the detector found.
     public bool RewindFlagged { get; set; }
+    /// <summary>#2788: the cursor generation the pair read; its completion names it.</summary>
+    public long Generation { get; set; }
     public long StartTicks { get; set; }
 
     /// <summary>The pair this drain pair applies in a set-based batch.</summary>
@@ -234,7 +236,7 @@ public partial class PerspectiveWorker {
       pair.Runner = runner;
 
       // Cold-cache fix: the pair's cursor from the cache, else the stored one (see _resolveDrainCursorAsync).
-      await _resolveDrainCursorAsync(pair, ct).ConfigureAwait(false);
+      await _resolveDrainCursorAsync(pair, filteredEvents, ct).ConfigureAwait(false);
 
       // Slice 26.15: partition cooled vs fresh BEFORE the inversion check. The cursor-flush
       // race between drain finish and PerspectiveCompletionFlushWorker DELETE produces a
@@ -319,7 +321,7 @@ public partial class PerspectiveWorker {
   /// when this batch read the stream's cursors and found none for the pair, else from the stored cursor, which then
   /// warms the cache.
   /// </summary>
-  private async Task _resolveDrainCursorAsync(DrainPair pair, CancellationToken ct) {
+  private async Task _resolveDrainCursorAsync(DrainPair pair, IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken ct) {
     var (streamId, perspectiveName, batchContext) = (pair.StreamId, pair.PerspectiveName, pair.BatchContext);
     // Cold-cache fix: when the cursor cache is cold (process start,
     // post-rewind invalidate, eviction), TryGet returns false and the
@@ -357,12 +359,48 @@ public partial class PerspectiveWorker {
         _hydrateReplayState(_cursorCache, persisted);
       }
     }
+    await _refreshOnNewerGenerationAsync(pair, events, ct).ConfigureAwait(false);
     // #2247: a held model is the stream's position until it is flushed; the pair continues after it.
     if (_writeBehind?.Get((streamId, perspectiveName)) is { } held) {
       pair.LastProcessedEventId = held.Row.LastEventId;
       pair.LastProcessedCommitSequence = held.Row.ApplyRead.Metadata?.CommitSequence;
     }
   }
+
+  /// <summary>
+  /// #2788: the cursor generation the pair's fetched rows name, against the one the cache holds. A writer that asked for a
+  /// rewind since the cursor was read (the receive chain, the position fill, a repair) raised it; the cursor is then read
+  /// again, once for the pair in this batch, so a flag it now carries is seen before anything is applied. The pair keeps
+  /// the generation it read, which its completion names.
+  /// </summary>
+  private async Task _refreshOnNewerGenerationAsync(DrainPair pair, IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken ct) {
+    var (streamId, perspectiveName) = (pair.StreamId, pair.PerspectiveName);
+    pair.Generation = _cursorCache.GenerationOf(streamId, perspectiveName);
+    if (FetchedGeneration(events, pair.BatchContext.RawByEventId, perspectiveName) is not long fetched || fetched == pair.Generation) {
+      return;
+    }
+    _metrics?.CursorGenerationMismatches.Add(1, new KeyValuePair<string, object?>("perspective_name", perspectiveName));
+    _cursorCache.Invalidate(streamId, perspectiveName);
+    var stored = await pair.WorkCoordinator.GetPerspectiveCursorAsync(streamId, perspectiveName, ct).ConfigureAwait(false);
+    pair.LastProcessedEventId = stored?.LastEventId;
+    pair.LastProcessedCommitSequence = stored?.LastCommitSequence;
+    if (stored is not null) {
+      _hydrateCursorCacheEntry(_cursorCache, stored);
+    }
+    pair.Generation = stored?.Generation ?? 0;
+  }
+
+  /// <summary>
+  /// #2788: the newest cursor generation the fetched rows of <paramref name="events"/> name for
+  /// <paramref name="perspectiveName"/>; null when none names one (no cursor, or a driver that does not return it).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.CursorGeneration.cs</tests>
+  internal static long? FetchedGeneration(
+      IReadOnlyList<MessageEnvelope<IEvent>> events, ILookup<Guid, StreamEventData> rawByEventId, string perspectiveName) =>
+    events
+      .SelectMany(e => rawByEventId[e.MessageId.Value])
+      .Where(raw => string.Equals(raw.PerspectiveName, perspectiveName, StringComparison.Ordinal))
+      .Max(raw => raw.CursorGeneration);
 
   /// <summary>The rewind a drain pair's inversion asks for, counted and traced like every rewind.</summary>
   private async Task<PerspectiveCursorCompletion> _rewindDrainPairAsync(DrainPair pair, CancellationToken leaseCt) {
@@ -451,6 +489,8 @@ public partial class PerspectiveWorker {
     var completionMs = (System.Diagnostics.Stopwatch.GetTimestamp() - runnerEndTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
     _markAffinityPhase(streamId, perspectiveName, "report");
+    // #2788: the completion names the cursor generation the pair read; a stale one leaves a newer rewind in place.
+    result = result with { Generation = pair.Generation };
     await _completionStrategy.ReportCompletionAsync(result, pair.WorkCoordinator, leaseCt).ConfigureAwait(false);
 
     if (filteredEvents.Count > 0) {

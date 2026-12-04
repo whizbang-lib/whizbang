@@ -1202,7 +1202,21 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) {
       Completions.Enqueue(completion);
       _firstCompletion.TrySetResult();
+      foreach (var waiter in _completionWaiters.Where(w => Completions.Count >= w.Key)) {
+        waiter.Value.TrySetResult();
+      }
       return Task.CompletedTask;
+    }
+
+    private readonly ConcurrentDictionary<int, TaskCompletionSource> _completionWaiters = new();
+
+    /// <summary>Completes once <paramref name="count"/> completions have been reported.</summary>
+    public Task CompletionsReached(int count) {
+      var tcs = _completionWaiters.GetOrAdd(count, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+      if (Completions.Count >= count) {
+        tcs.TrySetResult();
+      }
+      return tcs.Task;
     }
 
     public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) {

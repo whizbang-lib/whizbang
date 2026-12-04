@@ -75,8 +75,9 @@ public partial class StreamOrderNeverByIdGuardTests {
     ("_emit_event_store_chain_for_inbox", "p.message_id > k.message_id",
       "the replay's rule for an event that carries no origin position (#2379): it goes before the first of its "
       + "origin's positioned events whose id sorts after its own; nothing positional exists for it"),
-    ("_emit_event_store_chain_for_inbox", "se.event_id < applied.event_id",
-      "the same fallback for the straggler: when either event carries no origin position, the replay places it by id"),
+    ("_emit_event_store_chain_for_inbox", "o.event_id > se.event_id",
+      "the same fallback for the straggler: when either event carries no origin position, the replay places it by id "
+      + "among all of its origin's events, so it is compared with every applied event of the origin (#2788)"),
     ("store_perspective_events", "ORDER BY pe.stream_id, pe.event_id",
       "the emptiness probe (161): it asks whether the stream has any pending row, ordered by the index key so the index "
       + "serves it; it takes one row, and orders nothing that is applied or dispatched"),
