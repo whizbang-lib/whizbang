@@ -69,7 +69,7 @@ public partial class PerspectiveRewindLoopTests {
   /// the stored flag is not read again, the event is applied live, and the completion leaves the cursor unflagged.
   /// </summary>
   [Test]
-  [NotInParallel("IntegrityManifestGates")]
+  [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
   public async Task AnUnpositionedCreatingEvent_WhoseIdSortsBelowTheAppliedUpdates_IsFoldedFirstByTheRewindItDeclaresAsync() {
     var ct = CancellationToken.None;
     var (created, firstNote, secondNote) = _idsOfOneMillisecond(createdTail: 1, firstNoteTail: 2, secondNoteTail: 3);
@@ -94,7 +94,7 @@ public partial class PerspectiveRewindLoopTests {
   /// and the replay folds the creating event first.
   /// </summary>
   [Test]
-  [NotInParallel("IntegrityManifestGates")]
+  [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
   public async Task AnUnpositionedCreatingEvent_WhoseIdSortsAboveTheAppliedUpdates_IsFoldedFirstOnceTheFillPlacesItAsync() {
     var ct = CancellationToken.None;
     var (created, firstNote, secondNote) = _idsOfOneMillisecond(createdTail: 3, firstNoteTail: 1, secondNoteTail: 2);
