@@ -8,9 +8,9 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
-using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators;
