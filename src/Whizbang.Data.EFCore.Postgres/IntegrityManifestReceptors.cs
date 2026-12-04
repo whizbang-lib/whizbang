@@ -185,10 +185,11 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var windowCapped = false;
     var nothingSettledAbove = false;
 
-    if (message.Windowed && message.Level == ManifestLevel.Types && !message.Recheck) {
-      // #2363: a type-level audit asks from the consumer's seal, so the ask reports how far that consumer has verified
-      // this service's history; a cut of local history may wait for it (Sealing:CutWaitsForConsumers).
-      await coordinator.RecordConsumerSealAsync(message.RequesterService, message.SinceSequence, cancellationToken)
+    if (message.Windowed && message.Level == ManifestLevel.Types && !message.Recheck
+        && _sealTheConsumerHolds(message) is long consumerSeal) {
+      // #2363: a type-level audit reports how far that consumer has verified this service's history; a cut of local
+      // history may wait for it (Sealing:CutWaitsForConsumers).
+      await coordinator.RecordConsumerSealAsync(message.RequesterService, consumerSeal, cancellationToken)
         .ConfigureAwait(false);
     }
 
@@ -446,6 +447,16 @@ public sealed partial class IntegrityManifestRequestReceptor(
       requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
     return held.Count > 0 ? held : null;
   }
+
+  /// <summary>
+  /// #2816: the seal a type-level ask says its consumer holds on this origin: the seal the ask carries, or, from a
+  /// consumer that predates the field, the start of an audit's first window, which is its seal. A later window of the
+  /// walk starts where the last one stopped, verified or not, so it says nothing of the seal: null, recorded as nothing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-consumer-reports-the-seal-it-holds</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.ConsumerSeal.cs</tests>
+  private static long? _sealTheConsumerHolds(RequestIntegrityManifest message) =>
+    message.ConsumerSealedThrough ?? (message.WindowNumber <= 1 ? message.SinceSequence : null);
 
   private static IReadOnlyList<StreamDigest> _ownedOnly(IServiceProvider services, IReadOnlyList<StreamDigest> digests) {
     var owned = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains;
@@ -1793,6 +1804,9 @@ public sealed partial class IntegrityManifestReceptor(
     }
     var absorbed = ConsumedMessageTypes.AbsorbedNamespaces(services);
     var consumed = ConsumedMessageTypes.EventTypeNames(services);
+    // #2816: the seal this service holds on the origin, which a walk past an unverified window has not moved.
+    var sealedThrough = await services.GetRequiredService<IWorkCoordinator>()
+      .GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
     var envelope = new MessageEnvelope<RequestIntegrityManifest> {
       Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
       MessageId = new MessageId(TrackedGuid.New()),
@@ -1810,6 +1824,7 @@ public sealed partial class IntegrityManifestReceptor(
         SinceSequence = since,
         UntilSequence = until,
         WindowNumber = window,
+        ConsumerSealedThrough = sealedThrough,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
         RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp(consumed),

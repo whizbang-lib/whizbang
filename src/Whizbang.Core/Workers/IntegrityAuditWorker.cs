@@ -497,6 +497,8 @@ public sealed partial class IntegrityAuditWorker(
           UseRecompute = sweep,
           Windowed = true,
           SinceSequence = since,
+          // #2816: the seal this service holds, which the origin records; a sweep's window starts below it.
+          ConsumerSealedThrough = seal,
           KnownOriginGeneration = knownGeneration,
           // #2362: this service's rules for the types it asks about; the origin halts the pair when its own differ.
           RuleFingerprint = pairGuard.Stamp(consumed),
