@@ -30,7 +30,7 @@ public sealed class StrictPerspectiveCollectiveValidator(IServiceProvider servic
 
   /// <inheritdoc />
   public Task StartAsync(CancellationToken cancellationToken) {
-    var serviceGuarantee = (_services.GetService<IOptions<PerspectiveWorkerOptions>>()?.Value ?? new PerspectiveWorkerOptions()).OrderGuarantee;
+    var serviceGuarantee = _services.GetRequiredService<IOptions<PerspectiveWorkerOptions>>().Value.OrderGuarantee;
     var refused = _services.GetCollectiveApplyEntries()
       .SelectMany(entry => PerspectiveOrderGuarantees.StrictPerspectivesOf(entry.ModelType, serviceGuarantee)
         .Select(perspective => $"{perspective} (the collective {TypeNameFormatter.ForLog(entry.EventType)} is applied to its model "
