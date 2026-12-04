@@ -82,7 +82,7 @@ public sealed class AsbAcceptorMetrics {
       new KeyValuePair<string, object?>(SUBSCRIPTION_TAG, subscription));
 
   /// <summary>Counts one throttled receive or session accept on <paramref name="topic"/>/<paramref name="subscription"/>.</summary>
-  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusThrottleRecoveryTests.cs:ServiceBusy_IsCountedPerTopicAndSubscriptionAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:ServiceBusy_IsCountedPerTopicAndSubscriptionAsync</tests>
   internal void RecordReceiveThrottled(string topic, string subscription) =>
     _receiveThrottled.Add(1,
       new KeyValuePair<string, object?>(TOPIC_TAG, topic),

@@ -2803,9 +2803,9 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// metadata (#2826). A convergence that failed and was logged is not remembered, so the next subscribe tries again.
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#auto-provisioning</docs>
-  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterASuccessfulProvisioning_MakesNoAdminCallsAsync</tests>
-  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterARuleConvergenceFailed_ConvergesAgainAsync</tests>
-  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusThrottleRecoveryTests.cs:Subscribe_SameEntityWithDifferentFilters_ProvisionsEachAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterASuccessfulProvisioning_MakesNoAdminCallsAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterARuleConvergenceFailed_ConvergesAgainAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Subscribe_SameEntityWithDifferentFilters_ProvisionsEachAsync</tests>
   private async Task _provisionSubscriptionAsync(
     TransportDestination destination,
     string topicName,
@@ -2842,7 +2842,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// Forgets the provisioning of an entity a processor reports missing, so the reconnect the report starts provisions
   /// it again: a subscription deleted out of band is recreated (#2826).
   /// </summary>
-  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterTheEntityWasReportedMissing_ProvisionsItAgainAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterTheEntityWasReportedMissing_ProvisionsItAgainAsync</tests>
   private void _forgetProvisioningOfMissingEntity(Exception error, TransportDestination destination) {
     if (error is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) {
       return;
