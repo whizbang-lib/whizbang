@@ -77,7 +77,7 @@ public class DeclaredKeyShapesTests {
     };
 
     var table = DeclaredKeyShapes.ForModel(context.Model, describesNothing)
-      .Single(t => t.Table == "wh_per_declared_picture");
+      .Single(t => t.Table == "wh_per_declared_picture__store");
 
     var data = table.Columns.Single(c => c.Column == "data").Shape.Describe();
     await Assert.That(data).Contains("\"title\"").And.Contains("\"Points\":[{\"x\",\"y\"}]")
