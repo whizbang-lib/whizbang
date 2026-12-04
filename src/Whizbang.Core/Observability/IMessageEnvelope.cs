@@ -106,6 +106,14 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   long SourceCommitSequence => 0;
 
   /// <summary>
+  /// #2800: the version the origin's store appended this event at in its stream; null by default (an older producer,
+  /// or a message that is not an event).
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  [JsonPropertyName("sver")]
+  long? SourceStreamVersion => null;
+
+  /// <summary>
   /// Slice 26 — optional causality reference (forensic only, not enforced).
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
