@@ -20,25 +20,26 @@ BeforeAll {
 Describe 'Every test project runs under the default test timeout (#2733)' {
   BeforeAll {
     $projects = @(& git -C $Root ls-files -- '*.csproj' | Where-Object { $_ -notmatch '(^|/)\.' })
+    # scripts/lib/ProjectEvaluation.psm1 reads the JSON alone (standard error and any text before it are not part of it)
+    # and turns a project MSBuild cannot evaluate into a message naming it.
+    $module = Join-Path $Root 'scripts' 'lib' 'ProjectEvaluation.psm1'
     $script:Evaluated = @($projects | ForEach-Object -ThrottleLimit 8 -Parallel {
-        $path = Join-Path $using:Root $_
-        $output = & dotnet msbuild $path -nologo -getProperty:WhizbangTestType -getItem:Compile 2>&1
-        $exit = $LASTEXITCODE
-        $type = ''
-        $compiled = @()
-        if ($exit -eq 0) {
-          $json = ($output -join "`n") | ConvertFrom-Json
-          $type = [string]$json.Properties.WhizbangTestType
-          $compiled = @($json.Items.Compile | ForEach-Object { [System.IO.Path]::GetFullPath($_.FullPath) })
+        Import-Module $using:module
+        $project = $_
+        $output = & dotnet msbuild (Join-Path $using:Root $project) -nologo -getProperty:WhizbangTestType -getItem:Compile 2>&1
+        try {
+          ConvertFrom-ProjectEvaluation -Project $project -ExitCode $LASTEXITCODE -Output $output | Add-Member -NotePropertyName Error -NotePropertyValue $null -PassThru
         }
-        [pscustomobject]@{ Project = $_; Exit = $exit; Output = ($output -join "`n"); Type = $type; Compiled = $compiled }
+        catch {
+          [pscustomobject]@{ Project = $project; Type = ''; Compiled = @(); Error = $_.Exception.Message }
+        }
       })
     $script:TestProjects = @($Evaluated | Where-Object { $_.Type -and $_.Type -ne 'Benchmark' })
   }
 
   It 'evaluates every project' {
-    $failed = @($Evaluated | Where-Object Exit -NE 0)
-    $failed.Project | Should -BeNullOrEmpty -Because "a project MSBuild cannot evaluate is a project this check cannot see:`n$($failed.Output -join "`n")"
+    $failed = @($Evaluated | Where-Object Error)
+    $failed.Error | Should -BeNullOrEmpty -Because 'a project MSBuild cannot evaluate is a project this check cannot see'
   }
 
   It 'finds the test projects under tests/ and samples/' {
