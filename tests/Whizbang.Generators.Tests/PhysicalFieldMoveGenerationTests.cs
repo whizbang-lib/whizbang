@@ -216,14 +216,14 @@ public class PhysicalFieldMoveGenerationTests {
     var sql = result.GeneratedSources.First(s => s.HintName.EndsWith("_SchemaExtensions.g.cs", StringComparison.Ordinal))
       .SourceText.ToString();
 
-    var armLane = sql.IndexOf("wh_arm_physical_column('\"\"testapp\"\".wh_per_ticket', 'lane', 'Lane', $wbfill$(data ->> 'Lane')::integer$wbfill$, true);", StringComparison.Ordinal);
+    var armLane = sql.IndexOf("wh_arm_physical_column('\"\"testapp\"\".wh_per_ticket__store', 'lane', 'Lane', $wbfill$(data ->> 'Lane')::integer$wbfill$, true);", StringComparison.Ordinal);
     // The schema is emitted more than once (the fallback script and the per-perspective entries); each search
     // continues from the one before it, so the order is the order within one emission. The SQL is run through
     // ExecuteSqlRaw, so a literal brace is doubled.
-    var addWatchers = sql.IndexOf("wh_per_ticket ADD COLUMN IF NOT EXISTS \"\"watchers\"\" uuid[];", Math.Max(armLane, 0), StringComparison.Ordinal);
-    var sync = sql.IndexOf("SELECT \"\"testapp\"\".wh_sync_physical_moves('\"\"testapp\"\".wh_per_ticket');", Math.Max(addWatchers, 0), StringComparison.Ordinal);
+    var addWatchers = sql.IndexOf("wh_per_ticket__store ADD COLUMN IF NOT EXISTS \"\"watchers\"\" uuid[];", Math.Max(armLane, 0), StringComparison.Ordinal);
+    var sync = sql.IndexOf("SELECT \"\"testapp\"\".wh_sync_physical_moves('\"\"testapp\"\".wh_per_ticket__store');", Math.Max(addWatchers, 0), StringComparison.Ordinal);
     var fill = sql.IndexOf("SET \"\"watchers\"\" = CASE WHEN jsonb_typeof(data -> 'Watchers') <> 'null' THEN ARRAY(SELECT wh_e.v::uuid", Math.Max(sync, 0), StringComparison.Ordinal);
-    var demote = sql.IndexOf("wh_demote_physical_columns('\"\"testapp\"\".wh_per_ticket', '{{\"\"score\"\": \"\"Score\"\"}}'::jsonb, ARRAY['lane', 'watchers']::text[]);", Math.Max(fill, 0), StringComparison.Ordinal);
+    var demote = sql.IndexOf("wh_demote_physical_columns('\"\"testapp\"\".wh_per_ticket__store', '{{\"\"score\"\": \"\"Score\"\"}}'::jsonb, ARRAY['lane', 'watchers']::text[]);", Math.Max(fill, 0), StringComparison.Ordinal);
 
     await Assert.That(armLane).IsGreaterThan(-1);
     await Assert.That(addWatchers).IsGreaterThan(armLane);
@@ -240,12 +240,12 @@ public class PhysicalFieldMoveGenerationTests {
     var sql = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs")!;
     var entry = sql[sql.IndexOf("Entries", StringComparison.Ordinal)..];
 
-    var arm = entry.IndexOf("SELECT wh_arm_physical_column('wh_per_ticket', 'lane', 'Lane', $wbfill$(data ->> 'Lane')::integer$wbfill$, true);", StringComparison.Ordinal);
-    var add = entry.IndexOf("ALTER TABLE IF EXISTS wh_per_ticket ADD COLUMN IF NOT EXISTS \"\"watchers\"\" uuid[];", StringComparison.Ordinal);
+    var arm = entry.IndexOf("SELECT wh_arm_physical_column('wh_per_ticket__store', 'lane', 'Lane', $wbfill$(data ->> 'Lane')::integer$wbfill$, true);", StringComparison.Ordinal);
+    var add = entry.IndexOf("ALTER TABLE IF EXISTS wh_per_ticket__store ADD COLUMN IF NOT EXISTS \"\"watchers\"\" uuid[];", StringComparison.Ordinal);
     var create = entry.IndexOf("CREATE TABLE IF NOT EXISTS wh_per_ticket", StringComparison.Ordinal);
-    var sync = entry.IndexOf("SELECT wh_sync_physical_moves('wh_per_ticket');", StringComparison.Ordinal);
-    var fill = entry.IndexOf("UPDATE wh_per_ticket SET \"\"lane\"\" = (data ->> 'Lane')::integer", StringComparison.Ordinal);
-    var demote = entry.IndexOf("SELECT * FROM wh_demote_physical_columns('wh_per_ticket', '{\"\"score\"\": \"\"Score\"\"}'::jsonb, ARRAY['lane', 'watchers']::text[]);", StringComparison.Ordinal);
+    var sync = entry.IndexOf("SELECT wh_sync_physical_moves('wh_per_ticket__store');", StringComparison.Ordinal);
+    var fill = entry.IndexOf("UPDATE wh_per_ticket__store SET \"\"lane\"\" = (data ->> 'Lane')::integer", StringComparison.Ordinal);
+    var demote = entry.IndexOf("SELECT * FROM wh_demote_physical_columns('wh_per_ticket__store', '{\"\"score\"\": \"\"Score\"\"}'::jsonb, ARRAY['lane', 'watchers']::text[]);", StringComparison.Ordinal);
 
     await Assert.That(arm).IsGreaterThan(-1);
     await Assert.That(add).IsGreaterThan(arm);
@@ -263,7 +263,7 @@ public class PhysicalFieldMoveGenerationTests {
       "[PerspectiveStorage(FieldStorageMode.Split)]", "[PerspectiveStorage(FieldStorageMode.Extracted)]", StringComparison.Ordinal));
     var sql = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs")!;
 
-    await Assert.That(sql).Contains("wh_arm_physical_column('wh_per_ticket', 'lane', 'Lane', $wbfill$(data ->> 'Lane')::integer$wbfill$, false);");
+    await Assert.That(sql).Contains("wh_arm_physical_column('wh_per_ticket__store', 'lane', 'Lane', $wbfill$(data ->> 'Lane')::integer$wbfill$, false);");
     await Assert.That(sql).DoesNotContain("wh_sync_physical_moves")
       .Because("both releases read an Extracted field from the document, so a write cannot be read in the wrong place");
   }

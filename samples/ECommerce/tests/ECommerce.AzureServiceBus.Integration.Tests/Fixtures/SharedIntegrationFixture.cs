@@ -835,11 +835,8 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
           -- Truncate core infrastructure tables
           TRUNCATE TABLE inventory.wh_event_store, inventory.wh_outbox, inventory.wh_inbox, inventory.wh_perspective_cursors, inventory.wh_perspective_events, inventory.wh_message_deduplication CASCADE;
 
-          -- Truncate all perspective tables (pattern: wh_per_*)
-          -- This clears materialized views from both InventoryWorker and BFF
-          TRUNCATE TABLE inventory.wh_per_inventory_level_dto CASCADE;
-          TRUNCATE TABLE inventory.wh_per_order_read_model CASCADE;
-          TRUNCATE TABLE inventory.wh_per_product_dto CASCADE;
+          -- Clear every read model: a read model's name is a view over its store
+          PERFORM inventory.wh_clear_read_models();
         EXCEPTION
           WHEN undefined_table THEN
             -- Tables don't exist, nothing to clean up

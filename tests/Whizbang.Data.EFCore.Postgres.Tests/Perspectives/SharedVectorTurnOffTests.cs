@@ -31,7 +31,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [NotInParallel(SharedVectorStates.KEY)]   // the shared vector field states are process-wide
 public class SharedVectorTurnOffTests : EFCoreTestBase {
   private const string TABLE = SharedVectorDbContext.SHARED_TABLE;
-  private const string VIEW = TABLE + "__read";
+  private const string VIEW = SharedVectorDbContext.SHARED_CONTRACT + "__rw";
 
   private static readonly float[][] _vectors = [[1f, 0f, 0f], [0f, 1f, 0f], [0f, 0f, 1f], [-0f, 2f, 3f], [float.Epsilon, 4f, 5f], [6f, 7f, float.MaxValue]];
 

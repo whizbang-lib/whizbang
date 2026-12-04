@@ -594,6 +594,10 @@ public sealed class PostgresSchemaInitializer {
     // The registry rows for those tables, once the tables exist (the EF Core driver's step 6).
     await _reconcilePerspectiveRegistryAsync(connection, schema, cancellationToken);
 
+    // #2773: with no earlier release live, every read contract takes its final form now; otherwise the
+    // read-contract-window maintenance step closes the window once the fleet reads contracts.
+    await _closeReadContractWindowAsync(connection, schema, cancellationToken);
+
     // Stored keys an earlier release wrote under a C# name that differs from the declared [JsonPropertyName] only in
     // case are moved to the declared name, and a required member still missing is reported (#1874). A row holding
     // both spellings with different values stops startup.
@@ -635,7 +639,9 @@ public sealed class PostgresSchemaInitializer {
       await using var reader = await follow.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
         var (action, model, oldTable, newTable) = (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
-        if (action == "renamed") {
+        if (action == "contract_opened") {
+          _logContractOpened(logger, model, oldTable, newTable, null);
+        } else if (action == "renamed") {
           renamed[newTable] = oldTable;
           _logTableRenamed(logger, model, oldTable, newTable, null);
         } else {
@@ -645,6 +651,34 @@ public sealed class PostgresSchemaInitializer {
     }
     return renamed;
   }
+
+  /// <summary>
+  /// Closes the read contract window when no live instance can still write through a read contract (#2773).
+  /// </summary>
+  /// <summary>Whether the function <paramref name="signature"/> (qualified, with its argument types) exists.</summary>
+  private static async Task<bool> _functionExistsAsync(
+      NpgsqlConnection connection, string signature, CancellationToken cancellationToken) {
+    await using var exists = connection.CreateCommand();
+    exists.CommandText = "SELECT to_regprocedure(@p_function) IS NOT NULL";
+    exists.Parameters.AddWithValue("p_function", signature);
+    return (bool)(await exists.ExecuteScalarAsync(cancellationToken))!;
+  }
+
+  private static async Task _closeReadContractWindowAsync(
+      NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
+    var function = PgIdentifier.Qualify(schema, "wh_close_read_contract_window");
+    // Only where migration 898 has run: an initializer given its own migration set (or none) has no window to close.
+    if (!await _functionExistsAsync(connection, function + "()", cancellationToken)) {
+      return;
+    }
+    await using var close = connection.CreateCommand();
+#pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it.
+    close.CommandText = $"SELECT {function}()";
+#pragma warning restore S2077
+    close.CommandTimeout = 30;
+    await close.ExecuteScalarAsync(cancellationToken);
+  }
+
 
   /// <summary>
   /// Reconciles each registered payload into <c>wh_perspective_registry</c> through the shared
@@ -1683,6 +1717,10 @@ public sealed class PostgresSchemaInitializer {
   private static bool _isSafeIdentifier(string identifier) {
     return !string.IsNullOrEmpty(identifier) && identifier.All(c => char.IsLetterOrDigit(c) || c == '_');
   }
+
+  private static readonly Action<ILogger, string, string, string, Exception?> _logContractOpened = LoggerMessage.Define<string, string, string>(
+    LogLevel.Information, new EventId(2773, "ReadContractOpened"),
+    "Opened the read contract of {Model}: its rows moved from {OldTable} to its store {NewTable}, and the old name is now a view of them");
 
   private static readonly Action<ILogger, string, string, string, Exception?> _logTableRenamed = LoggerMessage.Define<string, string, string>(
     LogLevel.Information, new EventId(1719, "PerspectiveTableRenamed"),

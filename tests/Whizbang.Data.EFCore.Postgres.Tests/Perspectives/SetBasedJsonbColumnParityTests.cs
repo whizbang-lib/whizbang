@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard3")]
 public class SetBasedJsonbColumnParityTests {
-  private const string TABLE = "wh_per_jsonb_extracted_item";
+  private const string TABLE = "wh_per_jsonb_extracted_item__store";
   private static readonly DateTime _eventAt = new(2026, 11, 10, 12, 0, 0, DateTimeKind.Utc);
 
   private string _databaseName = null!;

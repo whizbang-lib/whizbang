@@ -165,7 +165,7 @@ public class PerspectiveTableNamingDiagnosticsTests {
 
     await Assert.That(result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty()
       .Because("one model folded by two perspectives shares one table, as on the EF Core driver");
-    var creates = generated.Split("CREATE TABLE IF NOT EXISTS wh_per_order (").Length - 1;
+    var creates = generated.Split("CREATE TABLE IF NOT EXISTS wh_per_order__store (").Length - 1;
     await Assert.That(creates).IsEqualTo(2)
       .Because("one entry creates it, and the concatenated script repeats that entry once");
     await Assert.That(generated).Contains("OrderListPerspective");

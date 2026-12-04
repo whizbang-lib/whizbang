@@ -698,21 +698,34 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
       sb.AppendLine($"protected override bool DecidesTheRowAlone(global::Whizbang.Core.IEvent @event) => @event is {string.Join(" or ", decisive)};");
       sb.AppendLine();
     }
+    // #2774: the row this runner writes is registered too, from the same static code its overrides call, so a row
+    // written outside a runner (a test's seed through the store) is exactly the runner's.
+    var values = "static _ => null";
+    var strip = "static model => model";
     if (perspective.PhysicalFields is { Length: > 0 }) {
+      values = "_physicalFieldValuesOf";
       sb.AppendLine(INHERITDOC_LINE);
-      sb.AppendLine($"protected override global::System.Collections.Generic.Dictionary<string, object?>? PhysicalFieldValues({modelTypeName} model) {{");
+      sb.AppendLine($"protected override global::System.Collections.Generic.Dictionary<string, object?>? PhysicalFieldValues({modelTypeName} model) => _physicalFieldValuesOf(model);");
+      sb.AppendLine();
+      sb.AppendLine($"private static global::System.Collections.Generic.Dictionary<string, object?>? _physicalFieldValuesOf({modelTypeName} model) {{");
       _appendPhysicalFieldValuesDictionary(sb, perspective);
       sb.AppendLine("  return physicalFieldValues;");
       sb.AppendLine("}");
       sb.AppendLine();
       if (perspective.StorageMode == 2) {
+        strip = "_stripPhysicalFieldsOf";
         sb.AppendLine(INHERITDOC_LINE);
-        sb.AppendLine($"protected override {modelTypeName} StripPhysicalFields({modelTypeName} model) {{");
+        sb.AppendLine($"protected override {modelTypeName} StripPhysicalFields({modelTypeName} model) => _stripPhysicalFieldsOf(model);");
+        sb.AppendLine();
+        sb.AppendLine($"private static {modelTypeName} _stripPhysicalFieldsOf({modelTypeName} model) {{");
         _appendSplitModePhysicalFieldStripping(sb, perspective);
         sb.AppendLine("  return model;");
         sb.AppendLine("}");
+        sb.AppendLine();
       }
     }
+    sb.Append("[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerRowForm() =>\n"
+      + $"      global::Whizbang.Core.Perspectives.PerspectiveRowForms.Register<{modelTypeName}>({values}, {strip});\n");
     return sb.ToString();
   }
 

@@ -79,7 +79,8 @@ public partial class PhysicalMovesDbContext(DbContextOptions<PhysicalMovesDbCont
 
 /// <summary>The database a move test runs against, and the statements that put its table in an earlier release's shape.</summary>
 internal static class PhysicalMoves {
-  internal const string TABLE = "wh_per_moved_ticket";
+  // The read model's store (#2773): every statement below addresses the rows; its read model's name keys the schema ledger.
+  internal const string TABLE = "wh_per_moved_ticket__store";
 
   internal static PhysicalMovesDbContext Context(string connectionString) => new(
     new DbContextOptionsBuilder<PhysicalMovesDbContext>()
@@ -95,7 +96,7 @@ internal static class PhysicalMoves {
 
   /// <summary>Forgets the table's schema hash, so the next start applies its DDL as a release that changed it does.</summary>
   internal static Task ForgetSchemaAsync(string connectionString) =>
-    ExecAsync(connectionString, $"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';");
+    ExecAsync(connectionString, $"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';");
 
   internal static async Task ExecAsync(string connectionString, string sql) {
     await using var db = new NpgsqlConnection(connectionString);

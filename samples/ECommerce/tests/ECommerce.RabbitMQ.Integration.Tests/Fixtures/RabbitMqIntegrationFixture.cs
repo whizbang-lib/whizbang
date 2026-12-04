@@ -334,8 +334,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
           DELETE FROM inventory.wh_message_deduplication;
           DELETE FROM inventory.wh_event_store;
           DELETE FROM inventory.wh_active_streams;
-          DELETE FROM inventory.wh_per_inventory_level;
-          DELETE FROM inventory.wh_per_product;
+          SELECT inventory.wh_clear_read_models();
           DELETE FROM inventory.wh_perspective_snapshots;";
         await cmd.ExecuteNonQueryAsync(cancellationToken);
         break;
@@ -360,8 +359,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
           DELETE FROM bff.wh_message_deduplication;
           DELETE FROM bff.wh_event_store;
           DELETE FROM bff.wh_active_streams;
-          DELETE FROM bff.wh_per_product;
-          DELETE FROM bff.wh_per_inventory_level;
+          SELECT bff.wh_clear_read_models();
           DELETE FROM bff.wh_perspective_snapshots;";
         await cmd.ExecuteNonQueryAsync(cancellationToken);
         break;

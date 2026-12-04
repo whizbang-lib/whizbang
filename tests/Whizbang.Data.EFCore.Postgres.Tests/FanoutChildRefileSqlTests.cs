@@ -34,7 +34,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard4")]
 public class FanoutChildRefileSqlTests : EFCoreTestBase {
-  private const string BALANCE_TABLE = "wh_per_rebuild_balance";
+  private const string BALANCE_TABLE = "wh_per_rebuild_balance__store";
   // A fixed instant: what the seeded rows record as their time is never what a test asserts on.
   private static readonly DateTimeOffset _seededAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 

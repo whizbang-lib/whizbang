@@ -24,7 +24,8 @@ public class EFCoreSnippets {
     // PerspectiveRow<__MODEL_TYPE__>
     // Schema is set via HasDefaultSchema() - do NOT pass schema parameter to ToTable()
     modelBuilder.Entity<PerspectiveRow<__MODEL_TYPE__>>(entity => {
-      entity.ToTable("__TABLE_NAME__");
+      // The read model's store (#2773): the framework creates it, so a consumer's own migrations leave it alone.
+      entity.ToTable("__STORE_NAME__", t => t.ExcludeFromMigrations());
       entity.HasKey(e => e.Id);
 
       // Primary key
@@ -111,7 +112,8 @@ __PHYSICAL_FIELD_CONFIGS__
     // Uses Property().HasColumnType("jsonb") for System.Text.Json polymorphic serialization
     // This allows abstract types with [JsonPolymorphic] to work correctly
     modelBuilder.Entity<PerspectiveRow<__MODEL_TYPE__>>(entity => {
-      entity.ToTable("__TABLE_NAME__");
+      // The read model's store (#2773): the framework creates it, so a consumer's own migrations leave it alone.
+      entity.ToTable("__STORE_NAME__", t => t.ExcludeFromMigrations());
       entity.HasKey(e => e.Id);
 
       // Primary key

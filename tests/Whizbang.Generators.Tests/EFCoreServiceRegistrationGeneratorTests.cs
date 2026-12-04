@@ -2727,8 +2727,8 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     await Assert.That(sourceText).Contains("EFCorePostgresLensQuery<global::TestApp.ModelA, global::TestApp.ModelB>");
 
     // Should include table name mappings for both models
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a\"");
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a__store\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b__store\"");
 
     // Should pass scopeContextAccessor and whizbangOptions to constructor
     // (constructor requires 4 params: context, tableNames, scopeContextAccessor, whizbangOptions)
@@ -2894,9 +2894,9 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
       .Because("Multi-model LensQuery constructor requires IOptions<WhizbangCoreOptions> parameter");
 
     // Should include all three table name mappings
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a\"");
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b\"");
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelC)] = \"wh_per_model_c\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a__store\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b__store\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelC)] = \"wh_per_model_c__store\"");
   }
 
   /// <summary>
@@ -2936,8 +2936,8 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     // Table names should use wh_per_ prefix with snake_case model names
     // These should match what the perspective pipeline generates
-    await Assert.That(sourceText).Contains("\"wh_per_model_a\"");
-    await Assert.That(sourceText).Contains("\"wh_per_model_b\"");
+    await Assert.That(sourceText).Contains("\"wh_per_model_a__store\"");
+    await Assert.That(sourceText).Contains("\"wh_per_model_b__store\"");
 
     // The table names in multi-model registration should be in a Dictionary
     await Assert.That(sourceText).Contains("global::System.Collections.Generic.Dictionary<global::System.Type, string>");

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Whizbang.Generators.Shared.Models;
 
@@ -13,7 +14,8 @@ namespace Whizbang.Generators.Shared.Utilities;
 /// the table is built with.
 /// </summary>
 /// <param name="ClrTypeName">The model's CLR type name (<c>Outer+Model</c> for a nested model), the registry key.</param>
-/// <param name="TableName">The perspective table.</param>
+/// <param name="TableName">The read model's contract name (#2773): the name its indexes and side tables are named after.
+/// The payload records its store (<see cref="PerspectiveTableNaming.StoreName"/>) as the table, and this as the contract.</param>
 /// <param name="PerspectiveName">The perspective's CLR type name, the form its cursors and snapshots key on.</param>
 /// <param name="PhysicalFields">The physical columns the table carries.</param>
 /// <param name="BuildsDataIndex">Whether the table carries the index over its whole document.</param>
@@ -72,7 +74,13 @@ public static class PerspectiveRegistryPayload {
     // (TypeNameFormatter.FormatClrTypeName). A display-string rendering (Outer.Model) matched
     // nothing for nested models and left row retention silently un-enrolled (issue #697).
     sb.Append($"\"ClrTypeName\":\"{EscapeJsonString(entry.ClrTypeName)}\",");
-    sb.Append($"\"TableName\":\"{EscapeJsonString(entry.TableName)}\",");
+    // The table the framework addresses is the store; the contract is the view at the read model's name (#2773), which
+    // wh_follow_perspective_table_renames opens from an earlier release's table before the store is created.
+    sb.Append($"\"TableName\":\"{EscapeJsonString(PerspectiveTableNaming.StoreName(entry.TableName))}\",");
+    sb.Append($"\"ContractName\":\"{EscapeJsonString(entry.TableName)}\",");
+    if (entry.PhysicalFields.Any(static f => f.IsSharedVector)) {
+      sb.Append($"\"ReadAlias\":\"{EscapeJsonString(Models.SharedVectorSql.View(entry.TableName))}\",");
+    }
     sb.Append($"\"SchemaJson\":{schemaJson},");
     sb.Append($"\"SchemaHash\":\"{schemaHash}\",");
     sb.Append($"\"ServiceName\":\"{EscapeJsonString(serviceName)}\",");

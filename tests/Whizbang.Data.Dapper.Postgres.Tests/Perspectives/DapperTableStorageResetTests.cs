@@ -16,7 +16,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// </summary>
 /// <docs>fundamentals/perspectives/physical-fields#removed-storage-settings</docs>
 public class DapperTableStorageResetTests : PostgresTestBase {
-  private const string TABLE = "wh_per_dapper_storage_reset";
+  private const string TABLE = "wh_per_dapper_storage_reset__store";
 
   private static KeyValuePair<string, string>[] _entries() => [..
     Whizbang.Generated.PerspectiveSchemas.Entries.Where(e => e.Key is "DapperStorageResetPerspective")];

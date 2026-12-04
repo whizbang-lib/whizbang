@@ -112,7 +112,7 @@ public class StoredFormScalarMismatchReadTests : EFCoreTestBase {
     await using (var conn = new NpgsqlConnection(ConnectionString)) {
       await conn.OpenAsync();
       await using var cmd = conn.CreateCommand();
-      cmd.CommandText = "UPDATE wh_per_order SET data = jsonb_set(data, '{Amount}', '1e400'::jsonb) WHERE id = @id";
+      cmd.CommandText = "UPDATE wh_per_order__store SET data = jsonb_set(data, '{Amount}', '1e400'::jsonb) WHERE id = @id";
       cmd.Parameters.AddWithValue("id", streamId);
       await cmd.ExecuteNonQueryAsync();
     }
@@ -130,7 +130,7 @@ public class StoredFormScalarMismatchReadTests : EFCoreTestBase {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "UPDATE wh_per_order SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
+    cmd.CommandText = "UPDATE wh_per_order__store SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
     cmd.Parameters.AddWithValue("value", jsonValue);
     cmd.Parameters.AddWithValue("id", streamId);
     var updated = await cmd.ExecuteNonQueryAsync();

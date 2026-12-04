@@ -70,7 +70,7 @@ public class UpdatedAtIndexGenerationTests {
     return GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs")!;
   }
 
-  private const string EF_TABLE = "\"\"testapp\"\".wh_per_ledger";
+  private const string EF_TABLE = "\"\"testapp\"\".wh_per_ledger__store";
 
   private static string _efEnsure(string ddl) => $"SELECT \"\"testapp\"\".wh_ensure_index($wbix${ddl}$wbix$);";
 
@@ -172,7 +172,7 @@ public class UpdatedAtIndexGenerationTests {
     var schema = _dapperSchema("[PerspectiveIndex(PerspectiveRowColumns.UpdatedAt)]");
 
     await Assert.That(schema).Contains(
-      "CREATE INDEX IF NOT EXISTS idx_ledger_updated_at ON wh_per_ledger (updated_at);", StringComparison.Ordinal);
+      "CREATE INDEX IF NOT EXISTS idx_ledger_updated_at ON wh_per_ledger__store (updated_at);", StringComparison.Ordinal);
   }
 
   /// <summary>A composite and a partial declaration reach the Dapper schema as they reach the EF Core one.</summary>
@@ -184,10 +184,10 @@ public class UpdatedAtIndexGenerationTests {
       + "[PerspectiveIndex(PerspectiveRowColumns.UpdatedAt, Where = \"(data ->> 'Status') = 'open'\")]");
 
     await Assert.That(schema).Contains(
-      "CREATE INDEX IF NOT EXISTS idx_ledger_status_updated_at ON wh_per_ledger ((data ->> 'Status'), updated_at);",
+      "CREATE INDEX IF NOT EXISTS idx_ledger_status_updated_at ON wh_per_ledger__store ((data ->> 'Status'), updated_at);",
       StringComparison.Ordinal);
     await Assert.That(schema).Contains(
-      "CREATE INDEX IF NOT EXISTS idx_ledger_updated_at_partial ON wh_per_ledger (updated_at) WHERE (data ->> 'Status') = 'open';",
+      "CREATE INDEX IF NOT EXISTS idx_ledger_updated_at_partial ON wh_per_ledger__store (updated_at) WHERE (data ->> 'Status') = 'open';",
       StringComparison.Ordinal);
   }
 
@@ -197,7 +197,7 @@ public class UpdatedAtIndexGenerationTests {
   public async Task Dapper_ADeclaredIndex_IsAManagedObjectAsync() {
     var schema = _dapperSchema("[PerspectiveIndex(PerspectiveRowColumns.UpdatedAt)]");
 
-    await Assert.That(schema).Contains("(\"wh_per_ledger\", \"index\", \"idx_ledger_updated_at\", \"LedgerModel\")",
+    await Assert.That(schema).Contains("(\"wh_per_ledger__store\", \"index\", \"idx_ledger_updated_at\", \"LedgerModel\")",
       StringComparison.Ordinal);
   }
 

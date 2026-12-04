@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [Category("Integration")]
 [Category("Shard1")]
 public class GraphQLJsonbContainmentIntegrationTests {
-  private const string TABLE = "wh_per_jsonb_graph_item";
+  private const string TABLE = "wh_per_jsonb_graph_item__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;

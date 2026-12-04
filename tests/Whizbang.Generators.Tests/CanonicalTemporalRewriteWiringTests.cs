@@ -95,15 +95,15 @@ public class CanonicalTemporalRewriteWiringTests {
     var insert = output.IndexOf(
       "INSERT INTO \"\"testapp\"\".wh_perspective_forms (table_name, temporal_form, applied_at, settled_at)",
       StringComparison.Ordinal);
-    var create = output.IndexOf("CREATE TABLE IF NOT EXISTS \"\"testapp\"\".wh_per_report (", StringComparison.Ordinal);
+    var create = output.IndexOf("CREATE TABLE IF NOT EXISTS \"\"testapp\"\".wh_per_report__store (", StringComparison.Ordinal);
 
     await Assert.That(insert).IsGreaterThan(-1);
     await Assert.That(create).IsGreaterThan(insert)
       .Because("only before the CREATE TABLE can a fresh table be told from one an older release made");
     await Assert.That(output).Contains(
-      "VALUES ('wh_per_report', 2, now(), now())", StringComparison.Ordinal);
+      "VALUES ('wh_per_report__store', 2, now(), now())", StringComparison.Ordinal);
     await Assert.That(output).Contains(
-      "IF to_regclass('\"\"testapp\"\".wh_per_report') IS NULL AND to_regclass('\"\"testapp\"\".wh_perspective_forms') IS NOT NULL THEN",
+      "IF to_regclass('\"\"testapp\"\".wh_per_report__store') IS NULL AND to_regclass('\"\"testapp\"\".wh_perspective_forms') IS NOT NULL THEN",
       StringComparison.Ordinal)
       .Because("an upgraded table is left to the rewrite, and a database without the ledger yet is left "
         + "alone; inside a DO block, so an absent ledger is a branch not taken rather than a statement "

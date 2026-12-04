@@ -426,6 +426,11 @@ public static class PostgresDriverExtensions {
         // <docs>data/event-store#packing-gate</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, VectorPackingGateStep>(
           VectorPackingGateStep.FromServices));
+        // TURNKEY: #2773: the read contract window closes once every live instance reads read contracts, under the
+        // maintainer duty.
+        // <docs>fundamentals/perspectives/read-contract#the-rolling-deploy</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReadContractWindowStep>(
+          ReadContractWindowStep.FromServices));
         // TURNKEY: #2627: after the gate, the step that packs the vector bodies stored before it opened, and unpacks
         // every stored body while an operator's unpack request is open (wh_request_vector_unpack), under the maintainer duty.
         // <docs>data/event-store#packing-history</docs>

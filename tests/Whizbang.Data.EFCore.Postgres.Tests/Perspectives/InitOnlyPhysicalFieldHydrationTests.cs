@@ -34,10 +34,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// </remarks>
 [Category("Shard2")]
 public partial class InitOnlyPhysicalFieldHydrationTests : EFCoreTestBase {
-  private const string SPLIT_TABLE = "wh_per_init_only_split";
-  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted";
-  private const string EXTRACTED_CLASS_TABLE = "wh_per_init_only_extracted_class";
-  private const string SPLIT_CLASS_TABLE = "wh_per_init_only_split_class";
+  private const string SPLIT_TABLE = "wh_per_init_only_split__store";
+  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted__store";
+  private const string EXTRACTED_CLASS_TABLE = "wh_per_init_only_extracted_class__store";
+  private const string SPLIT_CLASS_TABLE = "wh_per_init_only_split_class__store";
 
   private static void _registerGeneratedHydrators() {
     GeneratedModelRegistration.Initialize();

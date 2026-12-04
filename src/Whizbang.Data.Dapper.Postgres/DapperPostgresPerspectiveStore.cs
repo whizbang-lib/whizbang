@@ -33,7 +33,10 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   /// The table this statement uses: the store's own, or the shadow table a blue-green rebuild redirected it to in
   /// this flow (see <see cref="PerspectiveTableRedirect"/>).
   /// </summary>
-  private string _table => PerspectiveTableRedirect.Resolve(tableName);
+  private string _table => PerspectiveTableRedirect.Resolve(_store);
+
+  // The read model's store (#2773): the table name given is the read model's, whose contract view refuses writes.
+  private readonly string _store = PerspectiveStoreNames.Of(tableName);
 
   /// <inheritdoc/>
   /// <remarks>

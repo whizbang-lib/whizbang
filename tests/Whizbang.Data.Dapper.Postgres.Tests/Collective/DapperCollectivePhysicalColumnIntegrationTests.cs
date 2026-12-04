@@ -25,7 +25,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// <docs>fundamentals/messaging/collective-events</docs>
 /// <tests>src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveSpecCompiler.cs</tests>
 public class DapperCollectivePhysicalColumnIntegrationTests : PostgresTestBase {
-  private const string SPLIT_TABLE = "wh_per_dapper_physical_ticket";
+  private const string SPLIT_TABLE = "wh_per_dapper_physical_ticket__store";
   private const string EXTRACTED_TABLE = "wh_per_dapper_physical_order";
   private static readonly IReadOnlyDictionary<Type, string> _noSiblings = new Dictionary<Type, string>();
 

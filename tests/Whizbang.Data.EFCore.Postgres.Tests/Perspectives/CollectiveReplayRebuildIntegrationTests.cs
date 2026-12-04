@@ -72,7 +72,7 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
 
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(
-            sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_balance"));
+            sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_balance__store"));
 
     services.AddScoped<RebuildBalancePerspective>();
     services.AddScoped<RebuildBalanceCollectiveHandler>();

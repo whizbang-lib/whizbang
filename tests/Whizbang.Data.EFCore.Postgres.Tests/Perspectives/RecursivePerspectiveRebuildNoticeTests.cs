@@ -46,11 +46,11 @@ public class RecursivePerspectiveRebuildNoticeTests {
   ];
 
   private static readonly string[] _tables = [
-    "wh_per_array_tree_document",
-    "wh_per_immutable_tree_document",
-    "wh_per_interface_tree_document",
-    "wh_per_list_tree_document",
-    "wh_per_mutual_tree_document",
+    "wh_per_array_tree_document__store",
+    "wh_per_immutable_tree_document__store",
+    "wh_per_interface_tree_document__store",
+    "wh_per_list_tree_document__store",
+    "wh_per_mutual_tree_document__store",
   ];
 
   private string _databaseName = null!;
@@ -182,7 +182,7 @@ public class RecursivePerspectiveRebuildNoticeTests {
     var logger = new RecordingLogger();
 
     var reported = await RecursiveDocumentRebuildNotice.ReportAsync(
-      () => new NpgsqlConnection(_connectionString), "public", [("App.TreePerspective", "wh_per_tree")], logger, CancellationToken.None);
+      () => new NpgsqlConnection(_connectionString), "public", [("App.TreePerspective", "wh_per_tree__store")], logger, CancellationToken.None);
 
     await Assert.That(reported).IsEmpty();
     await Assert.That(logger.Entries).IsEmpty();
@@ -206,7 +206,7 @@ public class RecursivePerspectiveRebuildNoticeTests {
 
     var reported = await RecursiveDocumentRebuildNotice.ReportAsync(
       () => new NpgsqlConnection(_connectionString), "public",
-      [("App.ListTree", "wh_per_list_tree_document"), ("App.Gone", "wh_per_no_such_table")], null, CancellationToken.None);
+      [("App.ListTree", "wh_per_list_tree_document__store"), ("App.Gone", "wh_per_no_such_table__store")], null, CancellationToken.None);
 
     await Assert.That(reported).IsEquivalentTo(["App.ListTree"]);
   }

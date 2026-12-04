@@ -30,7 +30,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCorePerspectiveWriteFence.cs</code-under-test>
 [Category("Shard5")]
 public class PerspectiveWritesAreFencedTests : EFCoreTestBase {
-  private const string ACTION_TABLE = "wh_per_action_test";
+  private const string ACTION_TABLE = "wh_per_action_test__store";
   private const string SUPPORTS_MAP = """{"partition_ownership_level":1}""";
   private static readonly Guid _a = new("00000000-0000-0000-0000-00000000000a");
   private static readonly Guid _b = new("00000000-0000-0000-0000-00000000000b");

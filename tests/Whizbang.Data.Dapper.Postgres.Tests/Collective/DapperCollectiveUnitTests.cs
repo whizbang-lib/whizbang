@@ -490,7 +490,7 @@ public class DapperCollectiveUnitTests {
 
     var registry = sp.GetRequiredService<DapperCollectiveTableRegistry>();
 
-    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job");
+    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job__store").Because("#2773: the read model's name resolves to its store");
   }
 
   [Test]
@@ -512,8 +512,8 @@ public class DapperCollectiveUnitTests {
 
     var registry = sp.GetRequiredService<DapperCollectiveTableRegistry>();
 
-    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job");
-    await Assert.That(registry.Tables[typeof(StatusModel)]).IsEqualTo("wh_per_status");
+    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job__store").Because("#2773: the read model's name resolves to its store");
+    await Assert.That(registry.Tables[typeof(StatusModel)]).IsEqualTo("wh_per_status__store");
   }
 
   // ============================================================

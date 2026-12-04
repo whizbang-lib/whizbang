@@ -625,6 +625,9 @@ public static class ServiceCollectionExtensions {
     // every live instance reads them.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, VectorPackingGateStep>(
       VectorPackingGateStep.FromServices));
+    // #2773: the read contract window closes once every live instance reads read contracts.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReadContractWindowStep>(
+      ReadContractWindowStep.FromServices));
     // #2627: after the gate, the step that packs the vector bodies stored before it opened, and unpacks every stored
     // body while an operator's unpack request is open.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StoredVectorConversionStep>(

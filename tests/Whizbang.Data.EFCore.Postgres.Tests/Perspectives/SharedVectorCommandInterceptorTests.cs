@@ -59,7 +59,7 @@ public class SharedVectorCommandInterceptorTests {
   [Test]
   public async Task AWrite_ACommentAlone_AndACommandWithoutAConnection_AreLeftAsTheyAreAsync() {
     _off(null, "wh_per_t");
-    await using var update = _command("UPDATE wh_per_t SET version = 2 FROM wh_per_t AS o WHERE o.id = wh_per_t.id");
+    await using var update = _command("UPDATE wh_per_t__store SET version = 2 FROM wh_per_t AS o WHERE o.id = wh_per_t.id");
     await using var comment = _command("-- nothing after it");
     await using var unattached = new NpgsqlCommand("SELECT * FROM wh_per_t");
 

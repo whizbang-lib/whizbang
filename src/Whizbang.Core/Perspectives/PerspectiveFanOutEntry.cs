@@ -26,7 +26,7 @@ namespace Whizbang.Core.Perspectives;
 /// it (an <c>Expression&lt;Func&lt;TModel, object?&gt;&gt;</c>, emitted by the generator). The live apply matches rows by
 /// it (<see cref="FanOutScopeResolver"/>), with no member looked up by name.
 /// </param>
-/// <param name="TableName">The model's perspective table, as the schema names it; the generator emits it.</param>
+/// <param name="TableName">The table that holds the model's rows (its store, #2773), as the schema names it; the generator emits it.</param>
 /// <param name="CreateExecutor">
 /// Makes the driver's executor for the model through the driver's <see cref="ICollectiveExecutorFactory"/>
 /// (<c>factory =&gt; factory.Create&lt;TModel&gt;(table)</c>, emitted by the generator), so the dispatcher gives every

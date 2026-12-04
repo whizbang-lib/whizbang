@@ -105,7 +105,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     });
 
     await using var storeContext = CreateDbContext();
-    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test");
+    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test__store");
     var runner = await CreateRunnerAsync(eventStore, perspectiveStore);
 
     var result = await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
@@ -114,7 +114,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     await Assert.That(result.LastEventId).IsEqualTo(createdId.Value);
 
     await using var verifyContext = CreateDbContext();
-    var verifyStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(verifyContext, "wh_per_action_test");
+    var verifyStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(verifyContext, "wh_per_action_test__store");
     var metadata = await verifyStore.GetMetadataByStreamIdAsync(streamId);
 
     await Assert.That(metadata).IsNotNull();
@@ -138,7 +138,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     });
 
     await using (var ctx1 = CreateDbContext()) {
-      var ps1 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx1, "wh_per_action_test");
+      var ps1 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx1, "wh_per_action_test__store");
       var runner1 = await CreateRunnerAsync(eventStore, ps1);
       var first = await runner1.RunAsync(streamId, "action_test", null, CancellationToken.None);
       await Assert.That(first.EventsProcessed).IsEqualTo(1);
@@ -159,7 +159,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     // claim_orphaned_perspective_events re-claims the same events and we get invoked
     // with lastProcessedEventId stale (or null on a fresh stream).
     await using (var ctx2 = CreateDbContext()) {
-      var ps2 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test");
+      var ps2 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test__store");
       var runner2 = await CreateRunnerAsync(eventStore, ps2);
       var second = await runner2.RunAsync(streamId, "action_test", null, CancellationToken.None);
 
@@ -199,7 +199,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     });
 
     await using (var ctx1 = CreateDbContext()) {
-      var ps1 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx1, "wh_per_action_test");
+      var ps1 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx1, "wh_per_action_test__store");
       var runner1 = await CreateRunnerAsync(eventStore, ps1);
       var first = await runner1.RunAsync(streamId, "action_test", null, CancellationToken.None);
       await Assert.That(first.EventsProcessed).IsEqualTo(1);
@@ -213,7 +213,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
 
     // Re-run with cursor=null — claims both old + new event. Only the new one should apply.
     await using (var ctx2 = CreateDbContext()) {
-      var ps2 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test");
+      var ps2 = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test__store");
       var runner2 = await CreateRunnerAsync(eventStore, ps2);
       var second = await runner2.RunAsync(streamId, "action_test", null, CancellationToken.None);
       await Assert.That(second.EventsProcessed).IsEqualTo(1);
@@ -248,7 +248,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     });
 
     await using var storeContext = CreateDbContext();
-    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test");
+    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test__store");
     var runner = await CreateRunnerAsync(eventStore, perspectiveStore);
 
     var result = await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
@@ -285,7 +285,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     stampingMap[createdId.Value] = expectedCommitSequence;
 
     await using var storeContext = CreateDbContext();
-    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test");
+    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test__store");
     var runner = await CreateRunnerAsync(stampingStore, perspectiveStore);
 
     var result = await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
@@ -293,7 +293,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     await Assert.That(result.EventsProcessed).IsEqualTo(1);
 
     await using var verifyContext = CreateDbContext();
-    var verifyStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(verifyContext, "wh_per_action_test");
+    var verifyStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(verifyContext, "wh_per_action_test__store");
     var metadata = await verifyStore.GetMetadataByStreamIdAsync(streamId);
 
     await Assert.That(metadata).IsNotNull();
@@ -346,7 +346,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     var unstampedStore = innerStore;  // no wrapper — InMemoryEventStore.GetCommitSequenceAsync returns null
 
     await using (var ctx = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store");
       var runner = await CreateRunnerAsync(unstampedStore, ps);
       var firstResult = await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
       await Assert.That(firstResult.EventsProcessed).IsEqualTo(1);
@@ -354,7 +354,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
 
     // Confirm metadata.CommitSequence is null (the prerequisite for the bug).
     await using (var verifyMd = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(verifyMd, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(verifyMd, "wh_per_action_test__store");
       var meta = await ps.GetMetadataByStreamIdAsync(streamId);
       await Assert.That(meta!.CommitSequence).IsNull()
         .Because("setup precondition: the stamper-lag race makes persisted CommitSequence null");
@@ -370,7 +370,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     };
 
     await using (var ctx2 = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test__store");
       var runner = await CreateRunnerAsync(unstampedStore, ps);
 
       var lateEnvelopePoly = new MessageEnvelope<IEvent> {
@@ -438,7 +438,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     var stampingStore = new CommitSequenceStampingEventStore(innerStore, stamping);
 
     await using (var ctx = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store");
       var runner = await CreateRunnerAsync(stampingStore, ps);
       var firstResult = await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
       await Assert.That(firstResult.EventsProcessed).IsEqualTo(1);
@@ -457,7 +457,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     // NOTE: deliberately NOT stamping lateId in the map — envelope.LocalCommitSequence will be null.
 
     await using (var ctx2 = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test__store");
       var runner = await CreateRunnerAsync(stampingStore, ps);
 
       var lateEnvelopePoly = new MessageEnvelope<IEvent> {
@@ -514,7 +514,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     var stampingStore = new CommitSequenceStampingEventStore(innerStore, stamping);
 
     await using (var ctx = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store");
       var runner = await CreateRunnerAsync(stampingStore, ps);
       var firstResult = await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
       await Assert.That(firstResult.EventsProcessed).IsEqualTo(1);
@@ -522,7 +522,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
 
     // Confirm floor: metadata advanced to EventId=large, CommitSequence=234000.
     await using (var verify1 = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(verify1, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(verify1, "wh_per_action_test__store");
       var meta = await ps.GetMetadataByStreamIdAsync(streamId);
       await Assert.That(meta!.EventId).IsEqualTo(firstId.Value.ToString("D"));
       await Assert.That(meta.CommitSequence).IsEqualTo(234000L);
@@ -541,7 +541,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     stamping[lateId.Value] = 234500L;
 
     await using (var ctx2 = CreateDbContext()) {
-      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test");
+      var ps = new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx2, "wh_per_action_test__store");
       var runner = await CreateRunnerAsync(stampingStore, ps);
       // Use RunWithEventsAsync — the worker's drain-mode path. The drainer pre-fetches
       // events (worker already saw them in the DB) and hands them straight to the runner,
@@ -590,7 +590,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     var created = await AppendEventAsync(innerStore, streamId, new ActionTestCreatedEvent { StreamId = streamId, Name = "Job", Value = 1 });
     stamping[created.Value] = 100L;
     await using (var ctx = CreateDbContext()) {
-      var runner = await CreateRunnerAsync(stampingStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test"));
+      var runner = await CreateRunnerAsync(stampingStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store"));
       await runner.RunAsync(streamId, "action_test", null, CancellationToken.None);
     }
 
@@ -602,18 +602,18 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
 
     // The later-committed event arrives first and is folded: the row's position moves to 200 with 150 never applied.
     await using (var ctx = CreateDbContext()) {
-      var runner = await CreateRunnerAsync(stampingStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test"));
+      var runner = await CreateRunnerAsync(stampingStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store"));
       await runner.RunWithEventsAsync(streamId, "action_test", created.Value,
         [_polymorphic(ahead, new ActionTestSoftDeletedEvent { StreamId = streamId, DeletedAt = deletedAt }, 200L)], CancellationToken.None);
     }
     await using (var check = CreateDbContext()) {
-      var meta = await new EFCorePostgresPerspectiveStore<ActionTestModel>(check, "wh_per_action_test").GetMetadataByStreamIdAsync(streamId);
+      var meta = await new EFCorePostgresPerspectiveStore<ActionTestModel>(check, "wh_per_action_test__store").GetMetadataByStreamIdAsync(streamId);
       await Assert.That(meta!.CommitSequence).IsEqualTo(200L).Because("precondition: the row's position is past the late event");
     }
 
     // Now the event committed in between arrives.
     await using (var ctx = CreateDbContext()) {
-      var runner = await CreateRunnerAsync(stampingStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test"));
+      var runner = await CreateRunnerAsync(stampingStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store"));
       await runner.RunWithEventsAsync(streamId, "action_test", ahead.Value,
         [_polymorphic(late, new ActionTestUpdatedEvent { StreamId = streamId, NewValue = 999 }, 150L)], CancellationToken.None);
     }
@@ -660,7 +660,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
       });
       stamps[id.Value] = commitSequence;
       await using var ctx = CreateDbContext();
-      var runner = await CreateRunnerAsync(store, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test"));
+      var runner = await CreateRunnerAsync(store, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store"));
       await runner.RunWithEventsAsync(streamId, "action_test", last, [_polymorphic(id, payload, commitSequence)], CancellationToken.None);
       last = id.Value;
     }
@@ -676,7 +676,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
       CommitSequenceStampingEventStore store, Guid streamId, Guid? last, MessageEnvelope<IEvent> envelope) {
     var logs = new LogLines();
     await using var ctx = CreateDbContext();
-    var runner = await CreateRunnerAsync(store, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test"), logs: logs);
+    var runner = await CreateRunnerAsync(store, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store"), logs: logs);
     var result = await runner.RunWithEventsAsync(streamId, "action_test", last, [envelope], CancellationToken.None);
     return (result, logs);
   }
@@ -811,7 +811,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
     }
 
     await using (var ctx = CreateDbContext()) {
-      var runner = await CreateRunnerAsync(store, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test"));
+      var runner = await CreateRunnerAsync(store, new EFCorePostgresPerspectiveStore<ActionTestModel>(ctx, "wh_per_action_test__store"));
       await runner.RewindAndRunAsync(streamId, "action_test", first!.Value.Value, null, CancellationToken.None);
     }
 
@@ -845,7 +845,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
   [Test]
   public async Task GetMetadataByStreamIdAsync_WhenRowDoesNotExist_ReturnsNullAsync() {
     await using var storeContext = CreateDbContext();
-    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test");
+    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeContext, "wh_per_action_test__store");
 
     var metadata = await perspectiveStore.GetMetadataByStreamIdAsync(Guid.NewGuid());
 
@@ -873,7 +873,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
       innerStore, new Dictionary<Guid, long?> { [checkpointId.Value] = expectedCommitSequence });
 
     await using var storeCtx = CreateDbContext();
-    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeCtx, "wh_per_action_test");
+    var perspectiveStore = new EFCorePostgresPerspectiveStore<ActionTestModel>(storeCtx, "wh_per_action_test__store");
 
     // Pre-seed the row so BootstrapSnapshotAsync finds something to snapshot.
     await perspectiveStore.UpsertAsync(streamId, new ActionTestModel { Id = streamId, Name = "x", Value = 1 });

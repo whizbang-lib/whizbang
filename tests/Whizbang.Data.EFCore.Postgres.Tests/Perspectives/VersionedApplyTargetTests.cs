@@ -57,7 +57,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
 
     await using (var ctxA = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
-        ctxA, "wh_per_versioned_item", id,
+        ctxA, "wh_per_versioned_item__store", id,
         new VersionedItem { Id = id, State = "Completed", Value = 2 },
         Meta("SagaItemCompletedEvent", _newerEventId),
         scope);
@@ -66,7 +66,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
     // Stale (older) event arrives second (Pod B's stale-read Started write).
     await using (var ctxB = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
-        ctxB, "wh_per_versioned_item", id,
+        ctxB, "wh_per_versioned_item__store", id,
         new VersionedItem { Id = id, State = "Running", Value = 1 },
         Meta("SagaItemStartedEvent", _olderEventId),
         scope);
@@ -97,7 +97,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
     // First write (Running) with the older event id.
     await using (var ctxA = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
-        ctxA, "wh_per_versioned_item", id,
+        ctxA, "wh_per_versioned_item__store", id,
         new VersionedItem { Id = id, State = "Running", Value = 1 },
         Meta("SagaItemStartedEvent", _olderEventId),
         scope);
@@ -106,7 +106,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
     // Second write (Completed) with a strictly newer UUIDv7 EventId.
     await using (var ctxB = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
-        ctxB, "wh_per_versioned_item", id,
+        ctxB, "wh_per_versioned_item__store", id,
         new VersionedItem { Id = id, State = "Completed", Value = 2 },
         Meta("SagaItemCompletedEvent", _newerEventId),
         scope);
@@ -134,7 +134,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
 
     await using (var ctxA = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
-        ctxA, "wh_per_versioned_item", id,
+        ctxA, "wh_per_versioned_item__store", id,
         new VersionedItem { Id = id, State = "Completed", Value = 2 },
         meta, scope);
     }
@@ -142,7 +142,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
     // already holds when the late event sits below the newest one, and carries the corrected state.
     await using (var ctxB = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
-        ctxB, "wh_per_versioned_item", id,
+        ctxB, "wh_per_versioned_item__store", id,
         new VersionedItem { Id = id, State = "Completed", Value = 3 },
         meta, scope);
     }
@@ -160,7 +160,7 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
 
   // ── A rebuild's write is not ordered on the event id (#1819) ─────────────────────────
 
-  private const string VERSIONED_TABLE = "wh_per_versioned_item";
+  private const string VERSIONED_TABLE = "wh_per_versioned_item__store";
 
   private async Task<bool> _writeAsync(Guid id, string state, Guid eventId, PerspectiveRowVersion expected) {
     await using var ctx = CreateDbContext();

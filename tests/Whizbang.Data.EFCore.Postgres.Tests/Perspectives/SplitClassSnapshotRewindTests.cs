@@ -26,7 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <remarks>Driven through the generated runner and the Postgres snapshot store, so the write, the snapshot and the rewind are the ones an application runs.</remarks>
 [Category("Shard2")]
 public class SplitClassSnapshotRewindTests : EFCoreTestBase {
-  private const string TABLE_NAME = "wh_per_split_class_snapshot";
+  private const string TABLE_NAME = "wh_per_split_class_snapshot__store";
 
   private static async Task<Guid> _appendAsync<TEvent>(InMemoryEventStore eventStore, Guid streamId, TEvent payload)
       where TEvent : IEvent {

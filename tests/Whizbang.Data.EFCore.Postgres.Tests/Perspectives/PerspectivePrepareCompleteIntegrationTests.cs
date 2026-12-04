@@ -36,12 +36,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard4")]
 public partial class PerspectivePrepareCompleteIntegrationTests : EFCoreTestBase {
-  private const string ACTION_TABLE = "wh_per_action_test";
-  private const string PROGRESS_TABLE = "wh_per_item_progress";
-  private const string SPLIT_CLASS_TABLE = "wh_per_split_class_snapshot";
-  private const string SPLIT_RECORD_TABLE = "wh_per_init_only_split";
-  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted";
-  private const string CAPPED_TABLE = "wh_per_prepared_apply_capped_item";
+  private const string ACTION_TABLE = "wh_per_action_test__store";
+  private const string PROGRESS_TABLE = "wh_per_item_progress__store";
+  private const string SPLIT_CLASS_TABLE = "wh_per_split_class_snapshot__store";
+  private const string SPLIT_RECORD_TABLE = "wh_per_init_only_split__store";
+  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted__store";
+  private const string CAPPED_TABLE = "wh_per_prepared_apply_capped_item__store";
 
   // ---------------------------------------------------------------------------------------------------------------
   // The batch write stores what the per-pair path stores

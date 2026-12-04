@@ -36,7 +36,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 public class ReconcileRewindScenarioTests : EFCoreTestBase {
 
   private const string PERSPECTIVE = "action_test";
-  private const string TABLE = "wh_per_action_test";
+  private const string TABLE = "wh_per_action_test__store";
 
   private static async Task<IPerspectiveRunner> CreateRunnerAsync(
       IEventStore eventStore,
