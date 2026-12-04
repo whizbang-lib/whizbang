@@ -208,20 +208,20 @@ public class BodyCipherDescriptorFormatTests {
     // another wrap scheme still opens it: each held wrapper is tried, primary first, and the tag decides.
     var legacy = new LocalAesKeyWrapper("kek-old", _otherKek);
     var vault = new RenamedWrapper(new LocalAesKeyWrapper("vault-key-1", _kek), "VAULT-WRAP");
-    var sealedByPreviousRelease = PreviousRelease.Seal("kv-test", "kek-old", _otherKek, "old body"u8.ToArray());
+    var (previousBytes, previousDescriptor) = PreviousRelease.Seal("kv-test", "kek-old", _otherKek, "old body"u8.ToArray());
     var after = _v2(vault, legacy);
 
-    var opened = await after.OpenAsync(sealedByPreviousRelease.Bytes, PreviousRelease.ReadByThisRelease(sealedByPreviousRelease.Descriptor));
+    var opened = await after.OpenAsync(previousBytes, PreviousRelease.ReadByThisRelease(previousDescriptor));
 
     await Assert.That(opened.ToArray()).IsEquivalentTo("old body"u8.ToArray());
   }
 
   [Test]
   public async Task Composite_AFormat1DescriptorNoHeldWrapperOpens_FailsWithThePrimarysErrorAsync() {
-    var sealedByPreviousRelease = PreviousRelease.Seal("kv-test", "kek-gone", RandomNumberGenerator.GetBytes(32), "x"u8.ToArray());
+    var (previousBytes, previousDescriptor) = PreviousRelease.Seal("kv-test", "kek-gone", RandomNumberGenerator.GetBytes(32), "x"u8.ToArray());
     var cipher = _v2(new LocalAesKeyWrapper("kek-1", _kek), new RenamedWrapper(new LocalAesKeyWrapper("kek-2", _otherKek), "OTHER"));
 
-    var ex = await Assert.That(async () => await cipher.OpenAsync(sealedByPreviousRelease.Bytes, PreviousRelease.ReadByThisRelease(sealedByPreviousRelease.Descriptor)))
+    var ex = await Assert.That(async () => await cipher.OpenAsync(previousBytes, PreviousRelease.ReadByThisRelease(previousDescriptor)))
       .Throws<CryptographicException>();
     await Assert.That(ex!.Message).Contains("kek-gone");
   }
@@ -249,12 +249,12 @@ public class BodyCipherDescriptorFormatTests {
 
   [Test]
   public async Task MixedFleet_ThisReleaseOpensADescriptorThePreviousReleaseWroteAsync() {
-    var sealedByPreviousRelease = PreviousRelease.Seal("kv-test", "kek-1", _kek, "from an old sender"u8.ToArray());
-    var json = JsonSerializer.Serialize(sealedByPreviousRelease.Descriptor, PreviousReleaseJsonContext.Default.PreviousReleaseDescriptor);
+    var (previousBytes, previousDescriptor) = PreviousRelease.Seal("kv-test", "kek-1", _kek, "from an old sender"u8.ToArray());
+    var json = JsonSerializer.Serialize(previousDescriptor, PreviousReleaseJsonContext.Default.PreviousReleaseDescriptor);
     var options = JsonContextRegistry.CreateCombinedOptions();
 
     var descriptor = JsonSerializer.Deserialize<MessageBodyCipherDescriptor>(json, options)!;
-    var opened = await new AesGcmEnvelopeCipher("kv-test", new LocalAesKeyWrapper("kek-1", _kek)).OpenAsync(sealedByPreviousRelease.Bytes, descriptor);
+    var opened = await new AesGcmEnvelopeCipher("kv-test", new LocalAesKeyWrapper("kek-1", _kek)).OpenAsync(previousBytes, descriptor);
 
     await Assert.That(json).DoesNotContain("FormatVersion");
     await Assert.That(descriptor.FormatVersion).IsEqualTo(1);
