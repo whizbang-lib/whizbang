@@ -222,8 +222,8 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
       var events = tails.Select((tail, i) => (Id: s.Id(tail), Origin: origins[random.Next(origins.Length)],
         Position: random.Next(3) == 0 ? 0L : (i + 1) * 10L)).OrderBy(_ => random.Next()).ToArray();
       var foldIsTheReplay = true;
-      foreach (var e in events[..^1]) {
-        var stored = await s.ReceiveAsync(e.Id, e.Origin, e.Position);
+      foreach (var (id, origin, position) in events[..^1]) {
+        var stored = await s.ReceiveAsync(id, origin, position);
         // An earlier straggler applied here without its rewind leaves a fold that is not the replay's order, which 901's
         // shortcut (the cursor's last event stands for the origin's last in replay order) assumes.
         foldIsTheReplay &= (await s.FlagAsync()).Flag == 0;
