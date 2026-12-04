@@ -1856,7 +1856,8 @@ public class EFCoreEventStoreTests : EFCoreTestBase {
     await using var context = CreateDbContext();
     var eventStore = new EFCoreEventStore<WorkCoordinationDbContext>(context);
     var streamId = Guid.NewGuid();
-    var before = Guid.CreateVersion7();
+    // Guid.CreateVersion7 orders only by millisecond, so the anchor is minted a minute earlier: its id sorts first.
+    var before = Guid.CreateVersion7(DateTimeOffset.UtcNow.AddMinutes(-1));
     var stored = Guid.CreateVersion7();
     await eventStore.AppendAsync(streamId, new MessageEnvelope<OrderCreatedEvent> {
       MessageId = MessageId.From(stored),
