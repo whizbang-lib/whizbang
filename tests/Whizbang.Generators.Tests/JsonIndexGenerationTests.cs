@@ -284,6 +284,75 @@ public class JsonIndexGenerationTests {
   }
 
   /// <summary>
+  /// A strong id is indexed over the expression its queries compare (#2560).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A query reads a strong id in either stored form and compares it as a uuid:
+  /// <c>CAST(CASE WHEN x LIKE '{%' THEN jsonb_extract_path_text(CAST(x AS jsonb), 'Value') ELSE x END AS uuid)</c>.
+  /// The index has to be over that same expression, or the planner never uses it.
+  /// </para>
+  /// <para>
+  /// Before this a strong id had no cast at all, so no index was built for one (a declaration on it was refused
+  /// with WHIZ303). There is no earlier index to replace, so the index takes the name every other field's does. A
+  /// nullable id is stored and read as the id itself, so it takes the same expression.
+  /// </para>
+  /// </remarks>
+  [Test]
+  public async Task AStrongIdIsIndexedOverTheExpressionItsQueriesCompareAsync() {
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync("""
+      using System;
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Core;
+      using Whizbang.Core.Perspectives;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      [WhizbangId]
+      public readonly partial struct OrderId;
+
+      public record Shipped : IEvent;
+
+      public record ShipmentModel {
+        [StreamId]
+        public Guid ShipmentId { get; init; }
+
+        [Indexed]
+        public OrderId OrderId { get; init; }
+
+        [Indexed]
+        public OrderId? ParentId { get; init; }
+      }
+
+      public class ShipmentPerspective : IPerspectiveFor<ShipmentModel, Shipped> {
+        public ShipmentModel Apply(ShipmentModel currentData, Shipped eventData) => currentData;
+      }
+
+      [WhizbangDbContext]
+      public class ShipmentDbContext : DbContext {
+        public ShipmentDbContext(DbContextOptions<ShipmentDbContext> options) : base(options) { }
+      }
+      """);
+
+    var output = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
+
+    foreach (var key in new[] { "OrderId", "ParentId" }) {
+      var name = key.ToLowerInvariant();
+      await Assert.That(output).Contains($"CREATE INDEX IF NOT EXISTS idx_shipment_{name}_json ON ", StringComparison.Ordinal)
+        .Because("a declared index on a strong id is built");
+      await Assert.That(output).Contains(
+          $"(((CASE WHEN (data ->> '{key}') LIKE '{{{{%' THEN jsonb_extract_path_text((data ->> '{key}')::jsonb, 'Value') "
+          + $"ELSE (data ->> '{key}') END)::uuid))",
+          StringComparison.Ordinal)
+        .Because("the index has to be over the expression a query reads the id with, in either stored form; the "
+          + "braces read doubled because the schema SQL runs as a format string");
+      await Assert.That(output).DoesNotContain($"(data ->> '{key}'))", StringComparison.Ordinal)
+        .Because("no index may be built over the plain text of a strong id, which no query compares");
+    }
+  }
+
+  /// <summary>
   /// A model whose document has to be stored opaquely gets no index over that document, because no
   /// query against it would ever reach one.
   /// </summary>
