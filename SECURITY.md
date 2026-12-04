@@ -118,6 +118,10 @@ operating system crypto library, and package signing from nuget.org and Sigstore
 what it inherits and from whom, and what to configure for post-quantum TLS are described in
 [Cryptography and post-quantum readiness](https://whizbang-lib.github.io/docs/fundamentals/security/cryptography).
 
+Whizbang's response to the December 2026 NSA post-quantum advisory, with what changed and what to check in a
+deployment, is posted in
+[Announcements](https://github.com/whizbang-lib/whizbang/discussions/2820).
+
 ## Disclosure Policy
 
 When we receive a security bug report, we will:
