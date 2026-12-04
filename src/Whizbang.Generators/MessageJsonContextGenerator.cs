@@ -341,7 +341,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// (non-public, generic, or a non-public containing type), since the generated context — which is
   /// public — could not reference them.
   /// </summary>
-  /// <docs>fundamentals/sagas/saga-events</docs>
+  /// <docs>fundamentals/sagas/whizbang-sagas</docs>
   private static ImmutableArray<SagaSynthesizedEvent> _extractSagaEventTypes(
       GeneratorAttributeSyntaxContext context,
       CancellationToken ct) {

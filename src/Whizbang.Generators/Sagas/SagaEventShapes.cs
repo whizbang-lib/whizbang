@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Whizbang.Generators.Shared.Utilities;
+using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators.Sagas;
 
@@ -51,7 +52,7 @@ internal sealed record SagaEventShape(string ClassName, string MarkerInterface, 
 /// actually emitted and fails if this table describes a different property set. Add a property to a
 /// saga event and that test — not a consumer's production wire — is what breaks.</para>
 /// </summary>
-/// <docs>fundamentals/sagas/saga-events</docs>
+/// <docs>fundamentals/sagas/whizbang-sagas</docs>
 internal static class SagaEventShapes {
   private const string STRING = "string";
   private const string NULLABLE_STRING = "string?";
@@ -77,7 +78,8 @@ internal static class SagaEventShapes {
 
   /// <summary>
   /// The property every emitted event carries its stream id on: <c>SagaGenerator</c> declares
-  /// <c>[StreamId] SagaId</c> on each of them, so every event of a run is stored on the saga's own stream.
+  /// <c>[StreamId] SagaId</c> on each of them (<c>[StreamId(Override = true)]</c> where the event base declares a stream id
+  /// of its own), so every event of a run is stored on the saga's own stream.
   /// </summary>
   public const string STREAM_ID_PROPERTY = "SagaId";
 
@@ -101,6 +103,17 @@ internal static class SagaEventShapes {
       && type.ContainingType is { } saga
       && Array.Exists(All, shape => string.Equals(shape.ClassName, TypeNameUtilities.SimpleName(type), StringComparison.Ordinal))
       && saga.GetAttributes().Any(static attribute => _isSagaAttribute(TypeNameUtilities.DisplayOrEmpty(attribute.AttributeClass)));
+
+  /// <summary>
+  /// The property an event's stream id is read from, the same answer in either project layout (#2763): <c>SagaId</c> for
+  /// an event the saga generator emits in this project and the perspective generators cannot see yet, otherwise the one
+  /// <see cref="StreamIdSelection"/> chooses (for a saga event built in another project, its generated
+  /// <c>SagaId</c>, an override wherever the event base declares a stream id of its own). <see langword="null"/> when the
+  /// event has none.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/Sagas/SagaEventStreamIdLayoutTests.cs</tests>
+  public static string? StreamIdPropertyOf(INamedTypeSymbol type) =>
+      IsUnresolvedGeneratedEvent(type) ? STREAM_ID_PROPERTY : StreamIdSelection.Select(type)?.Property.Name;
 
   private static bool _isSagaAttribute(string display) =>
       string.Equals(display, SAGA_ATTRIBUTE_DISPLAY, StringComparison.Ordinal)

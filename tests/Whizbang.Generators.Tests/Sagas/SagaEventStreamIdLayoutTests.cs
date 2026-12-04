@@ -162,4 +162,43 @@ namespace MyApp.Projections {
     await Assert.That(plain).Contains("[global::Whizbang.Core.StreamId] public global::System.Guid SagaId { get; set; }");
     await Assert.That(plain).DoesNotContain("Override = true");
   }
+
+  /// <summary>
+  /// The base's stream id is found wherever it is declared: on a type the event base derives from, or on a constructor
+  /// parameter. A generic declaration whose base has none at any level gets the plain stream id.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_FindsTheBasesStreamId_AtAnyLevel_OnAPropertyOrAParameterAsync() {
+    const string inherited = """
+namespace MyApp.Sagas {
+  public class RootEvent : Whizbang.Core.IEvent {
+    public RootEvent() { }
+    public RootEvent([Whizbang.Core.StreamId] System.Guid tenantStreamId) { }
+  }
+  public class AppEventBase : RootEvent { }
+
+  [Whizbang.Sagas.Saga<AppEventBase>("landing", GenerateService = false, AbandonAfter = "1.00:00:00")]
+  public partial class LandingSaga { }
+}
+""";
+    const string none = """
+namespace MyApp.Sagas {
+  public class RootEvent : Whizbang.Core.IEvent { public System.Guid MessageId { get; set; } }
+  public class AppEventBase : RootEvent { }
+
+  [Whizbang.Sagas.Saga<AppEventBase>("landing", GenerateService = false, AbandonAfter = "1.00:00:00")]
+  public partial class LandingSaga { }
+}
+""";
+
+    var overriding = GeneratorTestHelper.GetGeneratedSource(
+      GeneratorTestHelper.RunGenerator<SagaGenerator>(SagaGeneratorAbandonAfterTests.ATTRIBUTES + inherited), "MyApp.Sagas.LandingSaga.g.cs")!;
+    var plain = GeneratorTestHelper.GetGeneratedSource(
+      GeneratorTestHelper.RunGenerator<SagaGenerator>(SagaGeneratorAbandonAfterTests.ATTRIBUTES + none), "MyApp.Sagas.LandingSaga.g.cs")!;
+
+    await Assert.That(overriding).Contains("[global::Whizbang.Core.StreamId(Override = true)] public global::System.Guid SagaId");
+    await Assert.That(plain).Contains("[global::Whizbang.Core.StreamId] public global::System.Guid SagaId");
+    await Assert.That(plain).DoesNotContain("Override = true");
+  }
 }
