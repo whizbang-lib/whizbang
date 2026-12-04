@@ -2653,6 +2653,16 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("      // Schema initialization's own timeout key (Whizbang:Postgres:<name>-init:CommandTimeoutSeconds), with or without an -init string.");
     sb.AppendLine("      var initCommandTimeoutSeconds = global::Whizbang.Data.Postgres.PostgresCommandTimeouts.Configured(config, initConnectionStringKey + \"-init\");");
     sb.AppendLine();
+    // Every context of a loaded assembly registers this callback process-wide, so the host initializes only the contexts
+    // it registers: the -init branch below builds a context from the connection string, and without this check it
+    // migrated every context of the host's assemblies into the host's database.
+    sb.AppendLine("      // A context this host does not register is not its to initialize, with or without an -init connection.");
+    sb.AppendLine("      if (scope.ServiceProvider.GetService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>() is { } isService");
+    sb.AppendLine($"          && !isService.IsService(typeof({dbContext.FullyQualifiedName}))) {{");
+    sb.AppendLine($"        logger?.LogDebug(\"{{DbContextName}} not registered in DI, skipping initialization\", \"{dbContext.ClassName}\");");
+    sb.AppendLine("        return;");
+    sb.AppendLine(CLOSE_BRACE_ONLY_INDENT_6);
+    sb.AppendLine();
     sb.AppendLine("      if (initConnStr != null) {");
     sb.AppendLine("        if (logger is not null) {");
     sb.AppendLine("          Whizbang.Data.EFCore.Postgres.SchemaInitializationLog.UsingInitConnectionString(logger, initConnectionStringKey);");
