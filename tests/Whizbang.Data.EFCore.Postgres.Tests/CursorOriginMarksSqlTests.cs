@@ -317,6 +317,9 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
     }
 
     public async Task CompleteAsync(Guid last, Guid[] applied, long? replayedThrough = null) {
+      // The applied events' work rows are retired, as the worker's flush retires them, so the cursor can move past them.
+      await _execAsync("UPDATE wh_perspective_events SET processed_at = NOW() WHERE stream_id = @s AND event_id = ANY(@e)",
+        ("s", Stream), ("e", applied));
       await using var context = test.CreateDbContext();
       await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, _json).CompletePerspectiveAsync(
         [_completion(last, applied, replayedThrough)], [], debugMode: false);
@@ -368,7 +371,11 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
       cmd.Parameters.AddWithValue("p", PERSPECTIVE);
       await using var r = await cmd.ExecuteReaderAsync();
       // Before the pair's first completion there is no cursor, and nothing to flag.
-      return await r.ReadAsync() ? (r.GetInt32(0), await r.IsDBNullAsync(1) ? null : r.GetGuid(1)) : (0, null);
+      if (!await r.ReadAsync()) {
+        return (0, null);
+      }
+      Guid? trigger = await r.IsDBNullAsync(1) ? null : r.GetGuid(1);
+      return (r.GetInt32(0), trigger);
     }
 
     /// <summary>898's walk for a newcomer, as a query over the same rows: any event of its origin at or below the cursor
