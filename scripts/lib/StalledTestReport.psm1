@@ -75,4 +75,23 @@ function Write-StalledTestReport {
     }
 }
 
-Export-ModuleMember -Function Get-StalledTestReportEnvironment, Remove-StalledTestReport, Write-StalledTestReport
+# Not yet implemented (#2733): what Run-Tests.ps1 calls around the run.
+function Enable-StalledTestReport {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([AllowEmptyString()] [string]$HangDumpTimeout, [Parameter(Mandatory)] [string]$ResultsDirectory)
+    @{}
+}
+
+function Show-StalledTestReport {
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([AllowEmptyString()] [string]$HangDumpTimeout, [Parameter(Mandatory)] [string]$ResultsDirectory)
+}
+
+function Restore-StalledTestReportEnvironment {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [hashtable]$Saved)
+}
+
+Export-ModuleMember -Function Get-StalledTestReportEnvironment, Remove-StalledTestReport, Write-StalledTestReport, Enable-StalledTestReport, Show-StalledTestReport, Restore-StalledTestReportEnvironment

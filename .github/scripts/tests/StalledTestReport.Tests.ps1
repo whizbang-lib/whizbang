@@ -92,3 +92,84 @@ Describe 'Remove-StalledTestReport' {
     { Remove-StalledTestReport -ResultsDirectory (Join-Path $TestDrive 'missing') } | Should -Not -Throw
   }
 }
+
+# What Run-Tests.ps1 calls around a run, kept here so every branch is measured (Run-Tests.ps1 runs as a child process
+# in its own tests, which coverage does not reach).
+Describe 'Enable-StalledTestReport' {
+  BeforeEach {
+    $script:SavedAfter = $env:WHIZBANG_STALLED_TEST_REPORT_AFTER
+    $script:SavedDirectory = $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER = 'caller-after'
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = 'caller-directory'
+    $script:Results = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $Results | Out-Null
+    Set-Content -LiteralPath (Join-Path $Results 'Old.Tests_1_stalled.log') -Value 'from an earlier run'
+  }
+
+  AfterEach {
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER = $SavedAfter
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = $SavedDirectory
+  }
+
+  It 'turns the report on after half the hang dump timeout, clears earlier reports and returns the caller''s settings' {
+    $saved = Enable-StalledTestReport -HangDumpTimeout '10m' -ResultsDirectory $Results
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER | Should -Be '300s'
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY | Should -Be $Results
+    $saved['WHIZBANG_STALLED_TEST_REPORT_AFTER'] | Should -Be 'caller-after'
+    $saved['WHIZBANG_STALLED_TEST_REPORT_DIRECTORY'] | Should -Be 'caller-directory'
+    Test-Path -LiteralPath (Join-Path $Results 'Old.Tests_1_stalled.log') | Should -BeFalse
+  }
+
+  It 'turns the report off without a hang dump, and leaves the directory alone' {
+    $saved = Enable-StalledTestReport -HangDumpTimeout '' -ResultsDirectory $Results
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER | Should -BeNullOrEmpty
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY | Should -BeNullOrEmpty
+    $saved['WHIZBANG_STALLED_TEST_REPORT_AFTER'] | Should -Be 'caller-after'
+    Test-Path -LiteralPath (Join-Path $Results 'Old.Tests_1_stalled.log') | Should -BeTrue
+  }
+}
+
+Describe 'Restore-StalledTestReportEnvironment' {
+  BeforeEach {
+    $script:SavedAfter = $env:WHIZBANG_STALLED_TEST_REPORT_AFTER
+    $script:SavedDirectory = $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY
+  }
+
+  AfterEach {
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER = $SavedAfter
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = $SavedDirectory
+  }
+
+  It 'puts back the caller''s settings, unset ones included' {
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER = '300s'
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = '/r/TestResults'
+    Restore-StalledTestReportEnvironment -Saved @{ WHIZBANG_STALLED_TEST_REPORT_AFTER = 'caller-after'; WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = $null }
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER | Should -Be 'caller-after'
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY | Should -BeNullOrEmpty
+  }
+
+  It 'changes nothing when the run never got as far as turning the report on' {
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER = 'untouched'
+    Restore-StalledTestReportEnvironment -Saved @{}
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER | Should -Be 'untouched'
+  }
+}
+
+Describe 'Show-StalledTestReport' {
+  BeforeEach {
+    $script:Results = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $Results | Out-Null
+    Set-Content -LiteralPath (Join-Path $Results 'A.Tests_11_stalled.log') -Value '  [00:07:00] Ns.A.HangsAsync'
+  }
+
+  It 'prints the reports of a run with a hang dump' {
+    $printed = & { Show-StalledTestReport -HangDumpTimeout '10m' -ResultsDirectory $Results } 6>&1 | Out-String
+    $printed | Should -Match 'Ns\.A\.HangsAsync'
+    @(Show-StalledTestReport -HangDumpTimeout '10m' -ResultsDirectory $Results 6>$null).Count | Should -Be 1
+  }
+
+  It 'prints nothing for a run without one, whose modules wrote no report' {
+    $printed = & { Show-StalledTestReport -HangDumpTimeout '' -ResultsDirectory $Results } 6>&1 | Out-String
+    $printed.Trim() | Should -BeNullOrEmpty
+  }
+}
