@@ -52,6 +52,12 @@ clock moves to Component, and its pull request says why.
 
 - **Never** `Task.Delay`, `Thread.Sleep`, a polling loop, or a timeout used as the wait. A test that
   depends on timing is flaky, and flaky means a race. Raising a timeout hides it.
+- Every test without a `[Timeout]` of its own runs under a 5-minute default (`tests/DefaultTestTimeout.cs`,
+  #2733), so a test that never completes fails by name and its module runs on. Never raise the default for a
+  slow test: a test that legitimately takes longer gets an explicit `[Timeout]` with its measured duration in a
+  comment, and a test that runs at exactly a backstop's length is waiting out a missed signal, which is the bug.
+  `WHIZBANG_DEFAULT_TEST_TIMEOUT=off` turns the default off while a debugger is attached
+  (docs/TEST-PROJECTS.md, "Default test timeout").
 - In Component tests the test fixes every interleaving through signals (`TaskCompletionSource`,
   `SemaphoreSlim(0, 1)`, library events). Each asynchronous assertion waits on the signal for **the
   exact transition it asserts**, not on something that merely correlates with it: `StopAsync`
