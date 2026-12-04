@@ -13,7 +13,14 @@ namespace Whizbang.Core.Perspectives;
 /// <param name="OriginCommitSequence">Its position at that service; zero when it carries none.</param>
 /// <docs>operations/infrastructure/resequencing-received-streams#the-order</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReceivedStreamOrderTests.cs</tests>
-public readonly record struct StoredStreamEvent(Guid EventId, long Version, Guid OriginServiceId, long OriginCommitSequence);
+public readonly record struct StoredStreamEvent(Guid EventId, long Version, Guid OriginServiceId, long OriginCommitSequence) {
+  /// <summary>
+  /// Its stream version at that service (#2800), which places it among its origin's events when it carries no commit
+  /// sequence; null when the origin sent none (an older producer, or history from before versions).
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#the-order</docs>
+  public long? OriginStreamVersion { get; init; }
+}
 
 /// <summary>One event the re-sequence moves: from the version it is stored at to the version its origin's order gives it.</summary>
 /// <param name="EventId">The event.</param>
