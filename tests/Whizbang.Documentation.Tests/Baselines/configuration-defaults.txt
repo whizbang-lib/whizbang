@@ -25,6 +25,7 @@ Whizbang:BatchBuffer:MaxBufferedMessages=10000
 Whizbang:BatchBuffer:TransactionCeilingMultiplier=2
 Whizbang:BodyOffload:ActiveCleanup=false
 Whizbang:BodyOffload:DownloadTimeout=00:01:40
+Whizbang:BodyOffload:KeyWrapBudgetWarningFraction=0.015625
 Whizbang:BodyOffload:PassiveExpiry=30.00:00:00
 Whizbang:BodyOffload:PassiveSweepBatchSize=500
 Whizbang:BodyOffload:PassiveSweepClaimWindow=01:00:00

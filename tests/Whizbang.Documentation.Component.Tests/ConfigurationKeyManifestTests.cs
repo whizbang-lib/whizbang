@@ -72,6 +72,9 @@ public class ConfigurationKeyManifestTests {
       ["Whizbang:BodyOffload:CipherName"] = "aes-gcm",
       ["Whizbang:BodyOffload:Cipher:KeyId"] = "manifest-key",
       ["Whizbang:BodyOffload:Cipher:KeyEncryptionKey"] = Convert.ToBase64String(new byte[32]),
+      // A retired key (#2792): the list index is the consumer's, so it records as '*'.
+      [$"Whizbang:BodyOffload:Cipher:RetiredKeys:{ConfigurationKeyRecorder.PLACEHOLDER}:KeyId"] = "manifest-retired-key",
+      [$"Whizbang:BodyOffload:Cipher:RetiredKeys:{ConfigurationKeyRecorder.PLACEHOLDER}:KeyEncryptionKey"] = Convert.ToBase64String(new byte[32]),
     };
     foreach (var (key, value) in values ?? new Dictionary<string, string>()) {
       seeds[key] = value;
@@ -254,6 +257,7 @@ public class ConfigurationKeyManifestTests {
     "ConnectionStrings:*",
     "Whizbang:BodyOffload:Cipher:KeyEncryptionKey",
     "Whizbang:BodyOffload:Cipher:PreviousKeyEncryptionKey",
+    "Whizbang:BodyOffload:Cipher:RetiredKeys:*:KeyEncryptionKey",
     // #2502: bound into the features nested in AzureBlobStorageOptions (the earlier packages' keys under the new ones), so
     // the read-back of its top-level SensitiveString finds only the shared account's.
     "Whizbang:Archive:AzureBlob:ConnectionString",

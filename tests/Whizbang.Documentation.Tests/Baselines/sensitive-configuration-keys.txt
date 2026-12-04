@@ -5,6 +5,7 @@ ConnectionStrings:*
 Whizbang:Archive:AzureBlob:ConnectionString
 Whizbang:BodyOffload:Cipher:KeyEncryptionKey
 Whizbang:BodyOffload:Cipher:PreviousKeyEncryptionKey
+Whizbang:BodyOffload:Cipher:RetiredKeys:*:KeyEncryptionKey
 Whizbang:Database:DirectConnectionString
 Whizbang:Offloads:AzureBlob:*:ConnectionString
 Whizbang:Storage:AzureBlob:Archive:ConnectionString
