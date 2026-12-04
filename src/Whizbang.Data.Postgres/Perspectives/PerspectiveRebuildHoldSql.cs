@@ -8,7 +8,7 @@ using Whizbang.Core.Messaging;
 namespace Whizbang.Data.Postgres.Perspectives;
 
 /// <summary>
-/// The rebuild holds of a strict perspective (#2788, migration 905), shared by both drivers: each statement on the
+/// The rebuild holds of a strict perspective (#2788, migration 906), shared by both drivers: each statement on the
 /// connection and transaction the driver hands in, under the framework schema's prefix.
 /// </summary>
 /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>

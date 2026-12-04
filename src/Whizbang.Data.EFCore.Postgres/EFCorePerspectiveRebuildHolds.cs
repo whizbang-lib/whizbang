@@ -12,7 +12,7 @@ namespace Whizbang.Data.EFCore.Postgres;
 
 /// <summary>
 /// The rebuild holds of a strict perspective (#2788) over the consumer's <see cref="DbContext"/>: the shared statements of
-/// migration 905, run on the context's connection and in its transaction when it has one.
+/// migration 906, run on the context's connection and in its transaction when it has one.
 /// </summary>
 /// <param name="context">The consumer's context, whose framework schema holds the cursors.</param>
 /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>

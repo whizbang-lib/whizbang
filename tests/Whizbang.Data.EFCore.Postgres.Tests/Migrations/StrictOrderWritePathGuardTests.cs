@@ -26,7 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// it excuses.
 /// </remarks>
 /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/904_AStrictPerspectivesRowWriteHoldsItsCursorGeneration.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/906_AStrictPerspectiveHoldsItsCursorOnEveryWriteAndRebuild.sql</code-under-test>
 [Category("Migrations")]
 [Category("Shard3")]
 public partial class StrictOrderWritePathGuardTests {
@@ -96,7 +96,7 @@ public partial class StrictOrderWritePathGuardTests {
       .Because("precondition: the scan read the migrations' functions, or it would pass by reading nothing");
     await Assert.That(paths).Contains("wh_purge_streams").Because("precondition: the shape finds a perspective-row write");
     await Assert.That(latest["wh_hold_cursor_generation"]).Contains("FOR SHARE")
-      .Because("precondition: the fence this guard looks for is the one 904 defines");
+      .Because("precondition: the fence this guard looks for is the one 906 defines");
 
     var offenders = _sqlOffenders(latest);
 

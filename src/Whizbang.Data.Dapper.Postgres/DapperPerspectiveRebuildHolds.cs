@@ -10,7 +10,7 @@ using Whizbang.Data.Postgres.Perspectives;
 namespace Whizbang.Data.Dapper.Postgres;
 
 /// <summary>
-/// The rebuild holds of a strict perspective (#2788) over a connection string: the shared statements of migration 905,
+/// The rebuild holds of a strict perspective (#2788) over a connection string: the shared statements of migration 906,
 /// each on a connection of its own, in the schema the connection resolves first.
 /// </summary>
 /// <param name="connectionString">The framework database.</param>

@@ -162,7 +162,7 @@ internal static class CoordinatorCatalogSql {
       + "lc.replayed_through_commit_sequence, "
       // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
       + "COALESCE(lc.generation, 0) AS generation, "
-      // #2788: whether a rebuild of a strict perspective holds the cursor now (905).
+      // #2788: whether a rebuild of a strict perspective holds the cursor now (906).
       + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
       + $"FROM {prefix}wh_perspective_resume_cursors(@p_stream_ids, NULL) c "
       + $"LEFT JOIN {prefix}wh_event_store e ON e.event_id = c.last_event_id "
