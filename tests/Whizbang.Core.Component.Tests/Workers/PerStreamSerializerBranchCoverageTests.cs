@@ -44,19 +44,24 @@ public class PerStreamSerializerBranchCoverageTests {
       options: new PerStreamSerializerOptions { DrainBatchWindow = TimeSpan.Zero },
       timeProvider: fakeTime);
 
-    var first = new StreamItem(streamId, (Guid)TrackedGuid.New());
-    var second = new StreamItem(streamId, (Guid)TrackedGuid.New());
-    await sut.EnqueueAsync(first);
-    await processorStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-    await sut.EnqueueAsync(second);   // queued behind the blocked first item
+    // The processor ignores its token, so disposing the serializer waits on the gate: release it on every exit, or
+    // a wait below that fails (#2733) leaves the test hung in disposal instead of failed, and every test queued behind
+    // it with it.
+    try {
+      var first = new StreamItem(streamId, (Guid)TrackedGuid.New());
+      var second = new StreamItem(streamId, (Guid)TrackedGuid.New());
+      await sut.EnqueueAsync(first);
+      await processorStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+      await sut.EnqueueAsync(second);   // queued behind the blocked first item
 
-    await sut.WaitForIdleAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(10));
+      await sut.WaitForIdleAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(10));
 
-    int processedAtReturn;
-    lock (lockObj) { processedAtReturn = processed.Count; }
-    await Assert.That(processedAtReturn).IsEqualTo(0)
-      .Because("the wait is bounded by its timeout: past the deadline it returns even though an item is still queued");
-
-    releaseProcessor.TrySetResult();
+      int processedAtReturn;
+      lock (lockObj) { processedAtReturn = processed.Count; }
+      await Assert.That(processedAtReturn).IsEqualTo(0)
+        .Because("the wait is bounded by its timeout: past the deadline it returns even though an item is still queued");
+    } finally {
+      releaseProcessor.TrySetResult();
+    }
   }
 }
