@@ -36,6 +36,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   // Every generated event is stored on the saga's own stream, keyed by the saga id, like the watchdog tick,
   // the abandonment and the continuation request (#1000). The entity id rides along for filtering.
   private const string SAGA_ID_PROPERTY = "    [global::Whizbang.Core.StreamId] public global::System.Guid SagaId { get; set; }";
+  // The same, for an event base that declares a [StreamId] of its own: the saga's stream replaces it, on purpose, so the
+  // perspective generators in a project that references these events read one stream id rather than two (#2763).
+  private const string SAGA_ID_OVERRIDE_PROPERTY = "    [global::Whizbang.Core.StreamId(Override = true)] public global::System.Guid SagaId { get; set; }";
+  private const string STREAM_ID_ATTRIBUTE = "Whizbang.Core.StreamIdAttribute";
   private const string STREAM_EVENT_INTERFACE = ", global::Whizbang.Sagas.ISagaStreamEvent {";
   private const string ITEM_IDENTIFIER_PROPERTY = "    public string ItemIdentifier { get; set; } = \"\";";
   private const string DISPLAY_NAME_PROPERTY = "    public string? DisplayName { get; set; }";
@@ -129,8 +133,10 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     var progress = _namedArgument(attrData, "Progress") as int? ?? 0;
 
     string eventBaseFullName = "global::Whizbang.Sagas.SagaEventBase";
+    var eventBaseHasStreamId = false;
     if (hasTypeArg && attrData.AttributeClass!.TypeArguments[0] is INamedTypeSymbol baseSymbol) {
       eventBaseFullName = TypeNameUtilities.FullyQualified(baseSymbol);
+      eventBaseHasStreamId = _declaresStreamId(baseSymbol);
     }
 
     return new SagaInfo(
@@ -144,8 +150,27 @@ public sealed class SagaGenerator : IIncrementalGenerator {
       AbandonAfter = _parseAbandonAfter(abandonAfter),
       Progress = progress,
       AttributeLocation = attrData.ApplicationSyntaxReference!.GetSyntax().GetLocation(),
+      EventBaseHasStreamId = eventBaseHasStreamId,
     };
   }
+
+  /// <summary>
+  /// Whether <paramref name="eventBase"/> or a type it derives from declares a <c>[StreamId]</c>, on a property or a
+  /// constructor parameter: one the generated <c>SagaId</c> replaces (#2763).
+  /// </summary>
+  private static bool _declaresStreamId(INamedTypeSymbol eventBase) {
+    for (var level = eventBase; level is not null && level.SpecialType != SpecialType.System_Object; level = level.BaseType) {
+      var members = level.GetMembers().OfType<IPropertySymbol>().Cast<ISymbol>()
+        .Concat(level.InstanceConstructors.SelectMany(static c => c.Parameters));
+      if (members.Any(static m => m.GetAttributes().Any(static a => TypeNameUtilities.IsNamed(a.AttributeClass, STREAM_ID_ATTRIBUTE)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// <summary>The <c>SagaId</c> every event declares: an override of the event base's own stream id when it has one.</summary>
+  private static string _sagaIdProperty(SagaInfo info) => info.EventBaseHasStreamId ? SAGA_ID_OVERRIDE_PROPERTY : SAGA_ID_PROPERTY;
 
   /// <summary>The value of an attribute's named argument, or <see langword="null"/> when it is not set.</summary>
   private static object? _namedArgument(AttributeData attribute, string name) {
@@ -247,7 +272,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class InitiatedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaInitiatedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine("    public global::System.Collections.Generic.IReadOnlyList<string> ItemIdentifiers { get; set; } = global::System.Array.Empty<string>();");
     sb.AppendLine("    public int TotalItems { get; set; }");
     sb.AppendLine("    public global::System.Collections.Generic.IReadOnlyList<string>? HookNames { get; set; }");
@@ -260,7 +285,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class ItemsDispatchedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaItemsDispatchedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine("    public int TotalItems { get; set; }");
     sb.AppendLine("    public int SuccessfullyDispatched { get; set; }");
     sb.AppendLine("    public int FailedToDispatch { get; set; }");
@@ -272,7 +297,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class ItemStartedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaItemStartedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine(ITEM_IDENTIFIER_PROPERTY);
     sb.AppendLine(DISPLAY_NAME_PROPERTY);
     sb.AppendLine("  }");
@@ -283,7 +308,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class ItemCompletedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaItemCompletedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine(ITEM_IDENTIFIER_PROPERTY);
     sb.AppendLine(DISPLAY_NAME_PROPERTY);
     sb.AppendLine("  }");
@@ -294,7 +319,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class ItemFailedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaItemFailedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine(ITEM_IDENTIFIER_PROPERTY);
     sb.AppendLine(DISPLAY_NAME_PROPERTY);
     sb.AppendLine("    public string ErrorMessage { get; set; } = \"\";");
@@ -307,7 +332,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class CompletedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaCompletedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine("    public global::Whizbang.Sagas.SagaStatus FinalStatus { get; set; }");
     sb.AppendLine("    public string? CompletedByItemIdentifier { get; set; }");
     sb.AppendLine("    public int CompletedItems { get; set; }");
@@ -321,7 +346,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class ResetEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaResetEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine(ITEM_IDENTIFIER_PROPERTY);
     sb.AppendLine("    public global::Whizbang.Sagas.SagaItemState PreviousStatus { get; set; }");
     sb.AppendLine("  }");
@@ -332,7 +357,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class HookStartedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaHookStartedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine("    public string HookName { get; set; } = \"\";");
     sb.AppendLine(DISPLAY_NAME_PROPERTY);
     sb.AppendLine("  }");
@@ -343,7 +368,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append("  public sealed partial class HookCompletedEvent : ").Append(info.EventBaseFullName).Append(", global::Whizbang.Sagas.ISagaHookCompletedEvent").AppendLine(STREAM_EVENT_INTERFACE);
     sb.Append(SAGA_NAME_PROPERTY_PREFIX).Append(info.SagaName).AppendLine("\";");
     sb.AppendLine(ENTITY_ID_PROPERTY);
-    sb.AppendLine(SAGA_ID_PROPERTY);
+    sb.AppendLine(_sagaIdProperty(info));
     sb.AppendLine("    public string HookName { get; set; } = \"\";");
     sb.AppendLine(DISPLAY_NAME_PROPERTY);
     sb.AppendLine("    public global::Whizbang.Sagas.SagaItemState Status { get; set; }");
@@ -736,5 +761,7 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     public int Progress { get; init; }
     /// <summary>Where the <c>[Saga]</c> attribute is applied: what WHIZ038 points at, and what its code fix edits.</summary>
     public Location AttributeLocation { get; init; } = Location.None;
+    /// <summary>Whether the event base declares a <c>[StreamId]</c> of its own, which every generated <c>SagaId</c> overrides.</summary>
+    public bool EventBaseHasStreamId { get; init; }
   }
 }

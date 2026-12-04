@@ -21,6 +21,16 @@ public class SharedVectorColumnsTests {
     await Assert.That(SharedVectorColumns.VectorTable(table, column)).IsEqualTo(SharedVectorSql.VectorTable(table, column));
   }
 
+  /// <summary>#2799: a store shortened with a digest finds the vector table its read model's name was given.</summary>
+  [Test]
+  public async Task TheVectorTable_OfAStoreShortenedWithADigest_IsTheOneNamedAfterItsReadModelAsync() {
+    var contract = "wh_per_" + new string('v', 50);
+    var store = Whizbang.Generators.Shared.Utilities.PerspectiveTableNaming.StoreName(contract);
+    Whizbang.Core.Perspectives.PerspectiveStoreNames.Register(contract, store);
+
+    await Assert.That(SharedVectorColumns.VectorTable(store, "embedding")).IsEqualTo(SharedVectorSql.VectorTable(contract, "embedding"));
+  }
+
   [Test]
   public async Task TheSelect_ReadsTheColumn_OrTheVectorItsReferenceNames_AsTheModelsComponentsAsync() {
     await Assert.That(SharedVectorColumns.Select("embedding", "\"svc\".\"wh_per_docs\"")).IsEqualTo(

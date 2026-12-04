@@ -24,6 +24,9 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   private readonly IClaimedEmissionStore? _claims = claims;
   private readonly IClosedRunReclaimer? _reclaimer;
 
+  // The closing event's type in the form the event store holds it: the event the closed-run scan reads the tenant from.
+  private static readonly string _closingEventType = TypeNameFormatter.Format(typeof(SagaClosedEvent));
+
   /// <summary>An emitter over <paramref name="dispatcher"/> with no claim store to read or release claims in.</summary>
   /// <param name="dispatcher">The dispatcher to publish through.</param>
   public DispatcherSagaEventEmitter(IDispatcher dispatcher) : this(dispatcher, claims: null) {
@@ -157,6 +160,15 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:FindClaimedAndRelease_GoToTheClaimStoreAsync</tests>
   public Task<bool> ReleaseClaimAsync(string claimKey, CancellationToken cancellationToken)
     => _claims is null ? Task.FromResult(false) : _claims.ReleaseAsync(claimKey, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>Asks the driver's reclaimer about the closing event in the form the event store holds it.</remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScanClosedRunsAsync_AsksTheReclaimerForTheClosingEventsType_OrReturnsNullWithoutOneAsync</tests>
+  public Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, CancellationToken cancellationToken) =>
+    _reclaimer is null
+      ? Task.FromResult<ClosedRunScan?>(null)
+      : _reclaimer.ScanClosedRunsAsync(after, window, _closingEventType, cancellationToken);
+
 
   /// <inheritdoc />
   public async Task<ClosedRunReclaimResult?> ReclaimClosedRunAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken) =>

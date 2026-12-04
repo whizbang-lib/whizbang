@@ -375,6 +375,94 @@ internal static class ClosedRunReclaimScenarios {
     await Assert.That(refused!.SqlState).IsEqualTo("22023");
   }
 
+  /// <summary>
+  /// The scan reads closed runs straight from their closed claims (#2762): a closed claim with no reclaim claim beside it
+  /// is named, with its closing event's tenant and entity and the claim's own time; one with a reclaim claim, a claim of
+  /// another kind and a closed claim whose key does not end in a run id are not. A run whose closing event is not found
+  /// has no tenant and the empty entity.
+  /// </summary>
+  public static async Task Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var unarmed = Guid.CreateVersion7();
+    var entity = Guid.CreateVersion7();
+    await _appendClosingEventAsync(conn, unarmed, """{"t":"tenant-a"}""", $$"""{"EntityId":"{{entity}}","SagaName":"{{SAGA_NAME}}"}""");
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:{unarmed}", TimeSpan.FromDays(2));
+    var unarmedClosedAt = await _claimedAtAsync(conn, $"saga-closed:{SAGA_NAME}:{unarmed}");
+    var noClosingEvent = Guid.CreateVersion7();
+    await _claimAsync(conn, $"saga-closed:Other:Name:{noClosingEvent}", TimeSpan.FromDays(1));
+    var noClosingEventClosedAt = await _claimedAtAsync(conn, $"saga-closed:Other:Name:{noClosingEvent}");
+    var armed = Guid.CreateVersion7();
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:{armed}", TimeSpan.FromDays(3));
+    await _claimAsync(conn, $"saga-reclaim:{SAGA_NAME}:{armed}", TimeSpan.FromDays(3));
+    await _claimAsync(conn, $"saga-completed:{SAGA_NAME}:{Guid.CreateVersion7()}", TimeSpan.FromDays(3));
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:not-a-run-id", TimeSpan.FromDays(3));
+
+    var scan = await new PostgresClosedRunReclaimer(ct => _openAsync(connectionString, ct)).ScanClosedRunsAsync(null, 100, CLOSING_TYPE);
+
+    await Assert.That(scan).IsNotNull();
+    await Assert.That(scan!.ResumeAfter).IsNull().Because("a window that reads fewer claims than it may has reached the end");
+    UnarmedClosedRun[] expected = [
+      new("Other:Name", noClosingEvent, noClosingEventClosedAt, null, Guid.Empty),
+      new(SAGA_NAME, unarmed, unarmedClosedAt, "tenant-a", entity),
+    ];
+    await Assert.That(scan.Unarmed).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("closed claims are read in key order; a saga name may hold a colon, the run id is what follows the last one");
+  }
+
+  /// <summary>
+  /// One call reads at most its window of closed claims, armed or not, and says where it ended; the next call resumes
+  /// after that key, and the call that reads the last of them says it reached the end.
+  /// </summary>
+  public static async Task Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var keys = new List<string>();
+    for (var i = 0; i < 3; i++) {
+      var run = Guid.CreateVersion7();
+      keys.Add($"saga-closed:{SAGA_NAME}:{run}");
+      await _claimAsync(conn, keys[^1], TimeSpan.FromDays(1));
+    }
+    var armedKey = keys[0];
+    await _claimAsync(conn, "saga-reclaim:" + armedKey["saga-closed:".Length..], TimeSpan.FromDays(1));
+    keys.Sort(StringComparer.Ordinal);
+    var reclaimer = new PostgresClosedRunReclaimer(ct => _openAsync(connectionString, ct));
+
+    var first = await reclaimer.ScanClosedRunsAsync(null, 2, CLOSING_TYPE);
+    var second = await reclaimer.ScanClosedRunsAsync(first!.ResumeAfter, 2, CLOSING_TYPE);
+
+    await Assert.That(first.ResumeAfter).IsEqualTo(keys[1]).Because("the first window read the first two closed claims");
+    await Assert.That(second!.ResumeAfter).IsNull();
+    await Assert.That(first.Unarmed.Concat(second.Unarmed).Select(r => $"saga-closed:{r.SagaName}:{r.RunId}"))
+      .IsEquivalentTo(keys.Where(k => k != armedKey))
+      .Because("every unarmed run is named once across the windows, and the armed one in none");
+  }
+
+  /// <summary>
+  /// The scan reads the closed claims through their own index, never the whole claim table, so its cost per call is its
+  /// window whatever else the table holds; the index holds only closed claims, so no other claim's insert writes to it.
+  /// </summary>
+  public static async Task Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    await _executeAsync(conn, "SET enable_seqscan = off");
+    await using var explain = new NpgsqlCommand("""
+      EXPLAIN SELECT c.claim_key FROM wh_unique_emission_claims c
+      WHERE starts_with(c.claim_key, 'saga-closed:') AND (c.claim_key COLLATE "C") > ''
+      ORDER BY (c.claim_key COLLATE "C") LIMIT 10
+      """, conn);
+    var plan = new List<string>();
+    await using (var reader = await explain.ExecuteReaderAsync()) {
+      while (await reader.ReadAsync()) {
+        plan.Add(reader.GetString(0));
+      }
+    }
+    await using var definition = new NpgsqlCommand(
+      "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_wh_unique_emission_claims_saga_closed'", conn);
+    var indexDef = (string?)await definition.ExecuteScalarAsync();
+
+    await Assert.That(string.Join('\n', plan)).Contains("idx_wh_unique_emission_claims_saga_closed");
+    await Assert.That(indexDef).IsNotNull();
+    await Assert.That(indexDef!).Contains("WHERE starts_with(claim_key, 'saga-closed:'");
+  }
+
   // -------------------------------------------------------------------------------------------
 
   private static Task<ClosedRunReclaimResult> _reclaimAsync(
@@ -418,6 +506,16 @@ internal static class ClosedRunReclaimScenarios {
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at)
       VALUES ($1, $2, $2, 'Reclaim.Tests', $3, $4, NOW())
       """, Guid.CreateVersion7(), stream, type, (int)version);
+
+  /// <summary>A run's closing event, on its stream, with its scope and its body.</summary>
+  private static async Task _appendClosingEventAsync(NpgsqlConnection conn, Guid stream, string scope, string body) {
+    var eventId = Guid.CreateVersion7();
+    await _executeAsync(conn, """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at, scope)
+      VALUES ($1, $2, $2, 'Reclaim.Tests', $3, 1, NOW(), $4::jsonb)
+      """, eventId, stream, CLOSING_TYPE, scope);
+    await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, $2::jsonb, '{}'::jsonb)", eventId, body);
+  }
 
   /// <summary>Takes a claim aged by the database's own clock.</summary>
   private static Task _claimAsync(NpgsqlConnection conn, string key, TimeSpan age) =>

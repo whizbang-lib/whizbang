@@ -218,6 +218,42 @@ public class DispatcherSagaEventEmitterTests {
       .Because("the container builds the emitter with the driver's reclaimer");
   }
 
+  /// <summary>
+  /// The closed-run scan goes to the driver's reclaimer, asking about the closing event in the form the event store holds
+  /// it (#2762); with no reclaimer, or the emitter's and the reclaimer's own defaults, it cannot tell.
+  /// </summary>
+  [Test]
+  public async Task ScanClosedRunsAsync_AsksTheReclaimerForTheClosingEventsType_OrReturnsNullWithoutOneAsync() {
+    var reclaimer = new ScanningReclaimer();
+    ISagaEventEmitter emitter = new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer);
+
+    var scan = await emitter.ScanClosedRunsAsync("saga-closed:s:after", 25, CancellationToken.None);
+
+    await Assert.That(scan).IsSameReferenceAs(reclaimer.Answer);
+    await Assert.That(reclaimer.Scans).IsEquivalentTo(new (string?, int, string)[] { ("saga-closed:s:after", 25, Whizbang.Core.TypeNameFormatter.Format(typeof(SagaClosedEvent))) });
+    await Assert.That(await ((ISagaEventEmitter)new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer: null))
+      .ScanClosedRunsAsync(null, 25, CancellationToken.None)).IsNull();
+    await Assert.That(await ((ISagaEventEmitter)new OnceOnlyEmitter()).ScanClosedRunsAsync(null, 25, CancellationToken.None)).IsNull()
+      .Because("an emitter written before the scan existed cannot tell");
+    await Assert.That(await ((Whizbang.Core.Messaging.IClosedRunReclaimer)new RecordingReclaimer())
+      .ScanClosedRunsAsync(null, 25, "t", CancellationToken.None)).IsNull()
+      .Because("a reclaimer written before the scan existed cannot tell");
+  }
+
+  private sealed class ScanningReclaimer : Whizbang.Core.Messaging.IClosedRunReclaimer {
+    public List<(string? After, int Window, string ClosingEventType)> Scans { get; } = [];
+    public Whizbang.Core.Messaging.ClosedRunScan Answer { get; } = new([], null);
+
+    public Task<Whizbang.Core.Messaging.ClosedRunReclaimResult> ReclaimAsync(
+        Whizbang.Core.Messaging.ClosedRunReclaimRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    public Task<Whizbang.Core.Messaging.ClosedRunScan?> ScanClosedRunsAsync(
+        string? after, int window, string closingEventType, CancellationToken cancellationToken = default) {
+      Scans.Add((after, window, closingEventType));
+      return Task.FromResult<Whizbang.Core.Messaging.ClosedRunScan?>(Answer);
+    }
+  }
+
   private sealed class RecordingReclaimer : Whizbang.Core.Messaging.IClosedRunReclaimer {
     public List<Whizbang.Core.Messaging.ClosedRunReclaimRequest> Requests { get; } = [];
     public Whizbang.Core.Messaging.ClosedRunReclaimResult Answer { get; } =

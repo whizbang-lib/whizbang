@@ -91,7 +91,6 @@ fundamentals/perspectives/query-translation | no page
 fundamentals/perspectives/transient-storage | no page
 fundamentals/perspectives/typed-accessors | no page
 fundamentals/receptors/raw-receptors | no page
-fundamentals/sagas/saga-events | no page
 fundamentals/security/effective-permissions | no page
 fundamentals/security/effective-permissions#in-memory | no page
 fundamentals/security/jwt-claim-builder | no page

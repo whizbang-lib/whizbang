@@ -244,9 +244,7 @@ public class PerspectiveDiscoveryGenerator : IIncrementalGenerator {
   /// </remarks>
   private static string _extractStreamIdProperty(ITypeSymbol eventTypeSymbol) {
     var namedType = (INamedTypeSymbol)(eventTypeSymbol is IArrayTypeSymbol arrayType ? arrayType.ElementType : eventTypeSymbol);
-    return SagaEventShapes.IsUnresolvedGeneratedEvent(namedType)
-        ? SagaEventShapes.STREAM_ID_PROPERTY
-        : StreamIdSelection.Select(namedType)!.Property.Name;
+    return SagaEventShapes.StreamIdPropertyOf(namedType)!;
   }
 
   /// <summary>

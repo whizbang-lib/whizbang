@@ -8,6 +8,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
@@ -526,8 +527,9 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// </summary>
   private static string? _extractStreamIdProperty(ITypeSymbol eventTypeSymbol) {
     // The [StreamId] the extractor uses (#1833): searched from the most derived type up, an override ahead of an
-    // inherited one. GetMembers() returns only declared members, so the chain is walked by StreamIdSelection.
-    return eventTypeSymbol is INamedTypeSymbol namedType ? StreamIdSelection.Select(namedType)?.Property.Name : null;
+    // inherited one. GetMembers() returns only declared members, so the chain is walked by StreamIdSelection. A saga event
+    // this project's saga generator has not emitted yet is read from SagaId, as discovery reads it (#2763).
+    return eventTypeSymbol is INamedTypeSymbol namedType ? SagaEventShapes.StreamIdPropertyOf(namedType) : null;
   }
 
   /// <summary>The namespace the runners are generated into, named by the assembly.</summary>

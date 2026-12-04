@@ -622,7 +622,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     schemaBuilder.AppendLine("    /// <summary>The perspective registry payload: one entry per perspective, keyed by the model's CLR type name.</summary>");
     schemaBuilder.AppendLine($"    public const string RegistryJson = \"{json.Replace("\\", "\\\\").Replace("\"", "\\\"")}\";");
     schemaBuilder.AppendLine();
-    schemaBuilder.AppendLine("    /// <summary>Registers this assembly's perspective registry payload, and the model each table stores, at load.</summary>");
+    schemaBuilder.AppendLine("    /// <summary>Registers this assembly's perspective registry payload, the model each table stores and each table's names, at load.</summary>");
     schemaBuilder.AppendLine("    [global::System.Runtime.CompilerServices.ModuleInitializer]");
     schemaBuilder.AppendLine("    internal static void RegisterPerspectiveRegistry() {");
     schemaBuilder.AppendLine("        global::Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Register(ServiceName, RegistryJson);");
@@ -632,6 +632,10 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     foreach (var perspective in perspectives.Where(p => registeredTables.Add(p.TableName))) {
       schemaBuilder.AppendLine(
         $"        global::Whizbang.Core.Perspectives.PerspectiveDocumentModels.Register(\"{perspective.StoreName}\", typeof({perspective.ModelFullyQualifiedName}));");
+      // Both of the table's names (#2799): a store shortened with a digest cannot be turned back into its read model's
+      // name, which the runtime names the store's indexes, side tables and schema key after.
+      schemaBuilder.AppendLine(
+        $"        global::Whizbang.Core.Perspectives.PerspectiveStoreNames.Register(\"{perspective.TableName}\", \"{perspective.StoreName}\");");
     }
     // Each closed dictionary type a model holds, once: its stored form, an array of key/value objects, for both writers
     // of the document (#1911). The author declares a plain dictionary; this is what makes it storable.

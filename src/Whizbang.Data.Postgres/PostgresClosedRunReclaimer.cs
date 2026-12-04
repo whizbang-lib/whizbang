@@ -58,6 +58,48 @@ public sealed class PostgresClosedRunReclaimer(
       reader.GetInt64(3));
   }
 
+  /// <inheritdoc />
+  /// <remarks>
+  /// One call of <c>wh_scan_closed_saga_runs</c> on a connection of its own: it reads the window of closed claims through
+  /// their own index and returns each with whether its reclaim claim is held. A claim whose key ends in no run id is read,
+  /// so the next window resumes after it, and never named.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Reclaimer_WithASchema_ScansThroughTheFunctionInThatSchemaAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Reclaimer_ScanWithoutAWindowOrAClosingEventType_IsRefusedBeforeConnectingAsync</tests>
+  public async Task<ClosedRunScan?> ScanClosedRunsAsync(
+      string? after, int window, string closingEventType, CancellationToken cancellationToken = default) {
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(window);
+    ArgumentException.ThrowIfNullOrWhiteSpace(closingEventType);
+    var prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
+
+    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var call = new NpgsqlCommand(
+      $"SELECT closed_claim_key, saga_name, run_id, closed_at, reclaim_armed, tenant_id, entity_id FROM {prefix}wh_scan_closed_saga_runs($1, $2, $3)",
+      connection);
+    call.Parameters.Add(new NpgsqlParameter { Value = (object?)after ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = window, NpgsqlDbType = NpgsqlDbType.Integer });
+    call.Parameters.Add(new NpgsqlParameter { Value = closingEventType, NpgsqlDbType = NpgsqlDbType.Text });
+
+    var unarmed = new List<UnarmedClosedRun>();
+    var read = 0;
+    string? last = null;
+    await using var reader = await call.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      read++;
+      last = reader.GetString(0);
+      if (reader.GetBoolean(4) || await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false)) {
+        continue;
+      }
+      unarmed.Add(new UnarmedClosedRun(
+        reader.GetString(1),
+        reader.GetGuid(2),
+        reader.GetFieldValue<DateTimeOffset>(3),
+        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
+        await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? Guid.Empty : reader.GetGuid(6)));
+    }
+    return new ClosedRunScan(unarmed, read < window ? null : last);
+  }
+
   /// <summary>The disposition as the function names it.</summary>
   /// <param name="disposition">The disposition.</param>
   internal static string DispositionName(ClosedRunDisposition disposition) =>

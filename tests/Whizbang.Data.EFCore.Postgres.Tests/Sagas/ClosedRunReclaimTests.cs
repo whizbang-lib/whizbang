@@ -74,6 +74,15 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
   public Task Reclaim_ItemBatchWithoutTheRunStream_PurgesOnlyTheItemsAsync() => ClosedRunReclaimScenarios.ItemBatchWithoutTheRunStream_PurgesOnlyTheItemsAsync(ConnectionString);
 
   [Test]
+  public Task Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync() => ClosedRunReclaimScenarios.Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync(ConnectionString);
+
+  [Test]
+  public Task Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync() => ClosedRunReclaimScenarios.Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync(ConnectionString);
+
+  [Test]
+  public Task Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync() => ClosedRunReclaimScenarios.Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync(ConnectionString);
+
+  [Test]
   public Task Reclaim_UnknownDisposition_IsRefusedAsync() => ClosedRunReclaimScenarios.UnknownDisposition_IsRefusedAsync(ConnectionString);
 
   [Test]
@@ -104,6 +113,28 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
     });
 
     await Assert.That(result.Status).IsEqualTo(ClosedRunReclaimStatus.NotEligible);
+  }
+
+  /// <summary>A reclaimer given the service's schema scans through the function in that schema (#2762).</summary>
+  [Test]
+  public async Task Reclaimer_WithASchema_ScansThroughTheFunctionInThatSchemaAsync() {
+    await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+    var reclaimer = new PostgresClosedRunReclaimer(dataSource.OpenConnectionAsync, schema: "public");
+
+    var scan = await reclaimer.ScanClosedRunsAsync(null, 10, "Reclaim.Tests.RunClosed, Reclaim.Tests");
+
+    await Assert.That(scan).IsNotNull();
+    await Assert.That(scan!.Unarmed).IsEmpty();
+    await Assert.That(scan.ResumeAfter).IsNull();
+  }
+
+  /// <summary>A scan with no window, or with no closing event type to read the tenant from, is refused before connecting.</summary>
+  [Test]
+  public async Task Reclaimer_ScanWithoutAWindowOrAClosingEventType_IsRefusedBeforeConnectingAsync() {
+    var reclaimer = new PostgresClosedRunReclaimer(_ => throw new InvalidOperationException("no connection is opened"));
+
+    await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await reclaimer.ScanClosedRunsAsync(null, 0, "t"));
+    await Assert.ThrowsAsync<ArgumentException>(async () => await reclaimer.ScanClosedRunsAsync(null, 10, " "));
   }
 
   [Test]

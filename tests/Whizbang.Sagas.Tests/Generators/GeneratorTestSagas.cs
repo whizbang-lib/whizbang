@@ -14,7 +14,8 @@ namespace Whizbang.Sagas.Tests.Generators;
 public partial class GeneratorTestDefaultSaga;
 
 public class FakeProjectEventBase : Whizbang.Core.IEvent {
-  /// <summary>Every emitted saga event overrides this with its own [StreamId] EntityId; the base
+  /// <summary>A stream id of the base's own, which every emitted saga event replaces: each declares
+  /// <c>[StreamId(Override = true)] SagaId</c>, so it is stored on its saga's stream (#2763). The base
   /// carries one so the base type itself satisfies stream-id resolution (WHIZ009).</summary>
   [Whizbang.Core.StreamId] public Guid StreamEntityId { get; set; }
   public Guid MessageId { get; set; } = Guid.NewGuid();
