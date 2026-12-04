@@ -93,6 +93,9 @@ public sealed class InMemoryMessageBodyStore : IMessageBodyStore {
     return Task.FromResult<ReadOnlyMemory<byte>>(body);
   }
 
+  /// <summary>SCAFFOLD</summary>
+  public bool StoresCipherDescriptors => false;
+
   /// <inheritdoc />
   public Task DeleteAsync(
       MessageBodyClaim claim,
