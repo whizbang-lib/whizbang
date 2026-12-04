@@ -82,7 +82,8 @@ public sealed partial class PostgresTableArchiveStore(
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
       "SELECT event_id, stream_id, version, event_type, event_data::text, metadata::text, scope::text, " +
-      "aggregate_id, aggregate_type, created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence " +
+      "aggregate_id, aggregate_type, created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, " +
+      "origin_stream_version " +
       $"FROM {_prefix}{ARCHIVE_TABLE} WHERE stream_id = $1 AND version >= $2 ORDER BY version",
       connection);
     command.Parameters.AddWithValue(streamId);
@@ -105,6 +106,8 @@ public sealed partial class PostgresTableArchiveStore(
         CommitSequence = reader.IsDBNull(11) ? null : reader.GetInt64(11),
         OriginServiceId = reader.IsDBNull(12) ? null : reader.GetGuid(12),
         OriginCommitSequence = reader.IsDBNull(13) ? null : reader.GetInt64(13),
+        // #2800: and its origin stream version, which places a received event published before its stamp.
+        OriginStreamVersion = reader.IsDBNull(14) ? null : reader.GetInt64(14),
       };
     }
   }

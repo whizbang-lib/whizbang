@@ -52,6 +52,7 @@ internal sealed record ArchiveChunkLine(
       CommitSequence = CommitSequence,
       OriginServiceId = OriginServiceId,
       OriginCommitSequence = OriginCommitSequence,
+      OriginStreamVersion = OriginStreamVersion,
     };
 }
 

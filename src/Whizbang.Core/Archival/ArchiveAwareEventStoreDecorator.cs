@@ -278,6 +278,7 @@ public sealed class ArchiveAwareEventStoreDecorator(IEventStore inner, IArchiveS
       Hops = envelope.Hops,
       SourceServiceId = archived.OriginServiceId ?? Guid.Empty,
       SourceCommitSequence = archived.OriginCommitSequence ?? 0,
+      SourceStreamVersion = archived.OriginStreamVersion,   // #2800
       LocalCommitSequence = archived.CommitSequence,
       LocalStreamVersion = archived.Version,
       Flags = envelope.Flags,
