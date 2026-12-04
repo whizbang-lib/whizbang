@@ -83,6 +83,7 @@ public class StrongIdJsonIndexUsageTests {
     public TestOrderId OrderId { get; init; }
     public Guid Mirror { get; init; }
     public string Status { get; init; } = "";
+    public string Label { get; init; } = "";
   }
 
   /// <summary>The same document read with a strong id no row stores, whose declared default the rows read as.</summary>
@@ -391,6 +392,14 @@ public class StrongIdJsonIndexUsageTests {
     var (found, sql, _) = await _collectiveAsync<MirrorDocument>(r => r.Data.Mirror == r.Data.OrderId);
 
     await Assert.That(found).IsEquivalentTo(["fresh", "old"]).Because(sql);
+  }
+
+  /// <summary>Two text members compared with each other still compare as text: only a strong id's partner is read as a uuid.</summary>
+  [Test]
+  public async Task CollectiveCorrelation_OfTwoTextMembers_ComparesThemAsTextAsync() {
+    var where = CollectivePredicateSqlCompiler<MirrorDocument>.Compile(r => r.Data.Status == r.Data.Label);
+
+    await Assert.That(where.SqlFragment).IsEqualTo("data->>'Status' = data->>'Label'");
   }
 
   /// <summary>A strong id with a declared default reads an absent key as that default, as the replay does (#1044).</summary>

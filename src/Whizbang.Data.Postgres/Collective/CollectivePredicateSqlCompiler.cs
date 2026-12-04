@@ -456,7 +456,9 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   /// </summary>
   private static string _withDeclaredDefault(
       in ResolvedColumn column, string prefix, Dictionary<string, object?> parameters) {
-    if (column.Kind is not (ColumnKind.JsonText or ColumnKind.StrongId) || column.Physical is not null
+    // A document read only: a physical column (the only kind that carries its declaration) and the row id are left
+    // alone by their kind.
+    if (column.Kind is not (ColumnKind.JsonText or ColumnKind.StrongId)
         || !PerspectiveMemberDefaultRegistry.TryResolve(typeof(TModel), column.PropName, out var declared)) {
       return column.Sql;
     }
