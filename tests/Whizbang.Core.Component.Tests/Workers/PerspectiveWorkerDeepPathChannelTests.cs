@@ -1359,8 +1359,18 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
     public int BootstrapCallCount => Volatile.Read(ref _bootstrapCallCount);
     public Type PerspectiveType => typeof(RecordingRunner);
 
+    /// <summary>#2788: the cursor fence in scope at each run.</summary>
+    public ConcurrentQueue<PerspectiveCursorFence?> ObservedFences { get; } = new();
+
+    /// <summary>#2788: every run ends as a strict write whose cursor moved on.</summary>
+    public bool RunCursorMoves { get; init; }
+
     public Task<PerspectiveCursorCompletion> RunAsync(Guid streamId, string perspectiveName, Guid? lastProcessedEventId, CancellationToken cancellationToken = default) {
       Interlocked.Increment(ref _runCallCount);
+      ObservedFences.Enqueue(PerspectiveCursorFences.Current);
+      if (RunCursorMoves) {
+        throw new PerspectiveCursorMovedException(streamId, perspectiveName);
+      }
       if (RunException is not null) {
         throw RunException;
       }

@@ -299,6 +299,8 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests {
     await Assert.That(provider.GetRequiredService<IEventTypeRenameTool>()).IsTypeOf<DapperEventTypeRenameTool>();
     await Assert.That(provider.GetRequiredService<IPerspectiveCheckpointCompleter>()).IsTypeOf<DapperPostgresPerspectiveCheckpointCompleter>();
     await Assert.That(provider.GetRequiredService<IDeadLetterStore>()).IsTypeOf<DapperDeadLetterStore>();
+    await Assert.That(provider.GetRequiredService<IPerspectiveRebuildHolds>()).IsTypeOf<DapperPerspectiveRebuildHolds>()
+      .Because("#2788: a strict perspective's rebuild in place is refused without the driver's holds");
 
     // The exact JsonSerializerOptions and PostgresOptions instances must be registered.
     await Assert.That(provider.GetRequiredService<JsonSerializerOptions>()).IsSameReferenceAs(jsonOptions);
@@ -387,6 +389,8 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests {
     await Assert.That(provider.GetRequiredService<IPerspectiveStreamLocker>()).IsTypeOf<DapperPerspectiveStreamLocker>();
     await Assert.That(provider.GetRequiredService<IPerspectiveCheckpointCompleter>()).IsTypeOf<DapperPostgresPerspectiveCheckpointCompleter>();
     await Assert.That(provider.GetRequiredService<IDeadLetterStore>()).IsTypeOf<DapperDeadLetterStore>();
+    await Assert.That(provider.GetRequiredService<IPerspectiveRebuildHolds>()).IsTypeOf<DapperPerspectiveRebuildHolds>()
+      .Because("#2788: a strict perspective's rebuild in place is refused without the driver's holds");
 
     // Lifetimes on the schemaSql overload mirror the entries overload.
     await Assert.That(services.Single(d => d.ServiceType == typeof(IEventStore)).Lifetime).IsEqualTo(ServiceLifetime.Scoped);

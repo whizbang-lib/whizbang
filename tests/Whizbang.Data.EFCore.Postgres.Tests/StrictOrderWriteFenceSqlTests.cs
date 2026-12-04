@@ -140,6 +140,32 @@ public class StrictOrderWriteFenceSqlTests : EFCoreTestBase {
     await Assert.That(await _rowExistsAsync(conn, strict)).IsFalse().Because("NeverShowsStaleOrder never commits it");
   }
 
+  /// <summary>
+  /// A strict write whose hold cannot be taken for any other reason (here a read-only transaction, 25006, which the
+  /// existing write fence also met) is a failed write on every route, never a written one, and lands nothing.
+  /// </summary>
+  [Test]
+  public async Task AStrictWriteWhoseHoldFailsForAnotherReason_IsAFailedWriteOnEveryRoute_NeverAWrittenOneAsync() {
+    await using var conn = await _openAsync();
+    var (sinkRow, pairRow, trackedRow) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    foreach (var stream in new[] { sinkRow, pairRow, trackedRow }) {
+      await _cursorAsync(conn, stream, generation: 2);
+    }
+
+    var sinkStatus = await _readOnlyAsync(async context =>
+      (await new EFCorePostgresPerspectiveWriteSink(context).WriteAsync([_fenced(context, sinkRow, 2)])).Single());
+    var pairFailure = await _readOnlyFailureAsync(context => _fencedUpsertAsync(new PostgresUpsertStrategy(), context, pairRow, 2));
+    var trackedFailure = await _readOnlyFailureAsync(context => _fencedUpsertAsync(new EntityFrameworkOnlyStrategy(), context, trackedRow, 2));
+
+    await Assert.That(sinkStatus.Status).IsEqualTo(PerspectiveWriteStatus.Failed);
+    await Assert.That((sinkStatus.Error as PostgresException)?.SqlState).IsEqualTo("25006");
+    await Assert.That(pairFailure?.SqlState).IsEqualTo("25006");
+    await Assert.That(trackedFailure?.SqlState).IsEqualTo("25006");
+    foreach (var stream in new[] { sinkRow, pairRow, trackedRow }) {
+      await Assert.That(await _rowExistsAsync(conn, stream)).IsFalse();
+    }
+  }
+
   // ===== Helpers =====
 
   private sealed class EntityFrameworkOnlyStrategy : PostgresUpsertStrategy {
@@ -149,6 +175,32 @@ public class StrictOrderWriteFenceSqlTests : EFCoreTestBase {
   private static Task _upsertAsync(PostgresUpsertStrategy strategy, DbContext context, Guid id) =>
     strategy.UpsertPerspectiveRowAsync(
       context, ACTION_TABLE, id, new ActionTestModel { Id = id, Name = "per-pair", Value = 1 }, _meta(), new PerspectiveScope());
+
+  private static async Task _fencedUpsertAsync(PostgresUpsertStrategy strategy, DbContext context, Guid id, long generation) {
+    using (PerspectiveCursorFences.Enter(new PerspectiveCursorFence(id, PERSPECTIVE, generation))) {
+      await _upsertAsync(strategy, context, id);
+    }
+  }
+
+  // Runs the write inside a transaction the test made read-only, as a pooler or a failover can hand one out.
+  private async Task<T> _readOnlyAsync<T>(Func<DbContext, Task<T>> write) {
+    await using var context = CreateDbContext();
+    await using var transaction = await context.Database.BeginTransactionAsync();
+    await context.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+    return await write(context);
+  }
+
+  private async Task<PostgresException?> _readOnlyFailureAsync(Func<DbContext, Task> write) {
+    try {
+      await _readOnlyAsync(async context => {
+        await write(context);
+        return 0;
+      });
+      return null;
+    } catch (PostgresException failure) {
+      return failure;
+    }
+  }
 
   private static PendingPerspectiveWrite _fenced(DbContext context, Guid id, long generation) {
     using (PerspectiveCursorFences.Enter(new PerspectiveCursorFence(id, PERSPECTIVE, generation))) {

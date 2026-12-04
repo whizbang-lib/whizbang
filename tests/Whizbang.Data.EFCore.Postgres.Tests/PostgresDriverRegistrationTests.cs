@@ -219,6 +219,8 @@ public class PostgresDriverRegistrationTests {
 
     await Assert.That(completer).IsTypeOf<EFCorePostgresPerspectiveCheckpointCompleter>()
       .Because("a rebuild resolves this interface to write its cursor checkpoints; anything else leaves them unwritten");
+    await Assert.That(first.ServiceProvider.GetService<IPerspectiveRebuildHolds>()).IsTypeOf<EFCorePerspectiveRebuildHolds>()
+      .Because("#2788: a strict perspective's rebuild in place is refused without the driver's holds");
     await Assert.That(applyStack).IsTypeOf<EFCorePostgresApplyStackQuery>()
       .Because("the lineage surfaces answer from whatever is registered here");
     await Assert.That(fleet).IsTypeOf<EFCorePostgresStartupFleetStatusSource>()

@@ -73,9 +73,13 @@ public static class PerspectiveOrderGuarantees {
 /// <param name="StreamId">The stream, which is the row's id.</param>
 /// <param name="PerspectiveName">The perspective whose cursor is checked.</param>
 /// <param name="Generation">The cursor generation the worker read (0 for a pair with no cursor).</param>
+/// <param name="Holder">
+/// The rebuild hold the write is made under (<see cref="IPerspectiveRebuildHolds"/>), or null for a worker's write. A
+/// worker's write lands only while no rebuild holds the cursor; a rebuild's lands only while its own hold is live.
+/// </param>
 /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs</tests>
-public readonly record struct PerspectiveCursorFence(Guid StreamId, string PerspectiveName, long Generation);
+public readonly record struct PerspectiveCursorFence(Guid StreamId, string PerspectiveName, long Generation, Guid? Holder = null);
 
 /// <summary>
 /// The cursor fence of the apply in progress (#2788): set by the perspective worker around a strict pair's apply, read
