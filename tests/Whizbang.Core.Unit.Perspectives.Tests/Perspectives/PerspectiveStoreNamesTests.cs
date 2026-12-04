@@ -33,6 +33,38 @@ public class PerspectiveStoreNamesTests {
     await Assert.That(PerspectiveStoreNames.ContractOf("wh_per_order")).IsEqualTo("wh_per_order");
   }
 
+  /// <summary>
+  /// #2799: a store shortened with a digest carries no suffix to strip, so the read model's name is resolved from what
+  /// the generated code registered, never derived from the store's name.
+  /// </summary>
+  [Test]
+  public async Task AReadModelOver56Bytes_ResolvesBothWays_FromItsRegisteredNamesAsync() {
+    var contract = "wh_per_" + new string('r', 50);
+    var store = PerspectiveStoreNames.Of(contract);
+    PerspectiveStoreNames.Register(contract, store);
+
+    await Assert.That(PerspectiveStoreNames.ContractOf(store)).IsEqualTo(contract)
+      .Because("the store's indexes, side tables and schema key are named after the read model");
+    await Assert.That(PerspectiveStoreNames.Of(contract)).IsEqualTo(store);
+    await Assert.That(PerspectiveStoreNames.Of(store)).IsEqualTo(store)
+      .Because("a registered store is already a store, although its name does not end in the suffix");
+  }
+
+  /// <summary>#2799: the generated name is the one recorded, whatever the rule would derive from the read model's.</summary>
+  [Test]
+  public async Task ARegisteredStore_IsTheOneResolved_ForItsReadModelAsync() {
+    PerspectiveStoreNames.Register("wh_per_registered_order", "wh_per_registered_order_rows");
+
+    await Assert.That(PerspectiveStoreNames.Of("wh_per_registered_order")).IsEqualTo("wh_per_registered_order_rows");
+    await Assert.That(PerspectiveStoreNames.ContractOf("wh_per_registered_order_rows")).IsEqualTo("wh_per_registered_order");
+  }
+
+  [Test]
+  public async Task ABlankRegistration_IsRefusedAsync() {
+    await Assert.That(() => PerspectiveStoreNames.Register(" ", "wh_per_x__store")).Throws<ArgumentException>();
+    await Assert.That(() => PerspectiveStoreNames.Register("wh_per_x", "")).Throws<ArgumentException>();
+  }
+
   [Test]
   public async Task ABlankName_IsRefusedAsync() {
     await Assert.That(() => PerspectiveStoreNames.Of(" ")).Throws<ArgumentException>();

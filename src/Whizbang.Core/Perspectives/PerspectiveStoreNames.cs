@@ -24,6 +24,14 @@ public static class PerspectiveStoreNames {
 
   private const int IDENTIFIER_LIMIT = 63;
 
+  /// <summary>Records a read model's name and its store's.</summary>
+  /// <param name="contract">The read model's name.</param>
+  /// <param name="store">Its store's name.</param>
+  public static void Register(string contract, string store) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(contract);
+    ArgumentException.ThrowIfNullOrWhiteSpace(store);
+  }
+
   /// <summary>
   /// The store of the read model named <paramref name="table"/>; a name that is already a store is returned as it is.
   /// </summary>
