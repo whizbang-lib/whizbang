@@ -313,6 +313,7 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     CausedByCommitSequence = source.CausedByCommitSequence,
     PredecessorCommitSequence = source.PredecessorCommitSequence,
     PredecessorType = source.PredecessorType,
+    SourceStreamVersion = source.SourceStreamVersion,
     LocalCommitSequence = source.LocalCommitSequence,
     LocalStreamVersion = source.LocalStreamVersion,
     Flags = source.Flags,

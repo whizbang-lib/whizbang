@@ -2301,6 +2301,9 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // it, so the normal flow puts nothing new on the wire.
     ("PredecessorCommitSequence", "PredecessorCommitSequence", "pseq", "long?", true),
     ("PredecessorType", "PredecessorType", "ptyp", "string?", true),
+    // #2800: the version the origin appended the event at, so an event published before its stamp keeps a position.
+    // Omitted when null, so a message that is not an event puts nothing new on the wire.
+    ("SourceStreamVersion", "SourceStreamVersion", "sver", "long?", true),
   ];
 
   /// <summary>Appends the init-only envelope fields as read-only properties (indices 6 onward).</summary>
