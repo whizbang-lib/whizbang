@@ -131,6 +131,49 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       .Because("the completion names what the worker read; the stored generation's fence decides whether it lands");
   }
 
+  /// <summary>
+  /// A cursor that is gone when it is read again (the stream was purged between the fetch and the re-read) leaves the
+  /// pair as a stream with no cursor: no position, generation 0. The fetched event is applied from the start, nothing
+  /// is rewound, and the completion names generation 0.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_ACursorGoneWhenReadAgain_LeavesThePairWithNoPosition_AtGenerationZeroAsync(CancellationToken cancellationToken) {
+    var streamId = Guid.CreateVersion7();
+    var (first, second) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = _cursor(streamId, generation: 2);
+    coordinator.EnqueueStreamEvents([_raw(streamId, first, Guid.CreateVersion7(), commitSequence: 150) with { CursorGeneration = 2 }]);
+    var eventStore = new DrainEventStore();
+    eventStore.EnqueueDeserialized([_envelope(first, new DrainDeepEvent("first"))]);
+    eventStore.EnqueueDeserialized([_envelope(second, new DrainDeepEvent("second"))]);
+    var runner = new DrainRunner();
+    using var meterFactory = new TestMeterFactory();
+    var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterFactory));
+    using var meters = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);
+    var (worker, harness, _) = _createWorker(
+      coordinator, eventStore, _registry(runner), configure: opts => opts.DrainLoopMaxIterations = 1, metrics: metrics);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await coordinator.CompletionsReached(1).WaitAsync(cancellationToken);
+    // The row was fetched naming a newer generation, and the cursor is purged before the worker reads it again.
+    coordinator.CursorOverrides.Remove((PERSPECTIVE, streamId));
+    coordinator.EnqueueStreamEvents([_raw(streamId, second, Guid.CreateVersion7(), commitSequence: 160) with { CursorGeneration = 3 }]);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await coordinator.CompletionsReached(2).WaitAsync(cancellationToken);
+    await cts.CancelAsync();
+    await worker.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+    await Assert.That(coordinator.GetPerspectiveCursorCallCount).IsEqualTo(2).Because("one cold read, one re-read that finds nothing");
+    await Assert.That(meters.GetByName(GENERATION_MISMATCHES).Sum(m => m.Value)).IsEqualTo(1d);
+    await Assert.That(runner.ObservedCursors.Last()).IsNull().Because("a cursor that is gone leaves the pair with no position");
+    await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(2).Because("the fetched event is applied from the start");
+    await Assert.That(runner.RewindCalls).IsEmpty().Because("there is no flag to rewind for");
+    await Assert.That(coordinator.Completions.Last().Generation).IsEqualTo(0L).Because("a pair with no cursor is at generation 0");
+  }
+
   private static PerspectiveCursorInfo _cursor(Guid streamId, long generation) => new() {
     StreamId = streamId,
     PerspectiveName = PERSPECTIVE,
