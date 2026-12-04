@@ -121,6 +121,23 @@ internal static class AuditWindowCap {
   }
 }
 
+/// <summary>
+/// #2008, #2814: the one rule for which event types an origin reports in its answers: with owned domains, only the types
+/// in them (the rest of its lane was received from their authors); with none, every type. The answering side filters its
+/// digests by it, and the consumer reads a quiet answer by it, with the domains the origin announced, so the two sides of
+/// a comparison never count different types.
+/// </summary>
+/// <docs>resilience/stream-integrity#a-quiet-answer-is-read-by-the-origins-ownership</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.QuietOwnership.cs</tests>
+internal static class IntegrityAnsweredTypes {
+  /// <summary>Whether an origin with <paramref name="ownedDomains"/> reports <paramref name="eventType"/>.</summary>
+  /// <param name="eventType">A stored type name.</param>
+  /// <param name="ownedDomains">The origin's owned domains; empty when it declares none.</param>
+  /// <returns>True when the origin reports the type.</returns>
+  internal static bool IsAnswered(string eventType, IReadOnlyCollection<string> ownedDomains) =>
+    Whizbang.Core.Routing.OwnedNamespaceMatcher.IsLocalEventType(eventType, ownedDomains);
+}
+
 public sealed partial class IntegrityManifestRequestReceptor(
     IServiceScopeFactory scopeFactory,
     ILogger<IntegrityManifestRequestReceptor> logger) : IReceptor<RequestIntegrityManifest> {
@@ -462,7 +479,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var owned = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains;
     return owned is not { Count: > 0 }
       ? digests
-      : [.. digests.Where(d => Whizbang.Core.Routing.OwnedNamespaceMatcher.IsLocalEventType(d.EventType, owned))];
+      : [.. digests.Where(d => IntegrityAnsweredTypes.IsAnswered(d.EventType, owned))];
   }
 
   /// <summary>
@@ -662,8 +679,8 @@ public sealed partial class IntegrityManifestReceptor(
     // #2032: an older origin may still advertise types another service owns, or types this service owns itself; it is
     // not authoritative for them, and repair is asked of the owner, so those digests are not compared here (a ledger row
     // they left would never clear).
-    var ownership = new IntegrityDomainOwnership(
-      await coordinator.GetIntegrityDomainClaimsAsync(cancellationToken).ConfigureAwait(false));
+    var claims = await coordinator.GetIntegrityDomainClaimsAsync(cancellationToken).ConfigureAwait(false);
+    var ownership = new IntegrityDomainOwnership(claims);
     var ownDomains = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains
       ?? (IReadOnlyCollection<string>)[];
     if (message.Digests.Any(d => ownership.IsNotAuthoritative(d.EventType, message.OriginServiceId, ownDomains))) {
@@ -705,7 +722,13 @@ public sealed partial class IntegrityManifestReceptor(
     var settle = TimeSpan.FromMinutes(options.AuditSettleWindowMinutes);
 
     if (message.Level == ManifestLevel.Types) {
-      await _handleTypeLevelAsync(services, options, message, types, settle, exclusions.Pending, cancellationToken).ConfigureAwait(false);
+      // #2814: the types the origin reports, by the rule its answer was filtered by and the domains it announced, and of
+      // those the ones it stands for here: what a quiet answer is read against.
+      var originDomains = claims.Where(c => c.OwnerServiceId == message.OriginServiceId).Select(c => c.Domain).ToList();
+      var originReports = (Predicate<string>)(t => !ownership.IsNotAuthoritative(t, message.OriginServiceId, ownDomains)
+        && IntegrityAnsweredTypes.IsAnswered(t, originDomains));
+      await _handleTypeLevelAsync(services, options, message, new TypeLevelScope(types, settle, exclusions.Pending, originReports),
+        cancellationToken).ConfigureAwait(false);
       return;
     }
 
@@ -1328,6 +1351,13 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   /// <summary>
+  /// What a type-level comparison compares: the answer's types, the settle horizon, the buckets an exclusion leaves
+  /// undecided (#2588), and (#2814) which types the origin reports, by which a quiet answer is read.
+  /// </summary>
+  private sealed record TypeLevelScope(
+    List<string> Types, TimeSpan Settle, IReadOnlySet<IntegrityBucket> PendingExclusions, Predicate<string> OriginReports);
+
+  /// <summary>
   /// The type-level answer: compared (and sealed, drilled into or bulk-repaired) by <see cref="_compareTypeLevelAsync"/>,
   /// then, when the origin capped the window (#2107), the audit walks on to the next window from where this one stopped,
   /// verified or not, until <see cref="StreamIntegrityOptions.MaxAuditWindowsPerAudit"/> windows have been asked for. A
@@ -1337,10 +1367,9 @@ public sealed partial class IntegrityManifestReceptor(
   /// once per chunk.
   /// </summary>
   private async Task _handleTypeLevelAsync(
-      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message,
-      List<string> types, TimeSpan settle, IReadOnlySet<IntegrityBucket> pendingExclusions, CancellationToken cancellationToken) {
-    var compared = await _compareTypeLevelAsync(services, options, message, types, settle, pendingExclusions, cancellationToken)
-      .ConfigureAwait(false);
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeLevelScope scope,
+      CancellationToken cancellationToken) {
+    var compared = await _compareTypeLevelAsync(services, options, message, scope, cancellationToken).ConfigureAwait(false);
     if (!compared || !message.WindowCapped || message.ChunkCount != 1 || message.ComputedThrough is not long through) {
       return;
     }
@@ -1377,8 +1406,9 @@ public sealed partial class IntegrityManifestReceptor(
 
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The type-level compare matches each type's roll-up, applies the settle window, sorts the mismatches into bulk-backfill candidates and drill-down requests, applies the repair grant cap over the candidates, and addresses each drill-down to its origin's request topic. The stages share the mismatch set they narrow.")]
   private async Task<bool> _compareTypeLevelAsync(
-      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message,
-      List<string> types, TimeSpan settle, IReadOnlySet<IntegrityBucket> pendingExclusions, CancellationToken cancellationToken) {
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeLevelScope scope,
+      CancellationToken cancellationToken) {
+    var (types, settle, pendingExclusions, originReports) = scope;
     var coordinator = services.GetRequiredService<IWorkCoordinator>();
     var windowed = message.ComputedThrough is not null;
     if (message.NothingSettledAbove) {
@@ -1468,10 +1498,10 @@ public sealed partial class IntegrityManifestReceptor(
       // still compared and repaired above, it just does not move the seal.
       // #2107: a quiet answer verifies its window only when this service holds nothing there either; and the window must
       // start at or below the seal, or sealing it would certify the history beneath it unverified (a seal reset while a
-      // continuation was in flight).
+      // continuation was in flight). #2814: what this service holds there counts only in the types the origin reports.
       if (windowed && message.ChunkCount == 1 && message.ResumeAfterStreamId is null
           && message.ComputedThrough is long through
-          && (message.Digests.Count > 0 || local.Count == 0)
+          && (message.Digests.Count > 0 || !local.Any(d => originReports(d.EventType)))
           && (message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
