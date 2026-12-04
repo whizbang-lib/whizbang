@@ -642,15 +642,16 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // the next read). The maintenance step reads batches until a pass ends or its time budget is spent (#2708).
   internal async Task<(int Indexed, bool PassEnded)> IndexArchivedPositionsBatchAsync(int maxObjects, CancellationToken cancellationToken) {
     ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
-    var due = new List<(Guid Stream, ManifestRow Row)>();
+    var due = new List<DueObject>();
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
         return (0, true);
       }
       var after = _indexAfter;
+      // #2727: the walk also reads the objects whose carried events are not recorded yet, each once for whatever it owes.
       await using var command = new NpgsqlCommand(
-        "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256 " +
-        $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND NOT positions_indexed " +
+        "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256, positions_indexed, carried_indexed " +
+        $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND (NOT positions_indexed OR NOT carried_indexed) " +
         (after is null ? string.Empty : "AND (stream_id, first_version) > ($3, $4) ") +
         "ORDER BY stream_id, first_version LIMIT $2", connection);
       command.Parameters.AddWithValue(location);
@@ -661,40 +662,86 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       }
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        due.Add((reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
-          reader.GetInt64(5), reader.GetString(6), location, Recorded: null)));
+        due.Add(new DueObject(reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
+          reader.GetInt64(5), reader.GetString(6), location, Recorded: null), PositionsOwed: !reader.GetBoolean(7), CarriedOwed: !reader.GetBoolean(8)));
       }
     }
     // The walk's next start: past the last object listed, or the beginning once the listing reached the end.
     var passEnded = due.Count < maxObjects;
     _indexAfter = passEnded ? null : new IndexCursor(due[^1].Stream, due[^1].Row.FirstVersion);
     var indexed = 0;
-    foreach (var (stream, row) in due) {
+    foreach (var item in due) {
       IReadOnlyList<ArchiveChunkLine> lines;
       try {
-        lines = await _downloadAsync(stream, row, cancellationToken).ConfigureAwait(false);
+        lines = await _downloadAsync(item.Stream, item.Row, cancellationToken).ConfigureAwait(false);
       } catch (Exception ex) when (!cancellationToken.IsCancellationRequested) {
         Metrics?.PositionIndexObjectsUnreadable.Add(1);
-        LogPositionIndexUnreadable(_logger, row.RelativePath, stream, ex);
+        LogPositionIndexUnreadable(_logger, item.Row.RelativePath, item.Stream, ex);
         continue;
       }
-      var written = lines
-        .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
-        .ToList();
       await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-      await using var record = new NpgsqlCommand(
-        $"SELECT {_prefix}wh_record_archived_event_positions($1, $2, $3, $4, $5, $6)", connection);
-      record.Parameters.AddWithValue(stream);
-      record.Parameters.AddWithValue(row.FirstVersion);
-      record.Parameters.AddWithValue(written.ConvertAll(l => l.EventId).ToArray());
-      record.Parameters.AddWithValue(written.ConvertAll(l => l.CommitSequence!.Value).ToArray());
-      record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = written.ConvertAll(l => l.Scope).ToArray() });
-      record.Parameters.AddWithValue(written.ConvertAll(l => l.EventType).ToArray());
-      if (await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true) {
+      var positions = item.PositionsOwed && await _recordPositionsAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
+      var carried = item.CarriedOwed && await _recordCarriedAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
+      if (positions || carried) {
         indexed++;
       }
     }
     return (indexed, passEnded);
+  }
+
+  // #2727: the objects of the configured location the read-back still has to read, for the remaining gauge; none when
+  // this database never wrote there. A count over the walk's partial index, empty once caught up.
+  internal async Task<long> CountObjectsToIndexAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+      return 0;
+    }
+    await using var command = new NpgsqlCommand(
+      $"SELECT count(*) FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND (NOT positions_indexed OR NOT carried_indexed)",
+      connection);
+    command.Parameters.AddWithValue(location);
+    return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  // An object the read-back lists: what it still owes, its positions (800), its carried events (908), or both.
+  private sealed record DueObject(Guid Stream, ManifestRow Row, bool PositionsOwed, bool CarriedOwed);
+
+  // #2701: the position of each event written here with a commit sequence, recorded under the stream's lock.
+  private async Task<bool> _recordPositionsAsync(
+      NpgsqlConnection connection, DueObject item, IReadOnlyList<ArchiveChunkLine> lines, CancellationToken cancellationToken) {
+    var written = lines
+      .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
+      .ToList();
+    await using var record = new NpgsqlCommand(
+      $"SELECT {_prefix}wh_record_archived_event_positions($1, $2, $3, $4, $5, $6)", connection);
+    record.Parameters.AddWithValue(item.Stream);
+    record.Parameters.AddWithValue(item.Row.FirstVersion);
+    record.Parameters.AddWithValue(written.ConvertAll(l => l.EventId).ToArray());
+    record.Parameters.AddWithValue(written.ConvertAll(l => l.CommitSequence!.Value).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = written.ConvertAll(l => l.Scope).ToArray() });
+    record.Parameters.AddWithValue(written.ConvertAll(l => l.EventType).ToArray());
+    return await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+  }
+
+  // #2727: each received event without an origin position, which a cut may have carried before cuts recorded what they
+  // carry (801); the function applies the eligibility rule and decides the stream once all its objects are read.
+  private async Task<bool> _recordCarriedAsync(
+      NpgsqlConnection connection, DueObject item, IReadOnlyList<ArchiveChunkLine> lines, CancellationToken cancellationToken) {
+    var received = lines
+      .Where(line => line.OriginServiceId is not null && line.OriginCommitSequence is null)
+      .ToList();
+    await using var record = new NpgsqlCommand(
+      $"SELECT indexed FROM {_prefix}wh_record_archived_carried_events($1, $2, $3, $4, $5, $6, $7, $8)", connection);
+    record.Parameters.AddWithValue(item.Stream);
+    record.Parameters.AddWithValue(item.Row.FirstVersion);
+    record.Parameters.AddWithValue(received.ConvertAll(l => l.EventId).ToArray());
+    record.Parameters.AddWithValue(received.ConvertAll(l => l.OriginServiceId!.Value).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = received.ConvertAll(l => l.Scope).ToArray() });
+    record.Parameters.AddWithValue(received.ConvertAll(l => l.EventType).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = received.ConvertAll(l => l.Flags).ToArray() });
+    var receivedAt = received.ConvertAll(l => l.CreatedAt?.ToUniversalTime()).ToArray();
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = receivedAt });
+    return await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
   }
 
 

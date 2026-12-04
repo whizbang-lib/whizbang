@@ -83,10 +83,11 @@ public class ObjectArchivedCarriedEventsTests : PostgresTestBase {
   }
 
   // What a stream archived to an object store by a release before 800 and 801 looks like: its objects listed, nothing
-  // recorded for the events its cut carried without a position, and no position kept for the objects.
-  private static async Task _asIfArchivedBeforeTheRecordAsync(NpgsqlConnection conn, Guid stream) {
+  // recorded for the events its cut carried without a position, and no position kept for the objects (as 908 finds it).
+  private static async Task _asIfArchivedBeforeTheRecordAsync(NpgsqlConnection conn, Guid stream, bool positionsKept = false) {
     await conn.ExecuteAsync("DELETE FROM wh_unplaced_carried_events WHERE stream_id = @stream", new { stream });
-    await conn.ExecuteAsync("UPDATE wh_archive_manifest SET positions_indexed = false WHERE stream_id = @stream", new { stream });
+    await conn.ExecuteAsync("UPDATE wh_archive_manifest SET positions_indexed = @positionsKept, carried_indexed = false WHERE stream_id = @stream",
+      new { stream, positionsKept });
   }
 
   /// <summary>Stores events received from an origin through the inbox, each at the given origin position (null: none).</summary>

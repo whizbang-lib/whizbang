@@ -90,12 +90,15 @@ public sealed partial class ArchivedPositionIndexStep : IMaintenanceStep {
       indexed += batchIndexed;
       batches++;
     } while (!passEnded && clock.GetElapsedTime(started) < options.MaxCycleDuration);
+    // #2727: what is left, for the remaining gauge and the log.
+    var remaining = await coordinator.CountObjectsToIndexAsync(cancellationToken).ConfigureAwait(false);
+    coordinator.Metrics?.RecordObjectsRemaining(remaining);
     if (indexed > 0) {
-      LogIndexed(_logger, indexed, batches, passEnded);
+      LogIndexed(_logger, indexed, batches, passEnded, remaining);
     }
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
-    Message = "Recorded the event positions of {Objects} archived object(s) written before the archive kept them, so their origin can still place them, in {Batches} read(s); pass ended: {PassEnded} (#2701, #2708)")]
-  static partial void LogIndexed(ILogger logger, int objects, int batches, bool passEnded);
+    Message = "Read back {Objects} archived object(s) written before the archive kept their events' positions or recorded their carried received events, so those can still be placed, in {Batches} read(s); pass ended: {PassEnded}; {Remaining} object(s) left to read (#2701, #2708, #2727)")]
+  static partial void LogIndexed(ILogger logger, int objects, int batches, bool passEnded, long remaining);
 }
