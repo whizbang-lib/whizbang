@@ -82,6 +82,16 @@ public class PerspectiveRebuilderStrictHoldTests {
   }
 
   [Test]
+  public async Task Rebuild_WithNoRebuildOptionsRegistered_HoldsForTheDefaultTimeoutAsync() {
+    var world = _world(setBased: false, rebuildOptions: false);
+
+    var result = await world.Rebuilder.RebuildStreamsAsync(STRICT, world.Streams);
+
+    await Assert.That(result.Success).IsTrue().Because(result.Error ?? "");
+    await Assert.That(world.Holds.Taken.All(t => t.For == new PerspectiveRebuildOptions().StrictHoldTimeout)).IsTrue();
+  }
+
+  [Test]
   public async Task Rebuild_OfAPerspectiveStrictByTheServicesOption_HoldsItsStreamsAsync() {
     var world = _world(setBased: false, serviceGuarantee: PerspectiveOrderGuarantee.NeverShowsStaleOrder);
 
@@ -200,7 +210,7 @@ public class PerspectiveRebuilderStrictHoldTests {
   // ===== Fixtures =====
 
   private static World _world(bool setBased, bool holds = true, bool listStreams = false,
-      PerspectiveOrderGuarantee? serviceGuarantee = null, bool nullDefault = true, bool emptyStream = false) {
+      PerspectiveOrderGuarantee? serviceGuarantee = null, bool nullDefault = true, bool emptyStream = false, bool rebuildOptions = true) {
     var harness = new RbHarness();
     harness.Events.ReadsInBatches = true;
     harness.Events.ReadsCommitSequencesInBatches = true;
@@ -219,7 +229,9 @@ public class PerspectiveRebuilderStrictHoldTests {
     services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(harness.Runner));
     services.AddSingleton<IPerspectiveCheckpointCompleter>(completer);
     services.AddSingleton<IDispatcher>(new RebuildEventDispatcherDouble());
-    services.AddSingleton(Options.Create(new PerspectiveRebuildOptions { StreamReadBatchSize = 2, StrictHoldTimeout = _holdFor }));
+    if (rebuildOptions) {
+      services.AddSingleton(Options.Create(new PerspectiveRebuildOptions { StreamReadBatchSize = 2, StrictHoldTimeout = _holdFor }));
+    }
     services.AddSingleton<IPerspectiveStateSource>(new BatchedPerspectiveStateSource());
     services.AddSingleton(Options.Create(new PerspectiveWorkerOptions {
       OrderGuarantee = serviceGuarantee ?? PerspectiveOrderGuarantee.RepairsAfter,

@@ -29,6 +29,16 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
   }
 
   [Test]
+  public async Task Claimed_AStrictGroupWithNoCursorYet_AppliesWithTheFenceOfGenerationZeroAsync() {
+    var streamId = Guid.CreateVersion7();
+    var claimed = await _claimedOnceAsync(streamId, "Deep.StrictClaimedNew", PerspectiveOrderGuarantee.NeverShowsStaleOrder,
+      held: false, cursor: false);
+
+    await Assert.That(claimed.Runner.ObservedFences.ToList()).IsEquivalentTo(
+      [(PerspectiveCursorFence?)new PerspectiveCursorFence(streamId, "Deep.StrictClaimedNew", 0)]);
+  }
+
+  [Test]
   public async Task Claimed_AStrictGroupARebuildHolds_IsLeftForTheNextClaim_NotAppliedCompletedOrFailedAsync() {
     var streamId = Guid.CreateVersion7();
     var claimed = await _claimedOnceAsync(streamId, "Deep.StrictClaimedHeld", PerspectiveOrderGuarantee.NeverShowsStaleOrder, held: true);
@@ -51,17 +61,20 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
   }
 
   private static async Task<(RecordingRunner Runner, PerspectiveWorkerTestHarness Harness, PerspectiveWork Work)> _claimedOnceAsync(
-      Guid streamId, string perspectiveName, PerspectiveOrderGuarantee guarantee, bool held, RecordingRunner? runner = null) {
+      Guid streamId, string perspectiveName, PerspectiveOrderGuarantee guarantee, bool held, RecordingRunner? runner = null,
+      bool cursor = true) {
     runner ??= new RecordingRunner();
     var coordinator = new RecordingWorkCoordinator();
-    coordinator.CursorOverrides[(perspectiveName, streamId)] = new PerspectiveCursorInfo {
-      StreamId = streamId,
-      PerspectiveName = perspectiveName,
-      LastEventId = Guid.CreateVersion7(),
-      Status = PerspectiveProcessingStatus.Completed,
-      Generation = 6,
-      HeldByRebuild = held,
-    };
+    if (cursor) {
+      coordinator.CursorOverrides[(perspectiveName, streamId)] = new PerspectiveCursorInfo {
+        StreamId = streamId,
+        PerspectiveName = perspectiveName,
+        LastEventId = Guid.CreateVersion7(),
+        Status = PerspectiveProcessingStatus.Completed,
+        Generation = 6,
+        HeldByRebuild = held,
+      };
+    }
     var eventStore = new SequencedEventStore();
     eventStore.EnqueueResponse([_envelope(Guid.CreateVersion7(), new DeepChannelEvent("claimed"))]);
     var registry = new SingleRunnerRegistry(perspectiveName, runner, [typeof(DeepChannelEvent)]);

@@ -145,6 +145,36 @@ public class StrictOrderRebuildHoldSqlTests : EFCoreTestBase {
     await Assert.That((await coordinator.GetPerspectiveCursorsBatchAsync([lapsed])).Single().HeldByRebuild).IsFalse();
   }
 
+  [Test]
+  public async Task TheHolds_RequireAContext_AndTakeTheirHoldsInTheCallersTransactionAsync() {
+    await using var conn = await _openAsync();
+    await using var context = CreateDbContext();
+    var stream = Guid.CreateVersion7();
+
+    await using (var transaction = await context.Database.BeginTransactionAsync()) {
+      await new EFCorePerspectiveRebuildHolds(context).TakeAsync(PERSPECTIVE, [stream], Guid.CreateVersion7(), _holdFor);
+      await transaction.RollbackAsync();
+    }
+
+    await Assert.That(() => new EFCorePerspectiveRebuildHolds(null!)).Throws<ArgumentNullException>();
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_perspective_cursors WHERE stream_id = @s", ("s", stream)))
+      .IsEqualTo(0L).Because("the hold was taken in the caller's transaction, which rolled back");
+  }
+
+  [Test]
+  public async Task Completing_OnlyStreamsThatReplayedNothing_WritesNothing_AndLeavesTheirHoldsForTheReleaseAsync() {
+    await using var conn = await _openAsync();
+    await using var context = CreateDbContext();
+    var (stream, holder) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var holds = new EFCorePerspectiveRebuildHolds(context);
+    var taken = await holds.TakeAsync(PERSPECTIVE, [stream], holder, _holdFor);
+
+    var lost = await holds.CompleteAsync([_completion(stream, Guid.Empty, taken[stream])], holder);
+
+    await Assert.That(lost).IsEmpty();
+    await Assert.That(await _holderAsync(conn, stream)).IsEqualTo(holder).Because("no cursor was written, so the hold stays");
+  }
+
   // ===== Helpers =====
 
   private static PendingPerspectiveWrite _fenced(DbContext context, Guid id, PerspectiveCursorFence fence, string name) {

@@ -1,10 +1,14 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -132,5 +136,52 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     await Assert.That(harness.FailureCapture.Items).IsEmpty()
       .Because("the cursor moved on, so the next lease reads it again; nothing failed toward the dead-letter bound");
     await Assert.That(harness.CompletionCapture.EventWorkIds).DoesNotContain(work);
+  }
+  /// <summary>
+  /// A redo whose cursor is gone when read again applies the stream live from no position; a redo that outlives its lease
+  /// takes the lease-expiry failure, as any apply does.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_ARedoOfAStreamWhoseCursorIsGone_RunsLive_AndALeaseItOutlivesFailsItAsync(CancellationToken cancellationToken) {
+    var fakeTime = new FakeTimeProvider(new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero));
+    var streamId = Guid.CreateVersion7();
+    var eventId = Guid.CreateVersion7();
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = _cursor(streamId, generation: 4);
+    coordinator.EnqueueStreamEvents([_raw(streamId, eventId, Guid.CreateVersion7(), commitSequence: 150) with { CursorGeneration = 4 }]);
+    var eventStore = new DrainEventStore();
+    eventStore.EnqueueDeserialized([_envelope(eventId, new DrainDeepEvent("e"))]);
+    var runner = new DrainRunner { CursorMovedOnFirstRuns = 1, BlockUntilCanceled = true };
+    // The stream was purged while the worker applied it: the redo reads no cursor.
+    runner.BeforeCursorMoved = () => coordinator.CursorOverrides.Remove((PERSPECTIVE, streamId));
+    using var meterFactory = new TestMeterFactory();
+    var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterFactory));
+    using var meters = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner),
+      configure: opts => {
+        opts.DrainLoopMaxIterations = 1;
+        opts.OrderGuarantee = PerspectiveOrderGuarantee.NeverShowsStaleOrder;
+      },
+      timeProvider: fakeTime,
+      leaseHandleOptions: Options.Create(new LeaseHandleOptions { LeaseGraceSeconds = 4 }),
+      leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions { LeaseSeconds = 5 }),
+      metrics: metrics);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await runner.Started.WaitAsync(cancellationToken);
+    fakeTime.Advance(TimeSpan.FromSeconds(10));
+    await coordinator.FirstFailure.WaitAsync(cancellationToken);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(runner.RewindCalls).IsEmpty().Because("a cursor that is gone asks for no rewind; the redo runs live");
+    await Assert.That(runner.ObservedCursors.Single()).IsNull().Because("the redo starts from no position");
+    await Assert.That(runner.ObservedFences.Last()).IsEqualTo(new PerspectiveCursorFence(streamId, PERSPECTIVE, 0));
+    await Assert.That(meters.GetByName(GENERATION_MISMATCHES).Sum(m => m.Value)).IsEqualTo(1d);
+    coordinator.Failures.TryPeek(out var failure);
+    await Assert.That(failure?.Error ?? string.Empty).Contains("Lease deadline exceeded");
   }
 }

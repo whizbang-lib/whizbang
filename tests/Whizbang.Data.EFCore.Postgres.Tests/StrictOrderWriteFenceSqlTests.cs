@@ -199,6 +199,28 @@ public class StrictOrderWriteFenceSqlTests : EFCoreTestBase {
     await Assert.That(await _rowExistsAsync(conn, callers)).IsFalse();
   }
 
+  [Test]
+  public async Task TheSinksPurge_OfAFencedAndAnUnfencedRowInOneStatement_RemovesBothAsync() {
+    await using var conn = await _openAsync();
+    await using var context = CreateDbContext();
+    var (fenced, unfenced) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var sink = new EFCorePostgresPerspectiveWriteSink(context);
+    var written = _write(context, fenced);
+    await sink.WriteAsync([written, _write(context, unfenced)]);
+    await _cursorAsync(conn, fenced, generation: 3);
+
+    PendingPerspectiveWrite fencedPurge;
+    using (PerspectiveCursorFences.Enter(new PerspectiveCursorFence(fenced, PERSPECTIVE, 3))) {
+      fencedPurge = PendingPerspectiveWrite.Purge(written.Table, fenced);
+    }
+    var outcomes = await sink.WriteAsync([fencedPurge, PendingPerspectiveWrite.Purge(written.Table, unfenced)]);
+
+    await Assert.That(outcomes.Select(o => o.Status)).IsEquivalentTo([PerspectiveWriteStatus.Written, PerspectiveWriteStatus.Written])
+      .Because(string.Join("; ", outcomes.Select(o => $"{o.Status} {o.Error?.Message}")));
+    await Assert.That(await _rowExistsAsync(conn, fenced)).IsFalse();
+    await Assert.That(await _rowExistsAsync(conn, unfenced)).IsFalse().Because("a row with no fence binds none and is purged as before");
+  }
+
   // ===== Helpers =====
 
   private sealed class EntityFrameworkOnlyStrategy : PostgresUpsertStrategy {

@@ -94,4 +94,20 @@ public class PerspectiveOrderGuaranteeTests {
 
   private static PerspectiveRowValues _row() =>
     new("{}", "{}", "{}", false, false, DateTime.UnixEpoch, DateTime.UnixEpoch, false, true, null, []);
+  [Test]
+  public async Task TheAttribute_CarriesTheGuaranteeItDeclaresAsync() {
+    await Assert.That(new PerspectiveOrderGuaranteeAttribute(PerspectiveOrderGuarantee.NeverShowsStaleOrder).Guarantee)
+      .IsEqualTo(PerspectiveOrderGuarantee.NeverShowsStaleOrder);
+  }
+
+  [Test]
+  public async Task TheNullRebuildHolds_AreNotConfigured_AndRefuseEveryCallAsync() {
+    var holds = NullPerspectiveRebuildHolds.Instance;
+
+    await Assert.That(holds.IsConfigured).IsFalse();
+    await Assert.ThrowsAsync<InvalidOperationException>(
+      () => holds.TakeAsync("P", [Guid.CreateVersion7()], Guid.CreateVersion7(), TimeSpan.FromMinutes(1)));
+    await Assert.ThrowsAsync<InvalidOperationException>(() => holds.CompleteAsync([], Guid.CreateVersion7()));
+    await Assert.ThrowsAsync<InvalidOperationException>(() => holds.ReleaseAsync("P", [], Guid.CreateVersion7()));
+  }
 }

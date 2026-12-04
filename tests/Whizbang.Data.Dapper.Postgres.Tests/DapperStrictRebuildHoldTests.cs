@@ -57,6 +57,11 @@ public class DapperStrictRebuildHoldTests : PostgresTestBase {
     await Assert.That(after.Generation).IsEqualTo(1L);
   }
 
+  [Test]
+  public async Task TheHolds_RequireAConnectionStringAsync() {
+    await Assert.That(() => new DapperPerspectiveRebuildHolds(null!)).Throws<ArgumentNullException>();
+  }
+
   private static PerspectiveCursorCompletion _completion(Guid stream, Guid last, long generation) => new() {
     StreamId = stream,
     PerspectiveName = PERSPECTIVE,
