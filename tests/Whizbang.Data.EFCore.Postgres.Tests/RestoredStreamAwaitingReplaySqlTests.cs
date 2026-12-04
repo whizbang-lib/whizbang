@@ -196,6 +196,52 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
       .Because("an older copy of the same append stays held, so one restore never replays an append twice");
   }
 
+  // ===== The loop guard =====
+
+  [Test]
+  public async Task AStreamRestoredItsLimitOfTimesForTheSameWaitingAppend_IsHeldForReview_NotRestoredAgainAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var looping = await _streamWithAWaitingAppendAsync(conn);
+    var within = await _streamWithAWaitingAppendAsync(conn);
+    await _refusedAgainAsync(ctx, conn, looping, times: 2);
+    await _refusedAgainAsync(ctx, conn, within, times: 1);
+    var logger = new CapturingStepLogger();
+    var lifecycle = new StreamLifecycleOptions { MaxRestoresForWaitingAppends = 2 };
+
+    await _runRestoreStepAsync(logger, lifecycle);
+
+    await Assert.That(await _requestAsync(conn, looping)).IsEqualTo("Failed")
+      .Because("its waiting append was refused again after two restores, the limit, so a third is not attempted");
+    await Assert.That(await _requestErrorAsync(conn, looping)).Contains("restored 2 times for the same waiting appends");
+    await Assert.That(await _deadLetterAsync(conn, looping)).IsEqualTo($"2|0|{AWAITING_RESTORE}")
+      .Because("held for review, no longer held by the request: an operator decides");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_dead_letters WHERE stream_id = @s AND operator_notes LIKE '%restored 2 times%'", ("s", looping)))
+      .IsEqualTo(1L).Because("the dead letter carries the reason an operator reads");
+    await Assert.That(await _stateAsync(conn, looping)).IsEqualTo("Archived");
+    await Assert.That(logger.Messages.Count(m => m.Contains(looping.ToString(), StringComparison.Ordinal)
+        && m.Contains("held for review", StringComparison.Ordinal))).IsEqualTo(1);
+    await Assert.That(await _requestAsync(conn, within)).IsEqualTo("Restored")
+      .Because("the control: restored once so far, within the limit, so it is restored again");
+    await Assert.That(await _stateAsync(conn, within)).IsEqualTo("Active");
+  }
+
+  [Test]
+  public async Task WithNoLifecycleOptionsRegistered_TheLimitIsThreeRestoresAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var looping = await _streamWithAWaitingAppendAsync(conn);
+    var within = await _streamWithAWaitingAppendAsync(conn);
+    await _refusedAgainAsync(ctx, conn, looping, times: 3);
+    await _refusedAgainAsync(ctx, conn, within, times: 2);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _requestAsync(conn, looping)).IsEqualTo("Failed");
+    await Assert.That(await _requestAsync(conn, within)).IsEqualTo("Restored");
+  }
+
   // ===== Helpers =====
 
   private PostgresStreamDispositionLedger _ledger() =>
@@ -203,13 +249,47 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
 
   private PostgresTableArchiveStore _store() => new(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync);
 
-  private async Task _runRestoreStepAsync() {
+  private Task _runRestoreStepAsync() => _runRestoreStepAsync(NullLogger<ArchiveRestoreRequestStep>.Instance, lifecycle: null);
+
+  // One cycle of the restore step; with the host's lifecycle options when given, as a host that registers them hands them.
+  private async Task _runRestoreStepAsync(Microsoft.Extensions.Logging.ILogger<ArchiveRestoreRequestStep> logger, StreamLifecycleOptions? lifecycle) {
     var services = new ServiceCollection();
     services.AddSingleton(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
     services.AddSingleton<IArchiveStore>(_store());
+    if (lifecycle is not null) {
+      services.AddSingleton(Options.Create(lifecycle));
+    }
     await using var provider = services.BuildServiceProvider();
-    var step = new ArchiveRestoreRequestStep(new FakeTimeProvider(_t0.AddHours(2)), NullLogger<ArchiveRestoreRequestStep>.Instance);
+    var step = new ArchiveRestoreRequestStep(new FakeTimeProvider(_t0.AddHours(2)), logger);
     await step.RunAsync(provider, CancellationToken.None);
+  }
+
+  // The waiting append retried by an operator while its stream is still archived, and refused again each time.
+  private static async Task _refusedAgainAsync(WorkCoordinationDbContext ctx, NpgsqlConnection conn, Guid stream, int times) {
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var deadLetter = await _onlyDeadLetterIdAsync(conn, stream);
+    for (var attempt = 0; attempt < times; attempt++) {
+      await _executeAsync(conn,
+        "UPDATE wh_dead_letters SET recovery_status = 0, operator_disposition = 0, next_recovery_at = NOW() WHERE stream_id = @s",
+        ("s", stream));
+      _ = await recovery.RecoverAsync(deadLetter);
+    }
+  }
+
+  private static async Task<string> _requestErrorAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT COALESCE(error, '<none>') FROM wh_archive_restore_requests WHERE stream_id = @s";
+    cmd.Parameters.AddWithValue("s", stream);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  // Records each message the step logs.
+  private sealed class CapturingStepLogger : Microsoft.Extensions.Logging.ILogger<ArchiveRestoreRequestStep> {
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
   }
 
   // The end-of-life step with the probe type idle after a day and archived at its end of life.
