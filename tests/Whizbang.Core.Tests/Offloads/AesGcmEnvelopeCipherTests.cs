@@ -151,11 +151,68 @@ public class AesGcmEnvelopeCipherTests {
   [Test]
   public async Task LocalAesKeyWrapper_TamperedWrappedKey_ThrowsAsync() {
     var wrapper = new LocalAesKeyWrapper("kek-1", _kek);
-    var wrapped = (await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32))).ToArray();
+    var wrapped = (await wrapper.WrapAsync(RandomNumberGenerator.GetBytes(32), ReadOnlyMemory<byte>.Empty)).ToArray();
     wrapped[^1] ^= 0x01;
 
-    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-1")).Throws<CryptographicException>();
-    await Assert.That(async () => await wrapper.UnwrapAsync(new byte[10], "kek-1")).Throws<CryptographicException>();
+    await Assert.That(async () => await wrapper.UnwrapAsync(wrapped, "kek-1", ReadOnlyMemory<byte>.Empty)).Throws<CryptographicException>();
+    await Assert.That(async () => await wrapper.UnwrapAsync(new byte[10], "kek-1", ReadOnlyMemory<byte>.Empty)).Throws<CryptographicException>();
+  }
+
+  [Test]
+  public async Task Open_WhenTheWrapperReturnsA16ByteKey_RefusesToOpenUnderAes128_NamingTheKeyAsync() {
+    // A body genuinely sealed under a 16-byte key with the descriptor's associated data: AES-GCM would
+    // happily open it as AES-128 even though the descriptor claims AES-256-GCM (#2789).
+    var shortKey = RandomNumberGenerator.GetBytes(16);
+    var wrapper = new FixedKeyWrapper("kek-short", shortKey);
+    var cipher = new AesGcmEnvelopeCipher("kv-test", wrapper);
+    var nonce = RandomNumberGenerator.GetBytes(12);
+    var body = "sealed under a weaker key"u8.ToArray();
+    var sealedBytes = new byte[body.Length + 16];
+    using (var aes = new AesGcm(shortKey, 16)) {
+      aes.Encrypt(nonce, body, sealedBytes.AsSpan(0, body.Length), sealedBytes.AsSpan(body.Length), Encoding.UTF8.GetBytes("whizbang.body:kv-test:kek-short"));
+    }
+    var descriptor = new MessageBodyCipherDescriptor("kv-test", AesGcmEnvelopeCipher.ALGORITHM, "kek-short", nonce, new byte[] { 1 });
+
+    var ex = await Assert.That(async () => await cipher.OpenAsync(sealedBytes, descriptor))
+      .Throws<CryptographicException>()
+      .Because("the descriptor claims AES-256-GCM, so a data key that is not 32 bytes must not open the body");
+    await Assert.That(ex!.Message).Contains("kek-short");
+    await Assert.That(ex.Message).Contains("32");
+  }
+
+  [Test]
+  public async Task Open_ZeroesTheBufferTheWrapperReturnedAsync() {
+    var sealingCipher = _cipher();
+    var sealedBody = await sealingCipher.SealAsync("body"u8.ToArray());
+    var dataKey = (await new LocalAesKeyWrapper("kek-1", _kek).UnwrapAsync(sealedBody.Descriptor.WrappedKey, "kek-1", ReadOnlyMemory<byte>.Empty)).ToArray();
+    var wrapper = new FixedKeyWrapper("kek-1", dataKey);
+    var cipher = new AesGcmEnvelopeCipher("kv-test", wrapper);
+
+    var opened = await cipher.OpenAsync(sealedBody.Bytes, sealedBody.Descriptor);
+
+    await Assert.That(opened.ToArray()).IsEquivalentTo("body"u8.ToArray());
+    await Assert.That(dataKey.All(b => b == 0)).IsTrue()
+      .Because("the unwrapped data key the wrapper handed over must not outlive the open");
+  }
+
+  [Test]
+  public async Task Open_ZeroesTheBufferTheWrapperReturned_EvenWhenTheKeyIsRejectedAsync() {
+    var shortKey = RandomNumberGenerator.GetBytes(16);
+    var cipher = new AesGcmEnvelopeCipher("kv-test", new FixedKeyWrapper("kek-short", shortKey));
+    var descriptor = new MessageBodyCipherDescriptor("kv-test", AesGcmEnvelopeCipher.ALGORITHM, "kek-short", new byte[12], new byte[] { 1 });
+
+    await Assert.That(async () => await cipher.OpenAsync(new byte[32], descriptor)).Throws<CryptographicException>();
+    await Assert.That(shortKey.All(b => b == 0)).IsTrue();
+  }
+
+  // Hands back the same buffer on every unwrap, so a test can see whether the cipher zeroed it.
+  private sealed class FixedKeyWrapper(string keyId, byte[] unwrapped) : IMessageBodyKeyWrapper {
+    public string KeyId { get; } = keyId;
+    public string WrapAlgorithm => LocalAesKeyWrapper.WRAP_ALGORITHM;
+    public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default)
+      => ValueTask.FromResult<ReadOnlyMemory<byte>>(new byte[] { 1 });
+    public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default)
+      => ValueTask.FromResult<ReadOnlyMemory<byte>>(unwrapped);
   }
 
   [Test]

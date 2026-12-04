@@ -54,6 +54,8 @@ public static class ControlPlaneTypeRegistry {
     Register(typeof(OriginPositionsAnswer));
     // An audit rebuild request (#1724) is the same kind of framework request to an origin, with no user behind it.
     Register(typeof(Whizbang.Core.Commands.System.RequestAuditRebuildCommand));
+    // An offloaded-body key re-wrap (#2792) is operator intent with no user behind it, like an audit rebuild.
+    Register(typeof(Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand));
     // The BUNDLE the redelivery control plane ships back, not just the request for it. Missing it
     // meant a failed repair bundle was dead-lettered like domain traffic instead of dropped —
     // which fed the recovery ladder and produced unbounded churn.

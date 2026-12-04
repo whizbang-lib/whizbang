@@ -74,6 +74,13 @@
       "formerNames": []
     },
     {
+      "pinnedId": "eb24513b-472e-4a61-bc8e-e9fc3737dead",
+      "clrTypeName": "Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "ee969fd8-45c3-48cf-ae1e-44ff5987efce",
       "clrTypeName": "Whizbang.Core.Events.System.MigrationBatchCompleted",
       "kind": "event",

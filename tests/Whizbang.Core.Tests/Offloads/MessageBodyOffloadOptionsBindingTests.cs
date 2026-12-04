@@ -40,7 +40,8 @@ public class MessageBodyOffloadOptionsBindingTests {
       ("PassiveSweepClaimWindow", "00:30:00"),
       ("PassiveSweepBatchSize", "250"),
       ("PassiveSweepMaxBatchesPerCycle", "4"),
-      ("DownloadTimeout", "00:00:45"));
+      ("DownloadTimeout", "00:00:45"),
+      ("KeyWrapBudgetWarningFraction", "0.125"));
 
     await Assert.That(options.ProviderName).IsEqualTo("blob");
     await Assert.That(options.SizeThresholdBytes).IsEqualTo(4096L);
@@ -52,6 +53,7 @@ public class MessageBodyOffloadOptionsBindingTests {
     await Assert.That(options.PassiveSweepBatchSize).IsEqualTo(250);
     await Assert.That(options.PassiveSweepMaxBatchesPerCycle).IsEqualTo(4);
     await Assert.That(options.DownloadTimeout).IsEqualTo(TimeSpan.FromSeconds(45));
+    await Assert.That(options.KeyWrapBudgetWarningFraction).IsEqualTo(0.125);
   }
 
   [Test]
@@ -78,7 +80,8 @@ public class MessageBodyOffloadOptionsBindingTests {
       ("PassiveSweepClaimWindow", "later"),
       ("PassiveSweepBatchSize", "many"),
       ("PassiveSweepMaxBatchesPerCycle", "lots"),
-      ("DownloadTimeout", "forever"));
+      ("DownloadTimeout", "forever"),
+      ("KeyWrapBudgetWarningFraction", "a little"));
 
     await Assert.That(options.SizeThresholdBytes).IsEqualTo(defaults.SizeThresholdBytes);
     await Assert.That(options.ActiveCleanup).IsEqualTo(defaults.ActiveCleanup);
@@ -88,6 +91,7 @@ public class MessageBodyOffloadOptionsBindingTests {
     await Assert.That(options.PassiveSweepBatchSize).IsEqualTo(defaults.PassiveSweepBatchSize);
     await Assert.That(options.PassiveSweepMaxBatchesPerCycle).IsEqualTo(defaults.PassiveSweepMaxBatchesPerCycle);
     await Assert.That(options.DownloadTimeout).IsEqualTo(defaults.DownloadTimeout);
+    await Assert.That(options.KeyWrapBudgetWarningFraction).IsEqualTo(defaults.KeyWrapBudgetWarningFraction);
   }
 
   /// <summary>A host without configuration registered keeps the code defaults rather than failing.</summary>

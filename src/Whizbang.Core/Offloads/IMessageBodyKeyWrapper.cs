@@ -18,10 +18,27 @@ public interface IMessageBodyKeyWrapper {
   /// <summary>Identifies the key encryption key on the claim; a vault key URI or a rotation label, never the key.</summary>
   string KeyId { get; }
 
+  /// <summary>
+  /// Names the wrap scheme (for example <see cref="LocalAesKeyWrapper.WRAP_ALGORITHM"/>), recorded on every descriptor
+  /// so a cipher holding several wrappers opens each body with the one that wrapped it. One value per scheme, never per
+  /// key: the key is <see cref="KeyId"/>.
+  /// </summary>
+  string WrapAlgorithm { get; }
+
+  /// <summary>
+  /// How many data keys one key encryption key may wrap before it must be rotated, or null when the scheme sets no
+  /// such limit (a vault or key service that manages its own nonces). Every wrap is counted against it by
+  /// <see cref="MessageBodyKeyWrapBudget"/>, which raises a health warning as the count approaches it.
+  /// </summary>
+  long? WrapLimit => null;
+
   /// <summary>Wraps a data key under the current key encryption key.</summary>
   /// <param name="dataKey">The per-body data key.</param>
+  /// <param name="associatedData">What the wrap must authenticate beside the key id (the cipher binds its name and
+  /// algorithms here); empty for a format 1 seal. A scheme that supports associated data binds it, so unwrapping with
+  /// different associated data fails.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, CancellationToken cancellationToken = default);
+  ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Unwraps a data key wrapped under the key encryption key identified by <paramref name="keyId"/>.
@@ -30,8 +47,9 @@ public interface IMessageBodyKeyWrapper {
   /// </summary>
   /// <param name="wrappedDataKey">The wrapped data key from the claim.</param>
   /// <param name="keyId">The key identifier from the claim.</param>
+  /// <param name="associatedData">The associated data the key was wrapped with.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, CancellationToken cancellationToken = default);
+  ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -43,6 +61,18 @@ public interface IMessageBodyKeyWrapper {
 /// </summary>
 /// <docs>fundamentals/offloads/message-body-store</docs>
 public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
+#pragma warning disable CA1707
+  /// <summary>
+  /// The wrap algorithm this wrapper records: AES-256-GCM key wrapping with a random 96-bit nonce (the JOSE name).
+  /// </summary>
+  public const string WRAP_ALGORITHM = "A256GCMKW";
+  /// <summary>
+  /// The most data keys one key encryption key may wrap: 2^32, the NIST SP 800-38D limit for AES-GCM with random 96-bit
+  /// nonces, past which the chance of a repeated nonce under one key is no longer negligible.
+  /// </summary>
+  public const long RANDOM_NONCE_WRAP_LIMIT = 1L << 32;
+#pragma warning restore CA1707
+
   private const int KEY_BYTES = 32;
   private const int NONCE_BYTES = 12;
   private const int TAG_BYTES = 16;
@@ -64,18 +94,24 @@ public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
   public string KeyId { get; }
 
   /// <inheritdoc />
-  public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, CancellationToken cancellationToken = default) {
+  public string WrapAlgorithm => WRAP_ALGORITHM;
+
+  /// <inheritdoc />
+  public long? WrapLimit => RANDOM_NONCE_WRAP_LIMIT;
+
+  /// <inheritdoc />
+  public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     var wrapped = new byte[NONCE_BYTES + dataKey.Length + TAG_BYTES];
     var nonce = wrapped.AsSpan(0, NONCE_BYTES);
     RandomNumberGenerator.Fill(nonce);
     using var aes = new AesGcm(_keyEncryptionKey, TAG_BYTES);
-    aes.Encrypt(nonce, dataKey.Span, wrapped.AsSpan(NONCE_BYTES, dataKey.Length), wrapped.AsSpan(NONCE_BYTES + dataKey.Length, TAG_BYTES), _associatedData());
+    aes.Encrypt(nonce, dataKey.Span, wrapped.AsSpan(NONCE_BYTES, dataKey.Length), wrapped.AsSpan(NONCE_BYTES + dataKey.Length, TAG_BYTES), _associatedData(associatedData));
     return ValueTask.FromResult<ReadOnlyMemory<byte>>(wrapped);
   }
 
   /// <inheritdoc />
-  public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, CancellationToken cancellationToken = default) {
+  public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     if (!string.Equals(keyId, KeyId, StringComparison.Ordinal)) {
       throw new CryptographicException($"The claim was sealed under key '{keyId}', but this wrapper holds '{KeyId}'.");
@@ -87,9 +123,20 @@ public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
     var keyLength = span.Length - NONCE_BYTES - TAG_BYTES;
     var dataKey = new byte[keyLength];
     using var aes = new AesGcm(_keyEncryptionKey, TAG_BYTES);
-    aes.Decrypt(span[..NONCE_BYTES], span.Slice(NONCE_BYTES, keyLength), span[(NONCE_BYTES + keyLength)..], dataKey, _associatedData());
+    aes.Decrypt(span[..NONCE_BYTES], span.Slice(NONCE_BYTES, keyLength), span[(NONCE_BYTES + keyLength)..], dataKey, _associatedData(associatedData));
     return ValueTask.FromResult<ReadOnlyMemory<byte>>(dataKey);
   }
 
-  private byte[] _associatedData() => System.Text.Encoding.UTF8.GetBytes("whizbang.body-key:" + KeyId);
+  // The key id alone for a format 1 seal (exactly the previous release's wrap); otherwise the key id, a zero byte, and
+  // the caller's associated data.
+  private byte[] _associatedData(ReadOnlyMemory<byte> associatedData) {
+    var keyLabel = System.Text.Encoding.UTF8.GetBytes("whizbang.body-key:" + KeyId);
+    if (associatedData.IsEmpty) {
+      return keyLabel;
+    }
+    var bound = new byte[keyLabel.Length + 1 + associatedData.Length];
+    keyLabel.CopyTo(bound, 0);
+    associatedData.Span.CopyTo(bound.AsSpan(keyLabel.Length + 1));
+    return bound;
+  }
 }

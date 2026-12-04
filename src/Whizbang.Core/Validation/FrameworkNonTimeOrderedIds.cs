@@ -34,6 +34,12 @@ public sealed record NonTimeOrderedId(string Site, int Version, NonTimeOrderedId
 /// <docs>fundamentals/identity/whizbang-ids#framework-ids-that-are-not-time-ordered</docs>
 /// <tests>tests/Whizbang.Core.Tests/Validation/FrameworkNonTimeOrderedIdsTests.cs</tests>
 public static class FrameworkNonTimeOrderedIds {
+  // One statement for both perspective stores, which derive the same row id from the same key (#2797).
+  private const string PERSPECTIVE_ROW_ID =
+    "A perspective row's id: the partition key itself when it is a Guid, otherwise the MD5 of its text. Persisted row "
+    + "identity, so changing the algorithm is a versioned migration that re-keys existing rows; MD5 has no security role "
+    + "here (fundamentals/identity/whizbang-ids#hash-derived-ids). Never a message or stream id.";
+
   /// <summary>The entries, one per minting site.</summary>
   public static IReadOnlyList<NonTimeOrderedId> All { get; } = [
     new("src/Whizbang.Core/Messaging/IntegrityDeliveryId.cs:For", 8, NonTimeOrderedIdUse.NotAMessageId,
@@ -77,10 +83,10 @@ public static class FrameworkNonTimeOrderedIds {
     new("src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs:_defaultMetadata", 4, NonTimeOrderedIdUse.NotAMessageId,
       "The placeholder last-applied event id of a row written outside a perspective run. The idempotency filter compares it "
       + "for equality only (PerspectiveIdempotencyFilter), never for order, and a random v4 equals no event."),
-    new("src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs:_convertPartitionKeyToGuid", 0, NonTimeOrderedIdUse.HashKey,
-      "An MD5 partition key of a perspective row; a hash, never an identity."),
-    new("src/Whizbang.Data.Dapper.Postgres/DapperPostgresPerspectiveStore.cs:_convertPartitionKeyToGuid", 0, NonTimeOrderedIdUse.HashKey,
-      "An MD5 partition key of a perspective row; a hash, never an identity."),
+    new("src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs:_convertPartitionKeyToGuid", 0, NonTimeOrderedIdUse.NotAMessageId,
+      PERSPECTIVE_ROW_ID),
+    new("src/Whizbang.Data.Dapper.Postgres/DapperPostgresPerspectiveStore.cs:_convertPartitionKeyToGuid", 0, NonTimeOrderedIdUse.NotAMessageId,
+      PERSPECTIVE_ROW_ID),
     new("src/Whizbang.Core/Observability/RouteNormalizer.cs:RouteId", 0, NonTimeOrderedIdUse.HashKey,
       "A route's identity for trace storage, a SHA-256 of the normalized route; never a message id."),
     new("src/Whizbang.Core/Messaging/IntegrityDigestMath.cs:SingleMissingEventId", 0, NonTimeOrderedIdUse.HashKey,

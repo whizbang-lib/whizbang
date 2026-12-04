@@ -67,12 +67,20 @@ public static class BodyClaimRehydrator {
 
     var downloadTimeout = offloadOptions?.DownloadTimeout ?? TimeSpan.FromSeconds(100);
     ReadOnlyMemory<byte> downloaded;
+    MessageBodyCipherDescriptor? storedCipher;
     using (var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)) {
       downloadCts.CancelAfter(downloadTimeout);
       try {
-        downloaded = await store.DownloadAsync(claim, options: null, downloadCts.Token);
+        var download = await store.DownloadWithDescriptorAsync(claim, options: null, downloadCts.Token);
+        downloaded = download.Body;
+        storedCipher = download.StoredCipher;
       } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
         throw;  // genuine host shutdown — propagate untouched so the consumer stops cleanly.
+      } catch (CryptographicException ex) {
+        // The descriptor kept beside the body (#2792) is unreadable: altered or corrupted, which a retry cannot fix.
+        return RehydrateResult.DeadLetter(
+          MessageFailureReason.BodyClaimIntegrityFailure,
+          $"The cipher descriptor stored beside the body could not be read: {ex.Message} Provider '{claim.ProviderName}' storage key '{claim.StorageKey}'.");
       } catch (Exception ex) {
         // Transient store/network failure OR a bounded download timeout. Throw (do NOT dead-letter):
         // the body is very likely present on a later attempt, so the transport redelivers the message
@@ -96,6 +104,16 @@ public static class BodyClaimRehydrator {
     // Sealed body (issue #704): the hash above verified the STORED bytes, so nothing unverified
     // reaches the cipher; the authenticated cipher now covers the plaintext.
     if (claim.Cipher is { } descriptor) {
+      // A re-wrap (#2792) moves the stored copy to a newer key, so it is preferred, but only when it describes this very
+      // body: the content hash does not cover it, so only the key id and the wrapped key may differ from the claim's.
+      if (storedCipher is { } stored) {
+        if (!_describesTheSameBody(descriptor, stored)) {
+          return RehydrateResult.DeadLetter(
+            MessageFailureReason.BodyClaimIntegrityFailure,
+            $"The cipher descriptor stored beside the body does not describe the body the claim names (cipher, algorithms, format or nonce differ); it was altered. Provider '{claim.ProviderName}' storage key '{claim.StorageKey}'.");
+        }
+        descriptor = stored;
+      }
       var cipher = serviceProvider.GetKeyedService<IMessageBodyCipher>(descriptor.CipherName);
       if (cipher is null) {
         return RehydrateResult.DeadLetter(
@@ -165,6 +183,14 @@ public static class BodyClaimRehydrator {
 
     return RehydrateResult.Rehydrated(rehydrated, claimPayload.OriginalTypeName, cleanupClaim);
   }
+
+  // Everything but the key id and the wrapped key, which a re-wrap changes, must match the claim's copy.
+  private static bool _describesTheSameBody(MessageBodyCipherDescriptor claimed, MessageBodyCipherDescriptor stored) =>
+    string.Equals(claimed.CipherName, stored.CipherName, StringComparison.Ordinal)
+    && string.Equals(claimed.Algorithm, stored.Algorithm, StringComparison.Ordinal)
+    && string.Equals(claimed.WrapAlgorithm, stored.WrapAlgorithm, StringComparison.Ordinal)
+    && claimed.FormatVersion == stored.FormatVersion
+    && claimed.Nonce.Span.SequenceEqual(stored.Nonce.Span);
 }
 
 /// <summary>

@@ -90,4 +90,64 @@ public interface IMessageBodyStore {
   /// <docs>resilience/managed-resource-health</docs>
   ValueTask<bool> CheckConnectivityAsync(CancellationToken cancellationToken = default)
     => ValueTask.FromResult(true);
+
+  /// <summary>
+  /// Whether this store keeps the cipher descriptor it is given at upload (<see cref="MessageBodyUploadOptions.Cipher"/>)
+  /// beside the body, returns it from <see cref="DownloadWithDescriptorAsync"/>, and lists and replaces it for a re-wrap
+  /// (#2792). The default is <see langword="false"/>: a store written before stored descriptors existed downloads exactly
+  /// as before, and receivers use the claim's descriptor. The built-in stores keep it.
+  /// </summary>
+  /// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+  bool StoresCipherDescriptors => false;
+
+  /// <summary>
+  /// Downloads the body with the cipher descriptor stored beside it, in one request where the provider allows. The
+  /// receiver prefers the stored descriptor over the claim's when it describes the same body, so a body re-wrapped under
+  /// a newer key opens once the old key is gone. The default downloads through <see cref="DownloadAsync"/> and returns no
+  /// stored descriptor.
+  /// </summary>
+  /// <param name="claim">The claim ticket.</param>
+  /// <param name="options">Optional per-call overrides.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The body bytes and the stored descriptor, or null when none is stored.</returns>
+  /// <exception cref="System.Security.Cryptography.CryptographicException">The stored descriptor is unreadable.</exception>
+  /// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+  async Task<MessageBodyDownload> DownloadWithDescriptorAsync(
+      MessageBodyClaim claim, MessageBodyDownloadOptions? options = null, CancellationToken cancellationToken = default)
+    => new(await DownloadAsync(claim, options, cancellationToken).ConfigureAwait(false), StoredCipher: null);
+
+  /// <summary>
+  /// Lists every stored body with the descriptor kept beside it, for a re-wrap. A body with no stored descriptor is listed
+  /// with a null one. The default throws <see cref="NotSupportedException"/>; check <see cref="StoresCipherDescriptors"/>.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+  IAsyncEnumerable<StoredMessageBody> ListStoredBodiesAsync(CancellationToken cancellationToken = default)
+    => throw new NotSupportedException($"Body store '{ProviderName}' does not keep cipher descriptors beside its bodies.");
+
+  /// <summary>
+  /// Replaces the descriptor kept beside a listed body, leaving the body's bytes untouched, only if the body has not
+  /// changed since it was listed (<see cref="StoredMessageBody.Version"/>). The default throws
+  /// <see cref="NotSupportedException"/>; check <see cref="StoresCipherDescriptors"/>.
+  /// </summary>
+  /// <param name="body">The body as listed.</param>
+  /// <param name="descriptor">The re-wrapped descriptor.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns><see langword="true"/> when replaced; <see langword="false"/> when the body changed since it was listed.</returns>
+  /// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+  Task<bool> ReplaceCipherDescriptorAsync(StoredMessageBody body, MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default)
+    => throw new NotSupportedException($"Body store '{ProviderName}' does not keep cipher descriptors beside its bodies.");
 }
+
+/// <summary>A downloaded body and the cipher descriptor stored beside it.</summary>
+/// <param name="Body">The stored bytes; the caller verifies them against the claim's content hash.</param>
+/// <param name="StoredCipher">The descriptor kept beside the body, or null when none is stored.</param>
+/// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+public sealed record MessageBodyDownload(ReadOnlyMemory<byte> Body, MessageBodyCipherDescriptor? StoredCipher);
+
+/// <summary>A stored body as a re-wrap lists it.</summary>
+/// <param name="StorageKey">The body's storage key.</param>
+/// <param name="Cipher">The descriptor kept beside it, or null when none is stored.</param>
+/// <param name="Version">An opaque version of the stored entry (an ETag), so a replacement is refused if the body changed since it was listed.</param>
+/// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+public sealed record StoredMessageBody(string StorageKey, MessageBodyCipherDescriptor? Cipher, string Version);

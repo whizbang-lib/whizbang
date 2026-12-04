@@ -1,0 +1,116 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+#pragma warning disable CA1707
+
+using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Offloads;
+
+namespace Whizbang.Storage.AzureBlob.Integration.Tests;
+
+/// <summary>
+/// The Azure Blob body store keeps the cipher descriptor in the blob's metadata (#2792): it comes back with the
+/// download in the same request, a re-wrap lists and replaces it with an ETag condition, and the blob's bytes never
+/// change. A blob uploaded before stored descriptors existed carries none, and receivers fall back to the claim's.
+/// </summary>
+/// <code-under-test>src/Whizbang.Storage.AzureBlob/AzureBlobMessageBodyStore.cs</code-under-test>
+/// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+[Category("AzureBlob")]
+[Category("Docker")]
+public class AzureBlobStoredDescriptorTests {
+  private static readonly byte[] _k1 = RandomNumberGenerator.GetBytes(32);
+  private static readonly byte[] _k2 = RandomNumberGenerator.GetBytes(32);
+
+  private static AesGcmEnvelopeCipher _cipher(IMessageBodyKeyWrapper wrapper) =>
+    new("kv", wrapper, new AesGcmEnvelopeCipherOptions { SealFormatVersion = 2 });
+
+  private static async Task<(ServiceProvider Provider, IMessageBodyStore Store)> _storeAsync() {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+    var services = new ServiceCollection();
+    services.AddAzuriteOffload("azurite", opts => {
+      opts.ConnectionString = connectionString;
+      opts.ContainerName = $"descriptors-{Guid.NewGuid():N}";
+    });
+    var provider = services.BuildServiceProvider();
+    return (provider, provider.GetRequiredKeyedService<IMessageBodyStore>("azurite"));
+  }
+
+  [Test]
+  public async Task Upload_KeepsTheDescriptorInMetadata_AndDownloadReturnsItWithTheBytesAsync() {
+    var (provider, store) = await _storeAsync();
+    await using var _ = provider;
+    var sealedBody = await _cipher(new LocalAesKeyWrapper("kek-1", _k1)).SealAsync("body"u8.ToArray());
+
+    var claim = await store.UploadAsync(sealedBody.Bytes, "application/json", new MessageBodyUploadOptions { Cipher = sealedBody.Descriptor });
+    var download = await store.DownloadWithDescriptorAsync(claim);
+    var plain = await store.UploadAsync("plain"u8.ToArray(), "application/json");
+    var plainDownload = await store.DownloadWithDescriptorAsync(plain);
+
+    await Assert.That(store.StoresCipherDescriptors).IsTrue();
+    await Assert.That(download.Body.ToArray()).IsEquivalentTo(sealedBody.Bytes.ToArray());
+    await Assert.That(download.StoredCipher!.KeyId).IsEqualTo("kek-1");
+    await Assert.That(download.StoredCipher.WrappedKey.ToArray()).IsEquivalentTo(sealedBody.Descriptor.WrappedKey.ToArray());
+    await Assert.That(plainDownload.StoredCipher).IsNull();
+  }
+
+  [Test]
+  public async Task Rewrap_OverTheStore_MovesTheDescriptor_LeavesTheBytes_AndTheBodyOpensWithoutTheOldKeyAsync() {
+    var (provider, store) = await _storeAsync();
+    await using var _ = provider;
+    var sealedBody = await _cipher(new LocalAesKeyWrapper("kek-1", _k1)).SealAsync("body"u8.ToArray());
+    var claim = await store.UploadAsync(sealedBody.Bytes, "application/json", new MessageBodyUploadOptions {
+      Cipher = sealedBody.Descriptor,
+      Metadata = new Dictionary<string, string> { ["source_service"] = "orders" },
+    });
+    var keyring = new RotatingAesKeyWrapper(new AesKeyEncryptionKey("kek-2", _k2), [new AesKeyEncryptionKey("kek-1", _k1)]);
+
+    var report = await MessageBodyKeyRewrapper.RewrapAsync(store, _cipher(keyring), CancellationToken.None);
+    var download = await store.DownloadWithDescriptorAsync(claim);
+    var opened = await _cipher(new LocalAesKeyWrapper("kek-2", _k2)).OpenAsync(download.Body, download.StoredCipher!);
+
+    await Assert.That(report.Rewrapped).IsEqualTo(1);
+    await Assert.That(download.StoredCipher!.KeyId).IsEqualTo("kek-2");
+    await Assert.That(download.Body.ToArray()).IsEquivalentTo(sealedBody.Bytes.ToArray())
+      .Because("a re-wrap rewrites metadata only; the blob's content and its hash are untouched");
+    await Assert.That(opened.ToArray()).IsEquivalentTo("body"u8.ToArray());
+  }
+
+  [Test]
+  public async Task Replace_ABlobChangedOrGoneSinceItWasListed_IsRefusedAsync() {
+    var (provider, store) = await _storeAsync();
+    await using var _ = provider;
+    var sealedBody = await _cipher(new LocalAesKeyWrapper("kek-1", _k1)).SealAsync("body"u8.ToArray());
+    var claim = await store.UploadAsync(sealedBody.Bytes, "application/json", new MessageBodyUploadOptions { Cipher = sealedBody.Descriptor });
+    var listed = new List<StoredMessageBody>();
+    await foreach (var body in store.ListStoredBodiesAsync()) {
+      listed.Add(body);
+    }
+
+    var first = await store.ReplaceCipherDescriptorAsync(listed[0], sealedBody.Descriptor with { KeyId = "kek-x" });
+    var second = await store.ReplaceCipherDescriptorAsync(listed[0], sealedBody.Descriptor with { KeyId = "kek-y" });
+    await store.DeleteAsync(claim);
+    var gone = await store.ReplaceCipherDescriptorAsync(listed[0], sealedBody.Descriptor);
+
+    await Assert.That(listed.Count).IsEqualTo(1);
+    await Assert.That(listed[0].Cipher!.KeyId).IsEqualTo("kek-1");
+    await Assert.That(first).IsTrue();
+    await Assert.That(second).IsFalse().Because("the listed ETag is stale once the first replacement landed");
+    await Assert.That(gone).IsFalse();
+  }
+
+  [Test]
+  public async Task List_AnEmptyContainerThatDoesNotExistYet_ListsNothingAsync() {
+    var (provider, store) = await _storeAsync();
+    await using var _ = provider;
+    var listed = 0;
+
+    await foreach (var body in store.ListStoredBodiesAsync()) {
+      listed++;
+    }
+
+    await Assert.That(listed).IsEqualTo(0);
+  }
+}

@@ -109,6 +109,15 @@ Releases from before SBOMs were introduced (#1440) do not carry them.
 What Whizbang protects, its threat model and trust boundaries, and what an application can and cannot
 expect from it are described in the [security assurance case](docs/security-assurance-case.md).
 
+## Cryptography and Post-Quantum Readiness
+
+Whizbang implements no public-key cryptography: no RSA and no elliptic curves. Its own cryptography is
+AES-256-GCM envelope encryption for offloaded message bodies, which post-quantum guidance keeps as the
+symmetric baseline. TLS to the broker, the database and HTTP clients comes from the host's .NET runtime and
+operating system crypto library, and package signing from nuget.org and Sigstore. What Whizbang implements,
+what it inherits and from whom, and what to configure for post-quantum TLS are described in
+[Cryptography and post-quantum readiness](https://whizbang-lib.github.io/docs/fundamentals/security/cryptography).
+
 ## Disclosure Policy
 
 When we receive a security bug report, we will:

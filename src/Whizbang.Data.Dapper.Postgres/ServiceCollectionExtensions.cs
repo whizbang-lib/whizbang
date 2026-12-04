@@ -270,6 +270,8 @@ public static class ServiceCollectionExtensions {
     // receptor that rebuilds the requested perspectives, and a whole-perspective blue-green rebuild runs on the
     // background rebuild worker. It had no handler on this driver, so the command rebuilt nothing.
     services.AddRebuildCommandHandling();
+    // The offloaded-body key re-wrap command (#2792), as the EF Core driver registers it.
+    services.AddOffloadedBodyKeyRewrap();
 
     // Reconcile wh_message_type_registry against the compile-time IMessageTypeCatalog.
     // Runs only when the schema was just initialized here (we know the table exists) and
@@ -457,6 +459,8 @@ public static class ServiceCollectionExtensions {
     // receptor that rebuilds the requested perspectives, and a whole-perspective blue-green rebuild runs on the
     // background rebuild worker. It had no handler on this driver, so the command rebuilt nothing.
     services.AddRebuildCommandHandling();
+    // The offloaded-body key re-wrap command (#2792), as the EF Core driver registers it.
+    services.AddOffloadedBodyKeyRewrap();
 
     // See the first overload for the rationale: the prior `services.BuildServiceProvider()`
     // + `using` pattern silently disposed the host's shared ConfigurationManager. Defer

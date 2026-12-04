@@ -46,8 +46,12 @@ Whizbang:BodyOffload:Cipher:KeyEncryptionKey
 Whizbang:BodyOffload:Cipher:KeyId
 Whizbang:BodyOffload:Cipher:PreviousKeyEncryptionKey
 Whizbang:BodyOffload:Cipher:PreviousKeyId
+Whizbang:BodyOffload:Cipher:RetiredKeys:*:KeyEncryptionKey
+Whizbang:BodyOffload:Cipher:RetiredKeys:*:KeyId
+Whizbang:BodyOffload:Cipher:SealFormatVersion
 Whizbang:BodyOffload:CipherName
 Whizbang:BodyOffload:DownloadTimeout
+Whizbang:BodyOffload:KeyWrapBudgetWarningFraction
 Whizbang:BodyOffload:PassiveExpiry
 Whizbang:BodyOffload:PassiveSweepBatchSize
 Whizbang:BodyOffload:PassiveSweepClaimWindow
