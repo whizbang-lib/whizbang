@@ -25,6 +25,7 @@ public class ReadContractSqlTests : EFCoreTestBase {
   private const string VECTORS = "wh_per_rc_items__embedding_vectors";
   private const string READ_ALIAS = "wh_per_rc_items__read";
   private const string WRITE_VIEW = "wh_per_rc_items__rw";
+  private const string EMPTY_JSON_OBJECT = "{}";
   private const string CLR_TYPE = "Rc.Items";
 
   private static readonly float[] _oneTwoThree = [1f, 2f, 3f];
@@ -64,7 +65,7 @@ public class ReadContractSqlTests : EFCoreTestBase {
     await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT);
     await _executeAsync(conn, $"""
       INSERT INTO wh_perspective_registry (clr_type_name, table_name, schema_json, schema_hash, service_name, created_at, updated_at)
-      VALUES ('{CLR_TYPE}', '{CONTRACT}', '{"{}"}', 'h', 'svc', now(), now())
+      VALUES ('{CLR_TYPE}', '{CONTRACT}', '{EMPTY_JSON_OBJECT}', 'h', 'svc', now(), now())
       """);
     await _executeAsync(conn, $"INSERT INTO wh_stored_form_migrations (name, table_name, kind) VALUES ('{CONTRACT}.form', '{CONTRACT}', 'generated')");
 

@@ -24,13 +24,14 @@ public sealed class StorageLayoutMatrixException : Exception {
   public StorageLayoutMatrixException(IReadOnlyList<KeyValuePair<StorageLayout, Exception>> failures)
     : base(_message(failures), failures.Count > 0 ? failures[0].Value : null) {
     Failures = failures;
+    Layouts = [.. failures.Select(f => f.Key)];
   }
 
   /// <summary>Each failing layout with what the body threw, in the order the layouts ran.</summary>
   public IReadOnlyList<KeyValuePair<StorageLayout, Exception>> Failures { get; } = [];
 
   /// <summary>The failing layouts, in the order they ran.</summary>
-  public IReadOnlyList<StorageLayout> Layouts => [.. Failures.Select(f => f.Key)];
+  public IReadOnlyList<StorageLayout> Layouts { get; } = [];
 
   private static string _message(IReadOnlyList<KeyValuePair<StorageLayout, Exception>> failures) {
     ArgumentNullException.ThrowIfNull(failures);
