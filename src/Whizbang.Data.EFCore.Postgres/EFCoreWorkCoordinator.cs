@@ -6844,7 +6844,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
 
     var schema = _resolveSchema(typeof(OutboxRecord));
-    // 576 (#2551): the read that carries each event's version, its stream position. 899 (#2788): and each row's cursor
+    // 576 (#2551): the read that carries each event's version, its stream position. 902 (#2788): and each row's cursor
     // generation, which the drain compares with the cursor it holds.
     var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_with_cursor_generation");
 

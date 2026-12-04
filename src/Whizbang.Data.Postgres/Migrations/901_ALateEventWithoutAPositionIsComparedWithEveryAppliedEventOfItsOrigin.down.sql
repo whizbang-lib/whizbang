@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 898_ALateEventWithoutAPositionIsComparedWithEveryAppliedEventOfItsOrigin.sql (#2788):
+-- The reverse of 901_ALateEventWithoutAPositionIsComparedWithEveryAppliedEventOfItsOrigin.sql (#2788):
 -- _emit_event_store_chain_for_inbox goes back to its 853 definition, which compares a late event without an origin
 -- position with the cursor's last applied event of its origin only. It holds no data.
 

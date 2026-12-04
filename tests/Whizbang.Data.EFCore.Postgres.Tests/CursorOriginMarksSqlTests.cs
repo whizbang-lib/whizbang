@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// that came with one. With the four, the straggler test is the replay's own rule. The completion writes them
 /// in the statement it already runs (the first origin in fixed columns, any other in a jsonb map), a rewind's completion
 /// recomputes them from the events it replayed, and the receive chain's straggler test reads them from the cursor row it
-/// already joins instead of walking the stream (898). A cursor whose marks were never computed whole keeps 898's walk.
+/// already joins instead of walking the stream (901). A cursor whose marks were never computed whole keeps 901's walk.
 /// </summary>
 /// <docs>fundamentals/perspectives/rewind#origin-marks</docs>
 [Category("Shard4")]
@@ -205,7 +205,7 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
   /// The property: over seeded random streams (one or two origins, events with and without positions, any arrival order),
   /// every event delivered and applied in turn, then one more delivered. The replay is the oracle: the newcomer is a
   /// straggler exactly when the replay folds it before an applied event of its origin. The marks declare exactly then,
-  /// never more and never less, and they declare exactly when 898's walk does
+  /// never more and never less, and they declare exactly when 901's walk does
   /// wherever the cursor's fold is the replay's order (no earlier delivery was a straggler applied without its rewind):
   /// there the applied events are exactly those at or below the cursor, and the cursor's last event stands for its
   /// origin's last.
@@ -224,7 +224,7 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
       var foldIsTheReplay = true;
       foreach (var e in events[..^1]) {
         var stored = await s.ReceiveAsync(e.Id, e.Origin, e.Position);
-        // An earlier straggler applied here without its rewind leaves a fold that is not the replay's order, which 898's
+        // An earlier straggler applied here without its rewind leaves a fold that is not the replay's order, which 901's
         // shortcut (the cursor's last event stands for the origin's last in replay order) assumes.
         foldIsTheReplay &= (await s.FlagAsync()).Flag == 0;
         await s.CompleteAsync(last: stored, applied: [stored]);
@@ -239,7 +239,7 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
       var label = $"run {run}: {string.Join(", ", events.Select(e => $"{_idText(e.Id)[^1]}@{e.Position}/{(e.Origin == s.OriginA ? "A" : "B")}"))}";
       await Assert.That(declared).IsEqualTo(needed).Because($"the marks declare exactly when the replay folds the newcomer before an applied event ({label})");
       if (foldIsTheReplay) {
-        await Assert.That(declared).IsEqualTo(walk).Because($"the marks decide as 898's walk does ({label})");
+        await Assert.That(declared).IsEqualTo(walk).Because($"the marks decide as 901's walk does ({label})");
         comparedWith898++;
       }
       scenarios++;
@@ -378,7 +378,7 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
       return (r.GetInt32(0), trigger);
     }
 
-    /// <summary>898's walk for a newcomer, as a query over the same rows: any event of its origin at or below the cursor
+    /// <summary>901's walk for a newcomer, as a query over the same rows: any event of its origin at or below the cursor
     /// that comes after it (a later position when both have one, else a higher id); positions alone when both the newcomer
     /// and the cursor's last event of the origin have one (853).</summary>
     public async Task<bool> WalkWouldDeclareAsync(Guid id, Guid origin, long position) => (bool)(await _scalarAsync("""

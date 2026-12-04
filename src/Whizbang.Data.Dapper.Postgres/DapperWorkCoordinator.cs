@@ -497,7 +497,7 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     var now = DateTimeOffset.UtcNow;
     var results = await connection.QueryAsync<StreamEventRow>(
-      // 576 (#2551): the read that carries each event's version, its stream position; 899 (#2788): and each row's cursor
+      // 576 (#2551): the read that carries each event's version, its stream position; 902 (#2788): and each row's cursor
       // generation.
       $"SELECT * FROM {prefix}get_stream_events_with_cursor_generation(@p_instance_id, @p_stream_ids, @p_now)",
       new { p_instance_id = instanceId, p_stream_ids = streamIds, p_now = now },
@@ -1799,7 +1799,7 @@ internal class StreamEventRow {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
     Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
   public long? out_version { get; set; }
-  // 899 (#2788): the pair's cursor generation; null when it has no cursor.
+  // 902 (#2788): the pair's cursor generation; null when it has no cursor.
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
     Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
   public long? out_cursor_generation { get; set; }

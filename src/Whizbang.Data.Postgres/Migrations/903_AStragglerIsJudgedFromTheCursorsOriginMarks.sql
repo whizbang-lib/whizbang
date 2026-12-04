@@ -1,12 +1,12 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 901_AStragglerIsJudgedFromTheCursorsOriginMarks.sql
+-- Migration: 903_AStragglerIsJudgedFromTheCursorsOriginMarks.sql
 -- Date: 2026-12-04
 -- Description: The perspective cursor keeps per-origin high-water marks of the events its perspective applied, and the
 --              receive chain judges a straggler from them instead of walking the stream (#2788).
 --
---              898 judged a late event without an origin position against every applied event of its origin, walking
+--              901 judged a late event without an origin position against every applied event of its origin, walking
 --              the stream's events at or below the cursor: linear in the stream's length for an event that arrives in
 --              order (4,736 shared buffers at 100,000 applied events, against 853's 4). The cursor now keeps, per
 --              origin, four marks of what its perspective applied: the highest origin position, the highest id, the
@@ -23,13 +23,13 @@
 --                                 the order of the canonical text, so no value is cast to text
 --                _wh_origin_marks_of     the marks of a run's events (a rewind's: of the perspective's events it replayed)
 --                _wh_merged_origin_marks  marks merged into the ones a cursor holds
---                complete_perspective_cursor_work, update_perspective_cursors  copied whole (899) writing the marks in the
+--                complete_perspective_cursor_work, update_perspective_cursors  copied whole (902) writing the marks in the
 --                                 statement that already writes the cursor: merged on a live completion, recomputed and
 --                                 complete on a rewind's (it names a replay frontier); a cursor a pair's first run makes
 --                                 has complete marks
---                _emit_event_store_chain_for_inbox  copied whole (898): complete marks decide from the cursor row; a
+--                _emit_event_store_chain_for_inbox  copied whole (901): complete marks decide from the cursor row; a
 --                                 cursor whose marks are not complete (made by another writer, or before this migration)
---                                 keeps 898's walk until its next rewind recomputes them
+--                                 keeps 901's walk until its next rewind recomputes them
 --
 --              Rolling deploys: an older instance's completions run these functions too (the database holds one
 --              definition), so the marks are written whatever instance completes. No signature changes.
@@ -38,11 +38,11 @@
 --              events it already names by key, and a rewind's completion reads the perspective's events of the stream
 --              once (the rewind read them all already). No statement and no write is added.
 --
---              Number 901: above 899 (#2788's cursor generation) and the 900 an open pull request takes.
+--              Number 903: above 902 (#2788's cursor generation) and the 900 an open pull request takes.
 --
--- Reversal: reversible (the down file restores 899's completion functions and 898's chain, then drops the helpers, the
+-- Reversal: reversible (the down file restores 902's completion functions and 901's chain, then drops the helpers, the
 --           aggregate and the columns; the marks are derived state)
--- Dependencies: 899 (complete_perspective_cursor_work, update_perspective_cursors), 898 (_emit_event_store_chain_for_inbox)
+-- Dependencies: 902 (complete_perspective_cursor_work, update_perspective_cursors), 901 (_emit_event_store_chain_for_inbox)
 -- Objects: wh_perspective_cursors, _wh_greater_uuid, wh_max_uuid, _wh_origin_marks_of, _wh_merged_origin_marks,
 --          complete_perspective_cursor_work, update_perspective_cursors, _emit_event_store_chain_for_inbox
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
@@ -57,8 +57,8 @@ ALTER TABLE __SCHEMA__.wh_perspective_cursors
   ADD COLUMN IF NOT EXISTS marks_complete BOOLEAN;
 
 COMMENT ON COLUMN __SCHEMA__.wh_perspective_cursors.marks_complete IS
-'901 (#2788): true when the origin marks hold every event the perspective applied (the cursor''s first run made it, or a '
-'rewind recomputed them); otherwise the receive chain walks the stream as 898 did.';
+'903 (#2788): true when the origin marks hold every event the perspective applied (the cursor''s first run made it, or a '
+'rewind recomputed them); otherwise the receive chain walks the stream as 901 did.';
 
 -- <docs>fundamentals/perspectives/rewind#origin-marks</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.cs:AFirstCompletion_RecordsEachOriginsMarks_TheFirstInColumns_AnotherInTheMap_AndThemCompleteAsync</tests>
@@ -66,7 +66,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__._wh_greater_uuid(p_held UUID, p_next UUID)
   SELECT GREATEST(p_held, p_next)
 $$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
 
-COMMENT ON FUNCTION __SCHEMA__._wh_greater_uuid(UUID, UUID) IS '901 (#2788): the step of wh_max_uuid.';
+COMMENT ON FUNCTION __SCHEMA__._wh_greater_uuid(UUID, UUID) IS '903 (#2788): the step of wh_max_uuid.';
 
 CREATE OR REPLACE AGGREGATE __SCHEMA__.wh_max_uuid(UUID) (
   SFUNC = __SCHEMA__._wh_greater_uuid,
@@ -76,7 +76,7 @@ CREATE OR REPLACE AGGREGATE __SCHEMA__.wh_max_uuid(UUID) (
 );
 
 COMMENT ON AGGREGATE __SCHEMA__.wh_max_uuid(UUID) IS
-'901 (#2788): the greatest uuid; Postgres has no max(uuid). uuid order is byte order, the canonical text''s order.';
+'903 (#2788): the greatest uuid; Postgres has no max(uuid). uuid order is byte order, the canonical text''s order.';
 
 -- <docs>fundamentals/perspectives/rewind#origin-marks</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.cs:AFirstCompletion_RecordsEachOriginsMarks_TheFirstInColumns_AnotherInTheMap_AndThemCompleteAsync</tests>
@@ -128,7 +128,7 @@ END;
 $$ LANGUAGE plpgsql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_origin_marks_of(UUID, TEXT, UUID[], BIGINT) IS
-'901 (#2788): per origin, the highest position, id, unpositioned id and positioned id of a run''s events (a rewind''s: '
+'903 (#2788): per origin, the highest position, id, unpositioned id and positioned id of a run''s events (a rewind''s: '
 'also the perspective''s events at or below its frontier), with each origin''s first version.';
 
 -- <docs>fundamentals/perspectives/rewind#origin-marks</docs>
@@ -173,10 +173,10 @@ END;
 $$ LANGUAGE plpgsql IMMUTABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_merged_origin_marks(UUID, BIGINT, UUID, UUID, UUID, JSONB, JSONB) IS
-'901 (#2788): origin marks merged into a cursor''s (each the greater): the stream''s first origin in the columns, any '
+'903 (#2788): origin marks merged into a cursor''s (each the greater): the stream''s first origin in the columns, any '
 'other in the map.';
 
--- ── complete_perspective_cursor_work: last word 899, copied whole, writing the origin marks (901) ──
+-- ── complete_perspective_cursor_work: last word 902, copied whole, writing the origin marks (903) ──
 SELECT __SCHEMA__.drop_all_overloads('complete_perspective_cursor_work');
 
 -- Records a perspective run's completion or failure on the stream's cursor (the immediate path; the batched path is
@@ -242,7 +242,7 @@ BEGIN
     AND c.perspective_name = p_perspective_name
   FOR UPDATE OF c;
 
-  -- 899 (#2788): a run that read an older generation applied the stream before a writer asked for a rewind. Its events
+  -- 902 (#2788): a run that read an older generation applied the stream before a writer asked for a rewind. Its events
   -- are marked processed (the rewind replays them from the store), and the cursor is left as it is, flag included.
   IF v_found AND p_generation IS NOT NULL AND v_generation <> p_generation THEN
     UPDATE __SCHEMA__.wh_perspective_events pe
@@ -286,7 +286,7 @@ BEGIN
         rewind_trigger_event_id = CASE WHEN v_keep_flag THEN rewind_trigger_event_id END,
         rewind_flagged_at = CASE WHEN v_keep_flag THEN rewind_flagged_at END,
         rewind_first_flagged_at = CASE WHEN v_keep_flag THEN rewind_first_flagged_at END,
-        -- 901 (#2788): the origin marks of what this run applied, merged; a rewind's recomputed from what it replayed.
+        -- 903 (#2788): the origin marks of what this run applied, merged; a rewind's recomputed from what it replayed.
         (mark_origin, mark_position, mark_id, mark_unpositioned_id, mark_positioned_id, mark_other_origins) = (
           SELECT m.origin, m.pos, m.id, m.uid, m.pid, m.other
           FROM __SCHEMA__._wh_merged_origin_marks(
@@ -308,7 +308,7 @@ BEGIN
     SELECT e.version INTO v_position_version
     FROM __SCHEMA__.wh_event_store e WHERE e.event_id = p_last_event_id AND e.stream_id = p_stream_id;
     IF v_position_version IS NOT NULL THEN
-      -- 901 (#2788): the pair's first run made the cursor, so its marks are complete.
+      -- 903 (#2788): the pair's first run made the cursor, so its marks are complete.
       INSERT INTO __SCHEMA__.wh_perspective_cursors
         (stream_id, perspective_name, last_event_id, status, processed_at, error, replayed_through_commit_sequence,
          mark_origin, mark_position, mark_id, mark_unpositioned_id, mark_positioned_id, mark_other_origins, marks_complete)
@@ -375,10 +375,10 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.complete_perspective_cursor_work(UUID, TEXT, UUID, JSONB, SMALLINT, TEXT, BIGINT, BIGINT) IS
-'901 (#2788): writes the origin marks of what the run applied (a rewind recomputes them, complete). 899 (#2788): with p_generation, a run that read an older cursor generation than the stored one leaves the cursor as it is (a writer asked for a rewind meanwhile) and marks only its events processed. #2366: records a perspective run on its cursor in the stream''s one order (version): never moved back, the replay frontier stored and never lowered, the rewind flag cleared only at or past its trigger or once a replay read it, and a straggler detected by version, never one a replay read. Marks only the reported events processed.';
+'903 (#2788): writes the origin marks of what the run applied (a rewind recomputes them, complete). 902 (#2788): with p_generation, a run that read an older cursor generation than the stored one leaves the cursor as it is (a writer asked for a rewind meanwhile) and marks only its events processed. #2366: records a perspective run on its cursor in the stream''s one order (version): never moved back, the replay frontier stored and never lowered, the rewind flag cleared only at or past its trigger or once a replay read it, and a straggler detected by version, never one a replay read. Marks only the reported events processed.';
 
 
--- ── update_perspective_cursors: last word 899, copied whole, writing the origin marks (901) ──
+-- ── update_perspective_cursors: last word 902, copied whole, writing the origin marks (903) ──
 SELECT __SCHEMA__.drop_all_overloads('update_perspective_cursors');
 
 -- Copied whole from 455 with #2432's delta: a pending row of an event the completion reports its run applied
@@ -431,7 +431,7 @@ BEGIN
   WITH pairs AS (
     SELECT (elem->>__ENVELOPE_FIELD_STREAM_ID__)::UUID AS stream_id, elem->>'PerspectiveName' AS perspective_name,
       max((elem->>'ReplayedThroughCommitSequence')::BIGINT) AS replayed_through,
-      -- 899 (#2788): the newest cursor generation the pair's runs read; null when none names one (an older instance).
+      -- 902 (#2788): the newest cursor generation the pair's runs read; null when none names one (an older instance).
       max((elem->>'Generation')::BIGINT) AS generation
     FROM jsonb_array_elements(p_completed_events) AS elem
     GROUP BY 1, 2
@@ -496,7 +496,7 @@ BEGIN
   ),
   positioned AS (
     SELECT g.stream_id, g.perspective_name, g.is_complete, g.replayed_through, b.event_id, b.version,
-      -- 901 (#2788): the origin marks of the events the pair's runs applied (a rewind's: of what it replayed).
+      -- 903 (#2788): the origin marks of the events the pair's runs applied (a rewind's: of what it replayed).
       __SCHEMA__._wh_origin_marks_of(g.stream_id, g.perspective_name,
         ARRAY(SELECT r.event_id FROM ran r WHERE r.stream_id = g.stream_id AND r.perspective_name = g.perspective_name),
         g.replayed_through) AS new_marks
@@ -515,7 +515,7 @@ BEGIN
         END,
         status = CASE WHEN p.is_complete THEN 2 ELSE pc.status END,
         replayed_through_commit_sequence = GREATEST(pc.replayed_through_commit_sequence, p.replayed_through),
-        -- 901 (#2788): merged into the marks held; a rewind's replace them and make them complete.
+        -- 903 (#2788): merged into the marks held; a rewind's replace them and make them complete.
         (mark_origin, mark_position, mark_id, mark_unpositioned_id, mark_positioned_id, mark_other_origins) = (
           SELECT m.origin, m.pos, m.id, m.uid, m.pid, m.other
           FROM __SCHEMA__._wh_merged_origin_marks(
@@ -529,7 +529,7 @@ BEGIN
         marks_complete = CASE WHEN p.replayed_through IS NOT NULL THEN TRUE ELSE pc.marks_complete END
     FROM positioned p
     WHERE pc.stream_id = p.stream_id AND pc.perspective_name = p.perspective_name
-      -- 899 (#2788): a pair whose runs read an older generation than the stored one is left as it is: a writer asked
+      -- 902 (#2788): a pair whose runs read an older generation than the stored one is left as it is: a writer asked
       -- for a rewind while they applied the stream, and the flag, the trigger and the position stay for it.
       AND NOT EXISTS (
         SELECT 1 FROM pairs f
@@ -537,7 +537,7 @@ BEGIN
           AND f.generation IS NOT NULL AND f.generation <> COALESCE(pc.generation, 0))
     RETURNING pc.stream_id, pc.perspective_name
   )
-  -- 901 (#2788): a cursor the pair's first run makes has complete marks.
+  -- 903 (#2788): a cursor the pair's first run makes has complete marks.
   INSERT INTO __SCHEMA__.wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, replayed_through_commit_sequence,
     mark_origin, mark_position, mark_id, mark_unpositioned_id, mark_positioned_id, mark_other_origins, marks_complete)
   SELECT p.stream_id, p.perspective_name, p.event_id, CASE WHEN p.is_complete THEN 2 ELSE 0 END, p.replayed_through,
@@ -556,12 +556,12 @@ COMMENT ON FUNCTION __SCHEMA__.update_perspective_cursors(JSONB, BOOLEAN) IS
 'present, never past the first unprocessed event and never moved back: created when missing, advanced otherwise. '
 'Status is 2 for every reported pair with no unprocessed work left. #2366: stores the highest replay frontier reported. '
 '531 (#2432): a pending row of an event the completion reports applied (LastEventId, ProcessedEventIds) is no gap and '
-'no unfinished work, so a cursor flushed before its rows still moves. 899 (#2788): a pair whose runs read an older '
-'cursor generation (Generation) than the stored one is left as it is, flag and position included. 901 (#2788): writes the '
+'no unfinished work, so a cursor flushed before its rows still moves. 902 (#2788): a pair whose runs read an older '
+'cursor generation (Generation) than the stored one is left as it is, flag and position included. 903 (#2788): writes the '
 'origin marks of what the runs applied, merged; a rewind''s (ReplayedThroughCommitSequence) recomputed and complete.';
 
 
--- ── _emit_event_store_chain_for_inbox: last word 898, copied whole, with the origin marks (901) ──
+-- ── _emit_event_store_chain_for_inbox: last word 901, copied whole, with the origin marks (903) ──
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
 -- <docs>data/event-store#packed-vectors</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorStorageSqlTests.cs:WritePath_StoresJsonNumbersWhileTheGateIsClosed_AndPackedVectorsOnceItIsOpenAsync</tests>
@@ -1410,7 +1410,7 @@ BEGIN
   -- 574 (#2551): "below the cursor" is the replay's order, never the id. A stored event is appended after everything
   -- the cursor applied, and a replay moves it only within its own origin's slots (#2257), so it is a straggler exactly
   -- when its origin had already delivered a later event the cursor applied: the origin's latest event at or below the
-  -- cursor's version comes after it in the origin's order (origin sequence). 898 (#2788): when either carries none, the
+  -- cursor's version comes after it in the origin's order (origin sequence). 901 (#2788): when either carries none, the
   -- replay's rule for an unpositioned event (#2379), applied to every event of the origin at or below the cursor: one
   -- of them comes after it. A local event, or another origin's, keeps its place and is never one. The earliest straggler, and the earlier of it and an existing trigger, are by stream version; the worker judges
   -- the replay floor from the trigger in the replay's order (ReplayFloor).
@@ -1436,7 +1436,7 @@ BEGIN
     JOIN __SCHEMA__.wh_event_store se ON se.event_id = pe.event_id
     -- The cursor's position: the stream version of its last applied event (a bound on the stream, never a judgment of
     -- which copy of a superseding key is newer, which _wh_supersedes alone decides).
-    -- 901 (#2788): read only for a cursor whose origin marks are not complete (898's walk); one with complete marks
+    -- 903 (#2788): read only for a cursor whose origin marks are not complete (901's walk); one with complete marks
     -- decides from its own row.
     LEFT JOIN LATERAL (
       SELECT ce.version AS through_version FROM __SCHEMA__.wh_event_store ce
@@ -1452,7 +1452,7 @@ BEGIN
       ORDER BY a.version DESC
       LIMIT 1
     ) AS applied ON TRUE
-    -- 901 (#2788): the newcomer's origin's marks, from the cursor row: its fixed columns, or its entry in the map.
+    -- 903 (#2788): the newcomer's origin's marks, from the cursor row: its fixed columns, or its entry in the map.
     CROSS JOIN LATERAL (
       SELECT CASE WHEN c.mark_origin = se.origin_service_id THEN c.mark_position
                   ELSE (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'p')::BIGINT END AS pos,
@@ -1468,7 +1468,7 @@ BEGIN
       AND c.last_event_id IS NOT NULL
       AND se.origin_service_id IS NOT NULL
       AND CASE
-               -- 901 (#2788): complete marks decide by the replay's rule from the cursor row. A positioned newcomer is a
+               -- 903 (#2788): complete marks decide by the replay's rule from the cursor row. A positioned newcomer is a
                -- straggler when an applied position is after its own, or when an applied unpositioned event's id sorts
                -- above both its own and every applied positioned id (the replay then places that event after it); an
                -- unpositioned one, when any applied id of its origin sorts above its own.
@@ -1480,7 +1480,7 @@ BEGIN
                WHEN applied.event_id IS NULL THEN FALSE
                WHEN se.origin_commit_sequence IS NOT NULL AND applied.origin_commit_sequence IS NOT NULL
                THEN se.origin_commit_sequence < applied.origin_commit_sequence
-               -- 898 (#2788): when either side has no position, the replay merges the unpositioned events among all of
+               -- 901 (#2788): when either side has no position, the replay merges the unpositioned events among all of
                -- the origin's events by id (#2379), so the late event is compared with every event of its origin at or
                -- below the cursor, never with the last one alone: it is a straggler when any of them comes after it in
                -- the replay (a later position, both positioned; else a higher id). The walk stops at the first.
