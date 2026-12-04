@@ -9,14 +9,17 @@ using TUnit.Core;
 namespace Whizbang.Generators.Tests;
 
 /// <summary>
-/// A generated runner registers the order guarantee its perspective declares with <c>[PerspectiveOrderGuarantee]</c>
-/// (#2788), under the perspective's name, so the worker knows which pairs' row writes to fence without reflection. A
-/// perspective that declares none registers nothing and takes the service's guarantee.
+/// A generated runner registers its perspective's model and the order guarantee it declares with
+/// <c>[PerspectiveOrderGuarantee]</c> (#2788), under the perspective's name, so the worker knows which pairs' row writes to
+/// fence without reflection. A perspective that declares none registers its model with no guarantee and takes the
+/// service's; the model is what lets the host refuse a service-wide strict guarantee over a model a collective event is
+/// applied to.
 /// </summary>
 /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
 /// <code-under-test>src/Whizbang.Generators/PerspectiveRunnerGenerator.cs</code-under-test>
 public class PerspectiveOrderGuaranteeGeneratorTests {
-  private const string REGISTER = "global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantees.Register(_archivedStreamRowsName, ";
+  private const string REGISTER = "global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantees.Register(_archivedStreamRowsName, "
+    + "typeof(global::TestNamespace.OrderModel), ";
 
   private static string _runner(string attribute) {
     var source = $$"""
@@ -64,9 +67,9 @@ namespace TestNamespace {
 
   [Test]
   [RequiresAssemblyFiles()]
-  public async Task APerspectiveThatDeclaresNone_RegistersNothing_AndTakesTheServicesAsync() {
+  public async Task APerspectiveThatDeclaresNone_RegistersItsModelWithNoGuarantee_AndTakesTheServicesAsync() {
     var runner = _runner("");
 
-    await Assert.That(runner).DoesNotContain("_registerOrderGuarantee");
+    await Assert.That(runner).Contains(REGISTER + "null);");
   }
 }

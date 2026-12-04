@@ -57,6 +57,20 @@ public static class PerspectiveOrderGuarantees {
     _declared[perspectiveName] = declared;
   }
 
+  /// <summary>
+  /// Registers a perspective's model and its declared guarantee, or none (null) to take the service's. Every generated
+  /// runner registers its perspective this way.
+  /// </summary>
+  /// <param name="perspectiveName">The perspective's name, as cursors are keyed by.</param>
+  /// <param name="modelType">The perspective's model.</param>
+  /// <param name="declared">The guarantee it declares, or null.</param>
+  public static void Register(string perspectiveName, Type modelType, PerspectiveOrderGuarantee? declared) {
+    ArgumentNullException.ThrowIfNull(modelType);
+    if (declared is { } guarantee) {
+      Register(perspectiveName, guarantee);
+    }
+  }
+
   /// <summary>Whether the perspective's row writes are fenced by the cursor generation: its declared guarantee, else the service's.</summary>
   /// <param name="perspectiveName">The perspective's name.</param>
   /// <param name="serviceDefault">The service's guarantee (<c>PerspectiveWorkerOptions.OrderGuarantee</c>).</param>
