@@ -181,7 +181,7 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
     await foreach (var blob in pages.ConfigureAwait(false)) {
       yield return new StoredMessageBody(
         // A listed blob always carries its ETag; the version is that ETag's text.
-        blob.Name, MessageBodyCipherDescriptorCodec.Decode(_storedCipher(blob.Metadata)), blob.Properties.ETag.ToString());
+        blob.Name, MessageBodyCipherDescriptorCodec.Decode(_storedCipher(blob.Metadata)), blob.Properties.ETag.GetValueOrDefault().ToString());
     }
   }
 
