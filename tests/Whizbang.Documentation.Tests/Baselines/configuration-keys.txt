@@ -494,6 +494,7 @@ Whizbang:StreamIntegrity:UnownedTypeOriginSilenceDays
 Whizbang:StreamIntegrity:VerifiedPercentGaugeEnabled
 Whizbang:StreamLifecycle:Enabled
 Whizbang:StreamLifecycle:FinalizeGrace
+Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends
 Whizbang:StreamLifecycle:SweepBatchSize
 Whizbang:StreamLifecycle:Types:*:Action
 Whizbang:StreamLifecycle:Types:*:AppendToArchived

@@ -305,6 +305,7 @@ Whizbang:StreamIntegrity:UnownedTypeOriginSilenceDays=7
 Whizbang:StreamIntegrity:VerifiedPercentGaugeEnabled=true
 Whizbang:StreamLifecycle:Enabled=false
 Whizbang:StreamLifecycle:FinalizeGrace=7.00:00:00
+Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends=3
 Whizbang:StreamLifecycle:SweepBatchSize=500
 Whizbang:StreamRateLimiter:CooldownDuration=00:00:30
 Whizbang:StreamRateLimiter:MaxEventsPerWindow=50

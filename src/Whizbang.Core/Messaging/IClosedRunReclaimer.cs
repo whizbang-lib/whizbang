@@ -109,6 +109,12 @@ public enum ClosedRunReclaimStatus {
 
   /// <summary>A status this build does not know, from a newer database function. Nothing is assumed removed.</summary>
   Unrecognized = 8,
+
+  /// <summary>
+  /// A stream of the batch waits for the replay of appends it was restored for (#2802). Nothing was removed; the reclaim
+  /// goes ahead once they have landed.
+  /// </summary>
+  AwaitingReplay = 9,
 }
 
 /// <summary>What one reclaim call did.</summary>
@@ -129,9 +135,9 @@ public sealed record ClosedRunReclaimResult(
 
   /// <summary>
   /// Whether a guard of the removal itself refused, so a later try can succeed: debug mode, unprocessed work, a hold, a
-  /// cursor that still owes, the seal, or a status this build does not know.
+  /// cursor that still owes, the seal, a stream waiting for its replay, or a status this build does not know.
   /// </summary>
   public bool IsDeferred => Status is ClosedRunReclaimStatus.DebugSkipped or ClosedRunReclaimStatus.Blocked
     or ClosedRunReclaimStatus.Held or ClosedRunReclaimStatus.CursorBehind or ClosedRunReclaimStatus.AwaitingSeal
-    or ClosedRunReclaimStatus.Unrecognized;
+    or ClosedRunReclaimStatus.AwaitingReplay or ClosedRunReclaimStatus.Unrecognized;
 }

@@ -28,6 +28,7 @@ internal static class ArchiveOptionsBinder {
   private const string FINALIZE_GRACE_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.FinalizeGrace);
   private const string SWEEP_BATCH_SIZE_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.SweepBatchSize);
   private const string ENABLED_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.Enabled);
+  private const string MAX_RESTORES_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.MaxRestoresForWaitingAppends);
 
   /// <summary>Binds <c>Whizbang:Archive</c>.</summary>
   /// <param name="configuration">The host's configuration.</param>
@@ -64,18 +65,16 @@ internal static class ArchiveOptionsBinder {
   /// <param name="configuration">The host's configuration.</param>
   /// <param name="options">The options to fill.</param>
   /// <exception cref="InvalidOperationException">An <c>AppendToArchived</c> names no policy, <c>FinalizeGrace</c> is not a
-  /// time span of zero or more, or <c>SweepBatchSize</c> is not a whole number of one or more.</exception>
+  /// time span of zero or more, or <c>SweepBatchSize</c> or <c>MaxRestoresForWaitingAppends</c> is not a whole number of
+  /// one or more.</exception>
   internal static void Bind(IConfiguration configuration, StreamLifecycleOptions options) {
     if (configuration[FINALIZE_GRACE_KEY] is { } grace) {
       options.FinalizeGrace = TimeSpan.TryParse(grace, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed >= TimeSpan.Zero
         ? parsed
         : throw new InvalidOperationException($"{FINALIZE_GRACE_KEY} is '{grace}'; it must be a time span of zero or more, such as 7.00:00:00.");
     }
-    if (configuration[SWEEP_BATCH_SIZE_KEY] is { } batch) {
-      options.SweepBatchSize = int.TryParse(batch, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size) && size >= 1
-        ? size
-        : throw new InvalidOperationException($"{SWEEP_BATCH_SIZE_KEY} is '{batch}'; it must be a whole number of 1 or more.");
-    }
+    options.SweepBatchSize = _wholeNumber(SWEEP_BATCH_SIZE_KEY, configuration[SWEEP_BATCH_SIZE_KEY]) ?? options.SweepBatchSize;
+    options.MaxRestoresForWaitingAppends = _wholeNumber(MAX_RESTORES_KEY, configuration[MAX_RESTORES_KEY]) ?? options.MaxRestoresForWaitingAppends;
     if (configuration[ENABLED_KEY] is { } enabled) {
       options.Enabled = bool.TryParse(enabled, out var on)
         ? on
@@ -110,6 +109,13 @@ internal static class ArchiveOptionsBinder {
     null => null,
     _ when TimeSpan.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var span) && span > TimeSpan.Zero => span,
     _ => throw new InvalidOperationException($"{key} is '{value}'; it must be a time span above zero, such as 90.00:00:00."),
+  };
+
+  // A whole number of 1 or more, or null when the key is not set; anything else is refused naming the key.
+  private static int? _wholeNumber(string key, string? value) => value switch {
+    null => null,
+    _ when int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number) && number >= 1 => number,
+    _ => throw new InvalidOperationException($"{key} is '{value}'; it must be a whole number of 1 or more."),
   };
 
   private static long? _positiveCount(string key, string? value) => value switch {

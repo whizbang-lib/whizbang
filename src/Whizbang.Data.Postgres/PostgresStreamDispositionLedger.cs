@@ -47,7 +47,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
     var due = new List<DueStreamDisposition>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      // The SQL answers with the enum's own numbers (0 Ready, 1 Blocked, 2 Held, 3 Done).
+      // The SQL answers with the enum's own numbers (0 Ready, 1 Blocked, 2 Held, 3 Done, 4 AwaitingReplay).
       due.Add(new DueStreamDisposition(reader.GetGuid(0), (StreamDispositionReadiness)reader.GetInt32(1), reader.GetString(2)));
     }
     return due;

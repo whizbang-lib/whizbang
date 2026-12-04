@@ -1,0 +1,451 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
+using NpgsqlTypes;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Archival;
+using Whizbang.Core.Lifecycle;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
+using Whizbang.Data.Postgres;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests;
+
+/// <summary>
+/// A stream restored for the appends waiting on it stays in the hot store until they are replayed (#2802, migration
+/// 900). Before, the restore made the stream eligible at once, the archive step of the same maintenance pass took it
+/// again, and the dead-letter recovery that would have appended to it ran later on its own schedule: the waiting appends
+/// were refused again, a new restore was queued, and every cycle added dead-letter rows for the same messages.
+/// </summary>
+/// <remarks>
+/// One rule decides it, read by every archive, cut and end-of-life path: a stream whose restore request is open
+/// (Pending or Restoring), or that has an AwaitingRestore dead letter due or being replayed, is not eligible. A refusal
+/// of the same append for the same reason updates the dead letter it already has.
+/// </remarks>
+/// <docs>fundamentals/events/archive-store#restore-requests</docs>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/900_ARestoredStreamWaitsForItsReplay.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/PostgresStreamDispositionLedger.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Lifecycle/StreamDispositionStep.cs</code-under-test>
+[Category("Integration")]
+[Category("Shard3")]
+public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
+  private const string EVENT_TYPE = "Probe.Replay.Happened, Probe.Replay";
+  private const string STREAM_TYPE = "Probe.Replay.Happened";
+  private const int AWAITING_RESTORE = 27;
+
+  private static readonly DateTimeOffset _t0 = new(2026, 12, 4, 6, 0, 0, TimeSpan.Zero);
+
+  // ===== The loop: restore, then the archive step of the same pass =====
+
+  [Test]
+  public async Task ARestoredStream_IsNotArchivedAgainInTheSamePass_AndItsWaitingAppendLandsOnTheNextRecoveryAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var control = await _hotStreamAsync(conn);
+
+    await _runRestoreStepAsync();
+    await _makeIdleAsync(conn, stream, control);
+    await _runDispositionStepAsync(_t0.AddDays(30));
+
+    await Assert.That(await _stateAsync(conn, stream)).IsEqualTo("Active")
+      .Because("the stream was restored for the append waiting on it, so it stays hot until that append is replayed");
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L]);
+    await Assert.That(await _stateAsync(conn, control)).IsEqualTo("Archived")
+      .Because("the control: an idle stream of the same type with no restore request is archived under its policy");
+
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.StreamId == stream);
+    var recovered = await recovery.RecoverAsync(due.DeadLetterId);
+
+    await Assert.That(recovered).IsTrue();
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L])
+      .Because("the next recovery appends the waiting write to the stream it was restored for");
+    await Assert.That(await _requestAsync(conn, stream)).IsEqualTo("Restored");
+  }
+
+  [Test]
+  public async Task ARestoredStream_StaysWhileItsReplayIsInFlight_AndIsArchivedAgainUnderItsPolicyOnceNothingWaitsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    await _runRestoreStepAsync();
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.StreamId == stream);
+    await Assert.That(await recovery.RecoverAsync(due.DeadLetterId)).IsTrue();
+    await _makeIdleAsync(conn, stream);
+
+    await _runDispositionStepAsync(_t0.AddDays(30));
+    var whileInFlight = await _stateAsync(conn, stream);
+    await _executeAsync(conn, "SELECT complete_outbox_published(ARRAY[@id]::uuid[], false)", ("id", due.SourceId));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET disposition_due_at = NULL WHERE stream_id = @s", ("s", stream));
+    await _makeIdleAsync(conn, stream);
+    await _runDispositionStepAsync(_t0.AddDays(31));
+
+    await Assert.That(whileInFlight).IsEqualTo("Active")
+      .Because("the replayed append is stored but not yet published, so its dead letter still reads Recovering");
+    await Assert.That(await _deadLetterAsync(conn, stream)).StartsWith("3|")
+      .Because("the control: the publish settled the dead letter Recovered");
+    await Assert.That(await _stateAsync(conn, stream)).IsEqualTo("Archived")
+      .Because("with nothing waiting, the restored stream is the policy's again, like any other");
+  }
+
+  // ===== The rule, at every place that archives, cuts or ends a stream =====
+
+  [Test]
+  public async Task AnArchiveOrACut_OfAStreamWhoseRestoreRequestIsOpen_IsRefusedAwaitingReplayAsync() {
+    await using var conn = await _openAsync();
+    var stream = await _hotStreamAsync(conn, events: 3);
+    var control = await _hotStreamAsync(conn, events: 3);
+    await _executeAsync(conn,
+      "INSERT INTO wh_archive_restore_requests (stream_id, state, requested_at, updated_at) VALUES (@s, 'Pending', @at, @at)",
+      ("s", stream), ("at", _t0));
+
+    var whole = await _store().WriteAsync(ArchiveBatch.WholeStream(stream));
+    var prefix = await _store().WriteAsync(ArchiveBatch.Prefix(stream, 1));
+    var cut = await _truncateAsync(conn, stream, 1);
+    var controlCut = await _truncateAsync(conn, control, 1);
+
+    await Assert.That(whole.Status).IsEqualTo(ArchiveStatus.AWAITING_REPLAY);
+    await Assert.That(prefix.Status).IsEqualTo(ArchiveStatus.AWAITING_REPLAY).Because("a prefix archive cuts through the truncate's guards");
+    await Assert.That(cut).IsEqualTo(ArchiveStatus.AWAITING_REPLAY);
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L, 3L]).Because("nothing moved");
+    await Assert.That(controlCut).IsEqualTo("truncated").Because("a stream with no restore request is cut as before");
+  }
+
+  [Test]
+  public async Task Readiness_OfAStreamWithAReplayDue_IsAwaitingReplay_AndOfAStreamWithNoneIsReadyAsync() {
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var control = await _hotStreamAsync(conn);
+    await _runRestoreStepAsync();
+    var sealedWaiting = await _hotStreamAsync(conn);
+    await _executeAsync(conn,
+      "UPDATE wh_stream_lifecycle SET state = 'Sealed', sealed_at = @at, sealed_reason = 'ended', disposition_due_at = @at WHERE stream_id = @s",
+      ("at", _t0), ("s", sealedWaiting));
+    await _executeAsync(conn,
+      "INSERT INTO wh_archive_restore_requests (stream_id, state, requested_at, updated_at) VALUES (@s, 'Restoring', @at, @at)",
+      ("s", sealedWaiting), ("at", _t0));
+
+    var readiness = await _ledger().GetReadinessAsync([stream, control]);
+    var due = await _ledger().GetDueAsync(_t0.AddDays(1), 10);
+
+    await Assert.That(readiness[stream]).IsEqualTo(StreamDispositionReadiness.AwaitingReplay).Because("its waiting append is due for replay");
+    await Assert.That(readiness[control]).IsEqualTo(StreamDispositionReadiness.Ready);
+    await Assert.That(due.Single(d => d.StreamId == sealedWaiting).Readiness).IsEqualTo(StreamDispositionReadiness.AwaitingReplay)
+      .Because("a scheduled disposition reads the same rule");
+  }
+
+  // ===== A refusal for the same reason updates the dead letter it has =====
+
+  [Test]
+  public async Task ARecoveryRefusedAgainForItsRestore_UpdatesItsDeadLetter_AndAddsNoRowAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var first = await _onlyDeadLetterIdAsync(conn, stream);
+
+    // An operator retries the waiting append while its stream is still archived, twice.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await _executeAsync(conn,
+        "UPDATE wh_dead_letters SET recovery_status = 0, operator_disposition = 0, next_recovery_at = NOW() WHERE stream_id = @s",
+        ("s", stream));
+      _ = await recovery.RecoverAsync(first);
+    }
+
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_dead_letters WHERE stream_id = @s", ("s", stream))).IsEqualTo(1L)
+      .Because("the same append refused for the same reason is one dead letter, however often it is retried");
+    await Assert.That(await _onlyDeadLetterIdAsync(conn, stream)).IsEqualTo(first).Because("the row an operator follows keeps its id");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT failure_count FROM wh_dead_letters WHERE stream_id = @s AND last_failed_at IS NOT NULL", ("s", stream)))
+      .IsEqualTo(3L).Because("the first refusal and the two retries");
+    await Assert.That(await _deadLetterAsync(conn, stream)).IsEqualTo($"2|2|{AWAITING_RESTORE}")
+      .Because("held by its stream's restore request again, as a first refusal is");
+    await Assert.That(await _requestAsync(conn, stream)).IsEqualTo("Pending");
+  }
+
+  [Test]
+  public async Task ARestore_MakesDueOnlyTheNewestDeadLetterOfEachWaitingAppendAsync() {
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var newest = await _onlyDeadLetterIdAsync(conn, stream);
+    // A copy an earlier version left: the same append dead-lettered before, settled for review when it came back.
+    var older = (Guid)TrackedGuid.New();
+    await _executeAsync(conn, """
+      INSERT INTO wh_dead_letters
+        (dead_letter_id, source_table, source_id, stream_id, message_type, envelope, failure_reason, error_text,
+         attempts_when_dlq, dead_lettered_at, generation, recovery_status, operator_disposition)
+      SELECT @older, source_table, source_id, stream_id, message_type, envelope, failure_reason, error_text,
+             attempts_when_dlq, dead_lettered_at - INTERVAL '1 hour', generation, 2, 2
+      FROM wh_dead_letters WHERE dead_letter_id = @newest
+      """, ("older", older), ("newest", newest));
+
+    _ = await _store().RestoreAsync(stream);
+
+    await Assert.That(await _deadLetterStateAsync(conn, newest)).IsEqualTo("0|0").Because("the newest row holds the append");
+    await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|2")
+      .Because("an older copy of the same append stays held, so one restore never replays an append twice");
+  }
+
+  // ===== The loop guard =====
+
+  [Test]
+  public async Task AStreamRestoredItsLimitOfTimesForTheSameWaitingAppend_IsHeldForReview_NotRestoredAgainAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var looping = await _streamWithAWaitingAppendAsync(conn);
+    var within = await _streamWithAWaitingAppendAsync(conn);
+    await _refusedAgainAsync(ctx, conn, looping, times: 2);
+    await _refusedAgainAsync(ctx, conn, within, times: 1);
+    var logger = new CapturingStepLogger();
+    var lifecycle = new StreamLifecycleOptions { MaxRestoresForWaitingAppends = 2 };
+
+    await _runRestoreStepAsync(logger, lifecycle);
+
+    await Assert.That(await _requestAsync(conn, looping)).IsEqualTo("Failed")
+      .Because("its waiting append was refused again after two restores, the limit, so a third is not attempted");
+    await Assert.That(await _requestErrorAsync(conn, looping)).Contains("restored 2 times for the same waiting appends");
+    await Assert.That(await _deadLetterAsync(conn, looping)).IsEqualTo($"2|0|{AWAITING_RESTORE}")
+      .Because("held for review, no longer held by the request: an operator decides");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_dead_letters WHERE stream_id = @s AND operator_notes LIKE '%restored 2 times%'", ("s", looping)))
+      .IsEqualTo(1L).Because("the dead letter carries the reason an operator reads");
+    await Assert.That(await _stateAsync(conn, looping)).IsEqualTo("Archived");
+    await Assert.That(logger.Messages.Count(m => m.Contains(looping.ToString(), StringComparison.Ordinal)
+        && m.Contains("held for review", StringComparison.Ordinal))).IsEqualTo(1);
+    await Assert.That(await _requestAsync(conn, within)).IsEqualTo("Restored")
+      .Because("the control: restored once so far, within the limit, so it is restored again");
+    await Assert.That(await _stateAsync(conn, within)).IsEqualTo("Active");
+  }
+
+  [Test]
+  public async Task WithNoLifecycleOptionsRegistered_TheLimitIsThreeRestoresAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var looping = await _streamWithAWaitingAppendAsync(conn);
+    var within = await _streamWithAWaitingAppendAsync(conn);
+    await _refusedAgainAsync(ctx, conn, looping, times: 3);
+    await _refusedAgainAsync(ctx, conn, within, times: 2);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _requestAsync(conn, looping)).IsEqualTo("Failed");
+    await Assert.That(await _requestAsync(conn, within)).IsEqualTo("Restored");
+  }
+
+  // ===== Helpers =====
+
+  private PostgresStreamDispositionLedger _ledger() =>
+    new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
+
+  private PostgresTableArchiveStore _store() => new(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync);
+
+  private Task _runRestoreStepAsync() => _runRestoreStepAsync(NullLogger<ArchiveRestoreRequestStep>.Instance, lifecycle: null);
+
+  // One cycle of the restore step; with the host's lifecycle options when given, as a host that registers them hands them.
+  private async Task _runRestoreStepAsync(Microsoft.Extensions.Logging.ILogger<ArchiveRestoreRequestStep> logger, StreamLifecycleOptions? lifecycle) {
+    var services = new ServiceCollection();
+    services.AddSingleton(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
+    services.AddSingleton<IArchiveStore>(_store());
+    if (lifecycle is not null) {
+      services.AddSingleton(Options.Create(lifecycle));
+    }
+    await using var provider = services.BuildServiceProvider();
+    var step = new ArchiveRestoreRequestStep(new FakeTimeProvider(_t0.AddHours(2)), logger);
+    await step.RunAsync(provider, CancellationToken.None);
+  }
+
+  // The waiting append retried by an operator while its stream is still archived, and refused again each time.
+  private static async Task _refusedAgainAsync(WorkCoordinationDbContext ctx, NpgsqlConnection conn, Guid stream, int times) {
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var deadLetter = await _onlyDeadLetterIdAsync(conn, stream);
+    for (var attempt = 0; attempt < times; attempt++) {
+      await _executeAsync(conn,
+        "UPDATE wh_dead_letters SET recovery_status = 0, operator_disposition = 0, next_recovery_at = NOW() WHERE stream_id = @s",
+        ("s", stream));
+      _ = await recovery.RecoverAsync(deadLetter);
+    }
+  }
+
+  private static async Task<string> _requestErrorAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT COALESCE(error, '<none>') FROM wh_archive_restore_requests WHERE stream_id = @s";
+    cmd.Parameters.AddWithValue("s", stream);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  // Records each message the step logs.
+  private sealed class CapturingStepLogger : Microsoft.Extensions.Logging.ILogger<ArchiveRestoreRequestStep> {
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
+  }
+
+  // The end-of-life step with the probe type idle after a day and archived at its end of life.
+  private async Task _runDispositionStepAsync(DateTimeOffset now) {
+    var lifecycle = new StreamLifecycleOptions { Enabled = true };
+    lifecycle.Types[STREAM_TYPE] = new StreamTypeLifecycleOptions {
+      AppendToArchived = AppendToArchivedPolicy.AutoRestore,
+      IdleTtl = TimeSpan.FromDays(1),
+      Action = StreamLifecycleAction.Archive,
+    };
+    await using var provider = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(_ledger())
+      .AddSingleton<IArchiveStore>(_store())
+      .AddSingleton(Options.Create(lifecycle))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions()))
+      .BuildServiceProvider();
+    var step = new StreamDispositionStep(new FakeTimeProvider(now), NullLogger<StreamDispositionStep>.Instance);
+    await step.RunAsync(provider, CancellationToken.None);
+  }
+
+  private async Task<NpgsqlConnection> _openAsync() {
+    var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    return conn;
+  }
+
+  // A stream of the probe type that restores on append, archived whole, with one background append refused and waiting
+  // for its restore: dead-lettered AwaitingRestore, held by the stream's Pending restore request.
+  private async Task<Guid> _streamWithAWaitingAppendAsync(NpgsqlConnection conn) {
+    await _syncAsync(conn, [STREAM_TYPE], ["AutoRestore"]);
+    var stream = await _hotStreamAsync(conn);
+    await Assert.That((await _store().WriteAsync(ArchiveBatch.WholeStream(stream))).Status).IsEqualTo(ArchiveStatus.ARCHIVED);
+    _ = await _emitOutboxAsync(conn, _t0.AddMinutes(1), stream, [(Guid)TrackedGuid.New()]);
+    await Assert.That(await _requestAsync(conn, stream)).IsEqualTo("Pending");
+    await Assert.That(await _deadLetterAsync(conn, stream)).IsEqualTo($"2|2|{AWAITING_RESTORE}");
+    return stream;
+  }
+
+  private static async Task<Guid> _hotStreamAsync(NpgsqlConnection conn, int events = 1) {
+    var stream = (Guid)TrackedGuid.New();
+    _ = await _emitOutboxAsync(conn, _t0, stream, [.. Enumerable.Range(0, events).Select(_ => (Guid)TrackedGuid.New())]);
+    return stream;
+  }
+
+  // Each stream's ledger row idle and old as of _t0.
+  private static async Task _makeIdleAsync(NpgsqlConnection conn, params Guid[] streams) {
+    foreach (var stream in streams) {
+      await _executeAsync(conn,
+        "UPDATE wh_stream_lifecycle SET first_appended_at = @t, last_appended_bucket = @t WHERE stream_id = @s",
+        ("t", _t0), ("s", stream));
+    }
+  }
+
+  private static async Task<string> _truncateAsync(NpgsqlConnection conn, Guid stream, long through) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT truncate_status FROM wh_truncate_stream_prefix(@s, @through, FALSE)";
+    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue(nameof(through), through);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task<string> _stateAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT state FROM wh_stream_lifecycle WHERE stream_id = @s";
+    cmd.Parameters.AddWithValue("s", stream);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task<string> _requestAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT state FROM wh_archive_restore_requests WHERE stream_id = @s";
+    cmd.Parameters.AddWithValue("s", stream);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  // The stream's one dead letter as recovery_status|operator_disposition|failure_reason.
+  private static async Task<string> _deadLetterAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT recovery_status || '|' || operator_disposition || '|' || failure_reason FROM wh_dead_letters WHERE stream_id = @s";
+    cmd.Parameters.AddWithValue("s", stream);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task<string> _deadLetterStateAsync(NpgsqlConnection conn, Guid deadLetterId) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT recovery_status || '|' || operator_disposition FROM wh_dead_letters WHERE dead_letter_id = @id";
+    cmd.Parameters.AddWithValue("id", deadLetterId);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task<Guid> _onlyDeadLetterIdAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT dead_letter_id FROM wh_dead_letters WHERE stream_id = @s";
+    cmd.Parameters.AddWithValue("s", stream);
+    return (Guid)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task _syncAsync(NpgsqlConnection conn, string[] types, string[] policies) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT wh_sync_stream_type_policies(@t, @p)";
+    cmd.Parameters.AddWithValue("t", NpgsqlDbType.Array | NpgsqlDbType.Text, types);
+    cmd.Parameters.AddWithValue("p", NpgsqlDbType.Array | NpgsqlDbType.Text, policies);
+    _ = await cmd.ExecuteScalarAsync();
+  }
+
+  // Queues one event per id on the stream, then runs the outbox emit chain over them, as store_outbox_messages does.
+  private static async Task<Guid[]> _emitOutboxAsync(NpgsqlConnection conn, DateTimeOffset now, Guid stream, Guid[] ids) {
+    var instanceId = (Guid)TrackedGuid.New();
+    foreach (var id in ids) {
+      await _executeAsync(conn, """
+        INSERT INTO wh_outbox
+          (message_id, destination, message_type, envelope_type, event_data, metadata, scope,
+           status, attempts, instance_id, lease_expiry, partition_number, stream_id, is_event, flags, created_at)
+        VALUES
+          (@id, 'replay-topic', @type, 'env', jsonb_build_object('p', jsonb_build_object('n', 1)),
+           '{}'::jsonb, NULL, 1, 0, @inst, @lease, 0, @sid, true, 0, @now)
+        """,
+        ("id", id), ("type", EVENT_TYPE), ("inst", instanceId), ("lease", now.AddMinutes(5)), ("sid", stream), ("now", now));
+    }
+    await using var emit = conn.CreateCommand();
+    emit.CommandText = "SELECT _emit_event_store_chain(@ids, @inst, @lease, @now, 10000)";
+    emit.Parameters.AddWithValue(nameof(ids), NpgsqlDbType.Array | NpgsqlDbType.Uuid, ids);
+    emit.Parameters.AddWithValue("inst", instanceId);
+    emit.Parameters.AddWithValue("lease", now.AddMinutes(5));
+    emit.Parameters.AddWithValue(nameof(now), now);
+    _ = await emit.ExecuteScalarAsync();
+    return ids;
+  }
+
+  private static async Task<List<long>> _hotVersionsAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT version FROM wh_event_store WHERE stream_id = @s ORDER BY version";
+    cmd.Parameters.AddWithValue("s", stream);
+    var rows = new List<long>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      rows.Add(reader.GetInt64(0));
+    }
+    return rows;
+  }
+
+  private static async Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    return Convert.ToInt64(await cmd.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    _ = await cmd.ExecuteNonQueryAsync();
+  }
+}

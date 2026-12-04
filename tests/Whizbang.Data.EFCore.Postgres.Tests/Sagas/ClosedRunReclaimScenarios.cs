@@ -217,6 +217,36 @@ internal static class ClosedRunReclaimScenarios {
     await Assert.That(retried.Status).IsEqualTo(ClosedRunReclaimStatus.Reclaimed);
   }
 
+  /// <summary>
+  /// #2802: an item stream restored for an append waiting on it is not purged while the append is due for replay; the
+  /// reclaim defers, and goes ahead once the append has landed.
+  /// </summary>
+  public static async Task AnItemStreamWaitingForItsReplay_DefersAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var run = await _seedRunAsync(conn, items: 2);
+    await _claimAsync(conn, run.ClosedKey, TimeSpan.FromDays(8));
+    var waiting = Guid.CreateVersion7();
+    await _executeAsync(conn, """
+      INSERT INTO wh_dead_letters
+        (dead_letter_id, source_table, source_id, stream_id, message_type, envelope, failure_reason, attempts_when_dlq,
+         generation, recovery_status, next_recovery_at)
+      VALUES ($1, 'wh_outbox', $2, $3, 'Reclaim.Tests.Progress', '{}'::jsonb, 27, 0, 'test/1', 0, NOW())
+      """, waiting, Guid.CreateVersion7(), run.ItemStreams[1]);
+    var before = await _snapshotAsync(conn, run);
+
+    var deferred = await _reclaimAsync(connectionString, run, _grace);
+
+    await Assert.That(deferred.Status).IsEqualTo(ClosedRunReclaimStatus.AwaitingReplay);
+    await Assert.That(deferred.IsDeferred).IsTrue();
+    await Assert.That(await _snapshotAsync(conn, run)).IsEquivalentTo(before);
+
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET recovery_status = 3, recovered_at = NOW() WHERE dead_letter_id = $1", waiting);
+    var retried = await _reclaimAsync(connectionString, run, _grace);
+
+    await Assert.That(retried.Status).IsEqualTo(ClosedRunReclaimStatus.Reclaimed)
+      .Because("once the waiting append has landed, the run's progress is reclaimed as any other");
+  }
+
   /// <summary>A redelivered trigger finds the run reclaimed and changes nothing: no row, no marker, no audit entry.</summary>
   public static async Task Redelivered_IsANoOpAsync(string connectionString) {
     await using var conn = await _openAsync(connectionString);
