@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A test module whose first test never completes and whose next test is queued behind it on the same
+       [NotInParallel] key, so DefaultTestTimeout.Tests.ps1 proves under `dotnet test` that the default test timeout
+       every test project compiles in (tests/DefaultTestTimeout.cs) fails the hung test by name and the module runs
+       on (#2733). Not in shapes.slnx: the coverage shapes never build it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../../../tests/DefaultTestTimeout.cs" Link="DefaultTestTimeout.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
+  </ItemGroup>
+</Project>
