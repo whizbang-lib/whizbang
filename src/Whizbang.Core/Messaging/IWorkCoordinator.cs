@@ -5350,6 +5350,16 @@ public record InboxMessage : Whizbang.Core.Priority.IPrioritized {
   public long SourceCommitSequence { get; init; }
 
   /// <summary>
+  /// #2800: the version the origin appended the event at in its stream, copied from the envelope's
+  /// <see cref="MessageEnvelope{T}.SourceStreamVersion"/>; null from an older producer or for a message that is not an
+  /// event. Persisted into <c>wh_inbox.source_stream_version</c>; it places an event received without a commit sequence
+  /// among its origin's events.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderOriginVersionTests.cs</tests>
+  public long? SourceStreamVersion { get; init; }
+
+  /// <summary>
   /// #1627: for a received order-critical event whose producer named its stream's previous published event, of a type
   /// this service consumes, that event's commit sequence at <see cref="SourceServiceId"/>; null otherwise. The copy into
   /// the event store holds the row until an event of that origin at that position is stored, or
@@ -6211,6 +6221,16 @@ public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
   public string? PredecessorEventType { get; init; }
+
+  /// <summary>
+  /// #2800: the version the event's origin appended it at in its stream, read from the event-store row the fetch joins:
+  /// this store's version for an event written here, the stored origin version for a received event forwarded from here.
+  /// Present whether or not the event is stamped, so the drain puts a position on the wire for an event it publishes
+  /// before its stamp. Null for a command, or a forwarded event whose origin sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxOriginVersionSqlTests.cs:Fetch_AnEventWrittenHere_ReturnsItsStreamVersion_StampedOrNotAsync</tests>
+  public long? OriginStreamVersion { get; init; }
 
   /// <summary>
   /// Slice 1 of release/v0.648.0-alpha.1 — the row's existing <c>wh_outbox.error</c>
