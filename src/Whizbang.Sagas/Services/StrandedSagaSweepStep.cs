@@ -36,6 +36,9 @@ public sealed partial class StrandedSagaSweepStep(ILogger<StrandedSagaSweepStep>
     TypeNameFormatter.Format(typeof(SagaReclaimDueEvent)),
   ];
 
+  /// <summary>How many closed claims one pass of the closed-run scan reads (#2762), armed or not.</summary>
+  internal const int CLOSED_RUN_SCAN_WINDOW = 500;
+
   /// <inheritdoc />
   public string Name => "stranded-saga-sweep";
 

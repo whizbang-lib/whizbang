@@ -128,12 +128,77 @@ internal sealed class ClaimTableEmitter(ClaimTable claims) : ISagaEventEmitter {
     return Task.FromResult(Reclaimer?.Invoke(request));
   }
 
+  // ── Runs in a tenant ───────────────────────────────────────────────────
+
+  private readonly AsyncLocal<string?> _tenant = new();
+
+  /// <summary>The tenant each published event was published in, as <see cref="RunInTenantAsync{TResult}"/> set it.</summary>
+  public Dictionary<IEvent, string?> PublishedInTenant { get; } = [];
+
+  public async Task<TResult> RunInTenantAsync<TResult>(string? tenantId, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(work);
+    var outer = _tenant.Value;
+    _tenant.Value = tenantId;
+    try {
+      return await work(cancellationToken);
+    } finally {
+      _tenant.Value = outer;
+    }
+  }
+
+  // ── The closed-run scan, read from the claim table as the Postgres function reads it ──
+
+  /// <summary>
+  /// The closing event of each run, by run id: its tenant and entity, what the scan reads beside the closed claim. A run
+  /// with none here reads as having no tenant and the empty entity.
+  /// </summary>
+  public Dictionary<Guid, (string? TenantId, Guid EntityId)> ClosingEvents { get; } = [];
+
+  /// <summary>When set, the emitter stands in for one with no reclaimer: the scan cannot tell.</summary>
+  public bool CannotScan { get; init; }
+
+  /// <summary>When set, the scan throws it.</summary>
+  public Exception? ScanFails { get; set; }
+
+  /// <summary>Every scan's arguments, in order.</summary>
+  public List<(string? After, int Window)> Scans { get; } = [];
+
+  public Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, CancellationToken cancellationToken) {
+    lock (_lock) {
+      Scans.Add((after, window));
+    }
+    if (ScanFails is { } fails) {
+      return Task.FromException<ClosedRunScan?>(fails);
+    }
+    if (CannotScan) {
+      return Task.FromResult<ClosedRunScan?>(null);
+    }
+    const string closed = "saga-closed:";
+    var read = Claims.Rows
+      .Where(r => r.Key.StartsWith(closed, StringComparison.Ordinal) && (after is null || string.CompareOrdinal(r.Key, after) > 0))
+      .OrderBy(r => r.Key, StringComparer.Ordinal)
+      .Take(window)
+      .ToList();
+    var unarmed = new List<UnarmedClosedRun>();
+    foreach (var row in read) {
+      var rest = row.Key[closed.Length..];
+      var split = rest.LastIndexOf(':');
+      if (split <= 0 || !Guid.TryParse(rest[(split + 1)..], out var runId) || Claims.IsHeld("saga-reclaim:" + rest)) {
+        continue;
+      }
+      var (tenant, entity) = ClosingEvents.TryGetValue(runId, out var closing) ? closing : (null, Guid.Empty);
+      unarmed.Add(new UnarmedClosedRun(rest[..split], runId, row.ClaimedAt, tenant, entity));
+    }
+    return Task.FromResult<ClosedRunScan?>(new ClosedRunScan(unarmed, read.Count < window ? null : read[^1].Key));
+  }
+
   private void _record(IEvent eventData) {
     if (FailPublishing is { } failing && failing.IsInstanceOfType(eventData)) {
       throw new InvalidOperationException($"publishing {failing.Name} fails");
     }
     lock (_lock) {
       _published.Add(eventData);
+      PublishedInTenant[eventData] = _tenant.Value;
     }
   }
 }

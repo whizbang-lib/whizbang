@@ -30,7 +30,59 @@ public interface IClosedRunReclaimer {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What the call did, or why it did nothing.</returns>
   Task<ClosedRunReclaimResult> ReclaimAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Reads the next window of closed runs straight from their retained closed claims, in key order, and names the ones
+  /// whose reclaim was never armed: a closed claim (<c>saga-closed:{sagaName}:{runId}</c>) with no reclaim claim
+  /// (<c>saga-reclaim:{sagaName}:{runId}</c>) beside it.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// For the stranded-saga sweep, so a closed run is reached whatever saga it belongs to and whatever its service's own
+  /// listing returns (#2762): a run closed before reclaiming existed, or whose trigger failed to publish, keeps its
+  /// progress until something arms its trigger.
+  /// </para>
+  /// <para>
+  /// Bounded: one call reads at most <paramref name="window"/> closed claims after <paramref name="after"/>, armed or not,
+  /// so its cost does not grow with the claims kept for good. A read only, on the maintenance path; it adds no write
+  /// anywhere. Each unarmed run carries its closing event's tenant and entity, the scope its trigger is published in.
+  /// </para>
+  /// <para>
+  /// The default, for a reclaimer written before this existed, cannot tell and returns <see langword="null"/>; the sweep
+  /// then arms nothing from the claims.
+  /// </para>
+  /// </remarks>
+  /// <param name="after">The claim key the previous window ended at, or <see langword="null"/> to start from the first.</param>
+  /// <param name="window">The most closed claims one call reads; positive.</param>
+  /// <param name="closingEventType">The closing event's type in its stored form, which names the event the tenant and entity are read from.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The window's unarmed runs and where the next window starts, or <see langword="null"/> when this cannot be told.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClosedRunReclaimTests.cs:Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync</tests>
+  Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, string closingEventType, CancellationToken cancellationToken = default)
+    => Task.FromResult<ClosedRunScan?>(null);
 }
+
+/// <summary>One window of the closed-run scan (<see cref="IClosedRunReclaimer.ScanClosedRunsAsync"/>).</summary>
+/// <param name="Unarmed">The window's closed runs whose reclaim was never armed, in key order.</param>
+/// <param name="ResumeAfter">
+/// The last claim key the window read, where the next window starts; <see langword="null"/> when the window reached the
+/// end of the closed claims, so the next one starts again from the first.
+/// </param>
+/// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync</tests>
+public sealed record ClosedRunScan(IReadOnlyList<UnarmedClosedRun> Unarmed, string? ResumeAfter);
+
+/// <summary>A closed run whose reclaim was never armed, as the closed-run scan read it.</summary>
+/// <param name="SagaName">The saga the run belongs to, from its closed claim's key.</param>
+/// <param name="RunId">The run's stream id, from its closed claim's key.</param>
+/// <param name="ClosedAt">When the closed claim was taken, on the database clock: when the books closed.</param>
+/// <param name="TenantId">The tenant of the run's closing event, or <see langword="null"/> when it has none or none is found.</param>
+/// <param name="EntityId">The run's entity, from its closing event; the empty id when that cannot be read.</param>
+/// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync</tests>
+public sealed record UnarmedClosedRun(string SagaName, Guid RunId, DateTimeOffset ClosedAt, string? TenantId, Guid EntityId);
 
 /// <summary>What happens to a closed run's progress once its grace has passed.</summary>
 /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>

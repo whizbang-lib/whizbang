@@ -58,6 +58,10 @@ public sealed class PostgresClosedRunReclaimer(
       reader.GetInt64(3));
   }
 
+  /// <inheritdoc />
+  public Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, string closingEventType, CancellationToken cancellationToken = default)
+    => Task.FromResult<ClosedRunScan?>(null);
+
   /// <summary>The disposition as the function names it.</summary>
   /// <param name="disposition">The disposition.</param>
   internal static string DispositionName(ClosedRunDisposition disposition) =>

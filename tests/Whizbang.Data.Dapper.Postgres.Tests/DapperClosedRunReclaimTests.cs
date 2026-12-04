@@ -67,6 +67,15 @@ public class DapperClosedRunReclaimTests : PostgresTestBase {
   public Task Reclaim_ItemBatchWithoutTheRunStream_PurgesOnlyTheItemsAsync() => ClosedRunReclaimScenarios.ItemBatchWithoutTheRunStream_PurgesOnlyTheItemsAsync(ConnectionString);
 
   [Test]
+  public Task Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync() => ClosedRunReclaimScenarios.Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync(ConnectionString);
+
+  [Test]
+  public Task Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync() => ClosedRunReclaimScenarios.Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync(ConnectionString);
+
+  [Test]
+  public Task Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync() => ClosedRunReclaimScenarios.Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync(ConnectionString);
+
+  [Test]
   public Task Reclaim_UnknownDisposition_IsRefusedAsync() => ClosedRunReclaimScenarios.UnknownDisposition_IsRefusedAsync(ConnectionString);
 
   [Test]

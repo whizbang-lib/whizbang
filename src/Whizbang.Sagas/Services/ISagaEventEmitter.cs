@@ -193,4 +193,21 @@ public interface ISagaEventEmitter {
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ReclaimClosedRunAsync_PassesTheRequestToTheReclaimer_OrReturnsNullWithoutOneAsync</tests>
   Task<ClosedRunReclaimResult?> ReclaimClosedRunAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken)
     => Task.FromResult<ClosedRunReclaimResult?>(null);
+
+  /// <summary>
+  /// Reads the next window of closed runs from their closed claims through the driver's <see cref="IClosedRunReclaimer"/>,
+  /// naming the ones whose reclaim was never armed (#2762).
+  /// </summary>
+  /// <remarks>
+  /// The default, for an emitter with no reclaimer (no Postgres driver), cannot tell and returns <see langword="null"/>;
+  /// the stranded-saga sweep then arms nothing from the claims.
+  /// </remarks>
+  /// <param name="after">Where the previous window ended, or <see langword="null"/> to start from the first.</param>
+  /// <param name="window">The most closed claims one call reads; positive.</param>
+  /// <param name="cancellationToken">Cancels the read.</param>
+  /// <returns>The window's unarmed runs and where the next starts, or <see langword="null"/> when this cannot be told.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScanClosedRunsAsync_AsksTheReclaimerForTheClosingEventsType_OrReturnsNullWithoutOneAsync</tests>
+  Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, CancellationToken cancellationToken)
+    => Task.FromResult<ClosedRunScan?>(null);
 }
