@@ -83,6 +83,7 @@ public class StrictPerspectiveCollectiveValidatorTests {
   [Test]
   public async Task TheCollectiveRegistration_AddsTheCheck_TurnkeyAsync() {
     var collection = new ServiceCollection();
+    collection.AddLogging();
     collection.AddCollectiveApplyRegistryContribution<EmptyRegistry>();
     await using var services = collection.BuildServiceProvider();
 

@@ -199,7 +199,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     var writeMode = _resolveWriteMode(classSymbol);
 
     // #2788: the order guarantee a perspective declares with [PerspectiveOrderGuarantee], or -1 to take the service's.
-    var orderGuarantee = _resolveOrderGuarantee(classSymbol);
+    var orderGuarantee = ResolveOrderGuarantee(classSymbol);
 
     // Find StreamId property on model
     var streamKeyPropertyName = _findModelStreamIdProperty(modelType);
@@ -414,7 +414,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// Reads [PerspectiveOrderGuarantee] on the perspective class (#2788): the declared guarantee's value, or -1 when the
   /// class declares none (it then takes the service's).
   /// </summary>
-  private static int _resolveOrderGuarantee(INamedTypeSymbol classSymbol) =>
+  internal static int ResolveOrderGuarantee(INamedTypeSymbol classSymbol) =>
     classSymbol.GetAttributes()
       .Where(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "PerspectiveOrderGuaranteeAttribute" or "PerspectiveOrderGuarantee")
       .Select(static a => a.ConstructorArguments)
@@ -640,14 +640,13 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerWriteMode() =>\n"
         + "      global::Whizbang.Core.Perspectives.PerspectiveWriteModes.Register(_archivedStreamRowsName, "
         + (perspective.WriteMode >= 0 ? $"(global::Whizbang.Core.Perspectives.PerspectiveWriteMode){perspective.WriteMode});" : "null);"));
-    // #2788: a declared order guarantee registers itself turnkey, like the archived-rows policy; no declaration emits
-    // nothing, and the perspective takes the service's guarantee.
+    // #2788: every generated runner registers its perspective's model and declared order guarantee (null to take the
+    // service's), turnkey like the write mode, so the host can refuse a strict perspective a collective is applied to.
     result = TemplateUtilities.ReplaceRegion(result, "ORDER_GUARANTEE_REGISTRATION",
-        perspective.OrderGuarantee >= 0
-          ? "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerOrderGuarantee() =>\n"
-            + "      global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantees.Register(_archivedStreamRowsName, "
-            + $"(global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantee){perspective.OrderGuarantee});"
-          : "");
+        "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerOrderGuarantee() =>\n"
+        + "      global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantees.Register(_archivedStreamRowsName, "
+        + $"typeof({modelTypeName}), "
+        + (perspective.OrderGuarantee >= 0 ? $"(global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantee){perspective.OrderGuarantee});" : "null);"));
     // Stream groups register turnkey like the TTL and the cap: one [ModuleInitializer] per
     // membership, decoded from the compact spec, so the maintenance cascade can compute the
     // eviction closure without reflection.

@@ -48,6 +48,7 @@ public sealed class PerspectiveOrderGuaranteeAttribute(PerspectiveOrderGuarantee
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs</tests>
 public static class PerspectiveOrderGuarantees {
   private static readonly ConcurrentDictionary<string, PerspectiveOrderGuarantee> _declared = new(StringComparer.Ordinal);
+  private static readonly ConcurrentDictionary<string, Type> _models = new(StringComparer.Ordinal);
 
   /// <summary>Registers a perspective's declared guarantee.</summary>
   /// <param name="perspectiveName">The perspective's name, as cursors are keyed by.</param>
@@ -65,11 +66,26 @@ public static class PerspectiveOrderGuarantees {
   /// <param name="modelType">The perspective's model.</param>
   /// <param name="declared">The guarantee it declares, or null.</param>
   public static void Register(string perspectiveName, Type modelType, PerspectiveOrderGuarantee? declared) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(perspectiveName);
     ArgumentNullException.ThrowIfNull(modelType);
+    _models[perspectiveName] = modelType;
     if (declared is { } guarantee) {
       Register(perspectiveName, guarantee);
     }
   }
+
+  /// <summary>
+  /// The registered perspectives of <paramref name="modelType"/> that never show a stale order: those that declare it, and
+  /// those that declare nothing when the service's guarantee is <see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/>.
+  /// </summary>
+  /// <param name="modelType">The model.</param>
+  /// <param name="serviceDefault">The service's guarantee.</param>
+  /// <returns>Their names, in name order.</returns>
+  public static IReadOnlyList<string> StrictPerspectivesOf(Type modelType, PerspectiveOrderGuarantee serviceDefault) =>
+    [.. _models
+      .Where(m => m.Value == modelType && NeverShowsStaleOrder(m.Key, serviceDefault))
+      .Select(static m => m.Key)
+      .Order(StringComparer.Ordinal)];
 
   /// <summary>Whether the perspective's row writes are fenced by the cursor generation: its declared guarantee, else the service's.</summary>
   /// <param name="perspectiveName">The perspective's name.</param>
