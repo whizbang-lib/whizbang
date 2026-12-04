@@ -43,4 +43,7 @@ public sealed record MessageBodyUploadOptions {
   /// typed options don't cover; providers document the keys they recognize.
   /// </summary>
   public IReadOnlyDictionary<string, object?>? ProviderHints { get; init; }
+
+  /// <summary>SCAFFOLD</summary>
+  public MessageBodyCipherDescriptor? Cipher { get; init; }
 }

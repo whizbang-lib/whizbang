@@ -90,4 +90,26 @@ public interface IMessageBodyStore {
   /// <docs>resilience/managed-resource-health</docs>
   ValueTask<bool> CheckConnectivityAsync(CancellationToken cancellationToken = default)
     => ValueTask.FromResult(true);
+
+  /// <summary>SCAFFOLD</summary>
+  bool StoresCipherDescriptors => false;
+
+  /// <summary>SCAFFOLD</summary>
+  async Task<MessageBodyDownload> DownloadWithDescriptorAsync(
+      MessageBodyClaim claim, MessageBodyDownloadOptions? options = null, CancellationToken cancellationToken = default)
+    => new(await DownloadAsync(claim, options, cancellationToken).ConfigureAwait(false), StoredCipher: null);
+
+  /// <summary>SCAFFOLD</summary>
+  IAsyncEnumerable<StoredMessageBody> ListStoredBodiesAsync(CancellationToken cancellationToken = default)
+    => throw new NotSupportedException($"Body store '{ProviderName}' does not keep cipher descriptors beside its bodies.");
+
+  /// <summary>SCAFFOLD</summary>
+  Task<bool> ReplaceCipherDescriptorAsync(StoredMessageBody body, MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default)
+    => throw new NotSupportedException($"Body store '{ProviderName}' does not keep cipher descriptors beside its bodies.");
 }
+
+/// <summary>SCAFFOLD</summary>
+public sealed record MessageBodyDownload(ReadOnlyMemory<byte> Body, MessageBodyCipherDescriptor? StoredCipher);
+
+/// <summary>SCAFFOLD</summary>
+public sealed record StoredMessageBody(string StorageKey, MessageBodyCipherDescriptor? Cipher, string Version);
