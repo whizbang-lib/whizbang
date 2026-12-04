@@ -157,6 +157,15 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   public IReadOnlyList<Guid>? WrittenHereCandidates { get; init; }
+
+  /// <summary>
+  /// #2816: on a type-level audit ask, the seal the asker holds on this origin when it asks: how far it has verified the
+  /// origin's history. The origin records it as the asker's seal (<c>Sealing:CutWaitsForConsumers</c> reads it). A walk
+  /// that continues past an unverified window asks from where that window stopped, so the window's start is not the seal.
+  /// Null from an asker that predates the field; the origin then records the start of the first window of an audit only.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-consumer-reports-the-seal-it-holds</docs>
+  public long? ConsumerSealedThrough { get; init; }
 }
 
 /// <summary>

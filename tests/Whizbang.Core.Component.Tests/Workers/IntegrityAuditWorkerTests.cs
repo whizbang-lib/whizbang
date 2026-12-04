@@ -378,6 +378,28 @@ public class IntegrityAuditWorkerTests {
       .Because("a sweep's answer passes the same generation guard as a windowed one");
   }
 
+  /// <summary>
+  /// #2816: every ask reports the seal this service holds on the origin, so the origin records how far this service has
+  /// verified, never where an ask happens to start (a sweep reaches below the seal; a walk goes on above it).
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task EveryCycle_ReportsTheSealThisServiceHoldsOnTheOriginAsync(bool sweep) {
+    var coordinator = new AuditCoordinator { SealedThrough = 123 };
+    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", clock.GetUtcNow(), "origin-a.requests");
+    var transport = new CaptureTransport();
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), transport,
+      new StreamIntegrityOptions { FullSweepEveryNthAudit = sweep ? 1 : 0, FullHistoryCompare = { Enabled = true }, SealRecheck = { Enabled = true } }, tracker, clock: clock);
+
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(_deserializeRequest(transport.Published.Single().Envelope).ConsumerSealedThrough).IsEqualTo(123L)
+      .Because("the origin records the seal this service holds, whatever window the ask starts at");
+  }
+
   [Test]
   public async Task FirstContact_NamesNoOriginGenerationAsync() {
     var coordinator = new AuditCoordinator();

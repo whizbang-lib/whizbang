@@ -3290,6 +3290,14 @@ public partial class IntegrityManifestReceptorTests {
 
     public Task<long> GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
       Task.FromResult(Seal);
+
+    /// <summary>#2816: each consumer seal this origin recorded, in order.</summary>
+    public List<(string Requester, long SealedThrough)> ConsumerSealsRecorded { get; } = [];
+
+    public Task RecordConsumerSealAsync(string requesterService, long sealedThrough, CancellationToken cancellationToken = default) {
+      ConsumerSealsRecorded.Add((requesterService, sealedThrough));
+      return Task.CompletedTask;
+    }
     public long OriginGeneration { get; set; }
     public bool SealGenerationCoherent { get; set; } = true;
 
