@@ -345,6 +345,38 @@ public class ReadContractSqlTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync<string>(conn, $"SELECT label FROM {CONTRACT} WHERE id = @id", ("id", id))).IsEqualTo("kept");
   }
 
+  [Test]
+  public async Task ClearReadModels_EmptiesEachStore_NamedByItsReadModel_AndTheContractStillRefusesWritesAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT);
+    await _insertAsync(conn, CONTRACT, Guid.CreateVersion7(), null);
+    _ = await _followRenamesAsync(conn);
+    _ = await _closeAsync(conn);
+    await _insertAsync(conn, STORE, Guid.CreateVersion7(), null);
+
+    // A test fixture's reset, as it was written before the read contract: the name is a view now.
+    var truncate = await Assert.ThrowsAsync<PostgresException>(() => _executeAsync(conn, $"TRUNCATE TABLE {CONTRACT} CASCADE"));
+    var cleared = await _scalarAsync<int>(conn, $"SELECT wh_clear_read_models(ARRAY['{CONTRACT}'])");
+    var again = await _scalarAsync<int>(conn, $"SELECT wh_clear_read_models(ARRAY['{STORE}', '{CONTRACT}'])");
+    var write = await Assert.ThrowsAsync<PostgresException>(() => _insertAsync(conn, CONTRACT, Guid.CreateVersion7(), null));
+
+    await Assert.That(truncate!.SqlState).IsEqualTo("42809").Because("control: TRUNCATE of a read model's name meets the view");
+    await Assert.That(cleared).IsEqualTo(1);
+    await Assert.That(again).IsEqualTo(1).Because("the read model's name and its store's are one read model");
+    await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM {STORE}")).IsEqualTo(0L);
+    await Assert.That(write!.MessageText).Contains("read-only").Because("clearing changes nothing about who writes the rows");
+  }
+
+  [Test]
+  public async Task ClearReadModels_RefusesANameThatIsNoReadModel_NamingItAsync() {
+    await using var conn = await _openAsync();
+
+    var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+      _executeAsync(conn, "SELECT wh_clear_read_models(ARRAY['wh_outbox'])"));
+
+    await Assert.That(refused!.MessageText).Contains("wh_outbox").And.Contains("not a read model");
+  }
+
   // ===== helpers =====
 
   private static string _payload(string? readAlias) =>
