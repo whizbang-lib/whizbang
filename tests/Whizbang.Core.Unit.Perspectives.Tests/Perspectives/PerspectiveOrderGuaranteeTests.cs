@@ -76,6 +76,7 @@ public class PerspectiveOrderGuaranteeTests {
     await Assert.That(unfenced.CursorFence).IsNull().Because("a write prepared with no fence in scope carries none");
     await Assert.That(write.ForSink(new object()).CursorFence).IsEqualTo(fence);
     await Assert.That(unfenced.FollowedBy(write).CursorFence).IsEqualTo(fence).Because("the later write's fence is the one that applies");
+    await Assert.That(write.FollowedBy(unfenced).CursorFence).IsEqualTo(fence).Because("a later write with no fence keeps the earlier one's");
   }
 
   [Test]
