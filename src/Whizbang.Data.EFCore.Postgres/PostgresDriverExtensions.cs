@@ -119,6 +119,11 @@ public static class PostgresDriverExtensions {
                 (Microsoft.EntityFrameworkCore.DbContext)sp.GetRequiredService(dbContextType),
                 sp.GetService<ILogger<EFCorePostgresPerspectiveCheckpointCompleter>>()));
 
+        // TURNKEY: Register IPerspectiveRebuildHolds (#2788), so a rebuild in place of a perspective that never shows a
+        // stale order holds the streams it rewrites. Over the core's null default, which refuses such a rebuild.
+        selector.Services.TryAddScopedOverNullDefault<IPerspectiveRebuildHolds>(sp =>
+            new EFCorePerspectiveRebuildHolds((Microsoft.EntityFrameworkCore.DbContext)sp.GetRequiredService(dbContextType)));
+
         // TURNKEY: Register IPerspectiveWriteSink, the write seam of set-based perspective writes (#2246): a batch's
         // prepared rows are written with one statement per table and shape over the consumer's DbContext. TryAdd,
         // so a service's own sink still wins.

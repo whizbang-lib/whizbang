@@ -161,7 +161,9 @@ internal static class CoordinatorCatalogSql {
       // #2366: the frontier a completed replay read through, from the live cursor (a parked one resumes without it).
       + "lc.replayed_through_commit_sequence, "
       // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
-      + "COALESCE(lc.generation, 0) AS generation "
+      + "COALESCE(lc.generation, 0) AS generation, "
+      // #2788: whether a rebuild of a strict perspective holds the cursor now (905).
+      + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
       + $"FROM {prefix}wh_perspective_resume_cursors(@p_stream_ids, NULL) c "
       + $"LEFT JOIN {prefix}wh_event_store e ON e.event_id = c.last_event_id "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -178,7 +180,8 @@ internal static class CoordinatorCatalogSql {
         LastCommitSequence = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
         ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
         // The select coalesces a missing live cursor to generation 0, so the column is never null.
-        Generation = reader.GetInt64(7)
+        Generation = reader.GetInt64(7),
+        HeldByRebuild = reader.GetBoolean(8)
       });
     }
     return results;

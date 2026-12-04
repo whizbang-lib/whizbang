@@ -40,7 +40,9 @@ public partial class PerspectiveWorker {
     Guid[] streams = [.. unapplied.Keys.Select(k => k.StreamId).Distinct()];
     var cursors = await workCoordinator.GetPerspectiveCursorsBatchAsync(streams, ct).ConfigureAwait(false);
     foreach (var cursor in cursors) {
+      // #2788: a cursor a rebuild holds is the rebuild's to rewrite; its rewind waits until the hold is released.
       if (cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired)
+          && !cursor.HeldByRebuild
           && cursor.RewindTriggerEventId is Guid trigger
           && unapplied.TryGetValue((cursor.StreamId, cursor.PerspectiveName), out var pairRows)) {
         await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, cursor.Generation, ct).ConfigureAwait(false);
@@ -109,6 +111,10 @@ public partial class PerspectiveWorker {
             scope.ServiceProvider.GetService<IEventStore>()),
           _tracingOptions.CurrentValue.IsEnabled(TraceComponents.Perspectives),
           ct).ConfigureAwait(false);
+      } catch (PerspectiveCursorMovedException) {
+        // #2788: the cursor moved on since the flag was read; nothing was written, and the next lease reads it again.
+        LogPairLeftForMovedCursor(_logger, perspectiveName, streamId);
+        return;
       } catch (Exception ex) when (ex is not OperationCanceledException) {
         LogRewindFailed(_logger, ex, perspectiveName, streamId, trigger);
         await _parkLeasedRowsAsync(workIds, ex.Message, MessageFailureReason.Unknown, ct).ConfigureAwait(false);

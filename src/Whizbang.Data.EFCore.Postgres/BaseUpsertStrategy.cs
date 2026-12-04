@@ -611,8 +611,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     var cursorFence = write.CursorFence;
     if (cursorFence is not null) {
       var prefix = EFCorePerspectiveWriteFence.PrefixOf(context);
-      idValue = Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.HeldId(prefix, idValue, "@wb_cn", "@wb_cg");
-      holdPredicate += " AND " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(prefix, "@id", "@wb_cn", "@wb_cg");
+      idValue = Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.HeldId(prefix, idValue, "@wb_cn", "@wb_cg", "@wb_ch");
+      holdPredicate += " AND " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(prefix, "@id", "@wb_cn", "@wb_cg", "@wb_ch");
     }
     var insert = $@"
         INSERT INTO {qualifiedTable} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version{expiresColumn}{pfColumnsClause})
@@ -680,6 +680,7 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       if (cursorFence is not null) {
         cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.PerspectiveParameter("wb_cn", cursorFence));
         cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.GenerationParameter("wb_cg", cursorFence));
+        cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.HolderParameter("wb_ch", cursorFence));
       }
       for (var i = 0; i < pfCount; i++) {
         // The value is what the consumer's source generator already coerced to the EF-mapped CLR type (Vector for

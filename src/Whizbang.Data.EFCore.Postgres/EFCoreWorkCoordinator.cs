@@ -6571,7 +6571,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
             // #2366: the frontier a completed replay read through, from the live cursor.
             + "lc.replayed_through_commit_sequence, "
             // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
-            + "COALESCE(lc.generation, 0) AS generation "
+            + "COALESCE(lc.generation, 0) AS generation, "
+            // #2788: whether a rebuild of a strict perspective holds the cursor now (905).
+            + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
             + $"FROM {resumeCursors}(ARRAY[{{0}}]::uuid[], {{1}}) c "
             + $"LEFT JOIN {eventStoreTable} e ON e.event_id = c.last_event_id "
             + $"LEFT JOIN {cursorsTable} lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -6594,7 +6596,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       RewindTriggerEventId = result.RewindTriggerEventId,
       LastCommitSequence = result.LastCommitSequence,
       ReplayedThroughCommitSequence = result.ReplayedThroughCommitSequence,
-      Generation = result.Generation
+      Generation = result.Generation,
+      HeldByRebuild = result.HeldByRebuild
     };
   }
 
@@ -7638,6 +7641,10 @@ internal class CursorQueryResult {
   /// <summary>#2788: the live cursor's generation; 0 for a parked cursor (the select coalesces it, so it is never null).</summary>
   [Column("generation")]
   public long Generation { get; set; }
+
+  /// <summary>#2788: whether a rebuild of a strict perspective holds the cursor now.</summary>
+  [Column("held_by_rebuild")]
+  public bool HeldByRebuild { get; set; }
 
   [Column("stream_id")]
   public Guid StreamId { get; set; }

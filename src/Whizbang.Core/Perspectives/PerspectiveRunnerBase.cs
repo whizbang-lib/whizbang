@@ -643,9 +643,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         rowChanged = await _writeRowAsync(state, cancellationToken);
       }
       return await _finishApplyAsync(state, rowChanged, cancellationToken);
-    } catch (Exception ex) when (ex is not global::Whizbang.Core.Perspectives.PerspectiveRowConflictException) {
+    } catch (Exception ex) when (ex is not (global::Whizbang.Core.Perspectives.PerspectiveRowConflictException
+        or global::Whizbang.Core.Perspectives.PerspectiveCursorMovedException)) {
       // A refused write (the row moved) is not a partial failure: nothing was written and the caller re-runs
-      // the whole batch onto the moved row, so it passes straight through.
+      // the whole batch onto the moved row, so it passes straight through. Nor is a strict write the cursor fence stopped
+      // (#2788): it wrote nothing, and saving its fold as partial progress would stamp the row with events never written,
+      // which the idempotency filter would then drop for good (#2805); the worker redoes them.
       await _savePartialProgressAsync(state, ex, cancellationToken);
       // Re-throw - let PerspectiveWorker catch and convert to failure
       throw;

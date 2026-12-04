@@ -58,15 +58,16 @@ internal static class PerspectiveWriteSql {
     if (fence is null && cursorPrefix is null) {
       return "DELETE FROM " + table + " WHERE id = ANY(@ids)";
     }
-    // #2788: a strict perspective's purge binds each row's perspective and generation (@cns, @cgs) beside the epoch.
-    var arrays = "@ids" + (fence is null ? "" : ", @fps, @fes") + (cursorPrefix is null ? "" : ", @cns, @cgs");
-    var columns = "id" + (fence is null ? "" : ", p, e") + (cursorPrefix is null ? "" : ", n, g");
+    // #2788: a strict perspective's purge binds each row's perspective, generation and rebuild hold (@cns, @cgs, @chs)
+    // beside the epoch.
+    var arrays = "@ids" + (fence is null ? "" : ", @fps, @fes") + (cursorPrefix is null ? "" : ", @cns, @cgs, @chs");
+    var columns = "id" + (fence is null ? "" : ", p, e") + (cursorPrefix is null ? "" : ", n, g, h");
     var sql = "DELETE FROM " + table + " USING unnest(" + arrays + ") AS wb_f(" + columns + ") WHERE " + table + ".id = wb_f.id";
     if (fence is not null) {
       sql += " AND " + fence.Hold("wb_f.p", "wb_f.e");
     }
     if (cursorPrefix is not null) {
-      sql += " AND " + PerspectiveCursorFenceSql.Hold(cursorPrefix, "wb_f.id", "wb_f.n", "wb_f.g");
+      sql += " AND " + PerspectiveCursorFenceSql.Hold(cursorPrefix, "wb_f.id", "wb_f.n", "wb_f.g", "wb_f.h");
     }
     return sql;
   }
@@ -152,7 +153,8 @@ internal static class PerspectiveWriteSql {
   private static string _insertedId(int row, PerspectiveWriteFence? fence, string? cursorPrefix) {
     var id = "@i" + row;
     var held = fence is null ? id : fence.HeldStream(id, "@fp" + row, "@fe" + row);
-    return cursorPrefix is null ? held : PerspectiveCursorFenceSql.HeldId(cursorPrefix, held, "@cn" + row + "::text", "@cg" + row + "::bigint");
+    return cursorPrefix is null ? held : PerspectiveCursorFenceSql.HeldId(
+      cursorPrefix, held, "@cn" + row + "::text", "@cg" + row + "::bigint", "@ch" + row + "::uuid");
   }
 
   private static string _update(PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence, string? cursorPrefix) {
@@ -185,7 +187,7 @@ internal static class PerspectiveWriteSql {
       sql.Append(", wb_fp, wb_fe");
     }
     if (cursorPrefix is not null) {
-      sql.Append(", wb_cn, wb_cg");
+      sql.Append(", wb_cn, wb_cg, wb_ch");
     }
     sql.Append(") WHERE ").Append(t).Append(".id = r.id AND ").Append(t).Append(".xmin = r.expected AND (")
       .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "r.metadata", shape.OrdersOnEventId)).Append(')');
@@ -193,7 +195,7 @@ internal static class PerspectiveWriteSql {
       sql.Append(" AND ").Append(fence.Hold("r.wb_fp", "r.wb_fe"));
     }
     if (cursorPrefix is not null) {
-      sql.Append(" AND ").Append(PerspectiveCursorFenceSql.Hold(cursorPrefix, "r.id", "r.wb_cn", "r.wb_cg"));
+      sql.Append(" AND ").Append(PerspectiveCursorFenceSql.Hold(cursorPrefix, "r.id", "r.wb_cn", "r.wb_cg", "r.wb_ch"));
     }
     return sql.Append(" RETURNING ").Append(t).Append(".id").ToString();
   }
@@ -217,7 +219,7 @@ internal static class PerspectiveWriteSql {
       sql.Append(", @fp").Append(row).Append("::integer, @fe").Append(row).Append("::bigint");
     }
     if (cursorFenced) {
-      sql.Append(", @cn").Append(row).Append("::text, @cg").Append(row).Append("::bigint");
+      sql.Append(", @cn").Append(row).Append("::text, @cg").Append(row).Append("::bigint, @ch").Append(row).Append("::uuid");
     }
     sql.Append(')');
   }

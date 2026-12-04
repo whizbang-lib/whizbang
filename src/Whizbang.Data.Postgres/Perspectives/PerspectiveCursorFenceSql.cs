@@ -23,13 +23,13 @@ internal static class PerspectiveCursorFenceSql {
   /// <summary>Whether <paramref name="exception"/> is a write the cursor fence stopped.</summary>
   public static bool IsMoved(Exception exception) => exception is PostgresException { SqlState: SQL_STATE };
 
-  /// <summary>The hold of a row's cursor, for an update's or a purge's predicate.</summary>
-  public static string Hold(string prefix, string id, string perspective, string generation) =>
-    prefix + "wh_hold_cursor_generation(" + id + ", " + perspective + ", " + generation + ")";
+  /// <summary>The hold of a row's cursor, for an update's or a purge's predicate; <paramref name="holder"/> is a rebuild's hold (905).</summary>
+  public static string Hold(string prefix, string id, string perspective, string generation, string holder) =>
+    prefix + "wh_hold_cursor_generation(" + id + ", " + perspective + ", " + generation + ", " + holder + ")";
 
   /// <summary>The hold of a row's cursor as an insert's id expression, returning the id.</summary>
-  public static string HeldId(string prefix, string id, string perspective, string generation) =>
-    prefix + "wh_held_cursor(" + id + ", " + perspective + ", " + generation + ")";
+  public static string HeldId(string prefix, string id, string perspective, string generation, string holder) =>
+    prefix + "wh_held_cursor(" + id + ", " + perspective + ", " + generation + ", " + holder + ")";
 
   /// <summary>The perspective-name parameter of a row's fence, or null when the row carries none.</summary>
   public static NpgsqlParameter PerspectiveParameter(string name, PerspectiveCursorFence? fence) =>
@@ -38,4 +38,8 @@ internal static class PerspectiveCursorFenceSql {
   /// <summary>The generation parameter of a row's fence, or null when the row carries none (the hold then passes).</summary>
   public static NpgsqlParameter GenerationParameter(string name, PerspectiveCursorFence? fence) =>
     new(name, NpgsqlDbType.Bigint) { Value = fence is { } f ? f.Generation : DBNull.Value };
+
+  /// <summary>The rebuild-hold parameter of a row's fence: the rebuild's hold, or null for a worker's write or no fence.</summary>
+  public static NpgsqlParameter HolderParameter(string name, PerspectiveCursorFence? fence) =>
+    new(name, NpgsqlDbType.Uuid) { Value = fence?.Holder is { } holder ? holder : DBNull.Value };
 }

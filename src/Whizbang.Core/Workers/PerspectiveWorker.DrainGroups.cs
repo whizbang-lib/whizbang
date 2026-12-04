@@ -240,7 +240,11 @@ public partial class PerspectiveWorker {
       pair.Runner = runner;
 
       // Cold-cache fix: the pair's cursor from the cache, else the stored one (see _resolveDrainCursorAsync).
-      await _resolveDrainCursorAsync(pair, filteredEvents, ct).ConfigureAwait(false);
+      if (await _resolveDrainCursorAsync(pair, filteredEvents, ct).ConfigureAwait(false)) {
+        // #2788: a rebuild holds the cursor and is rewriting the stream; nothing is applied over it.
+        LogPairHeldByRebuild(_logger, perspectiveName, streamId);
+        return null;
+      }
 
       // Slice 26.15: partition cooled vs fresh BEFORE the inversion check. The cursor-flush
       // race between drain finish and PerspectiveCompletionFlushWorker DELETE produces a
@@ -323,9 +327,10 @@ public partial class PerspectiveWorker {
   /// <summary>
   /// Sets a drain pair's last processed event and commit sequence: from the cursor cache when it holds both, as none
   /// when this batch read the stream's cursors and found none for the pair, else from the stored cursor, which then
-  /// warms the cache.
+  /// warms the cache. True when a rebuild holds the cursor (#2788): the pair is left, and its cached cursor dropped so the
+  /// next lap reads it again.
   /// </summary>
-  private async Task _resolveDrainCursorAsync(DrainPair pair, IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken ct) {
+  private async Task<bool> _resolveDrainCursorAsync(DrainPair pair, IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken ct) {
     var (streamId, perspectiveName, batchContext) = (pair.StreamId, pair.PerspectiveName, pair.BatchContext);
     // Cold-cache fix: when the cursor cache is cold (process start,
     // post-rewind invalidate, eviction), TryGet returns false and the
@@ -364,11 +369,16 @@ public partial class PerspectiveWorker {
       }
     }
     await _refreshOnNewerGenerationAsync(pair, events, ct).ConfigureAwait(false);
+    if (_cursorCache.IsHeldByRebuild(streamId, perspectiveName)) {
+      _cursorCache.Invalidate(streamId, perspectiveName);
+      return true;
+    }
     // #2247: a held model is the stream's position until it is flushed; the pair continues after it.
     if (_writeBehind?.Get((streamId, perspectiveName)) is { } held) {
       pair.LastProcessedEventId = held.Row.LastEventId;
       pair.LastProcessedCommitSequence = held.Row.ApplyRead.Metadata?.CommitSequence;
     }
+    return false;
   }
 
   /// <summary>
@@ -590,6 +600,11 @@ public partial class PerspectiveWorker {
     _metrics?.CursorGenerationMismatches.Add(1, new KeyValuePair<string, object?>("perspective_name", perspectiveName));
     _cursorCache.Invalidate(streamId, perspectiveName);
     var stored = await pair.WorkCoordinator.GetPerspectiveCursorAsync(streamId, perspectiveName, ct).ConfigureAwait(false);
+    if (stored?.HeldByRebuild == true) {
+      // A rebuild took the cursor: it is rewriting the stream, so the pair is left rather than redone over it.
+      LogPairHeldByRebuild(_logger, perspectiveName, streamId);
+      return;
+    }
     pair.LastProcessedEventId = stored?.LastEventId;
     pair.LastProcessedCommitSequence = stored?.LastCommitSequence;
     if (stored is not null) {

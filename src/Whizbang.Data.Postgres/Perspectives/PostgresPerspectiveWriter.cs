@@ -247,6 +247,7 @@ internal static class PostgresPerspectiveWriter {
       if (cursorPrefix is not null) {
         command.Parameters.Add(PerspectiveCursorFenceSql.PerspectiveParameter("cn" + r, context.Writes[rows[r]].CursorFence));
         command.Parameters.Add(PerspectiveCursorFenceSql.GenerationParameter("cg" + r, context.Writes[rows[r]].CursorFence));
+        command.Parameters.Add(PerspectiveCursorFenceSql.HolderParameter("ch" + r, context.Writes[rows[r]].CursorFence));
       }
     }
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -266,6 +267,9 @@ internal static class PostgresPerspectiveWriter {
       });
       command.Parameters.Add(new NpgsqlParameter("cgs", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
         Value = rows.Select(i => context.Writes[i].CursorFence?.Generation).ToArray(),
+      });
+      command.Parameters.Add(new NpgsqlParameter("chs", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
+        Value = rows.Select(i => context.Writes[i].CursorFence?.Holder).ToArray(),
       });
     }
     command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {

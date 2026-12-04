@@ -54,10 +54,11 @@ internal static partial class EFCorePerspectiveWriteFence {
     try {
       await using var cmd = connection.CreateCommand();
       cmd.Transaction = (NpgsqlTransaction)context.Database.CurrentTransaction!.GetDbTransaction();
-      cmd.CommandText = "SELECT " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(PrefixOf(context), "@s", "@n", "@g");
+      cmd.CommandText = "SELECT " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(PrefixOf(context), "@s", "@n", "@g", "@h");
       cmd.Parameters.Add(new NpgsqlParameter("s", streamId));
       cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.PerspectiveParameter("n", fence));
       cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.GenerationParameter("g", fence));
+      cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.HolderParameter("h", fence));
       _ = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     } catch (PostgresException ex) when (Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.IsMoved(ex)) {
       throw new PerspectiveCursorMovedException(streamId, fence.PerspectiveName, ex);

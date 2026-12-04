@@ -16,6 +16,9 @@
 --                                 write to commit) at the generation the worker read; raises WHF03 when it has moved on,
 --                                 so the write lands nowhere and the worker redoes the stream through the rewind. A pair
 --                                 with no cursor yet is at generation 0. TRUE for a write that names no generation.
+--                                 A rebuild in place of the perspective holds the cursor too (905): a worker's write
+--                                 (no holder) is refused while that hold is live, and a rebuild's write (its holder) only
+--                                 lands while its own hold is live, so neither writes between the other's.
 --                wh_held_cursor   the same hold as an insert's id expression: returns the id it was given
 --
 --              Rolling deploys: new functions only; a write that names no generation is the statement it always was.
@@ -37,35 +40,43 @@
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_hold_cursor_generation(
   p_stream_id UUID,
   p_perspective_name TEXT,
-  p_generation BIGINT
+  p_generation BIGINT,
+  p_holder UUID DEFAULT NULL
 ) RETURNS BOOLEAN
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
   v_generation BIGINT;
+  v_holder UUID;
 BEGIN
   IF p_generation IS NULL THEN
     RETURN TRUE;
   END IF;
   -- FOR SHARE: held until the write's transaction ends, so a writer asking for a rewind (an UPDATE of the row) waits for
   -- it; under READ COMMITTED a row such a writer changed after the snapshot is re-read, and its generation has moved.
-  SELECT COALESCE(c.generation, 0) INTO v_generation
+  -- The holder is a rebuild's live hold (905), read on the statement's own clock so one that lapses mid-write is seen.
+  SELECT COALESCE(c.generation, 0),
+         CASE WHEN c.stream_lock_reason = 'rebuild' AND c.stream_lock_expiry > clock_timestamp()
+              THEN c.stream_lock_instance_id END
+    INTO v_generation, v_holder
   FROM __SCHEMA__.wh_perspective_cursors c
   WHERE c.stream_id = p_stream_id AND c.perspective_name = p_perspective_name
   FOR SHARE;
-  IF COALESCE(v_generation, 0) <> p_generation THEN
-    RAISE EXCEPTION 'the cursor of % for stream % is at generation %, not %; the write is fenced',
-      p_perspective_name, p_stream_id, COALESCE(v_generation, 0), p_generation
+  IF COALESCE(v_generation, 0) <> p_generation OR v_holder IS DISTINCT FROM p_holder THEN
+    RAISE EXCEPTION 'the cursor of % for stream % is at generation % held by %, not % held by %; the write is fenced',
+      p_perspective_name, p_stream_id, COALESCE(v_generation, 0), COALESCE(v_holder::text, 'no rebuild'), p_generation,
+      COALESCE(p_holder::text, 'no rebuild')
       USING ERRCODE = 'WHF03';
   END IF;
   RETURN TRUE;
 END;
 $$;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_hold_cursor_generation(UUID, TEXT, BIGINT) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_hold_cursor_generation(UUID, TEXT, BIGINT, UUID) IS
 '904 (#2788): holds a perspective cursor at the generation a strict row write was prepared under, until the write '
-'commits (FOR SHARE). TRUE for a write that names no generation; raises WHF03 when the generation moved on.';
+'commits (FOR SHARE). TRUE for a write that names no generation; raises WHF03 when the generation moved on, or when '
+'the live rebuild hold (905) is not the one the write names (none for a worker''s write).';
 
 -- <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderWriteFenceSqlTests.cs:ThePerPairUpsert_AStaleFenceThrows_ACurrentOneWrites_AndAPairWithNoCursorWritesAtZeroAsync</tests>
@@ -73,16 +84,17 @@ COMMENT ON FUNCTION __SCHEMA__.wh_hold_cursor_generation(UUID, TEXT, BIGINT) IS
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_held_cursor(
   p_id UUID,
   p_perspective_name TEXT,
-  p_generation BIGINT
+  p_generation BIGINT,
+  p_holder UUID DEFAULT NULL
 ) RETURNS UUID
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 BEGIN
-  PERFORM __SCHEMA__.wh_hold_cursor_generation(p_id, p_perspective_name, p_generation);
+  PERFORM __SCHEMA__.wh_hold_cursor_generation(p_id, p_perspective_name, p_generation, p_holder);
   RETURN p_id;
 END;
 $$;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_held_cursor(UUID, TEXT, BIGINT) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_held_cursor(UUID, TEXT, BIGINT, UUID) IS
 '904 (#2788): wh_hold_cursor_generation as an insert''s id expression: the row''s id (its stream) once its cursor is held.';

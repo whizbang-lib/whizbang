@@ -882,7 +882,9 @@ public partial class DapperWorkCoordinator(
       // #1734: the live cursor, else the one a whole-stream archive parked (a NewGeneration stream resumes after it).
       // #2366: and the frontier a completed replay read through, from the live cursor.
       // #2788: and the live cursor's generation, which the drain compares with the one each fetched row names.
-      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, COALESCE(lc.generation, 0) AS generation "
+      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, COALESCE(lc.generation, 0) AS generation, "
+      // #2788: whether a rebuild of a strict perspective holds the cursor now (905).
+      + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
       + $"FROM {prefix}wh_perspective_resume_cursors(ARRAY[@StreamId]::uuid[], @PerspectiveName) c "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name",
       new { StreamId = streamId, PerspectiveName = perspectiveName },
@@ -899,7 +901,8 @@ public partial class DapperWorkCoordinator(
       Status = (PerspectiveProcessingStatus)result.status,
       RewindTriggerEventId = result.rewind_trigger_event_id,
       ReplayedThroughCommitSequence = result.replayed_through_commit_sequence,
-      Generation = result.generation
+      Generation = result.generation,
+      HeldByRebuild = result.held_by_rebuild
     };
   }
 
@@ -1818,6 +1821,8 @@ internal class CursorQueryResult {
   public long? replayed_through_commit_sequence { get; set; }
   // #2788: COALESCE(lc.generation, 0) in the select, so never null.
   public long generation { get; set; }
+  // #2788: true while a rebuild of a strict perspective holds the cursor.
+  public bool held_by_rebuild { get; set; }
 }
 
 /// <summary>
