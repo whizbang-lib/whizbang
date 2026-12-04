@@ -224,10 +224,10 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
     var conn = await _openAsync(dbContext);
     await _seedEventStoreAsync(conn, cancellationToken);
 
-    await using var tx = await conn.BeginTransactionAsync();
+    await using var tx = await conn.BeginTransactionAsync(cancellationToken);
     await _executeAsync(conn, $"DROP INDEX IF EXISTS {BRIN_INDEX}");
     var plan = await _orphanedLifecyclePlanAsync(conn);
-    await tx.RollbackAsync();
+    await tx.RollbackAsync(cancellationToken);
 
     await Assert.That(plan).DoesNotContain(BRIN_INDEX, StringComparison.Ordinal);
     await Assert.That(plan).Contains("Seq Scan on wh_event_store", StringComparison.Ordinal)
