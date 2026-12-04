@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Azure;
 using Azure.Storage.Blobs;
@@ -109,6 +110,10 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
       uploadOptions.Metadata = new Dictionary<string, string>();
     }
     uploadOptions.Metadata["whizbang_content_hash"] = hash;
+    if (options?.Cipher is { } descriptor) {
+      // Kept beside the body so a re-wrap can move it to a newer key without the claim (#2792).
+      uploadOptions.Metadata[MessageBodyCipherDescriptorCodec.METADATA_KEY] = MessageBodyCipherDescriptorCodec.Encode(descriptor);
+    }
 
     await using var stream = _toReadOnlyStream(body);
     await blobClient.UploadAsync(stream, uploadOptions, cancellationToken);
@@ -125,7 +130,20 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
   /// <inheritdoc />
   public async Task<ReadOnlyMemory<byte>> DownloadAsync(
       MessageBodyClaim claim, MessageBodyDownloadOptions? options = null,
+      CancellationToken cancellationToken = default) =>
+    (await _downloadAsync(claim, options, cancellationToken).ConfigureAwait(false)).Body;
+
+  /// <inheritdoc />
+  /// <remarks>One request: the descriptor comes back in the download's metadata.</remarks>
+  public async Task<MessageBodyDownload> DownloadWithDescriptorAsync(
+      MessageBodyClaim claim, MessageBodyDownloadOptions? options = null,
       CancellationToken cancellationToken = default) {
+    var (body, metadata) = await _downloadAsync(claim, options, cancellationToken).ConfigureAwait(false);
+    return new MessageBodyDownload(body, MessageBodyCipherDescriptorCodec.Decode(_storedCipher(metadata)));
+  }
+
+  private async Task<(ReadOnlyMemory<byte> Body, IDictionary<string, string>? Metadata)> _downloadAsync(
+      MessageBodyClaim claim, MessageBodyDownloadOptions? options, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(claim);
 
     var cap = options?.MaxBytes ?? _options.MaxDownloadBytes;
@@ -138,11 +156,53 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
     try {
       var response = await blobClient.DownloadStreamingAsync(cancellationToken: cancellationToken);
       await using var content = response.Value.Content;
-      return await _readAtMostAsync(content, claim, cancellationToken);
+      return (await _readAtMostAsync(content, claim, cancellationToken), response.Value.Details?.Metadata);
     } catch (RequestFailedException ex) when (ex.Status == 404) {
       throw new InvalidOperationException(
         $"Body not found at '{claim.StorageKey}' in container '{_options.ContainerName}'. " +
         "TTL may have removed it before the receiver downloaded.", ex);
+    }
+  }
+
+  private static string? _storedCipher(IDictionary<string, string>? metadata) =>
+    metadata is not null && metadata.TryGetValue(MessageBodyCipherDescriptorCodec.METADATA_KEY, out var stored) ? stored : null;
+
+  /// <inheritdoc />
+  public bool StoresCipherDescriptors => true;
+
+  /// <inheritdoc />
+  /// <remarks>Lists the container with each blob's metadata; a container that does not exist yet lists nothing.</remarks>
+  public async IAsyncEnumerable<StoredMessageBody> ListStoredBodiesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default) {
+    if (!(await _containerClient.ExistsAsync(cancellationToken).ConfigureAwait(false)).Value) {
+      yield break;
+    }
+    var pages = _containerClient.GetBlobsAsync(new GetBlobsOptions { Traits = BlobTraits.Metadata }, cancellationToken);
+    await foreach (var blob in pages.ConfigureAwait(false)) {
+      yield return new StoredMessageBody(
+        blob.Name, MessageBodyCipherDescriptorCodec.Decode(_storedCipher(blob.Metadata)), blob.Properties.ETag?.ToString() ?? string.Empty);
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// Reads the blob's metadata and writes it back with the new descriptor, both conditioned on the ETag the listing saw,
+  /// so a blob changed or deleted since it was listed is refused rather than overwritten. The blob's content never
+  /// changes.
+  /// </remarks>
+  public async Task<bool> ReplaceCipherDescriptorAsync(StoredMessageBody body, MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(body);
+    ArgumentNullException.ThrowIfNull(descriptor);
+    var blobClient = _containerClient.GetBlobClient(body.StorageKey);
+    var unchanged = new BlobRequestConditions { IfMatch = new ETag(body.Version) };
+    try {
+      var properties = await blobClient.GetPropertiesAsync(unchanged, cancellationToken).ConfigureAwait(false);
+      var metadata = new Dictionary<string, string>(properties.Value.Metadata) {
+        [MessageBodyCipherDescriptorCodec.METADATA_KEY] = MessageBodyCipherDescriptorCodec.Encode(descriptor),
+      };
+      await blobClient.SetMetadataAsync(metadata, unchanged, cancellationToken).ConfigureAwait(false);
+      return true;
+    } catch (RequestFailedException ex) when (ex.Status is 404 or 412) {
+      return false;   // deleted, or changed since it was listed: the re-wrap reports a conflict and a later run settles it
     }
   }
 
@@ -162,9 +222,6 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
     }
     return buffer.ToArray();
   }
-
-  /// <summary>SCAFFOLD</summary>
-  public bool StoresCipherDescriptors => false;
 
   /// <inheritdoc />
   public async Task DeleteAsync(
