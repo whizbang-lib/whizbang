@@ -33,6 +33,7 @@ public class ControlPlaneTypeRegistryTests {
       typeof(RequestRedeliveryCommand), typeof(IntegrityDivergenceDetected),
       typeof(IntegrityGapDetected), typeof(PerspectiveCoverageGapDetected),
       typeof(Whizbang.Core.Commands.System.RequestAuditRebuildCommand),
+      typeof(Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand),
     }) {
       await Assert.That(ControlPlaneTypeRegistry.IsControlPlane(TypeNameFormatter.Format(type))).IsTrue()
         .Because($"{type.Name} is framework control-plane traffic and must never reach the DLQ");

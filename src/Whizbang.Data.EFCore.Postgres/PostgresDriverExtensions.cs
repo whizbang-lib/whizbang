@@ -278,6 +278,11 @@ public static class PostgresDriverExtensions {
         // background rebuild worker, off the inbox handler's budget. Shared with the Dapper driver.
         selector.Services.AddRebuildCommandHandling();
 
+        // TURNKEY: the offloaded-body key re-wrap command (#2792): runtime-register its receptor so a dispatched or
+        // received RewrapOffloadedBodyKeysCommand re-wraps the named store's keys. Same rationale as above; shared with the
+        // Dapper driver.
+        selector.Services.AddOffloadedBodyKeyRewrap();
+
         // TURNKEY: scheduled prefix truncate (#1760): runtime-register ScheduledPrefixTruncateReceptor so a fired
         // schedule occurrence drives IStreamPrefixTruncator.TruncateAsync. Same rationale as above. Shared with the
         // Dapper driver (#2043).

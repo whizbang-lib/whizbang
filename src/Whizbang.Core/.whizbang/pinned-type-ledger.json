@@ -60,6 +60,13 @@
       "formerNames": []
     },
     {
+      "pinnedId": "eb24513b-472e-4a61-bc8e-e9fc3737dead",
+      "clrTypeName": "Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "1cd01d44-ef74-4cd5-881e-08e958aada64",
       "clrTypeName": "Whizbang.Core.Commands.System.RequestAuditRebuildCommand",
       "kind": "command",
