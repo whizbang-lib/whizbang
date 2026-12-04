@@ -94,6 +94,26 @@ public class ManagedSchemaPlannerTests {
       .Because("#2773: the store keeps the indexes and constraints an earlier release named after the read model");
   }
 
+  /// <summary>
+  /// #2799: a store shortened with a digest carries no suffix to strip, so Whizbang's naming on it is its read model's,
+  /// resolved from the names the generated code registered.
+  /// </summary>
+  [Test]
+  public async Task OnAStoreShortenedWithADigest_WhizbangsNamingIsTheReadModelsNameAsync() {
+    var contract = "wh_per_" + new string('m', 50);
+    var store = Whizbang.Core.Perspectives.PerspectiveStoreNames.Of(contract);
+    Whizbang.Core.Perspectives.PerspectiveStoreNames.Register(contract, store);
+    var live = new[] {
+      new LiveSchemaObject(store, $"idx_{new string('m', 50)}_status", ManagedObjectKind.Index, "x", null),
+      new LiveSchemaObject(store, $"ck_{contract}_code_len", ManagedObjectKind.Constraint, "x", null),
+    };
+
+    var plan = ManagedSchemaPlanner.Plan(new ManagedSchemaObjectSet(), live, ledger: [], _settings(), _now);
+
+    await Assert.That(plan.Records.Select(r => r.Owner)).IsEquivalentTo([ManagedOwners.WHIZBANG, ManagedOwners.WHIZBANG])
+      .Because("the objects were named after the read model, and are Whizbang's to retire");
+  }
+
   [Test]
   public async Task OnATableWithoutThePerspectivePrefix_WhizbangsNamingIsTheTablesOwnNameAsync() {
     var live = new[] { new LiveSchemaObject("orders", "idx_orders_status", ManagedObjectKind.Index, "x", null) };

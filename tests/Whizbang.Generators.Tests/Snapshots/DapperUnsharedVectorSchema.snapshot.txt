@@ -148,10 +148,11 @@ SELECT wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL
     /// <summary>The perspective registry payload: one entry per perspective, keyed by the model's CLR type name.</summary>
     public const string RegistryJson = "[{\"ClrTypeName\":\"MyApp.Perspectives.DocumentModel\",\"TableName\":\"wh_per_document__store\",\"ContractName\":\"wh_per_document\",\"SchemaJson\":{\"columns\":[{\"name\":\"created_at\",\"type\":\"timestamptz\"},{\"name\":\"data\",\"type\":\"jsonb\"},{\"isVector\":true,\"name\":\"embedding\",\"nullable\":true,\"type\":\"vector(1536)\",\"vectorDimensions\":1536},{\"name\":\"expires_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"isPrimaryKey\":true,\"name\":\"id\",\"type\":\"uuid\"},{\"name\":\"metadata\",\"type\":\"jsonb\"},{\"name\":\"scope\",\"type\":\"jsonb\"},{\"name\":\"sys_created_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"name\":\"sys_updated_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"name\":\"updated_at\",\"type\":\"timestamptz\"},{\"name\":\"version\",\"type\":\"integer\"}],\"indexes\":[{\"columns\":[\"created_at\"],\"name\":\"idx_document_created_at\",\"type\":\"btree\"},{\"columns\":[\"embedding\"],\"name\":\"idx_document_embedding_vec\",\"type\":\"ivfflat\"},{\"columns\":[\"scope\"],\"name\":\"idx_document_scope_gin\",\"type\":\"gin\"}]},\"SchemaHash\":\"9868aaaf9460ba957f3f6beb40cc1cfbe48faf34fe5b815acef689c6eec426fd\",\"ServiceName\":\"TestAssembly\",\"PerspectiveName\":\"MyApp.Perspectives.DocumentPerspective\",\"FormerTableName\":\"wh_per_document_perspective\"}]";
 
-    /// <summary>Registers this assembly's perspective registry payload, and the model each table stores, at load.</summary>
+    /// <summary>Registers this assembly's perspective registry payload, the model each table stores and each table's names, at load.</summary>
     [global::System.Runtime.CompilerServices.ModuleInitializer]
     internal static void RegisterPerspectiveRegistry() {
         global::Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Register(ServiceName, RegistryJson);
         global::Whizbang.Core.Perspectives.PerspectiveDocumentModels.Register("wh_per_document__store", typeof(global::MyApp.Perspectives.DocumentModel));
+        global::Whizbang.Core.Perspectives.PerspectiveStoreNames.Register("wh_per_document", "wh_per_document__store");
     }
 }

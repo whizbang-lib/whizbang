@@ -36,6 +36,21 @@ public class PerspectiveRetentionIndexNameTests {
       .Because("#2773: the registry records the store, and every index keeps the name an earlier release gave it");
   }
 
+  /// <summary>
+  /// #2799: a store shortened with a digest carries no suffix, so the read model's name its index was given comes from
+  /// the names the generated code registered for the table.
+  /// </summary>
+  [Test]
+  public async Task TheName_OnAStoreShortenedWithADigest_IsTheOneTheGeneratorsDeriveFromItsReadModelsNameAsync() {
+    var contract = "wh_per_" + new string('t', 50);
+    var store = PerspectiveTableNaming.StoreName(contract);
+    // What the generated module initializer of the assembly that declares the read model does.
+    Whizbang.Core.Perspectives.PerspectiveStoreNames.Register(contract, store);
+
+    await Assert.That(PerspectiveRetentionIndexes.IndexName(store))
+      .IsEqualTo(PostgresIdentifiers.WithinLimit($"idx_{contract.Replace("wh_per_", "")}_updated_at"));
+  }
+
   [Test]
   public async Task ALongName_IsShortenedWithinTheLimitAsync() {
     var name = PerspectiveRetentionIndexes.IndexName("wh_per_" + new string('x', 56));
