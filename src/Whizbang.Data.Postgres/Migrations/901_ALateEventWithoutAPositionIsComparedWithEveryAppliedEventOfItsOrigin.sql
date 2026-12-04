@@ -38,7 +38,7 @@
 --              with a pending row. No write and no statement is added; the test stays inside the one UPDATE that flags
 --              the cursor.
 --
---              Number 901: above develop's 898 (the read contract) and the 900 an open pull request takes.
+--              Number 901: above develop's 898 (the read contract) and develop's 900.
 --
 -- Reversal: reversible (the down file restores 853's definition; it holds no data)
 -- Dependencies: 853 (_emit_event_store_chain_for_inbox), 574 (the straggler test in the replay's order), 100 (the rewind

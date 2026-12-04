@@ -38,7 +38,7 @@
 --              events it already names by key, and a rewind's completion reads the perspective's events of the stream
 --              once (the rewind read them all already). No statement and no write is added.
 --
---              Number 903: above 902 (#2788's cursor generation) and the 900 an open pull request takes.
+--              Number 903: above 902 (#2788's cursor generation) and develop's 900.
 --
 -- Reversal: reversible (the down file restores 902's completion functions and 901's chain, then drops the helpers, the
 --           aggregate and the columns; the marks are derived state)
