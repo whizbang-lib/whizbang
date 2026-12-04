@@ -96,7 +96,11 @@ public class InMemoryStoredDescriptorTests {
 
     await Assert.That(first).IsTrue();
     await Assert.That(second).IsFalse().Because("the listed version is stale once the first replacement landed");
+    var plain = await store.UploadAsync("plain"u8.ToArray(), "application/json");
+    var unsealed = await store.ReplaceCipherDescriptorAsync(new StoredMessageBody(plain.StorageKey, null, "0"), sealedBody.Descriptor);
+
     await Assert.That(gone).IsFalse();
+    await Assert.That(unsealed).IsFalse().Because("a body stored without a descriptor is never given one");
     await Assert.That(async () => await store.ReplaceCipherDescriptorAsync(null!, sealedBody.Descriptor)).Throws<ArgumentNullException>();
     await Assert.That(async () => await store.ReplaceCipherDescriptorAsync(listed[0], null!)).Throws<ArgumentNullException>();
   }
@@ -108,9 +112,12 @@ public class InMemoryStoredDescriptorTests {
     using var cts = new CancellationTokenSource();
     await cts.CancelAsync();
 
+    var seen = 0;
     await Assert.That(async () => {
       await foreach (var _ in store.ListStoredBodiesAsync(cts.Token)) {
+        seen++;
       }
     }).Throws<OperationCanceledException>();
+    await Assert.That(seen).IsEqualTo(0);
   }
 }
