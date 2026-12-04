@@ -246,12 +246,13 @@ public class OutboxStreamRunSqlTests : EFCoreTestBase {
     var siblingHeld = Guid.CreateVersion7();
     var seeded = await _seedInterleavedAsync(conn, [deferred, siblingHeld], rowsPerStream: 10);
 
-    // Stream one: its 5th row is a retry deferred into the future. Stream two: its 3rd row is under a
+    // Stream one: its 5th row is a retry deferred into the future, Failed and charged an attempt as a failure leaves it
+    // (a row merely scheduled for later is skipped instead, #2786). Stream two: its 3rd row is under a
     // sibling's live lease (a lease that outlived the stream's ownership record, the case a run must
     // not jump).
     await using (var setup = conn.CreateCommand()) {
       setup.CommandText = @"
-        UPDATE wh_outbox SET scheduled_for = NOW() + INTERVAL '1 hour' WHERE message_id = @deferredRow;
+        UPDATE wh_outbox SET scheduled_for = NOW() + INTERVAL '1 hour', status = status | 32768, attempts = 1 WHERE message_id = @deferredRow;
         UPDATE wh_outbox SET instance_id = @sibling, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @siblingRow;";
       setup.Parameters.AddWithValue("deferredRow", seeded[deferred][4]);
       setup.Parameters.AddWithValue("sibling", sibling);
