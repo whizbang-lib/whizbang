@@ -85,16 +85,31 @@ public static class OffloadServiceCollectionExtensions {
   /// <param name="services">The service collection.</param>
   /// <param name="cipherName">The name sender and receiver agree on.</param>
   /// <param name="keyWrapper">Builds the key wrapper from the container.</param>
-  /// <param name="options">The seal format and any open-only wrappers; null for the defaults (format 1, none).</param>
   /// <docs>fundamentals/offloads/message-body-store</docs>
-  /// <docs>fundamentals/security/cryptography#descriptor-format</docs>
   /// <tests>tests/Whizbang.Core.Tests/Offloads/BodyOffloadCipherTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Tests/Offloads/MessageBodyKeyringTests.cs:Wiring_TheRegisteredCiphersCountIntoOneBudget_AndItsHealthSourceIsRegisteredAsync</tests>
   public static IServiceCollection AddWhizbangAesGcmBodyCipher(
       this IServiceCollection services,
       string cipherName,
+      Func<IServiceProvider, IMessageBodyKeyWrapper> keyWrapper)
+    => services.AddWhizbangAesGcmBodyCipher(cipherName, keyWrapper, options: null);
+
+  /// <summary>
+  /// Registers the built-in AES-256-GCM envelope cipher under <paramref name="cipherName"/> with a key wrapper resolved
+  /// from the container and the given seal format and open-only wrappers. Every wrap it makes is counted in the shared
+  /// <see cref="MessageBodyKeyWrapBudget"/> unless <paramref name="options"/> names its own.
+  /// </summary>
+  /// <param name="services">The service collection.</param>
+  /// <param name="cipherName">The name sender and receiver agree on.</param>
+  /// <param name="keyWrapper">Builds the key wrapper from the container.</param>
+  /// <param name="options">The seal format and any open-only wrappers; null for the defaults (format 1, none).</param>
+  /// <docs>fundamentals/security/cryptography#descriptor-format</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Offloads/MessageBodyKeyringTests.cs:Wiring_ABudgetTheCallerPasses_IsTheOneCountedAsync</tests>
+  public static IServiceCollection AddWhizbangAesGcmBodyCipher(
+      this IServiceCollection services,
+      string cipherName,
       Func<IServiceProvider, IMessageBodyKeyWrapper> keyWrapper,
-      AesGcmEnvelopeCipherOptions? options = null) {
+      AesGcmEnvelopeCipherOptions? options) {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentException.ThrowIfNullOrWhiteSpace(cipherName);
     ArgumentNullException.ThrowIfNull(keyWrapper);

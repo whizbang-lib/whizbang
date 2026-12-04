@@ -55,13 +55,19 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
   private readonly int _sealFormatVersion;
   private readonly MessageBodyKeyWrapBudget? _wrapBudget;
 
+  /// <summary>Creates the cipher under a registered name with the wrapper that protects data keys, sealing format 1.</summary>
+  /// <param name="cipherName">The name sender and receiver register the cipher under.</param>
+  /// <param name="keyWrapper">The key encryption key holder that wraps per-body data keys.</param>
+  public AesGcmEnvelopeCipher(string cipherName, IMessageBodyKeyWrapper keyWrapper)
+    : this(cipherName, keyWrapper, options: null) { }
+
   /// <summary>Creates the cipher under a registered name with the wrapper that protects data keys.</summary>
   /// <param name="cipherName">The name sender and receiver register the cipher under.</param>
   /// <param name="keyWrapper">The key encryption key holder that wraps per-body data keys; new seals use it.</param>
   /// <param name="options">The seal format and any further wrappers that open older bodies; null for the defaults.</param>
   /// <exception cref="ArgumentException">A further wrapper is null, or two wrappers share a wrap algorithm.</exception>
   /// <exception cref="ArgumentOutOfRangeException">The seal format is not one this release writes.</exception>
-  public AesGcmEnvelopeCipher(string cipherName, IMessageBodyKeyWrapper keyWrapper, AesGcmEnvelopeCipherOptions? options = null) {
+  public AesGcmEnvelopeCipher(string cipherName, IMessageBodyKeyWrapper keyWrapper, AesGcmEnvelopeCipherOptions? options) {
     ArgumentException.ThrowIfNullOrWhiteSpace(cipherName);
     ArgumentNullException.ThrowIfNull(keyWrapper);
     options ??= new AesGcmEnvelopeCipherOptions();
@@ -110,7 +116,10 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     CryptographicOperations.ZeroMemory(dataKey);
 
     return new SealedBody(sealedBytes,
-      new MessageBodyCipherDescriptor(CipherName, ALGORITHM, keyId, nonce, wrappedKey, _sealFormatVersion, wrapAlgorithm));
+      new MessageBodyCipherDescriptor(CipherName, ALGORITHM, keyId, nonce, wrappedKey) {
+        FormatVersion = _sealFormatVersion,
+        WrapAlgorithm = wrapAlgorithm,
+      });
   }
 
   /// <inheritdoc />
