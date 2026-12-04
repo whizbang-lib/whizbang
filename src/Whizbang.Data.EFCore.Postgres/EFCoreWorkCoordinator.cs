@@ -577,8 +577,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
     CompleteOutboxPublishedAsync(ids, epochs: null, debugMode, cancellationToken);
 
   /// <inheritdoc />
+  public Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) =>
+    CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition: null, debugMode, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<int> CompleteOutboxPublishedAsync(
-    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) {
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
+    CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(ids);
     if (ids.Count == 0) {
       return 0;
@@ -588,18 +594,23 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var schema = _resolveSchema(typeof(OutboxRecord));
     // 570 (#2556): complete_outbox_published keeps its two parameters; the fenced mark is its own function, which fences
     // the ids and hands the rest to it.
-    var functionName = BuildSchemaQualifiedName(schema, "wh_complete_outbox_published_fenced");
+    // 909 (#2825): the fenced completion that also records the events sent without their position.
+    var functionName = BuildSchemaQualifiedName(schema, "wh_complete_outbox_published_as_sent");
 
     var idArray = AsArray(ids);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
     await using var cmd = conn.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs)";
+    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position)";
     cmd.Parameters.Add(new NpgsqlParameter(P_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idArray });
     cmd.Parameters.Add(new NpgsqlParameter("p_debug_mode", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = debugMode });
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
     cmd.Parameters.Add(EpochsParameter("p_epochs", TenureFill.Epochs(_tenures, ids, epochs)));
+    // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
+    cmd.Parameters.Add(new NpgsqlParameter("p_sent_without_position", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = AsArray(sentWithoutPosition ?? []),
+    });
     object? result;
     using (Whizbang.Data.Postgres.CoordinatorOwnershipNotices.WatchFencedWrites(conn, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {
       result = await cmd.ExecuteScalarAsync(cancellationToken);

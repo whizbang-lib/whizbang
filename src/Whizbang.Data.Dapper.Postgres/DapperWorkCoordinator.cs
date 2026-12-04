@@ -1323,8 +1323,14 @@ public partial class DapperWorkCoordinator(
     CompleteOutboxPublishedAsync(ids, epochs: null, debugMode, cancellationToken);
 
   /// <inheritdoc />
+  public Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) =>
+    CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition: null, debugMode, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<int> CompleteOutboxPublishedAsync(
-    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) {
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
+    CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(ids);
     if (ids.Count == 0) {
       return 0;
@@ -1335,12 +1341,14 @@ public partial class DapperWorkCoordinator(
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
+    Guid[] sent = [.. sentWithoutPosition ?? []];
     int affected;
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {
       affected = await connection.ExecuteScalarAsync<int>(
         // complete_outbox_published keeps its two parameters; the fenced mark is its own function.
-        $"SELECT {prefix}wh_complete_outbox_published_fenced(@Ids, @DebugMode, @Epochs)",
-        new { Ids = idArray, DebugMode = debugMode, Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)) },
+        // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
+        $"SELECT {prefix}wh_complete_outbox_published_as_sent(@Ids, @DebugMode, @Epochs, @SentWithoutPosition)",
+        new { Ids = idArray, DebugMode = debugMode, Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)), SentWithoutPosition = sent },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     }
     TenureFill.Forget(_tenures, ids);

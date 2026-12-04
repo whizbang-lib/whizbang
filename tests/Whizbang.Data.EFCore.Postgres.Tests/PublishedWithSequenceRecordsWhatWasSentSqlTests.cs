@@ -88,16 +88,21 @@ public class PublishedWithSequenceRecordsWhatWasSentSqlTests : EFCoreTestBase {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
     var raced = await _eventAsync(conn, (Guid)TrackedGuid.New(), "OrderCreated");
+    var fenced = await _eventAsync(conn, (Guid)TrackedGuid.New(), "OrderCreated");
     await _stampAsync(conn);
     await _executeAsync(conn, "DELETE FROM wh_outbox WHERE message_id = @id", raced);
 
     var completed = await _completeAsync(conn, [raced], debugMode: false, sentWithoutPosition: [raced]);
+    var noneLeft = await _completeAsync(conn, [], debugMode: false, sentWithoutPosition: [fenced]);
 
     await Assert.That(completed).IsEqualTo(0);
     await Assert.That(await _publishedAsync(conn, raced)).IsFalse();
+    await Assert.That(noneLeft).IsEqualTo(0);
+    await Assert.That(await _publishedAsync(conn, fenced)).IsFalse()
+      .Because("every id was fenced away, so no row is left to mark, and the message still left without its position");
   }
 
-  /// <summary>The forms an instance of the previous release calls still complete, and correct nothing.</summary>
+  /// <summary>The functions an instance of the previous release calls are unchanged: they complete, and correct nothing.</summary>
   [Test]
   public async Task ThePreviousReleasesForms_StillCompleteTheRows_AndLeaveTheFlagAsync() {
     await using var dbContext = CreateDbContext();
@@ -183,7 +188,7 @@ public class PublishedWithSequenceRecordsWhatWasSentSqlTests : EFCoreTestBase {
 
   private static async Task<int> _completeAsync(NpgsqlConnection conn, Guid[] ids, bool debugMode, Guid[] sentWithoutPosition) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "SELECT wh_complete_outbox_published_fenced(@ids, @debug, NULL::BIGINT[], @unpositioned)";
+    cmd.CommandText = "SELECT wh_complete_outbox_published_as_sent(@ids, @debug, NULL::BIGINT[], @unpositioned)";
     cmd.Parameters.Add(new NpgsqlParameter(nameof(ids), NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = ids });
     cmd.Parameters.AddWithValue("debug", debugMode);
     cmd.Parameters.Add(new NpgsqlParameter("unpositioned", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = sentWithoutPosition });
