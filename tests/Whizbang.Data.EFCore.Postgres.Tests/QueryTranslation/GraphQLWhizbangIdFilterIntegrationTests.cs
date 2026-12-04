@@ -28,7 +28,7 @@ public class GraphQLWhizbangIdFilterIntegrationTests : EFCoreTestBase {
   private const string TABLE = "wh_per_order";
   // The id as Entity Framework reads it: either stored form, the UUID string or an earlier release's {"Value": ...}.
   private const string _EITHER_FORM_ORDER_ID =
-    "CAST(CASE\n    WHEN w.data ->> 'OrderId' LIKE '{%' THEN jsonb_extract_path_text(CAST(w.data ->> 'OrderId' AS jsonb), 'Value')\n    ELSE w.data ->> 'OrderId'\nEND AS uuid)";
+    "uuid(CASE\n    WHEN w.data ->> 'OrderId' LIKE '{%' THEN jsonb_extract_path_text(CAST(w.data ->> 'OrderId' AS jsonb), 'Value')\n    ELSE w.data ->> 'OrderId'\nEND)";
 
   private static readonly DateTime _seededAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 

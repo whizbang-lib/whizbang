@@ -289,8 +289,9 @@ public class JsonIndexGenerationTests {
   /// <remarks>
   /// <para>
   /// A query reads a strong id in either stored form and compares it as a uuid:
-  /// <c>CAST(CASE WHEN x LIKE '{%' THEN jsonb_extract_path_text(CAST(x AS jsonb), 'Value') ELSE x END AS uuid)</c>.
-  /// The index has to be over that same expression, or the planner never uses it.
+  /// <c>uuid(CASE WHEN x LIKE '{%' THEN jsonb_extract_path_text(CAST(x AS jsonb), 'Value') ELSE x END)</c>, which
+  /// PostgreSQL parses into the same tree as the cast the index is written with. The index has to be over that same
+  /// expression, or the planner never uses it.
   /// </para>
   /// <para>
   /// Before this a strong id had no cast at all, so no index was built for one (a declaration on it was refused
