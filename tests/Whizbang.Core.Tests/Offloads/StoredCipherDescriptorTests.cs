@@ -261,6 +261,8 @@ public class StoredCipherDescriptorTests {
     await Assert.That(report.Conflicts).IsEqualTo(0);
     await Assert.That(report.RetiredKeysStillReferenced).IsEquivalentTo(new Dictionary<string, int> { ["kek-1"] = 1, ["kek-0"] = 1 })
       .Because("the format 1 body keeps kek-1 referenced, and the body under a key the keyring lacks keeps kek-0");
+    await Assert.That(report.Failures.Single().KeyId).IsEqualTo("kek-0");
+    await Assert.That(report.Failures.Single().StorageKey).IsEqualTo(gone.StorageKey);
     await Assert.That(store.DescriptorOf(underK1.StorageKey)!.KeyId).IsEqualTo("kek-2");
     await Assert.That(store.BytesOf(underK1.StorageKey)).IsEquivalentTo(bodyBytesBefore)
       .Because("a re-wrap never touches the body's ciphertext");
@@ -296,7 +298,12 @@ public class StoredCipherDescriptorTests {
 
   // ---------------------------------------------------------------------------------------------
 
-  private static byte[] _body() =>
+  // One body for the whole class, so a test can compare what it opens with what was sealed.
+  private static readonly byte[] _bodyBytes = _serializeBody();
+
+  private static byte[] _body() => _bodyBytes;
+
+  private static byte[] _serializeBody() =>
     JsonSerializer.SerializeToUtf8Bytes(new MessageEnvelope<JsonElement> {
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       MessageId = MessageId.New(),
@@ -305,7 +312,7 @@ public class StoredCipherDescriptorTests {
     }, _jsonOptions().GetTypeInfo(typeof(MessageEnvelope<JsonElement>)));
 
   private static async Task<(MessageBodyClaim Claim, MessageBodyCipherDescriptor Descriptor)> _sealAndStoreAsync(
-      IMessageBodyStore store, IMessageBodyCipher cipher, bool storeDescriptor = true) {
+      IMessageBodyStore store, AesGcmEnvelopeCipher cipher, bool storeDescriptor = true) {
     var sealedBody = await cipher.SealAsync(_body());
     var claim = await store.UploadAsync(sealedBody.Bytes, "application/json",
       storeDescriptor ? new MessageBodyUploadOptions { Cipher = sealedBody.Descriptor } : null);

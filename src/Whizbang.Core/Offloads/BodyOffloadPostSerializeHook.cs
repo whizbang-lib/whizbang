@@ -99,7 +99,9 @@ public sealed partial class BodyOffloadPostSerializeHook(
       descriptor = sealedBody.Descriptor;
     }
 
-    var claim = await store.UploadAsync(bytesToStore, context.ContentType, options: null, cancellationToken);
+    // The descriptor is also kept beside the body (#2792), so a re-wrap can move it to a newer key without the claim.
+    var uploadOptions = new MessageBodyUploadOptions { Cipher = descriptor };
+    var claim = await store.UploadAsync(bytesToStore, context.ContentType, uploadOptions, cancellationToken);
     if (descriptor is not null) {
       claim = claim with { Cipher = descriptor };
     }
