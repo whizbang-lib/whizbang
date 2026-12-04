@@ -655,16 +655,21 @@ public sealed class PostgresSchemaInitializer {
   /// <summary>
   /// Closes the read contract window when no live instance can still write through a read contract (#2773).
   /// </summary>
+  /// <summary>Whether the function <paramref name="signature"/> (qualified, with its argument types) exists.</summary>
+  private static async Task<bool> _functionExistsAsync(
+      NpgsqlConnection connection, string signature, CancellationToken cancellationToken) {
+    await using var exists = connection.CreateCommand();
+    exists.CommandText = "SELECT to_regprocedure(@p_function) IS NOT NULL";
+    exists.Parameters.AddWithValue("p_function", signature);
+    return (bool)(await exists.ExecuteScalarAsync(cancellationToken))!;
+  }
+
   private static async Task _closeReadContractWindowAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
     var function = PgIdentifier.Qualify(schema, "wh_close_read_contract_window");
     // Only where migration 896 has run: an initializer given its own migration set (or none) has no window to close.
-    await using (var exists = connection.CreateCommand()) {
-      exists.CommandText = "SELECT to_regprocedure(@p_function) IS NOT NULL";
-      exists.Parameters.AddWithValue("p_function", function + "()");
-      if (!(bool)(await exists.ExecuteScalarAsync(cancellationToken))!) {
-        return;
-      }
+    if (!await _functionExistsAsync(connection, function + "()", cancellationToken)) {
+      return;
     }
     await using var close = connection.CreateCommand();
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it.
