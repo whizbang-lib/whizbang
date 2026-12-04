@@ -184,8 +184,11 @@ public class RunnerBaseLiveApplyTests {
   [Test]
   public async Task TheApplyIsTraced_PerEventWhenSpansAreOn_AndSummarizedOnTheCurrentActivityAsync() {
     var started = new List<Activity>();
+    // Read before the listener is added: reading it inside ShouldListenTo would run WhizbangActivitySource's type
+    // initializer from within the callback the initializer's own sources raise, when no earlier test has run it.
+    var tracing = WhizbangActivitySource.Tracing.Name;
     using var listener = new ActivityListener {
-      ShouldListenTo = source => source.Name == WhizbangActivitySource.Tracing.Name,
+      ShouldListenTo = source => source.Name == tracing,
       Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
       ActivityStarted = started.Add,
     };
