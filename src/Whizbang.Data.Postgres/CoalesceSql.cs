@@ -122,13 +122,16 @@ internal static class CoalesceSql {
           : await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken).ConfigureAwait(false),
         Priority = reader.GetInt32(9),
         CoalesceGroup = group,
-        SourceCommitSequence = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(10),
+        SourceCommitSequence = await _int64OrNullAsync(reader, 10, cancellationToken).ConfigureAwait(false),
         // #2800: and its stream version here, the version a direct delivery carries, stamped or not.
-        SourceStreamVersion = await reader.IsDBNullAsync(11, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(11),
+        SourceStreamVersion = await _int64OrNullAsync(reader, 11, cancellationToken).ConfigureAwait(false),
       });
     }
     return results;
   }
+
+  private static async Task<long?> _int64OrNullAsync(DbDataReader reader, int ordinal, CancellationToken cancellationToken) =>
+    await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(ordinal);
 
   /// <summary>
   /// Stores the composite rows and completes the folded singles inside the caller's transaction, so a single is either
