@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -17,6 +16,9 @@ using TUnit.Core.Interfaces;
 [assembly: Whizbang.Tests.Shared.ReportStalledTests]
 
 namespace Whizbang.Tests.Shared;
+
+// Compiled into every test project, whose own usings can bring a type of the same name into scope (HotChocolate has a
+// Path), so the framework types that collide are written in full.
 
 /// <summary>
 /// Has a test module that stops making progress name the tests it is still running, itself. Compiled into every test
@@ -97,7 +99,7 @@ internal sealed class ReportStalledTestsAttribute : Attribute, ITestStartEventRe
 /// One report per stall: any test starting or finishing ends the stall and starts the quiet period again.
 /// </summary>
 internal sealed partial class StalledTestMonitor : IDisposable {
-  private readonly Lock _lock = new();
+  private readonly global::System.Threading.Lock _lock = new();
   private readonly Dictionary<object, (string Name, long StartedAt)> _running = new(ReferenceEqualityComparer.Instance);
   private readonly TimeSpan _quietPeriod;
   private readonly TimeProvider _clock;
@@ -177,12 +179,12 @@ internal sealed partial class StalledTestMonitor : IDisposable {
   /// <paramref name="directory"/>, creating it; with no directory, to standard error only.
   /// </summary>
   public static Action<string> FileSink(string? directory, string moduleName, int processId) => report => {
-    Console.Error.WriteLine(report);
+    global::System.Console.Error.WriteLine(report);
     if (string.IsNullOrEmpty(directory)) {
       return;
     }
-    Directory.CreateDirectory(directory);
-    File.AppendAllText(Path.Combine(directory, $"{moduleName}_{processId}_stalled.log"), report + "\n");
+    global::System.IO.Directory.CreateDirectory(directory);
+    global::System.IO.File.AppendAllText(global::System.IO.Path.Combine(directory, $"{moduleName}_{processId}_stalled.log"), report + "\n");
   };
 
   /// <summary>Stops the monitor; no report is made after it.</summary>
