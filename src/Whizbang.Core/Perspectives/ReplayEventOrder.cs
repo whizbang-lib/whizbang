@@ -154,14 +154,15 @@ public static class ReplayEventOrder {
 
     var (maxVersion, maxIdWithoutVersion, maxId) = _runningMaxima(positioned, versionOf, tieBreak);
 
+    // A null running maximum (no positioned event without a version yet) compares below every id (CompareOrdinal).
     int keyOf(T item) {
       var text = tieBreak(item);
       if (versionOf(item) is { } version) {
         return Math.Min(
           _firstAbove(maxVersion, v => v > version),
-          _firstAbove(maxIdWithoutVersion, m => m is not null && string.CompareOrdinal(m, text) > 0));
+          _firstAbove(maxIdWithoutVersion, m => string.CompareOrdinal(m, text) > 0));
       }
-      return _firstAbove(maxId, m => m is not null && string.CompareOrdinal(m, text) > 0);
+      return _firstAbove(maxId, m => string.CompareOrdinal(m, text) > 0);
     }
 
     var keyed = new List<(int Key, bool Positioned, bool Versioned, long Version, string Id, T Item)>(
