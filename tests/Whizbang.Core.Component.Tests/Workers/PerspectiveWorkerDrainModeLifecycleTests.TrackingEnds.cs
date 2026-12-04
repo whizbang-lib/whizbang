@@ -59,6 +59,25 @@ public partial class PerspectiveWorkerDrainModeLifecycleTests {
     }
   }
 
+  /// <summary>Holds the first call at one stage until released; records every stage it was asked to run.</summary>
+  private sealed class HoldingAtStageInvoker(LifecycleStage holdAt) : IReceptorInvoker {
+    private readonly ConcurrentBag<LifecycleStage> _stages = [];
+
+    public TaskCompletionSource Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public int CountForStage(LifecycleStage stage) => _stages.Count(s => s == stage);
+
+    public async ValueTask InvokeAsync(
+        IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null,
+        CancellationToken cancellationToken = default) {
+      _stages.Add(stage);
+      if (stage == holdAt && Held.TrySetResult()) {
+        await Release.Task;
+      }
+    }
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task DrainMode_EveryProjectedEventsTracking_EndsOnceItsLifecycleCompletesAsync(CancellationToken cancellationToken) {
@@ -171,5 +190,52 @@ public partial class PerspectiveWorkerDrainModeLifecycleTests {
     await Assert.That(lc.AreAllPerspectivesComplete(ids[0])).IsTrue()
       .Because("no WhenAll expectation is registered for an untracked event; one would never complete and never be swept");
     await Assert.That(((LifecycleCoordinator)lc).TrackedCount).IsEqualTo(0);
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task FirePostLifecycle_TwoBatchesWithTheSameReadyEvent_OnlyOneRunsItsTerminalStagesAsync(CancellationToken cancellationToken) {
+    // #2769: drain consumers run batches concurrently, and two batches can carry the same event (each projected a
+    // different perspective of it). Both saw its WhenAll gate open, so both ran its terminal stages: the stage guard
+    // kept each stage to one firing, but the second batch ran PostLifecycle while the first was still inside
+    // PostAllPerspectivesInline, ended the tracking under it, or, arriving after that end, dereferenced a tracking
+    // that no longer existed. One batch owns an event's terminal stages; the other leaves them to it.
+    Guid streamId = TrackedGuid.New();
+    var (raw, typed, ids) = _alphaEvents(streamId, 1);
+    var holding = new HoldingAtStageInvoker(LifecycleStage.PostAllPerspectivesInline);
+    var (worker, _, _, _, _, lc, _) = _createWorkerWithLifecycle(_twoAlphaPerspectives(), raw, typed, [streamId]);
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddScoped<IReceptorInvoker>(_ => holding);
+    await using var provider = services.BuildServiceProvider();
+    var id = ids[0];
+    lc.BeginTracking(LifecycleTrackingPath.Perspective, id, typed[0], LifecycleStage.PrePerspectiveDetached, MessageSource.Local, streamId);
+    lc.ExpectPerspectiveCompletions(id, [FIRST_PERSPECTIVE]);
+    lc.SignalPerspectiveComplete(id, FIRST_PERSPECTIVE);
+    var firstBatch = new ConcurrentDictionary<Guid, (MessageEnvelope<IEvent> Envelope, Guid StreamId)> { [id] = (typed[0], streamId) };
+    var secondBatch = new ConcurrentDictionary<Guid, (MessageEnvelope<IEvent> Envelope, Guid StreamId)> { [id] = (typed[0], streamId) };
+
+    var firstFiring = worker.FirePostLifecycleDetachedAsync(firstBatch, lc, holding, [], provider, cancellationToken);
+    await holding.Held.Task.WaitAsync(cancellationToken);   // the first batch is inside PostAllPerspectivesInline
+
+    await worker.FirePostLifecycleDetachedAsync(secondBatch, lc, holding, [], provider, cancellationToken);
+
+    await Assert.That(holding.CountForStage(LifecycleStage.PostLifecycleInline)).IsEqualTo(0)
+      .Because("PostLifecycle must not fire while PostAllPerspectivesInline is still running in the batch that owns the event");
+    await Assert.That(lc.GetTracking(LifecycleTrackingPath.Perspective, id)).IsNotNull()
+      .Because("the second batch must not end a tracking the first batch is still firing");
+
+    holding.Release.SetResult();
+    await firstFiring;
+
+    await Assert.That(holding.CountForStage(LifecycleStage.PostAllPerspectivesInline)).IsEqualTo(1);
+    await Assert.That(holding.CountForStage(LifecycleStage.PostLifecycleInline)).IsEqualTo(1)
+      .Because("the owning batch fires the rest of the terminal stages, once");
+    await Assert.That(lc.GetTracking(LifecycleTrackingPath.Perspective, id)).IsNull()
+      .Because("the owning batch ends the tracking once its stages are done");
+
+    // A batch that still holds the event after the owner ended it finds nothing to fire and nothing to end.
+    await worker.FirePostLifecycleDetachedAsync(secondBatch, lc, holding, [], provider, cancellationToken);
+    await Assert.That(holding.CountForStage(LifecycleStage.PostLifecycleInline)).IsEqualTo(1);
   }
 }

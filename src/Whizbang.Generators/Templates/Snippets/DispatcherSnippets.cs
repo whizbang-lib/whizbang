@@ -21,6 +21,13 @@ public class DispatcherSnippets {
       object? envelope, global::System.Threading.CancellationToken cancellationToken) => new(true);
   protected bool AdmitReceptor<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider) => true;
   protected global::System.IDisposable EnterLocalReceptorHandling(string receptorId) => null!;
+  protected ReceptorLockScopePlaceholder EnterReceptorLocks(IServiceProvider scopedProvider) => default;
+
+  /// <summary>Stands in for Whizbang.Core.Locks.ReceptorLockScope so the snippets compile in the IDE.</summary>
+  protected readonly struct ReceptorLockScopePlaceholder : global::System.IAsyncDisposable {
+    public void Complete() { }
+    public ValueTask DisposeAsync() => default;
+  }
 
   /// <summary>
   /// Example method showing snippet structure for Send routing.
@@ -60,8 +67,11 @@ public class DispatcherSnippets {
           var typedMsg = (__MESSAGE_TYPE__)msg;
           // The body runs in a handling of its own when an outer handling is active (#2633)
           __RESPONSE_TYPE__ result;
-          using (EnterLocalReceptorHandling("__RECEPTOR_CLASS__")) {
-            result = await receptor.HandleAsync(typedMsg);
+          await using (var receptorLocks = EnterReceptorLocks(scope.ServiceProvider)) {
+            using (EnterLocalReceptorHandling("__RECEPTOR_CLASS__")) {
+              result = await receptor.HandleAsync(typedMsg);
+            }
+            receptorLocks.Complete();
           }
           // Unwrap Routed<T> only when the caller asked for the inner type. A caller taking the result as
           // it is (object) gets the Routed<T> itself, so the cascade keeps the receptor's route.
@@ -285,8 +295,11 @@ public class DispatcherSnippets {
                       ?? scope.ServiceProvider.GetRequiredService<__RECEPTOR_INTERFACE__<__MESSAGE_TYPE__>>();
           var typedMsg = (__MESSAGE_TYPE__)msg;
           // The body runs in a handling of its own when an outer handling is active (#2633)
-          using (EnterLocalReceptorHandling("__RECEPTOR_CLASS__")) {
-            await receptor.HandleAsync(typedMsg);
+          await using (var receptorLocks = EnterReceptorLocks(scope.ServiceProvider)) {
+            using (EnterLocalReceptorHandling("__RECEPTOR_CLASS__")) {
+              await receptor.HandleAsync(typedMsg);
+            }
+            receptorLocks.Complete();
           }
         } finally {
           if (scope is IAsyncDisposable asyncDisposable) {
@@ -758,8 +771,13 @@ public class DispatcherSnippets {
           var typedMsg = (__MESSAGE_TYPE__)msg;
           // Returned as it is: a Routed<T> reaches the cascade with its route
           // The body runs in a handling of its own when an outer handling is active (#2633)
-          using (EnterLocalReceptorHandling("__RECEPTOR_CLASS__")) {
-            return await receptor.HandleAsync(typedMsg);
+          await using (var receptorLocks = EnterReceptorLocks(scope.ServiceProvider)) {
+            __RESPONSE_TYPE__ handled;
+            using (EnterLocalReceptorHandling("__RECEPTOR_CLASS__")) {
+              handled = await receptor.HandleAsync(typedMsg);
+            }
+            receptorLocks.Complete();
+            return handled;
           }
         } finally {
           if (scope is IAsyncDisposable asyncDisposable) {

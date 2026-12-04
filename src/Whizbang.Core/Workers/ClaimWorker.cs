@@ -99,6 +99,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   // during a NOTIFY outage, never sits out the nap; completion-feedback wakes
   // (RequestImmediatePoll) deliberately cannot reach it. Null outside the nap window.
   private CancellationTokenSource? _napCts;
+
+  // #2770: set by every nap-interrupting wake (SignalNewWork, a gate transition), cleared as each claim
+  // begins. The nap's cancel reaches only a nap that has already published its token, so a wake that
+  // lands after the claim began and before the nap starts would otherwise be lost to the nap. The loop
+  // re-reads this after publishing the token, and the waker sets it before reading the token: with
+  // both writes fenced, at least one side sees the other, so the wake is never lost.
+  private int _napInterruptPending;
   private int _consecutiveEmptyPolls;
 
   // #665 drain linger: TickCount64 of the last claim that found FRESH work. While within
@@ -357,8 +364,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// tight loop.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerGateCadenceTests.cs:GateFlipsToAvailable_TriggersImmediatePollAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerGateCadenceTests.cs:GateFlipsToAvailableWhileClaimIsInFlight_StillWakesTheLoopAsync</tests>
   private void _wakeNow() {
     RequestImmediatePoll();
+    Interlocked.Exchange(ref _napInterruptPending, 1);
     CancelNapIgnoringDisposal(Volatile.Read(ref _napCts));
   }
 
@@ -467,6 +476,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // #2045: no claim while the run permit is closed, and the claim and its hand-off are a hold the run-control path
         // waits for. A stopped permit cancels the wait and ends the loop below.
         using var hold = await RunPermit.EnterAsync(stoppingToken);
+        // A wake before this claim is served by it; only one that lands from here on must cut the next nap.
+        Interlocked.Exchange(ref _napInterruptPending, 0);
         var batch = await _claimOnceAsync(stoppingToken);
         Volatile.Write(ref _lastClaimed, batch);
         // The claim reached the database and came back: whatever run of failures came before has ended.
@@ -634,7 +645,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             // is already pending. Completion-feedback wakes cannot reach this token — letting
             // them would reintroduce the re-offer spin loop this spacing exists to damp.
             using var napCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            Volatile.Write(ref _napCts, napCts);
+            Interlocked.Exchange(ref _napCts, napCts);
+            // #2770: a wake that landed after the claim began read no nap token to cancel. Its flag is
+            // set; honor it here, so the nap ends at once and the wait below takes the pending permit.
+            if (Volatile.Read(ref _napInterruptPending) == 1) {
+              await napCts.CancelAsync();
+            }
             SpacingNapStarted?.Invoke(floorMs);
             try {
               await Task.Delay(floorMs, napCts.Token);

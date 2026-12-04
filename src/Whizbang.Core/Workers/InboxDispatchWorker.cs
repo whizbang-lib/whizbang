@@ -732,6 +732,15 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         }
       }
 
+      // #1390 (D10): a command whose locks resolve to Wait and are not free is parked on its lock in place of its
+      // completion, and returns to the inbox holding its key; a free key is acquired here and re-entered by its receptor.
+      if (!stateOnly && typedEnvelope?.Payload is { } payload
+          && scope.ServiceProvider.GetService<Whizbang.Core.Locks.NamedLocks>() is { } namedLocks
+          && await namedLocks.TryParkAsync(payload, typedEnvelope, ct)) {
+        _releaseTerminal(work.MessageId);
+        return;
+      }
+
       IReadOnlyList<OutboxMessage>? refusalOutbox = null;
       if (!stateOnly) {
         refusalOutbox = await InvokeInboxLifecycleStageAsync(

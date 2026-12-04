@@ -22,9 +22,14 @@ namespace Whizbang.Core.Archival;
 /// <docs>fundamentals/events/archive-store#run-streams</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
 public static class RunStreamDeclarations {
-  private static readonly ConcurrentDictionary<string, RunStreamDeclaration> _declarations = new(StringComparer.Ordinal);
+  private static readonly ConcurrentDictionary<RunStreamDeclaration, byte> _declarations = new();
 
-  /// <summary>Registers a run stream type. Called by generated code; registering a stream type again keeps the first.</summary>
+  /// <summary>
+  /// Registers a run stream type with one run's closed claim prefix. Called by the saga generator's code and by a hand-written
+  /// saga's registration. Several runs can share a stream type (sagas sharing one initiated event, #2772): each distinct
+  /// prefix is kept, and a run of the type is closed once any of them exists for it. Registering the same pair again does
+  /// nothing.
+  /// </summary>
   /// <param name="declaration">The declaration.</param>
   /// <exception cref="ArgumentNullException"><paramref name="declaration"/> is null.</exception>
   /// <exception cref="ArgumentException">The stream type or the closed claim prefix is blank.</exception>
@@ -36,16 +41,17 @@ public static class RunStreamDeclarations {
         $"A run stream declaration needs a stream type and a closed claim prefix; got '{declaration.StreamType}' and '{declaration.ClosedClaimKeyPrefix}'.",
         nameof(declaration));
     }
-    _declarations.TryAdd(declaration.StreamType, declaration);
+    _declarations.TryAdd(declaration, 0);
   }
 
-  /// <summary>Every registered run stream type, ordered by stream type.</summary>
-  /// <returns>The declarations.</returns>
+  /// <summary>Every registered run stream type and closed claim prefix, ordered by stream type, then by prefix.</summary>
+  /// <returns>The declarations: one per distinct pair, so a stream type shared by several runs appears once per prefix.</returns>
   public static IReadOnlyList<RunStreamDeclaration> All() =>
-    [.. _declarations.Values.OrderBy(d => d.StreamType, StringComparer.Ordinal)];
+    [.. _declarations.Keys.OrderBy(d => d.StreamType, StringComparer.Ordinal).ThenBy(d => d.ClosedClaimKeyPrefix, StringComparer.Ordinal)];
 }
 
-/// <summary>One run stream type (#2765), as the framework that owns the run registers it.</summary>
+/// <summary>One run of a run stream type (#2765), as the framework that owns the run registers it: a stream type shared by
+/// several runs (#2772) has one declaration per run.</summary>
 /// <param name="StreamType">The stream type as the lifecycle ledger records it: the CLR name, without its assembly, of the
 /// event that opens a run.</param>
 /// <param name="ClosedClaimKeyPrefix">The key of a run's retained closed claim, up to the stream id: a run whose stream id

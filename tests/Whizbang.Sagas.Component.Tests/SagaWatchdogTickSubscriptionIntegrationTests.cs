@@ -305,7 +305,10 @@ public class SagaWatchdogTickSubscriptionIntegrationTests {
   }
 
   /// <summary>A hand-written saga, as <c>AddSagaService</c> exposes one to the router.</summary>
-  private sealed class RecordingSaga(TickLedger ledger) : ISagaWatchdogParticipant {
+  private sealed class RecordingSaga(TickLedger ledger) : ISagaWatchdogParticipant, ISagaRunStreamOwner {
+    // A participant with no runs of its own: there is no run stream to register.
+    static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) { }
+
     public string SagaName => SAGA;
     public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);

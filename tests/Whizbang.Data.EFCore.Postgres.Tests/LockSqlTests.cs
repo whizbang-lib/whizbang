@@ -315,7 +315,8 @@ public class LockSqlTests : EFCoreTestBase {
     await using var unnamed = anonymous.BuildServiceProvider();
 
     var locks = named.GetRequiredService<OperatingModeLocks>();
-    await Assert.That(named.GetRequiredService<ILockAdmin>()).IsSameReferenceAs(locks);
+    // #1390: the operator's surface is the named-lock engine's; it routes the operating mode's own holdings to it.
+    await Assert.That(named.GetRequiredService<ILockAdmin>()).IsTypeOf<LockAdministration>();
     await Assert.That(named.GetServices<IOperatingModeGate>()).Contains(locks);
     await Assert.That(named.GetServices<Whizbang.Core.Health.IWhizbangHealthSource>()).Contains(locks);
 
@@ -343,6 +344,10 @@ public class LockSqlTests : EFCoreTestBase {
     await locks.StopAsync(CancellationToken.None);
     await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_inbox WHERE message_id = @id", first)).IsEqualTo(0L);
     await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_lock_waiters WHERE lock_key = 'cap.registered'")).IsEqualTo(2L);
+    // The operating mode's holding of a capability that still holds is refused through the operator's surface too.
+    var token = (long)(await _scalarAsync("SELECT token FROM wh_lock_holdings WHERE lock_key = 'cap.registered'"))!;
+    await Assert.That(async () => await named.GetRequiredService<ILockAdmin>().ForceReleaseAsync(token, "ops", "try", CancellationToken.None))
+      .Throws<InvalidOperationException>();
   }
 
   [Test]

@@ -73,6 +73,7 @@ public static class WhizbangMeters {
     SequenceHoldMetrics.METER_NAME,
     Whizbang.Core.Temporal.TemporalMetrics.METER_NAME,
     Whizbang.Core.OperatingMode.OperatingStateEngine.METER_NAME,
+    Whizbang.Core.Locks.LockMetrics.METER_NAME,
     // Optional-package meters, as literals (see remarks). Each package's tests lock its
     // literal to the owning METER_NAME constant.
     "Whizbang.Sagas",                    // Whizbang.Sagas — SagaMetrics

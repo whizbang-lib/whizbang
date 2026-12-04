@@ -58,7 +58,10 @@ public class SagaAbandonDeclarationTests {
   }
 
   /// <summary>A saga service the host registered, declaring its own saga name.</summary>
-  internal sealed class DeclaredSaga : ISagaWatchdogParticipant {
+  internal sealed class DeclaredSaga : ISagaWatchdogParticipant, ISagaRunStreamOwner {
+    // A participant with no runs of its own: there is no run stream to register.
+    static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) { }
+
     public const string NAME = "DeclaredSagaForTheStartCheck";
     public string SagaName => NAME;
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken) =>

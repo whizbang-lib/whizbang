@@ -37,6 +37,7 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
   private const string RUN_TYPE = "Probe.Runs.RunSaga+InitiatedEvent";
   private const string PLAIN_TYPE = "Probe.Runs.Ledger";
   private const string CLOSED_PREFIX = "saga-closed:Run:";
+  private const string OTHER_CLOSED_PREFIX = "saga-closed:OtherRun:";
   private const int STREAM_ARCHIVED = 26;
   private const int AWAITING_RESTORE = 27;
 
@@ -52,7 +53,7 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var run = await _ledgerStreamAsync(conn, RUN_TYPE);
     var plain = await _ledgerStreamAsync(conn, PLAIN_TYPE);
-    var policies = new[] { _policy(RUN_TYPE, trigger) with { ClosedClaimKeyPrefix = CLOSED_PREFIX }, _policy(PLAIN_TYPE, trigger) };
+    var policies = new[] { _policy(RUN_TYPE, trigger) with { ClosedClaimKeyPrefixes = [CLOSED_PREFIX] }, _policy(PLAIN_TYPE, trigger) };
 
     var whileOpen = await _ledger().GetPolicyCandidatesAsync(policies, _t0.AddDays(400), 10);
     await _claimAsync(conn, CLOSED_PREFIX + run);
@@ -65,10 +66,50 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  [Arguments(StreamEndOfLifeTrigger.IdleTtl)]
+  [Arguments(StreamEndOfLifeTrigger.MaxAge)]
+  [Arguments(StreamEndOfLifeTrigger.TenantByteCap)]
+  public async Task ARunTypeSharedBySeveralRuns_PicksEachRunOnlyOnceOneOfTheirClosedClaimsExistsAsync(StreamEndOfLifeTrigger trigger) {
+    await using var conn = await _openAsync();
+    var first = await _ledgerStreamAsync(conn, RUN_TYPE);
+    var second = await _ledgerStreamAsync(conn, RUN_TYPE);
+    var policies = new[] { _policy(RUN_TYPE, trigger) with { ClosedClaimKeyPrefixes = [CLOSED_PREFIX, OTHER_CLOSED_PREFIX] } };
+
+    var whileOpen = await _ledger().GetPolicyCandidatesAsync(policies, _t0.AddDays(400), 10);
+    await _claimAsync(conn, OTHER_CLOSED_PREFIX + second);
+    var secondClosed = await _ledger().GetPolicyCandidatesAsync(policies, _t0.AddDays(400), 10);
+    await _claimAsync(conn, CLOSED_PREFIX + first);
+    var bothClosed = await _ledger().GetPolicyCandidatesAsync(policies, _t0.AddDays(400), 10);
+
+    await Assert.That(whileOpen).IsEmpty().Because("neither run has closed, whichever saga it belongs to");
+    await Assert.That(secondClosed.Select(c => c.StreamId)).IsEquivalentTo([second])
+      .Because("a run of the second saga sharing the initiated event is closed by that saga's own claim (#2772)");
+    await Assert.That(bothClosed.Select(c => c.StreamId)).IsEquivalentTo([first, second]);
+  }
+
+  [Test]
+  public async Task AnInstanceOfTheVersionBefore_StillCallsTheCandidatesWithOnePrefixPerPolicy_AndGetsWhatItAlwaysGotAsync() {
+    await using var conn = await _openAsync();
+    var open = await _ledgerStreamAsync(conn, RUN_TYPE);
+    var closed = await _ledgerStreamAsync(conn, RUN_TYPE);
+    var plain = await _ledgerStreamAsync(conn, PLAIN_TYPE);
+    await _claimAsync(conn, CLOSED_PREFIX + closed);
+
+    var picked = await _guidsAsync(conn,
+      "SELECT candidate_stream_id FROM wh_stream_policy_candidates(@now, 100, ARRAY[@run, @plain]::text[], ARRAY[1, 1]::bigint[], " +
+      "ARRAY[NULL, NULL]::bigint[], ARRAY[NULL, NULL]::bigint[], ARRAY[NULL, NULL]::bigint[], ARRAY[@prefix, NULL]::text[])",
+      ("now", _t0.AddDays(400)), ("run", RUN_TYPE), ("plain", PLAIN_TYPE), ("prefix", CLOSED_PREFIX));
+
+    await Assert.That(picked).IsEquivalentTo([closed, plain])
+      .Because("an instance of 895 passes one prefix per policy, parallel to the stream types, and must keep its open runs");
+    await Assert.That(picked).DoesNotContain(open);
+  }
+
+  [Test]
   public async Task TheVersionCap_StillCutsAnOpenRunsPrefix_WhichLeavesItAppendableAsync() {
     await using var conn = await _openAsync();
     var run = await _ledgerStreamAsync(conn, RUN_TYPE, events: 5);
-    var policy = new StreamEndOfLifePolicy(RUN_TYPE, null, null, 2, null, StreamLifecycleAction.Archive) { ClosedClaimKeyPrefix = CLOSED_PREFIX };
+    var policy = new StreamEndOfLifePolicy(RUN_TYPE, null, null, 2, null, StreamLifecycleAction.Archive) { ClosedClaimKeyPrefixes = [CLOSED_PREFIX] };
 
     var candidates = await _ledger().GetPolicyCandidatesAsync([policy], _t0, 10);
 
@@ -360,6 +401,20 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
       cmd.Parameters.AddWithValue(name, value);
     }
     return Convert.ToInt64(await cmd.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  private static async Task<List<Guid>> _guidsAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    var rows = new List<Guid>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      rows.Add(reader.GetGuid(0));
+    }
+    return rows;
   }
 
   private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {

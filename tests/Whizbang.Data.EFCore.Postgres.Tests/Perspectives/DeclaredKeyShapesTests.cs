@@ -65,6 +65,27 @@ public class DeclaredKeyShapesTests {
     await Assert.That(table.JournalName).StartsWith("declared-names:wh_per_declared_picture__store:");
   }
 
+  /// <summary>
+  /// A mapped type the serializer's options do not describe still has every member the model maps, none of them
+  /// required: required comes only from the serializer's metadata, and without it nothing is asserted (#2565).
+  /// </summary>
+  [Test]
+  public async Task AMappedDocument_TheSerializerDoesNotDescribe_HasItsMembers_NoneRequiredAsync() {
+    await using var context = _context();
+    var describesNothing = new System.Text.Json.JsonSerializerOptions {
+      TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(),
+    };
+
+    var table = DeclaredKeyShapes.ForModel(context.Model, describesNothing)
+      .Single(t => t.Table == "wh_per_declared_picture");
+
+    var data = table.Columns.Single(c => c.Column == "data").Shape.Describe();
+    await Assert.That(data).Contains("\"title\"").And.Contains("\"Points\":[{\"x\",\"y\"}]")
+      .Because("the members come from the model, which maps them whatever the serializer knows");
+    await Assert.That(data).DoesNotContain("!")
+      .Because("required comes only from the serializer's metadata, which says nothing about these types");
+  }
+
   [Test]
   public async Task AnOpaqueDocument_IsDescribedByTheSerializerAsync() {
     await using var context = _context();

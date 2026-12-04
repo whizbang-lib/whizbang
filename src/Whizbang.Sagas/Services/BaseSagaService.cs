@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
+using Whizbang.Core.Locks;
 using Whizbang.Sagas.Helpers;
 using Whizbang.Sagas.Models;
 using Whizbang.Sagas.Repositories;
@@ -39,7 +40,7 @@ namespace Whizbang.Sagas.Services;
 /// </para>
 /// </remarks>
 public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStarted, TItemCompleted, TItemFailed, TCompleted, TReset, THookStarted, THookCompleted>
-  : ISagaWatchdogParticipant
+  : ISagaWatchdogParticipant, ISagaRunStreamOwner
   where TInit : class, ISagaInitiatedEvent
   where TItemsDispatched : class, ISagaItemsDispatchedEvent
   where TItemStarted : class, ISagaItemStartedEvent
@@ -153,6 +154,16 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     _logger = logger;
   }
 
+  /// <summary>
+  /// Registers the run stream every run of this service opens: the stream of its initiated event, <typeparamref name="TInit"/>,
+  /// closed once the saga's closed claim exists for the run (#2772). <c>AddSagaService</c> calls it, so a hand-written saga
+  /// is a run stream as a <c>[Saga]</c> is.
+  /// </summary>
+  /// <param name="sagaName">The saga's name.</param>
+  /// <docs>fundamentals/sagas/closing-the-books#archived-runs</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:AddSagaService_RegistersTheRunStreamOfTheServicesInitiatedEvent_WithTheSagasClosedClaimAsync</tests>
+  static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) => SagaRunStreams.Register<TInit>(sagaName);
+
   // ── Factory methods (consumer or generator fills in) ─────────────────
 
   protected abstract TInit BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt);
@@ -210,8 +221,24 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     await _initiateAsync(ctx, itemIdentifiers, hookNames, predecessorSagaId: null, cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Starts a run that the gate already let through.</summary>
+  /// <summary>
+  /// Starts a run that the gate already let through: its lifetime locks first (#1390, 5.1), then the run; a start that
+  /// fails gives back the locks it newly took.
+  /// </summary>
   private async Task _initiateAsync(
+      SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, Guid? predecessorSagaId,
+      CancellationToken cancellationToken) {
+    var grants = await _acquireLifetimeLocksAsync(ctx, cancellationToken).ConfigureAwait(false);
+    try {
+      await _startRunAsync(ctx, itemIdentifiers, hookNames, predecessorSagaId, cancellationToken).ConfigureAwait(false);
+    } catch {
+      await _compensateLocksAsync(grants).ConfigureAwait(false);
+      throw;
+    }
+  }
+
+  /// <summary>Starts the run: its tracker, its initiation event, its watchdog and its deadline.</summary>
+  private async Task _startRunAsync(
       SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, Guid? predecessorSagaId,
       CancellationToken cancellationToken) {
     // Register the saga with the in-memory completion tracker before any item events fire.
@@ -740,6 +767,10 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       currentAgg = await _itemRepository.GetAggregateForSagaAsync(ctx.SagaId, cancellationToken).ConfigureAwait(false);
     }
     var now = DateTimeOffset.UtcNow;
+
+    // The run's locks (#1390, 5.3): progress renews them, and a lost one may cancel the run.
+    var progressed = (currentAgg?.Completed ?? 0) + (currentAgg?.Failed ?? 0) > tick.LastObservedCompleted + tick.LastObservedFailed;
+    await _keepLocksAsync(ctx, progressed, cancellationToken).ConfigureAwait(false);
 
     var (nextDelay, nextStallCount, shouldAbandon) = _computeAdaptiveNextDelay(tick, currentAgg, now);
     if (shouldAbandon) {
@@ -1480,6 +1511,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       ending = decided;
     }
     _remember(ctx.SagaId, SagaRunState.Final);
+    await _releaseRunLocksAsync(ctx).ConfigureAwait(false);
 
     if (await _runFollowUpsAsync(ctx, ending, cancellationToken).ConfigureAwait(false)) {
       try {
@@ -1533,6 +1565,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
     _markCompletionDispatched(ctx.SagaId);
     _remember(ctx.SagaId, SagaRunState.Final);
+    await _releaseRunLocksAsync(ctx).ConfigureAwait(false);
     if (await _runFollowUpsAsync(ctx, decided, cancellationToken).ConfigureAwait(false)) {
       if (SagaFinalityGuard.IsStopped(decided)
           && await _awaitQuietAsync(ctx, saga, tick, cancellationToken).ConfigureAwait(false)) {
@@ -1782,6 +1815,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       SagaContext ctx, SagaStatus ending, string reason, DateTimeOffset now, CancellationToken cancellationToken) {
     _remember(ctx.SagaId, SagaRunState.Final);
     _markCompletionDispatched(ctx.SagaId);
+    await _releaseRunLocksAsync(ctx).ConfigureAwait(false);
     await _requestContinuationsAsync(ctx, ending, cancellationToken).ConfigureAwait(false);
     try {
       await _publishOutcomeAsync(ctx, SagaOutcome.Rollback, ending, reason, cancellationToken).ConfigureAwait(false);
@@ -2109,6 +2143,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       return false;
     }
 
+    // A step range starting at this hook is taken before it starts (#1390, 5.2).
+    _ = await _acquireRangeLocksAsync(ctx, hookName, cancellationToken).ConfigureAwait(false);
     var now = DateTimeOffset.UtcNow;
     await _emitter.PublishAsync(BuildHookStartedEvent(ctx, hookName, displayName, now)).ConfigureAwait(false);
 
@@ -2119,18 +2155,27 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       await _emitter.PublishAsync(
         BuildHookCompletedEvent(ctx, hookName, SagaItemState.Failed, ex.Message, ex.ToString(), DateTimeOffset.UtcNow))
         .ConfigureAwait(false);
+      await _releaseRangeLocksAsync(ctx, hookName, failed: true).ConfigureAwait(false);
       throw;
     }
 
     await _emitter.PublishAsync(
       BuildHookCompletedEvent(ctx, hookName, SagaItemState.Completed, null, null, DateTimeOffset.UtcNow))
       .ConfigureAwait(false);
+    await _releaseRangeLocksAsync(ctx, hookName, failed: false).ConfigureAwait(false);
 
     LogHookCompleted(_logger, hookName, _sagaName, ctx.SagaId, null);
     return true;
   }
 
   // ── LoggerMessage source-gen partials ────────────────────────────────
+
+  [LoggerMessage(EventId = 21, Level = LogLevel.Error, Message = "Could not release the locks of {SagaName} {SagaId} after its ending was decided; the run still ended, and its holdings are freed once their leases run out")]
+  private static partial void LogLockReleaseFailed(ILogger logger, string SagaName, Guid SagaId, Exception exception);
+
+  [LoggerMessage(EventId = 22, Level = LogLevel.Warning, Message = "{SagaName} {SagaId} lost lock {LockName}, which another holder took; its loss rule is {OnLost}")]
+  private static partial void LogLockLost(ILogger logger, string SagaName, Guid SagaId, string LockName, SagaLockLoss OnLost, Exception? exception);
+
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Warning, Message = "Stranded-saga sweep could not check {SagaName} saga {SagaId} in tenant {TenantId}; the other sagas were still swept and this one retries next cycle")]
   private static partial void LogStrandedSagaSweepFailed(ILogger logger, string SagaName, Guid SagaId, string? TenantId, Exception exception);

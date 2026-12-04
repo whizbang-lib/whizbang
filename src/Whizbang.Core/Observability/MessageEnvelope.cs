@@ -82,7 +82,12 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// </remarks>
   /// <docs>fundamentals/receptors/exactly-once-firing</docs>
   [JsonPropertyName("rin")]
-  public List<ReceptorInvocationRecord>? ReceptorInvocations { get; set; }
+  public List<ReceptorInvocationRecord>? ReceptorInvocations {
+    get => Volatile.Read(ref _receptorInvocations);
+    set => Volatile.Write(ref _receptorInvocations, value);
+  }
+
+  private List<ReceptorInvocationRecord>? _receptorInvocations;
 
   /// <summary>
   /// Slice 26 — service_id of the service that originated this event in its event store.
@@ -321,9 +326,10 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// Returns <see cref="ReceptorInvocations"/>, allocating and assigning an empty list
   /// if it is currently null. Used by <see cref="Messaging.EnvelopeReceptorDedupStore"/>.
   /// </summary>
-  public List<ReceptorInvocationRecord> GetOrCreateReceptorInvocations() {
-    return ReceptorInvocations ??= [];
-  }
+  public List<ReceptorInvocationRecord> GetOrCreateReceptorInvocations() =>
+    ReceptorInvocationLog.GetOrCreate(ref _receptorInvocations, _newReceptorInvocations);
+
+  private static readonly Func<List<ReceptorInvocationRecord>> _newReceptorInvocations = static () => [];
 
   /// <summary>
   /// Gets the current topic by walking backwards through current message hops until a non-null value is found.
