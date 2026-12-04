@@ -29,8 +29,8 @@ public class DefaultTestTimeoutTests {
 
   [Test]
   public async Task TheDefault_IsFiveMinutesAsync() {
-    // Measured, not guessed: the slowest test CI runs without a [Timeout] of its own took 60 s across eight merge
-    // queue runs, and the shortest hang dump a suite takes is 10 minutes (docs/TEST-PROJECTS.md, "Default test
+    // Measured, not guessed: the slowest test CI runs without a [Timeout] of its own took at most 52 s across eight
+    // merge queue runs, and the shortest hang dump a suite takes is 10 minutes (docs/TEST-PROJECTS.md, "Default test
     // timeout").
     await Assert.That(DefaultTestTimeout.Default).IsEqualTo(TimeSpan.FromMinutes(5));
   }

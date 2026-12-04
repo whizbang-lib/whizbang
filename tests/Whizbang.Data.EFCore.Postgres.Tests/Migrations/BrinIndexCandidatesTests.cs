@@ -39,6 +39,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// <docs>operations/infrastructure/storage-maintenance#brin-indexes</docs>
 [Category("Shard5")]
 [Category("Integration")]
+// Longer than the default test timeout (tests/DefaultTestTimeout.cs): the tests write production-sized histories (up
+// to 24,000 events through the emit chain, with vacuums) before they measure, and CI measured up to 180 s for one test
+// across eight merge queue runs. Still shorter than the Postgres suite's 15-minute hang dump (#2733).
+[Timeout(600_000)]
 public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// <summary>The correlation at or above which a column's order is near enough to 1 for a BRIN index.</summary>
   private const double NEAR_ONE = 0.9;
