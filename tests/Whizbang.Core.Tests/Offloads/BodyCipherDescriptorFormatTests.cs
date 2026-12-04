@@ -63,6 +63,29 @@ public class BodyCipherDescriptorFormatTests {
   }
 
   [Test]
+  public async Task SealFormat_TheDeclaredDefaultIs2_ButThisReleasePinsAnUnsetFormatTo1Async() {
+    var unset = new AesGcmEnvelopeCipherOptions();
+
+    await Assert.That(AesGcmEnvelopeCipherOptions.DEFAULT_SEAL_FORMAT_VERSION).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_2)
+      .Because("format 2 is the long-term default");
+    await Assert.That(unset.SealFormatVersion).IsNull();
+    await Assert.That(unset.EffectiveSealFormatVersion).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_1)
+      .Because("this release pins an unset format to 1, so a rolling deploy never sends format 2 to a receiver that cannot read it");
+    await Assert.That(new AesGcmEnvelopeCipherOptions { SealFormatVersion = 2 }.EffectiveSealFormatVersion).IsEqualTo(2);
+    await Assert.That(new AesGcmEnvelopeCipherOptions { SealFormatVersion = 1 }.EffectiveSealFormatVersion).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task SealFormat_WithThePinRemoved_AnUnsetFormatSealsTheDeclaredDefaultAsync() {
+    await Assert.That(AesGcmEnvelopeCipherOptions.ResolveSealFormatVersion(configured: null, pin: null)).IsEqualTo(2)
+      .Because("removing the release-compatibility pin is what makes format 2 effective");
+    await Assert.That(AesGcmEnvelopeCipherOptions.ResolveSealFormatVersion(configured: null, pin: 1)).IsEqualTo(1);
+    await Assert.That(AesGcmEnvelopeCipherOptions.ResolveSealFormatVersion(configured: 2, pin: 1)).IsEqualTo(2)
+      .Because("an operator who sets 2 gets 2, pin or no pin");
+    await Assert.That(AesGcmEnvelopeCipherOptions.ResolveSealFormatVersion(configured: 1, pin: null)).IsEqualTo(1);
+  }
+
+  [Test]
   public async Task Descriptor_WithoutTheNewFields_DefaultsToFormat1_AndNoWrapAlgorithmAsync() {
     var descriptor = new MessageBodyCipherDescriptor("kv", AesGcmEnvelopeCipher.ALGORITHM, "kek-1", new byte[12], new byte[60]);
 

@@ -71,8 +71,8 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     ArgumentException.ThrowIfNullOrWhiteSpace(cipherName);
     ArgumentNullException.ThrowIfNull(keyWrapper);
     options ??= new AesGcmEnvelopeCipherOptions();
-    if (options.SealFormatVersion is not (MessageBodyCipherDescriptor.FORMAT_VERSION_1 or MessageBodyCipherDescriptor.FORMAT_VERSION_2)) {
-      throw new ArgumentOutOfRangeException(nameof(options), options.SealFormatVersion,
+    if (options.EffectiveSealFormatVersion is not (MessageBodyCipherDescriptor.FORMAT_VERSION_1 or MessageBodyCipherDescriptor.FORMAT_VERSION_2)) {
+      throw new ArgumentOutOfRangeException(nameof(options), options.EffectiveSealFormatVersion,
         $"The seal format must be {MessageBodyCipherDescriptor.FORMAT_VERSION_1} or {MessageBodyCipherDescriptor.FORMAT_VERSION_2}.");
     }
     var wrappers = new List<IMessageBodyKeyWrapper> { keyWrapper };
@@ -90,7 +90,7 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     CipherName = cipherName;
     _keyWrapper = keyWrapper;
     _wrappers = [.. wrappers];
-    _sealFormatVersion = options.SealFormatVersion;
+    _sealFormatVersion = options.EffectiveSealFormatVersion;
     _wrapBudget = options.WrapBudget;
   }
 
@@ -253,7 +253,15 @@ public sealed class AesGcmEnvelopeCipherOptions {
   /// reads it: a receiver that predates it fails closed on a format 2 body and dead-letters it as an integrity failure.
   /// Format 2 authenticates the algorithms a descriptor names and lets data keys be re-wrapped under a newer key.
   /// </summary>
-  public int SealFormatVersion { get; init; } = MessageBodyCipherDescriptor.FORMAT_VERSION_1;
+  public int? SealFormatVersion { get; init; }
+
+  /// <summary>SCAFFOLD</summary>
+  public const int DEFAULT_SEAL_FORMAT_VERSION = MessageBodyCipherDescriptor.FORMAT_VERSION_2;
+
+  /// <summary>SCAFFOLD</summary>
+  public int EffectiveSealFormatVersion => SealFormatVersion ?? DEFAULT_SEAL_FORMAT_VERSION;
+
+  internal static int ResolveSealFormatVersion(int? configured, int? pin) => throw new NotImplementedException($"{configured}{pin}");
 
   /// <summary>
   /// Further key wrappers, each with its own wrap algorithm, that open bodies sealed under them but never seal; for a

@@ -121,6 +121,20 @@ public class MessageBodyKeyringTests {
   }
 
   [Test]
+  public async Task Settings_SealFormatVersion1_SealsFormat1Async() {
+    await using var sp = _fromSettings(new() {
+      ["Whizbang:BodyOffload:CipherName"] = "kv-test",
+      ["Whizbang:BodyOffload:Cipher:KeyId"] = "kek-3",
+      ["Whizbang:BodyOffload:Cipher:KeyEncryptionKey"] = Convert.ToBase64String(_k3),
+      ["Whizbang:BodyOffload:Cipher:SealFormatVersion"] = "1",
+    });
+
+    var sealedBody = await sp.GetRequiredKeyedService<IMessageBodyCipher>("kv-test").SealAsync("x"u8.ToArray());
+
+    await Assert.That(sealedBody.Descriptor.FormatVersion).IsEqualTo(1);
+  }
+
+  [Test]
   [Arguments("RetiredKeys:0:KeyId", "kek-1", "RetiredKeys:0:KeyEncryptionKey")]
   [Arguments("RetiredKeys:0:KeyEncryptionKey", "AAAA", "RetiredKeys:0:KeyEncryptionKey")]
   [Arguments("RetiredKeys:0:KeyEncryptionKey", "__k1__", "RetiredKeys:0:KeyId")]

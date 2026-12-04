@@ -145,7 +145,7 @@ public static class OffloadServiceCollectionExtensions {
   // The caller's options (or the defaults) counting into the shared wrap budget.
   private static AesGcmEnvelopeCipherOptions _counted(IServiceProvider sp, AesGcmEnvelopeCipherOptions? options) =>
     new() {
-      SealFormatVersion = options?.SealFormatVersion ?? MessageBodyCipherDescriptor.FORMAT_VERSION_1,
+      SealFormatVersion = options?.SealFormatVersion,
       OpenOnlyWrappers = options?.OpenOnlyWrappers ?? [],
       WrapBudget = options?.WrapBudget ?? sp.GetService<MessageBodyKeyWrapBudget>(),
     };
@@ -234,7 +234,7 @@ public static class OffloadServiceCollectionExtensions {
   }
 
   // The cipher Whizbang:BodyOffload names, with its keyring and seal format, or null when none is named.
-  private static (string Name, RotatingAesKeyWrapper Wrapper, int SealFormatVersion)? _cipherFromConfiguration(IConfiguration configuration) {
+  private static (string Name, RotatingAesKeyWrapper Wrapper, int? SealFormatVersion)? _cipherFromConfiguration(IConfiguration configuration) {
     var bodyOffload = configuration.GetSection(BODY_OFFLOAD_SECTION);
     var cipherName = bodyOffload[CIPHER_NAME_KEY];
     if (string.IsNullOrWhiteSpace(cipherName)) {
@@ -274,10 +274,10 @@ public static class OffloadServiceCollectionExtensions {
     retired.Add(new AesKeyEncryptionKey(id!, material.Value));
   }
 
-  private static int _sealFormatVersion(IConfiguration cipher) {
+  private static int? _sealFormatVersion(IConfiguration cipher) {
     var value = cipher[SEAL_FORMAT_VERSION_KEY];
     if (string.IsNullOrWhiteSpace(value)) {
-      return MessageBodyCipherDescriptor.FORMAT_VERSION_1;
+      return null;
     }
     return int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var version)
         && version is MessageBodyCipherDescriptor.FORMAT_VERSION_1 or MessageBodyCipherDescriptor.FORMAT_VERSION_2
