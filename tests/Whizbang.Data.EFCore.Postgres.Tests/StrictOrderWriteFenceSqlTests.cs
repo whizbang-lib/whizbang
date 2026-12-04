@@ -166,6 +166,39 @@ public class StrictOrderWriteFenceSqlTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// The per-stream store's purge carries the fence too, in its own transaction or the caller's: a stale one throws and
+  /// leaves the row, a current one removes it.
+  /// </summary>
+  [Test]
+  public async Task TheStoresPurge_WithAStaleFence_LeavesTheRow_AndACurrentOneRemovesIt_InItsOwnTransactionOrTheCallersAsync() {
+    await using var conn = await _openAsync();
+    await using var context = CreateDbContext();
+    var (stale, current, callers) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    await new EFCorePostgresPerspectiveWriteSink(context).WriteAsync([_write(context, stale), _write(context, current), _write(context, callers)]);
+    foreach (var stream in new[] { stale, current, callers }) {
+      await _cursorAsync(conn, stream, generation: 2);
+    }
+    var store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, ACTION_TABLE, new PostgresUpsertStrategy());
+
+    using (PerspectiveCursorFences.Enter(new PerspectiveCursorFence(stale, PERSPECTIVE, 1))) {
+      await Assert.ThrowsAsync<PerspectiveCursorMovedException>(() => store.PurgeAsync(stale));
+    }
+    using (PerspectiveCursorFences.Enter(new PerspectiveCursorFence(current, PERSPECTIVE, 2))) {
+      await store.PurgeAsync(current);
+    }
+    await using (var transaction = await context.Database.BeginTransactionAsync()) {
+      using (PerspectiveCursorFences.Enter(new PerspectiveCursorFence(callers, PERSPECTIVE, 2))) {
+        await store.PurgeAsync(callers);
+      }
+      await transaction.CommitAsync();
+    }
+
+    await Assert.That(await _rowExistsAsync(conn, stale)).IsTrue().Because("a purge whose cursor moved on never commits");
+    await Assert.That(await _rowExistsAsync(conn, current)).IsFalse();
+    await Assert.That(await _rowExistsAsync(conn, callers)).IsFalse();
+  }
+
   // ===== Helpers =====
 
   private sealed class EntityFrameworkOnlyStrategy : PostgresUpsertStrategy {
