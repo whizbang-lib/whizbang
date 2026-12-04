@@ -66,6 +66,26 @@ public class PerspectiveRewindOptions {
   /// </summary>
   /// <docs>fundamentals/perspectives/rewind#debounce</docs>
   public TimeSpan MaxDebounceWindow { get; set; } = TimeSpan.FromSeconds(30);
+
+  /// <summary>The default <see cref="MaxFlaggedRewindsCarriedPerPass"/>.</summary>
+  public const int DEFAULT_MAX_FLAGGED_REWINDS_CARRIED_PER_PASS = 1000;
+
+  /// <summary>
+  /// The most flagged cursors with no queued work one pass carries (#2811): the maintenance cycle's pass, and each
+  /// statement of the startup scan's. A cursor flagged RewindRequired with nothing queued for its stream (an operator's or
+  /// a maintenance declaration) has its trigger queued, so a drain pair forms and rewinds it. Zero or less carries none.
+  /// Default: 1000.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  public int MaxFlaggedRewindsCarriedPerPass { get; set; } = DEFAULT_MAX_FLAGGED_REWINDS_CARRIED_PER_PASS;
+
+  /// <summary>
+  /// How long a carried flag waits before it is carried again (#2811), should its queued row go without a rewind (a
+  /// rewind that failed until its row was dead-lettered). A flag never carried, or carried longer ago, is carried at the
+  /// next pass. Default: 1 hour.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  public TimeSpan FlaggedRewindCarryRetryInterval { get; set; } = TimeSpan.FromHours(1);
 }
 
 /// <summary>

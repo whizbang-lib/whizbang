@@ -164,6 +164,38 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AFlagWithNoQueuedWork_IsCarried_ByQueueingItsTriggerAsync() {
+    var coordinator = _coordinator();
+    var stream = Guid.NewGuid();
+    var eventId = Guid.NewGuid();
+    await _commitAsync(eventId, stream, EVENT_TYPE, flags: 0);
+    await _executeAsync("DELETE FROM wh_perspective_events WHERE stream_id = @stream", new { stream });
+    await _cursorAsync(stream, eventId, status: 2 | 32, trigger: eventId);
+
+    var carry = await coordinator.CarryFlaggedRewindsAsync(10, TimeSpan.FromHours(1));
+
+    await Assert.That(carry).IsEqualTo(new FlaggedRewindCarry(1, 0));
+    await Assert.That(await _scalarAsync<long>(
+      "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @stream AND event_id = @eventId AND processed_at IS NULL",
+      new { stream, eventId })).IsEqualTo(1L).Because("the trigger is queued, so a drain pair forms and rewinds the cursor");
+  }
+
+  [Test]
+  public async Task ThePostgresDriver_RegistersTheFlaggedRewindCarryStepAsync() {
+    var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection().AddWhizbangPostgres(
+      ConnectionString, Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions(), false, (string?)null, null);
+    Microsoft.Extensions.DependencyInjection.LoggingServiceCollectionExtensions.AddLogging(services);
+    await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+    await using var scope = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateAsyncScope(provider);
+
+    var steps = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+      .GetServices<Whizbang.Core.Workers.IMaintenanceStep>(scope.ServiceProvider)
+      .OfType<Whizbang.Core.Workers.FlaggedRewindCarryStep>().ToList();
+
+    await Assert.That(steps.Count).IsEqualTo(1).Because("a flag no queued work carries is carried in every Postgres host's maintenance cycle");
+  }
+
+  [Test]
   public async Task GetLocalServiceId_ReadsTheSeededServiceIdentityAsync() {
     var id = await _coordinator().GetLocalServiceIdAsync();
 

@@ -1089,6 +1089,25 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<RewindCursorInfo>>([]);
 
   /// <summary>
+  /// Queues the work that carries a rewind flag no queued work carries (#2811). A rewind runs from a drain pair, and a pair
+  /// forms only from a queued row, so a cursor flagged RewindRequired on a settled stream (an operator's or a maintenance
+  /// declaration) was never rewound. For at most <paramref name="maxCursors"/> flagged cursors with no pending row, not
+  /// carried within <paramref name="retryAfter"/>, the rewind is declared again from the cursor's own trigger the way
+  /// every writer declares one: the trigger floored to an event that can be replayed, the snapshots from it dropped, the
+  /// replay frontier cleared and the trigger queued. A flag with nothing replayable is cleared. Cursors another
+  /// transaction holds are skipped, so two instances never carry the same one.
+  /// </summary>
+  /// <param name="maxCursors">The most cursors one call carries; zero or less carries none.</param>
+  /// <param name="retryAfter">How long a carried flag waits before it is carried again, should its row go without a rewind.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many flags were carried and how many were cleared.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:CarryFlaggedRewindsAsync_DefaultImplementation_CarriesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
+  Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+    int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) => Task.FromResult(default(FlaggedRewindCarry));
+
+  /// <summary>
   /// Reclassifies a formerly-Sourced event type to Ephemeral across its stored history: stamps
   /// <c>EventFlags.Ephemeral</c> on the historical rows and offloads their inline bodies to
   /// <c>wh_event_body</c>, so the tier-1 reaper then reaps them consumption-gated. Pass the type's FULL
@@ -4596,6 +4615,13 @@ public sealed record MaintenanceResult(string TaskName, long RowsAffected, doubl
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoordinatorRecordSurfaceTests.cs:RewindCursorInfo_NullsAreAllowedAsync</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupAndMaintenanceTests.cs:Startup_RewindScanBlockingMode_StartsConsumersAndHoldsOnlyTheBarrierAsync</tests>
 public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? LastEventId, Guid? RewindTriggerEventId);
+
+/// <summary>What one carry of rewind flags no queued work carries did (#2811).</summary>
+/// <param name="Carried">Flags whose trigger (or its floor) was queued.</param>
+/// <param name="Cleared">Flags cleared because nothing at or after the trigger can be replayed.</param>
+/// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
+public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.
