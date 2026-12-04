@@ -15,10 +15,13 @@
 --                                 asked for (the flag set, a trigger named, a flag time stamped, the replay frontier
 --                                 cleared), never when one is settled or a position advances: an ordinary completion
 --                                 never invokes it, and needs no opt-out
---                get_stream_events_with_cursor_generation  the drain fetch (get_stream_events_in_stream_order, whose
---                                 result never changes under its name, 454) with each row's cursor generation, read by
---                                 the cursor's key: a worker holding an older one reads the cursor again before it
---                                 applies anything
+--                get_stream_events_with_cursor_generation  the drain fetch (get_stream_events_in_stream_order,
+--                                 576, whose result never changes under its name, 454) copied whole, with each row's
+--                                 cursor generation joined in the same statement by the cursor's key: a worker holding an
+--                                 older one reads the cursor again before it applies anything. Measured on copies of the
+--                                 tables at 100 to 100,000 fetched rows: 4 more shared buffers at every size (each pair's
+--                                 cursor is read once) and time within noise; a wrapper over the 576 function instead
+--                                 cost up to 40% more time, from re-materializing and re-sorting its rows
 --                complete_perspective_cursor_work, update_perspective_cursors  copied whole (455, 531) with a fence: a
 --                                 completion naming the generation its run read, when the stored one has moved on,
 --                                 leaves the cursor as it is (flag, trigger and position) and only retires its events
@@ -36,7 +39,7 @@
 -- Reversal: reversible (the down file drops the triggers, their function, the fetch and the column, and restores 455's
 --           and 531's functions)
 -- Dependencies: 455 (complete_perspective_cursor_work), 531 (update_perspective_cursors), 576
---               (get_stream_events_in_stream_order), 664 (the cursor's other trigger)
+--               (get_stream_events_in_stream_order, copied), 664 (the cursor's other trigger)
 -- Objects: wh_perspective_cursors, _wh_raise_cursor_generation, get_stream_events_with_cursor_generation,
 --          complete_perspective_cursor_work, update_perspective_cursors
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
@@ -105,25 +108,139 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.get_stream_events_with_cursor_generation(
   out_version BIGINT,
   out_cursor_generation BIGINT
 ) AS $$
+DECLARE
+  v_lease_expiry TIMESTAMPTZ;
+  v_stamp_grace CONSTANT INTERVAL := INTERVAL '5 seconds';
+  v_stamp_cutoff TIMESTAMPTZ;
+  -- 566 (#2554, #2555): the service's switch, read once: on, the partition ownership table alone decides.
+  v_map BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map();
 BEGIN
-  -- The fetch's rows in its order, each with its pair's cursor generation by the cursor's key; null without a cursor.
+  v_lease_expiry := p_now + (p_lease_seconds || ' seconds')::INTERVAL;
+  v_stamp_cutoff := p_now - v_stamp_grace;
+
+  -- Atomic claim+fetch (slice 25) + grace-windowed unstamped gate (mig 058) + live-owner gate
+  -- (mig 059). A row is claimable only if its stream is NOT owned by a DIFFERENT live instance:
+  -- enforcing single-writer-per-stream so two pods never apply one stream concurrently.
+  -- 536: the event and the ledger row are each one probe per work row (LATERAL ... LIMIT 1 cannot be flattened into a
+  -- join, so no plan can scan either table whole against the batch).
+  WITH
+  -- 566 (#2555): in map mode, the partitions this instance owns, read once per call through wh_partitions_i_own (the set
+  -- form of wh_i_own: the same rule over the same table) and tested by hash membership, as the rank was tested by
+  -- arithmetic. A per-row probe over the window would cost one index probe per row the window reads. Empty when off.
+  mine_partitions AS MATERIALIZED (
+    SELECT mp.partition_number
+    FROM __SCHEMA__.wh_partitions_i_own(p_instance_id) AS mp(partition_number)
+    WHERE v_map
+  ),
+  eligible AS (
+    SELECT pe.event_work_id, pe.instance_id, pe.attempts
+    FROM __SCHEMA__.wh_perspective_events pe
+    CROSS JOIN LATERAL (
+      SELECT es.commit_sequence
+      FROM __SCHEMA__.wh_event_store es
+      WHERE es.event_id = pe.event_id
+        AND es.stream_id = pe.stream_id
+      LIMIT 1
+    ) es
+    LEFT JOIN LATERAL (
+      -- mig 059: single-writer gate. Do not claim a row whose stream is owned by a different LIVE instance. 317
+      -- (#2027): the owner counts while the one liveness rule calls it live. Caller-owned / unowned / dead-owner
+      -- streams stay claimable.
+      SELECT 1 AS held
+      FROM __SCHEMA__.wh_active_streams ast
+      WHERE ast.stream_id = pe.stream_id
+        AND ast.assigned_instance_id IS NOT NULL
+        AND ast.assigned_instance_id <> p_instance_id
+        AND ast.assigned_instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l)
+        -- 566: the stored owner decides nothing in map mode, so the ledger is not read.
+        AND NOT v_map
+      LIMIT 1
+    ) owner ON TRUE
+    WHERE pe.stream_id = ANY(p_stream_ids)
+      AND pe.processed_at IS NULL
+      AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+      -- 536: the lease test is a filter on the batch's rows, never an index condition (IS TRUE keeps it out of the
+      -- lease and per-instance indexes): as a range over a lease index it read every row the instance holds, or every
+      -- lapsed row, whichever the statistics guessed was the smaller.
+      AND (
+        pe.instance_id IS NULL
+        OR pe.lease_expiry < p_now
+      ) IS TRUE
+      AND (es.commit_sequence IS NOT NULL OR pe.created_at <= v_stamp_cutoff)
+      -- 566 (#2555): in map mode a row is fetched exactly when this instance owns its partition (the set form of
+      -- wh_i_own); the live-owner gate is the legacy mode's.
+      AND CASE WHEN v_map THEN (pe.partition_number % 10000) IN (SELECT mp.partition_number FROM mine_partitions mp) ELSE owner.held IS NULL END
+    ORDER BY pe.event_work_id
+    FOR UPDATE OF pe SKIP LOCKED
+  )
+  UPDATE __SCHEMA__.wh_perspective_events pe
+  SET instance_id = p_instance_id,
+      lease_expiry = v_lease_expiry,
+      attempts = pe.attempts + 1
+  -- 536: by key, the locked rows as an index condition (an UPDATE ... FROM may be planned as a pass over the queue).
+  WHERE pe.event_work_id = ANY(ARRAY(SELECT e.event_work_id FROM eligible e));
+
   RETURN QUERY
-  SELECT g.out_stream_id, g.out_event_id, g.out_event_type, g.out_event_data, g.out_metadata, g.out_scope,
-         g.out_event_work_id, g.out_perspective_name, g.out_commit_sequence, g.out_attempts, g.out_failures,
-         g.out_first_in_stream, g.out_version, CASE WHEN pc.stream_id IS NOT NULL THEN COALESCE(pc.generation, 0) END
-  FROM __SCHEMA__.get_stream_events_in_stream_order(p_instance_id, p_stream_ids, p_now, p_lease_seconds)
-         WITH ORDINALITY AS g(out_stream_id, out_event_id, out_event_type, out_event_data, out_metadata, out_scope,
-                              out_event_work_id, out_perspective_name, out_commit_sequence, out_attempts, out_failures,
-                              out_first_in_stream, out_version, ord)
+  SELECT
+    pe.stream_id,
+    es.event_id,
+    es.event_type::TEXT,
+    eb.event_data::TEXT,
+    eb.metadata::TEXT,
+    es.scope::TEXT,
+    pe.event_work_id,
+    pe.perspective_name,
+    es.commit_sequence,
+    pe.attempts,
+    pe.failures,
+    -- 264 (#1878): the event's position decides it, never a row. A version-1 event is first unless its stream also
+    -- holds a version 0 (numbered from 0, before numbering was unified); the probe runs for version-1 rows only.
+    CASE
+      WHEN es.version = 0 THEN TRUE
+      WHEN es.version = 1 THEN NOT EXISTS (
+        SELECT 1 FROM __SCHEMA__.wh_event_store e0
+        WHERE e0.stream_id = es.stream_id AND e0.version = 0
+      )
+      ELSE FALSE
+    END,
+    -- 576 (#2551): the event's stream position, which the drain applies the stream in.
+    es.version::BIGINT,
+    -- 899 (#2788): the pair's cursor generation; null when it has no cursor. The planner reads each pair's cursor once.
+    CASE WHEN pc.stream_id IS NOT NULL THEN COALESCE(pc.generation, 0) END
+  FROM __SCHEMA__.wh_perspective_events pe
+  -- 536: the event by its key, one probe per work row.
+  CROSS JOIN LATERAL (
+    SELECT s.event_id, s.stream_id, s.event_type, s.scope, s.commit_sequence, s.version
+    FROM __SCHEMA__.wh_event_store s
+    WHERE s.event_id = pe.event_id
+      AND s.stream_id = pe.stream_id
+    LIMIT 1
+  ) es
+  -- Migration 072: COALESCE the offloaded ephemeral body back in. Sourced events have a non-NULL
+  -- inline body so the join contributes nothing; ephemeral events read their body from wh_event_body.
+  -- 536: by its key, one probe per work row.
+  LEFT JOIN LATERAL (
+    SELECT b.event_data, b.metadata
+    FROM __SCHEMA__.wh_event_body b
+    WHERE b.event_id = es.event_id
+    LIMIT 1
+  ) eb ON TRUE
+  -- 536: the batch's rows by stream, the lease a filter on them (IS TRUE: as an index condition on the instance's lease
+  -- it read every row the instance holds, which during a fan-out is the whole backlog).
+  -- 899 (#2788): the pair's cursor, by its key.
   LEFT JOIN __SCHEMA__.wh_perspective_cursors pc
-    ON pc.stream_id = g.out_stream_id AND pc.perspective_name = g.out_perspective_name
-  ORDER BY g.ord;
+    ON pc.stream_id = pe.stream_id AND pc.perspective_name = pe.perspective_name
+  WHERE (pe.instance_id = p_instance_id AND pe.lease_expiry > p_now) IS TRUE
+    AND pe.processed_at IS NULL
+    AND pe.stream_id = ANY(p_stream_ids)
+    AND (es.commit_sequence IS NOT NULL OR pe.created_at <= v_stamp_cutoff)
+  -- 575 (#2551): an unstamped event is read in stream order, its version, never by id.
+  ORDER BY pe.stream_id, es.commit_sequence ASC NULLS LAST, es.version;
 END;
 $$ LANGUAGE plpgsql;
-
 COMMENT ON FUNCTION __SCHEMA__.get_stream_events_with_cursor_generation(UUID, UUID[], TIMESTAMPTZ, INTEGER) IS
-'899 (#2788): get_stream_events_in_stream_order''s rows in its order, each with its pair''s cursor generation (null when '
-'the pair has no cursor). A new name, because a function''s result never changes under its name (454).';
+'899 (#2788): get_stream_events_in_stream_order (576) copied whole, with each row''s cursor generation read in the same '
+'statement (null when the pair has no cursor). A new name, because a function''s result never changes under its name (454).';
 
 -- ── complete_perspective_cursor_work: last word 455, copied whole, with the generation fence (899) ──
 SELECT __SCHEMA__.drop_all_overloads('complete_perspective_cursor_work');
