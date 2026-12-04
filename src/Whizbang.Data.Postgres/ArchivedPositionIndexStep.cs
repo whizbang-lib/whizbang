@@ -23,8 +23,13 @@ namespace Whizbang.Data.Postgres;
 /// walk reached the end of its pass, or <see cref="ArchivedPositionIndexOptions.MaxCycleDuration"/> (default 10 seconds,
 /// measured on the host's <see cref="TimeProvider"/>) is spent; the next cycle continues where it stopped (#2708). An object that cannot be read is counted, left
 /// unindexed and read again on a later lap, without holding back the objects after it. With the table store registered it
-/// does nothing: that archive keeps its events, positions included, in the database.
+/// does nothing: that archive keeps its events, positions included, in the database. The same reads record the received
+/// events an object listed before migration 908 holds without an origin position, so the position fill places them into
+/// their windows (#2727); after each cycle the objects left to read are reported on
+/// <see cref="ArchiveSweepMetrics.PositionIndexObjectsRemaining"/>.
 /// </summary>
+/// <docs>resilience/stream-integrity#events-archived-to-an-object-store-without-a-position-are-placed</docs>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchivedCarriedEventsTests.cs:Step_ReportsTheObjectsLeftToRead_AndNothingBeforeItMeasuredAsync</tests>
 /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Step_IndexesThroughTheRegisteredCoordinator_AndDoesNothingWithTheTableStoreAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Step_OneCycle_ReadsBatchAfterBatchUntilCaughtUp_AndTheOriginPlacesEveryEventAsync</tests>

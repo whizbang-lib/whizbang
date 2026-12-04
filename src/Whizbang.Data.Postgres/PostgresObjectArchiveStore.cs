@@ -620,6 +620,11 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// (<c>wh_record_archived_event_positions</c>, under the stream's lock), and the object is marked indexed whether it held
   /// such an event or not, so it is read once. Only objects of <see cref="ConfiguredLocation"/> are read; a database that
   /// never wrote there reads nothing. An object a restore or delete removed meanwhile records nothing and is not counted.
+  /// The same read also records, for an object listed before migration 908 (<c>carried_indexed</c> false), the received
+  /// events it holds without an origin position, which a cut carried before cuts recorded them (#2727,
+  /// <c>wh_record_archived_carried_events</c>): once every object of the stream is read they go into
+  /// <c>wh_unplaced_carried_events</c> by 801's rule, and the position fill places them into their windows. An object
+  /// that owes both is read once.
   /// </summary>
   /// <remarks>
   /// The calls walk the unindexed objects in order from where the previous call stopped, and start over once a call reaches
@@ -635,6 +640,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AnUnreadableObject_IsCounted_NotMarkedIndexed_DoesNotHoldBackTheRest_AndIsReadAgainNextLapAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AFailedReadUnderShutdown_IsNotCounted_AndStopsTheCycleAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchivedCarriedEventsTests.cs</tests>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-without-a-position-are-placed</docs>
   public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) =>
     (await IndexArchivedPositionsBatchAsync(maxObjects, cancellationToken).ConfigureAwait(false)).Indexed;
 
