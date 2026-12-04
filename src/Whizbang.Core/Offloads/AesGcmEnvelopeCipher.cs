@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -75,15 +76,22 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     if (sealedBody.Length < TAG_BYTES) {
       throw new CryptographicException("The sealed body is too short to carry an authentication tag.");
     }
-    var dataKey = (await _keyWrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, cancellationToken).ConfigureAwait(false)).ToArray();
+    var dataKey = await _keyWrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, cancellationToken).ConfigureAwait(false);
     try {
+      // AES-GCM also accepts 16- and 24-byte keys, so the length is the only thing that holds the
+      // descriptor's AES-256 claim on the open path (#2789).
+      if (dataKey.Length != DATA_KEY_BYTES) {
+        throw new CryptographicException(
+          $"The data key unwrapped under key '{descriptor.KeyId}' is {dataKey.Length} bytes; {ALGORITHM} needs {DATA_KEY_BYTES}. The key wrapper is misbehaving or the descriptor is not what it claims.");
+      }
       var plaintextLength = sealedBody.Length - TAG_BYTES;
       var plaintext = new byte[plaintextLength];
-      using var aes = new AesGcm(dataKey, TAG_BYTES);
+      using var aes = new AesGcm(dataKey.Span, TAG_BYTES);
       aes.Decrypt(descriptor.Nonce.Span, sealedBody.Span[..plaintextLength], sealedBody.Span[plaintextLength..], plaintext, _associatedData(descriptor.KeyId));
       return plaintext;
     } finally {
-      CryptographicOperations.ZeroMemory(dataKey);
+      // The wrapper handed this buffer over for this open alone; zero it in place, not a copy.
+      CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(dataKey).Span);
     }
   }
 
