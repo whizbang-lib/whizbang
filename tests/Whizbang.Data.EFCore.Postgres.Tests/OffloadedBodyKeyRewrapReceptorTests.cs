@@ -77,6 +77,21 @@ public class OffloadedBodyKeyRewrapReceptorTests {
   }
 
   [Test]
+  public async Task HandleAsync_WhenEveryBodyMoved_ReportsThatNoRetiredKeyIsStillReferencedAsync() {
+    var (sp, store) = _host();
+    await using var _ = sp;
+    await _storeAsync(store, _cipher(new LocalAesKeyWrapper("kek-1", _k1)));
+    var logger = new ListLogger();
+
+    await new OffloadedBodyKeyRewrapReceptor(sp, logger).HandleAsync(new RewrapOffloadedBodyKeysCommand("memory", "kv"));
+
+    var report = logger.Entries.Single(e => e.Level == LogLevel.Information).Message;
+    await Assert.That(report).Contains("1 re-wrapped");
+    await Assert.That(report).EndsWith("Retired keys still referenced: none")
+      .Because("with every body on the current key, the operator is told kek-1 can be dropped");
+  }
+
+  [Test]
   public async Task HandleAsync_ABodyWhoseKeyIsGone_IsLoggedWithItsStorageKeyAndKeyIdAsync() {
     var (sp, store) = _host();
     await using var _ = sp;
