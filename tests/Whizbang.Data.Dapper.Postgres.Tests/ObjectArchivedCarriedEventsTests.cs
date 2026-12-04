@@ -90,10 +90,11 @@ public class ObjectArchivedCarriedEventsTests : PostgresTestBase {
     var origin = (Guid)TrackedGuid.New();
     var carried = (Guid)TrackedGuid.New();
     var neverCarried = (Guid)TrackedGuid.New();
-    var ids = await _receiveAsync(conn, origin, carried, [null, null, null, null]);
+    var ids = await _receiveAsync(conn, origin, carried, [null, null, null, null, null]);
     _ = await _receiveAsync(conn, origin, neverCarried, [null]);
     // ids[1] is ephemeral (EventFlags 8, never counted), ids[2] superseding (its digest counts its key's slot, which the
-    // object cannot name).
+    // object cannot name), ids[4] written here (no origin: its own lane holds its position).
+    await conn.ExecuteAsync("UPDATE wh_event_store SET origin_service_id = NULL WHERE event_id = @id", new { id = ids[4] });
     await conn.ExecuteAsync("UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 8 WHERE event_id = @id", new { id = ids[1] });
     await conn.ExecuteAsync("UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 128 WHERE event_id = @id", new { id = ids[2] });
     var coordinator = _coordinator(_objects());

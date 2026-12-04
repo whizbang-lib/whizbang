@@ -727,7 +727,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     record.Parameters.AddWithValue(written.ConvertAll(l => l.CommitSequence!.Value).ToArray());
     record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = written.ConvertAll(l => l.Scope).ToArray() });
     record.Parameters.AddWithValue(written.ConvertAll(l => l.EventType).ToArray());
-    return await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    // The function returns a boolean, never null.
+    return (bool)(await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   // #2727: each received event without an origin position, which a cut may have carried before cuts recorded what they
@@ -748,7 +749,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = received.ConvertAll(l => l.Flags).ToArray() });
     var receivedAt = received.ConvertAll(l => l.CreatedAt?.ToUniversalTime()).ToArray();
     record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = receivedAt });
-    return await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    // The function returns one row, its indexed flag never null.
+    return (bool)(await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
 
