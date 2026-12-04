@@ -76,6 +76,22 @@ public class FrameworkNonTimeOrderedIdsTests {
     await Assert.That(FrameworkNonTimeOrderedIds.All.Select(e => e.Site).Distinct().Count()).IsEqualTo(FrameworkNonTimeOrderedIds.All.Count);
   }
 
+  /// <summary>
+  /// The perspective row id both stores derive from a partition key is persisted row identity, not a throwaway hash: both
+  /// entries say so in the same words, so a future algorithm change is planned as the versioned migration it is (#2797).
+  /// </summary>
+  [Test]
+  public async Task PerspectiveRowIds_ArePersistedIdentity_DescribedOnceForBothStoresAsync() {
+    var efCore = _entry("src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs:_convertPartitionKeyToGuid");
+    var dapper = _entry("src/Whizbang.Data.Dapper.Postgres/DapperPostgresPerspectiveStore.cs:_convertPartitionKeyToGuid");
+
+    await Assert.That(efCore.Use).IsEqualTo(NonTimeOrderedIdUse.NotAMessageId)
+      .Because("a HashKey is never stored as an identity, and this id is the row's identity");
+    await Assert.That(dapper.Use).IsEqualTo(NonTimeOrderedIdUse.NotAMessageId);
+    await Assert.That(efCore.Reason).IsEqualTo(dapper.Reason);
+    await Assert.That(efCore.Reason).Contains("versioned migration");
+  }
+
   [Test]
   public async Task OperatingModeEventStream_IsTheVersion5IdOfTheService_AStreamIdAsync() {
     var id = OperatingModeEventStreams.For("Orders");
