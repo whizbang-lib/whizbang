@@ -488,6 +488,30 @@ public interface IWorkCoordinator {
     => CompleteOutboxPublishedAsync(ids, debugMode, cancellationToken);
 
   /// <summary>
+  /// Marks outbox rows complete after a successful publish, as the epoch overload does, and records on each event in
+  /// <paramref name="sentWithoutPosition"/> that it was published without its commit sequence (#2825). The commit-order
+  /// stamper marks an event "published with its sequence" when its outbox row is still waiting, but the drain read the
+  /// sequence when it fetched the row; a stamp landing in between would otherwise leave the mark on an event no consumer
+  /// received a position for. Recorded even for an id the completion does not mark (fenced, or completed earlier): the
+  /// message left all the same. A store that keeps no such record completes the rows alone.
+  /// </summary>
+  /// <param name="ids">Outbox message ids whose transport publish succeeded.</param>
+  /// <param name="epochs">The epoch each id was claimed under, by position; null (or a null entry) names none.</param>
+  /// <param name="sentWithoutPosition">The published events whose envelope carried no commit sequence; null or empty names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Number of rows actually affected.</returns>
+  /// <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs</tests>
+  Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids,
+    IReadOnlyList<long?>? epochs,
+    IReadOnlyList<Guid>? sentWithoutPosition,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompleteOutboxPublishedAsync(ids, epochs, debugMode, cancellationToken);
+
+  /// <summary>
   /// Advances perspective cursors and deletes processed perspective_event rows in one round-trip.
   /// Coalesced flush from the C# PerspectiveCompletionFlushWorker.
   /// Phase B of work-pump decomposition.

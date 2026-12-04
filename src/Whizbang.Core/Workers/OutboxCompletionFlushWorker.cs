@@ -122,6 +122,20 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
 public interface IOutboxCompletionChannel {
   /// <summary>Enqueue an outbox message id whose transport publish succeeded.</summary>
   ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Enqueue an outbox message id whose transport publish succeeded, saying whether the message left without its commit
+  /// sequence (#2825): an event written here that the commit-order stamper had not reached when the drain fetched it. The
+  /// store records what was sent, so an event the stamp reached between that fetch and the completion is not taken for
+  /// one published with its position. A channel that keeps no such record completes the id alone.
+  /// </summary>
+  /// <param name="outboxMessageId">The published message.</param>
+  /// <param name="sentWithoutPosition">True when the published envelope carried no commit sequence.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>A task that completes once the id is queued.</returns>
+  /// <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
+  ValueTask EnqueueAsync(Guid outboxMessageId, bool sentWithoutPosition, CancellationToken cancellationToken = default)
+    => EnqueueAsync(outboxMessageId, cancellationToken);
 }
 
 /// <summary>Configuration for <see cref="OutboxCompletionFlushWorker"/>.</summary>
