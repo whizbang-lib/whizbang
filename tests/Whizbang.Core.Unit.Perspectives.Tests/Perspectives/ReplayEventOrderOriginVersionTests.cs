@@ -126,6 +126,17 @@ public class ReplayEventOrderOriginVersionTests {
     await _assertOrderAsync(ordered, 3, 4, 1, 2);
   }
 
+  [Test]
+  public async Task Order_AVersionOfZeroOrLess_IsNoVersion_SoTheIdPlacesTheEventAsync() {
+    // A version is positive; zero is what a wire without one reads as in a non-nullable field, so it places nothing.
+    // With version 0 read as a version, 2 would precede 1 (0 < 5); read as none, the ids place it after 1.
+    var ordered = ReplayEventOrder.Order([
+      _event(2, local: 1, version: 0),
+      _event(1, local: 2, sequence: 4, version: 5)]);
+
+    await _assertOrderAsync(ordered, 1, 2);
+  }
+
   /// <summary>
   /// The rule, stated once as it reads and checked against the replay over many random batches: within one origin an
   /// unpositioned event goes before the first positioned event (by sequence, then id) it precedes, where it precedes a

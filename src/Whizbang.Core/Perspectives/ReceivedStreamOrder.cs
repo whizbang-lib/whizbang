@@ -55,7 +55,7 @@ public static class ReceivedStreamOrder {
     ArgumentNullException.ThrowIfNull(stream);
     var stored = stream.OrderBy(e => e.Version).ToArray();
     var ordered = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.EventId);
+      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, static _ => null, e => e.EventId);
     var moves = new List<ResequencedEvent>();
     for (var slot = 0; slot < stored.Length; slot++) {
       if (ordered[slot].EventId != stored[slot].EventId) {
@@ -120,9 +120,9 @@ public static class ReceivedStreamOrder {
       .ToArray();
     // Both are dealt in place, into copies: stored keeps the version order the slots are read from.
     var before = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.EventId);
+      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, static _ => null, e => e.EventId);
     var after = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      filled, e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.EventId);
+      filled, e => e.OriginServiceId, e => e.OriginCommitSequence, static _ => null, e => e.EventId);
     for (var slot = 0; slot < stored.Length; slot++) {
       if (before[slot].EventId != after[slot].EventId) {
         return stored[slot];
