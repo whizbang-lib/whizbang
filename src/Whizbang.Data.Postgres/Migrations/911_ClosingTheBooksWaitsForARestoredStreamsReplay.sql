@@ -61,6 +61,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_close_books');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CloseBooksSqlTests.cs:CloseBooks_WaitsForTheStreamsAppendLockAsync</tests>
 -- <docs>fundamentals/events/archive-store#restore-requests</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:ClosingTheBooks_OrASealByPolicy_OfAStreamWhoseRestoreRequestIsOpen_WaitsAwaitingReplay_AndSealsNothingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CloseBooksSqlTests.cs:CloseBooks_OfAStreamWhoseRestoredAppendsWait_ReportsAwaitingReplay_AndChangesNothingAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_close_books(
   p_predecessor_stream_id UUID,
   p_expected_last_version BIGINT,
