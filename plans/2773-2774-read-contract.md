@@ -2,7 +2,8 @@
 
 Branch `fix/2773-read-contract`, from develop `e7d1c1fb9`.
 
-Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implementation in progress, #2774 first.
+Status: #2774 and #2773 implemented on this branch (2026-12-03); D2 revised by the owner to option (c), implemented.
+Remaining: the parent session's PR, the Sonar pre-flight and CI.
 
 ## Progress
 
@@ -24,6 +25,8 @@ Status: owner decisions recorded (2026-12-03, [Decisions](#decisions)); implemen
 | #2773 consumer EF scaffolds leave read models alone (D4) | done (`ReadModelMigrationsTests`) |
 | #2773 matrix test flipped: a raw query of the read model reads every row and vector under every layout | done |
 | #2773 docs page `fundamentals/perspectives/read-contract`, vector-fields updated, changelog | done |
+| Fixes found by the suites: a caller naming the read model writes its store (EF Core writer, Dapper store, collectives, manual-storage setting); column type rewrites drop and redefine the views; the window closes with the owner's rights (data-only role); a hand-dropped declared object forgets the read model's schema hash | done |
+| Full suites green: EF Core Postgres 12676, Dapper Postgres 1878, Generators 4704, Testing integration 27, Core unit perspectives 2359, messaging 3886, workers 3656, component 5206, partitioning 114 | done |
 | D2 revised (owner, 2026-12-03): option (c), the opening waits for an earlier release's rebuild in flight | done (`ReadContractSqlTests.Open_WaitsForAnEarlierReleasesRebuildInFlight_AndALaterStartCompletesItAsync`) |
 
 ## What was verified (PostgreSQL 17, pgvector image)
