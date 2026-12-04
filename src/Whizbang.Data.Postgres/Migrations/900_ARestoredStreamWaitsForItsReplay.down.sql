@@ -4,7 +4,7 @@
 -- The reverse of 900_ARestoredStreamWaitsForItsReplay.sql (#2802): every function it redefined goes back to its earlier
 -- definition, whole (wh_truncate_stream_prefix and wh_archive_stream as 460 left them, the two readiness functions as 297
 -- did, _wh_complete_archive_restore as 271 did, wh_reclaim_closed_saga_run as 890 did), and the rule, the trigger and
--- the two dead-letter columns are dropped. A dead letter keeps its row; its failure count and last failure time go.
+-- the two dead-letter columns are dropped, as is the loop guard. A dead letter keeps its row; its failure count and last failure time go.
 
 DROP TRIGGER IF EXISTS trg_wh_dead_letters_fold_awaiting_restore ON __SCHEMA__.wh_dead_letters;
 SELECT __SCHEMA__.drop_all_overloads('_wh_fold_awaiting_restore_dead_letter');
@@ -760,6 +760,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_reclaim_closed_saga_run(TEXT, INTERVAL, UUID, 
 'Reclaims one batch of a closed saga run''s progress only when its bookkeeping proves it (#2695): locks the run''s closed claim FOR SHARE and returns not_eligible (with the time the grace ends, or NULL with no claim) unless the claim is at least p_grace old by now(); debug_skipped under debug_mode. Delete: refuses with blocked or held when an item stream has unprocessed perspective work or an active destruction hold, truncates the run stream''s prefix before its closing event (wh_truncate_stream_prefix; its refusal is returned with nothing changed; no_closing_event when the stream has none) and purges the item streams (wh_purge_streams, skipping those already purged). Archive: archives the prefix and seals the item streams. Returns reclaimed with the item streams acted on and the events truncated; a repeated call changes nothing.';
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_stream_awaits_replay');
+SELECT __SCHEMA__.drop_all_overloads('wh_hold_looping_restore_requests');
 
 -- RECLAIM: not required: the two columns are an integer with a constant default and a nullable timestamp, a few bytes
 --          per dead letter, on a table whose rows the retention purge removes.

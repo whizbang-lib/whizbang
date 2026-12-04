@@ -34,12 +34,19 @@
 --                 append (_wh_complete_archive_restore), so the copies a loop left before this version stay held and an
 --                 append is never replayed twice.
 --
+--              4. The loop guard (wh_hold_looping_restore_requests). The restore step calls it before it claims: a
+--                 Pending request whose stream was restored StreamLifecycleOptions.MaxRestoresForWaitingAppends times
+--                 (default 3) for the same waiting appends, refused again each time (failure_count - 1), fails with an
+--                 operator message, and its dead letters are held for review with the message in their notes, instead
+--                 of a restore that something archives again before they can land.
+--
 --              Cost. The rule is one primary-key probe of wh_archive_restore_requests and one probe of
 --              wh_dead_letters_stream_idx per stream asked, on maintenance and reclaim paths only. The claim, inbox and
 --              outbox paths are unchanged for every row they store; the trigger's WHEN reads only the new row, and a
 --              refused AwaitingRestore append (a write to an archived stream) pays one probe of
 --              wh_dead_letters_source_lookup_idx, which replaces the insert and the settle trigger's update when it
---              folds. The restore's custody check is one probe of the same index per waiting dead letter.
+--              folds. The restore's custody check is one probe of the same index per waiting dead letter. The loop guard reads
+--              the Pending requests (idx_archive_restore_requests_open) and one probe of wh_dead_letters_stream_idx each.
 --
 --              Rolling deploys. Every function keeps its signature and one overload. An instance before this version
 --              reads readiness 4 as not Ready and defers, and reads awaiting_replay as a refused archive or cut and
@@ -54,7 +61,7 @@
 -- Objects: failure_count, last_failed_at, _wh_stream_awaits_replay, _wh_fold_awaiting_restore_dead_letter,
 --          trg_wh_dead_letters_fold_awaiting_restore, wh_truncate_stream_prefix, wh_archive_stream,
 --          wh_stream_disposition_readiness, wh_due_stream_dispositions, _wh_complete_archive_restore,
---          wh_reclaim_closed_saga_run
+--          wh_reclaim_closed_saga_run, wh_hold_looping_restore_requests
 -- Reversal: lossy (the down file restores each function's earlier definition and drops the rule, the trigger and the two
 --           columns; a dead letter's failure count and last failure time go with them)
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
@@ -972,3 +979,67 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_reclaim_closed_saga_run(TEXT, INTERVAL, UUID, TEXT, UUID[], TEXT, INTEGER) IS
 'Reclaims one batch of a closed saga run''s progress only when its bookkeeping proves it (#2695): locks the run''s closed claim FOR SHARE and returns not_eligible (with the time the grace ends, or NULL with no claim) unless the claim is at least p_grace old by now(); debug_skipped under debug_mode. Delete: refuses with blocked or held when an item stream has unprocessed perspective work or an active destruction hold, truncates the run stream''s prefix before its closing event (wh_truncate_stream_prefix; its refusal is returned with nothing changed; no_closing_event when the stream has none) and purges the item streams (wh_purge_streams, skipping those already purged). Archive: archives the prefix and seals the item streams. Returns reclaimed with the item streams acted on and the events truncated; a repeated call changes nothing. 900 (#2802): returns awaiting_replay while an item stream, or the run stream through the truncate, waits for the replay of appends it was restored for.';
 
+-- ===========================================================================================
+-- The loop guard: a stream restored its limit of times for the same waiting appends is held for review
+-- ===========================================================================================
+
+SELECT __SCHEMA__.drop_all_overloads('wh_hold_looping_restore_requests');
+
+-- The restore step calls this before it claims requests. A Pending request whose stream's held AwaitingRestore dead
+-- letters were refused again after p_max_restores restores (failure_count - 1 >= p_max_restores: each refusal after the
+-- first followed a restore) is failed with an operator message instead of being restored again, and those dead letters
+-- are released from the request's hold to be held for review, the message in their notes, as a failed restore leaves
+-- them (wh_fail_archive_restore_request). Returns each stream held and how many times it was restored. A limit below 1
+-- reads as 1.
+-- <docs>fundamentals/events/archive-store#restore-requests</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AStreamRestoredItsLimitOfTimesForTheSameWaitingAppend_IsHeldForReview_NotRestoredAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:WithNoLifecycleOptionsRegistered_TheLimitIsThreeRestoresAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_hold_looping_restore_requests(p_max_restores INTEGER, p_now TIMESTAMPTZ)
+RETURNS TABLE(held_stream_id UUID, restores INTEGER) AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN QUERY
+  WITH looping AS (
+    SELECT r.stream_id AS looping_stream_id,
+           (SELECT MAX(dl.failure_count) - 1
+            FROM __SCHEMA__.wh_dead_letters dl
+            WHERE dl.stream_id = r.stream_id
+              AND dl.failure_reason = 27       -- MessageFailureReason.AwaitingRestore
+              AND dl.recovered_at IS NULL
+              AND dl.recovery_status = 2) AS restore_count
+    FROM __SCHEMA__.wh_archive_restore_requests r
+    WHERE r.state = 'Pending'
+  ),
+  held AS (
+    UPDATE __SCHEMA__.wh_archive_restore_requests r
+    SET state = 'Failed',
+        updated_at = p_now,
+        error = format(
+          'Held for review: the stream was restored %s times for the same waiting appends, and each time they were '
+          || 'refused again before they landed (AppendToArchived AutoRestore). Find why the stream is archived again '
+          || 'before its waiting appends replay, then restore it and retry them.', l.restore_count)
+    FROM looping l
+    WHERE r.stream_id = l.looping_stream_id
+      AND r.state = 'Pending'
+      AND l.restore_count >= GREATEST(p_max_restores, 1)
+    RETURNING r.stream_id AS held_id, l.restore_count AS held_restores, r.error AS held_error
+  ),
+  released AS (
+    UPDATE __SCHEMA__.wh_dead_letters dl
+    SET operator_disposition = 0,      -- no longer held by the request: held for review
+        operator_notes = COALESCE(dl.operator_notes || E'\n', '') || h.held_error
+    FROM held h
+    WHERE dl.stream_id = h.held_id
+      AND dl.failure_reason = 27
+      AND dl.recovered_at IS NULL
+      AND dl.operator_disposition = 2
+    RETURNING dl.dead_letter_id
+  )
+  SELECT h.held_id, h.held_restores FROM held h ORDER BY h.held_id;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_hold_looping_restore_requests(INTEGER, TIMESTAMPTZ) IS
+  '900 (#2802): fails each Pending restore request whose stream was restored at least p_max_restores times for the same '
+  'waiting appends (refused again each time), with an operator message, and holds those dead letters for review instead '
+  'of restoring the stream again. Returns each stream held and its restore count.';
