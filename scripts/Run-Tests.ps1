@@ -2092,13 +2092,7 @@ try {
     # and naming it can throw, which aborts the module with no list at all. Without a hang dump the report is off, even
     # when the calling shell had it on; the finally block below puts the shell's values back.
     $script:stalledTestReportDirectory = Join-Path $repoRoot "TestResults"
-    foreach ($setting in (Get-StalledTestReportEnvironment -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $script:stalledTestReportDirectory).GetEnumerator()) {
-        $script:stalledTestReportEnvironment[$setting.Key] = [Environment]::GetEnvironmentVariable($setting.Key)
-        [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
-    }
-    if ($HangDumpTimeout) {
-        Remove-StalledTestReport -ResultsDirectory $script:stalledTestReportDirectory
-    }
+    $script:stalledTestReportEnvironment = Enable-StalledTestReport -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $script:stalledTestReportDirectory
 
     # Use --treenode-filter for test name filtering (MTP native filtering)
     # Pattern: /*/*/*/*{Filter}* matches any assembly/namespace/class/method containing the filter
@@ -3043,9 +3037,7 @@ try {
     Move-ModuleTestResult -ResultsRoot $script:moduleResultsRoot -ModulePath $script:testModulePaths | Out-Null
 
     # The tests each stalled module was still running, in the run's own output (#2733).
-    if ($HangDumpTimeout) {
-        Write-StalledTestReport -ResultsDirectory $script:stalledTestReportDirectory | Out-Null
-    }
+    Show-StalledTestReport -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $script:stalledTestReportDirectory | Out-Null
 
     # Check exit code (also consider projectErrors in AI mode since they may not affect LASTEXITCODE)
     if ($useAiOutput -or $useVerboseLogging) {
@@ -3199,9 +3191,7 @@ try {
     }
 
     # The stall report settings the calling shell had before the run (#2733).
-    foreach ($setting in $script:stalledTestReportEnvironment.GetEnumerator()) {
-        [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
-    }
+    Restore-StalledTestReportEnvironment -Saved $script:stalledTestReportEnvironment
 
     # Clean up test containers after test run completes (especially important after fail-fast)
     # This ensures containers don't hang around after abrupt test termination. Skipped where there is no

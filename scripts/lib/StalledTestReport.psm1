@@ -75,23 +75,56 @@ function Write-StalledTestReport {
     }
 }
 
-# Not yet implemented (#2733): what Run-Tests.ps1 calls around the run.
+<#
+.SYNOPSIS
+    Turns the test modules' stall report on for a run with a hang dump, or off for one without, and returns the
+    caller's settings for Restore-StalledTestReportEnvironment.
+.DESCRIPTION
+    With a hang dump the report fires after half its timeout, writing to ResultsDirectory, and the reports an earlier
+    run left there are removed so the run prints only its own. Without one the report is off, even when the calling
+    shell had it on.
+#>
 function Enable-StalledTestReport {
     [CmdletBinding()]
     [OutputType([hashtable])]
     param([AllowEmptyString()] [string]$HangDumpTimeout, [Parameter(Mandatory)] [string]$ResultsDirectory)
-    @{}
+
+    $saved = @{}
+    foreach ($setting in (Get-StalledTestReportEnvironment -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $ResultsDirectory).GetEnumerator()) {
+        $saved[$setting.Key] = [Environment]::GetEnvironmentVariable($setting.Key)
+        [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
+    }
+    if ($HangDumpTimeout) {
+        Remove-StalledTestReport -ResultsDirectory $ResultsDirectory
+    }
+    $saved
 }
 
+<#
+.SYNOPSIS
+    Prints the stall reports of a run with a hang dump (Write-StalledTestReport); a run without one wrote none.
+#>
 function Show-StalledTestReport {
     [CmdletBinding()]
     [OutputType([string[]])]
     param([AllowEmptyString()] [string]$HangDumpTimeout, [Parameter(Mandatory)] [string]$ResultsDirectory)
+
+    if ($HangDumpTimeout) {
+        Write-StalledTestReport -ResultsDirectory $ResultsDirectory
+    }
 }
 
+<#
+.SYNOPSIS
+    Puts back the settings Enable-StalledTestReport returned; a setting the caller did not have is removed.
+#>
 function Restore-StalledTestReportEnvironment {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [hashtable]$Saved)
+
+    foreach ($setting in $Saved.GetEnumerator()) {
+        [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
+    }
 }
 
 Export-ModuleMember -Function Get-StalledTestReportEnvironment, Remove-StalledTestReport, Write-StalledTestReport, Enable-StalledTestReport, Show-StalledTestReport, Restore-StalledTestReportEnvironment
