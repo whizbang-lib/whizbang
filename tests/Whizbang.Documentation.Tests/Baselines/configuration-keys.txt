@@ -860,6 +860,10 @@ Whizbang:Workers:Perspective:NotifyHealthyPollingIntervalMilliseconds
 Whizbang:Workers:Perspective:PartitionCount
 Whizbang:Workers:Perspective:PerspectiveBatchSize
 Whizbang:Workers:Perspective:PollingIntervalMilliseconds
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:BatchCursors
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:MaxBatchesPerPass
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:MaxRewindsPerPass
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:Mode
 Whizbang:Workers:Perspective:RetryOptions:BackoffMultiplier
 Whizbang:Workers:Perspective:RetryOptions:EnableExponentialBackoff
 Whizbang:Workers:Perspective:RetryOptions:MaxBackoffSeconds

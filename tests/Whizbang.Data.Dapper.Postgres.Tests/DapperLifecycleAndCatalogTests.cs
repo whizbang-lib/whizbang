@@ -197,6 +197,20 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task ThePostgresDriver_RegistersTheReplayOrderCatchUpStepAsync() {
+    var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection().AddWhizbangPostgres(
+      ConnectionString, Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions(), false, (string?)null, null);
+    await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+    await using var scope = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateAsyncScope(provider);
+
+    var steps = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+      .GetServices<Whizbang.Core.Workers.IMaintenanceStep>(scope.ServiceProvider)
+      .OfType<Whizbang.Data.Postgres.ReplayOrderCatchUpStep>().ToList();
+
+    await Assert.That(steps.Count).IsEqualTo(1).Because("the transitional catch-up runs, as a dry run by default, in every Postgres host");
+  }
+
+  [Test]
   public async Task GetLocalServiceId_ReadsTheSeededServiceIdentityAsync() {
     var id = await _coordinator().GetLocalServiceIdAsync();
 

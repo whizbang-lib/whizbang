@@ -6315,6 +6315,14 @@ public class PerspectiveWorkerOptions {
   public UnregisteredPerspectiveCleanupOptions UnregisteredPerspectiveCleanup { get; set; } = new();
 
   /// <summary>
+  /// #2810, TRANSITIONAL (removed before 1.0): the one-time catch-up pass that rewinds read models applied in an order other
+  /// than the replay order. Bound from <c>Whizbang:Workers:Perspective:ReplayOrderCatchUp</c>; a dry run by default.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
+  // Transitional (#2810): remove before 1.0.
+  public ReplayOrderCatchUpOptions ReplayOrderCatchUp { get; set; } = new();
+
+  /// <summary>
   /// Whether a collective that did not get its apply lock counts as a failed apply (#964). Default <c>false</c>.
   /// </summary>
   /// <remarks>
