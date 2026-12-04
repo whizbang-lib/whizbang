@@ -164,6 +164,26 @@ public class IntegrityRecheckWindowSqlTests : EFCoreTestBase {
     await Assert.That(await _windowAsync(conn, origin, row.StreamId)).IsEqualTo((0L, 900L));
   }
 
+  [Test]
+  public async Task ARowAMarkHadClosed_IsRemovedButNotCountedClosedAgainAsync() {
+    var (coordinator, metrics, conn, origin, type) = await _arrangeAsync();
+    var row = new IntegrityRepairLedger.DivergenceKey(origin, null, type, TrackedGuid.New().Value);
+    await _reportAsync(coordinator, row, deficit: true);
+    await coordinator.IntegrityStampRepairWindowsAsync(origin, [row], 100, 300);
+    await _execAsync(conn, "UPDATE wh_integrity_ledger SET unhealable_at = NOW() WHERE origin_service_id = $1", origin);
+
+    var outcome = await ((IWorkCoordinator)coordinator).IntegrityProveRecheckWindowAsync(new IntegrityRecheckWindowProof {
+      OriginServiceId = origin,
+      Since = 100,
+      Through = 500,
+      Matched = [row],
+    });
+
+    await Assert.That(outcome!.HealAges).Count().IsEqualTo(1);
+    await Assert.That(await _rowExistsAsync(conn, origin, row.StreamId)).IsFalse();
+    await Assert.That(_how(metrics, CLOSED, "healed")).IsEqualTo(0L).Because("the mark already counted the row closed");
+  }
+
   // ===== helpers =====
 
   private async Task<(EFCoreWorkCoordinator<WorkCoordinationDbContext> Coordinator, StreamIntegrityMetrics Metrics,

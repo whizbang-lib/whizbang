@@ -4,6 +4,8 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -196,5 +198,73 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(_deserializeManifest(later.Published.Single().Envelope).PageAfterStreamId).IsEqualTo(after);
     await Assert.That(_deserializeManifest(types.Published.Single().Envelope).PageAfterStreamId).IsNull()
       .Because("a type-level answer has no stream pages");
+  }
+
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task Recheck_APageWithBoundsThatNamesNoTypes_JudgesNoUnnamedRowAsync(bool emptyList) {
+    // Without the asked types the page cannot say which types its silence is about.
+    var (coordinator, _, _, receptor, _) = _recheckFixture();
+    var stream = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [_digest(stream, 0x1, 0x1, 1)];
+    coordinator.RecheckProofOutcome = new IntegrityRecheckWindowOutcome([], 0);
+
+    await receptor.HandleAsync(_recheckSlice(coordinator, [_digest(stream, 0x1, 0x1, 1)], pageAfter: Guid.Empty)
+      with { RequestedEventTypes = emptyList ? [] : null });
+
+    await Assert.That(coordinator.RecheckProofs.Single().UnnamedTypes).IsEmpty();
+  }
+
+  [Test]
+  public async Task Recheck_TypesThisServiceDoesNotCompare_AreNotJudgedByTheirSilenceAsync() {
+    var coordinator = new AuditCoordinator { RecheckProofOutcome = new IntegrityRecheckWindowOutcome([], 0) };
+    var sp = _provider(coordinator, new CaptureTransport(), new StreamIntegrityOptions { PublishReportEvents = false },
+      consumers: new ConsumesOnly("Contracts.TypeX"));
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_recheckSlice(coordinator, [], pageAfter: Guid.Empty)
+      with { RequestedEventTypes = ["Contracts.TypeX", "Contracts.NotConsumed"] });
+
+    await Assert.That(coordinator.RecheckProofs.Single().UnnamedTypes).IsEquivalentTo(["Contracts.TypeX"]);
+  }
+
+  [Test]
+  public async Task Recheck_ASliceFromTheStart_WithNoStartStated_ProvesFromZeroAsync() {
+    var (coordinator, _, _, receptor, _) = _recheckFixture();
+    coordinator.RecheckProofOutcome = new IntegrityRecheckWindowOutcome([], 0);
+
+    await receptor.HandleAsync(_recheckSlice(coordinator, [], pageAfter: Guid.Empty) with { SinceSequence = null });
+
+    await Assert.That(coordinator.RecheckProofs.Single().Since).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task Recheck_ABoundedPageWithMorePages_OnAStoreThatCannotProve_HealsItsMatchesButNothingByAbsenceAsync() {
+    var (coordinator, _, ledger, receptor, _) = _recheckFixture();
+    var stream = TrackedGuid.New().Value;
+    await _reportStaleAsync(ledger, coordinator.OriginId, stream);
+    coordinator.ReceivedDigests = [_digest(stream, 0x1, 0x1, 1)];
+
+    await receptor.HandleAsync(_recheckSlice(coordinator, [_digest(stream, 0x1, 0x1, 1)], pageAfter: Guid.Empty)
+      with { ResumeAfterStreamId = stream });
+
+    await Assert.That(ledger.Count).IsEqualTo(0).Because("the matched bucket heals as before");
+    await Assert.That(coordinator.AbsentHeals).IsEmpty().Because("a stream missing from this page may be on the next");
+  }
+
+  [Test]
+  public async Task Recheck_AnEmptyBoundedPage_WithNoMetricsRegistered_StillProvesItAsync() {
+    var coordinator = new AuditCoordinator { RecheckProofOutcome = new IntegrityRecheckWindowOutcome([1.0], 0) };
+    var sp = _provider(coordinator, new CaptureTransport(), new StreamIntegrityOptions { PublishReportEvents = false });
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_recheckSlice(coordinator, [], pageAfter: Guid.Empty));
+
+    await Assert.That(coordinator.RecheckProofs).Count().IsEqualTo(1).Because("a host without metrics counts nothing, and proves the same");
   }
 }
