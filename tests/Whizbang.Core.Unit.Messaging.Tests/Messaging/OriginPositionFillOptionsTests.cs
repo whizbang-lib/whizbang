@@ -30,6 +30,10 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.LapPause).IsEqualTo(TimeSpan.FromMinutes(30));
     await Assert.That(fill.UnknownRecheckAfter).IsEqualTo(TimeSpan.FromDays(1))
       .Because("an unknown answer is asked once more a day later, so an origin that learns the position later still fills it (#2701)");
+    await Assert.That(fill.CatchUpBacklog).IsEqualTo(10_000L)
+      .Because("twenty batches of one origin still waiting is a backlog the base budget drains too slowly (#2817)");
+    await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(40)
+      .Because("a backlog cycle sends four times the base budget, each batch still the base size (#2817)");
   }
 
   [Test]
@@ -40,6 +44,8 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle"] = "3",
       ["Whizbang:StreamIntegrity:OriginPositionFill:LapPause"] = "00:05:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter"] = "02:00:00",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog"] = "250",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle"] = "7",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -54,12 +60,17 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.MaxBatchesPerCycle).IsEqualTo(3);
     await Assert.That(fill.LapPause).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(fill.UnknownRecheckAfter).IsEqualTo(TimeSpan.FromHours(2));
+    await Assert.That(fill.CatchUpBacklog).IsEqualTo(250L);
+    await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(7);
   }
 
   [Test]
   public async Task OriginPositionFill_BoundsBelowTheirFloor_FailNamingTheKeyAsync() {
     var options = new StreamIntegrityOptions {
-      OriginPositionFill = { BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero },
+      OriginPositionFill = {
+        BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
+        CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
+      },
     };
 
     var result = new StreamIntegrityOptionsValidator().Validate(null, options);
@@ -69,6 +80,8 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:LapPause");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle");
   }
 
   [Test]
