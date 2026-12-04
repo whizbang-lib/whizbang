@@ -794,6 +794,8 @@ public partial class DapperWorkCoordinator(
     OriginCommitSequence = r.origin_commit_sequence,
     PredecessorCommitSequence = r.predecessor_commit_sequence,
     PredecessorEventType = r.predecessor_event_type,
+    // 912 (#2800): the version the event's origin appended it at.
+    OriginStreamVersion = r.origin_stream_version,
     Error = r.error,
     Priority = r.priority,
     StreamPosition = r.stream_position,
@@ -824,6 +826,8 @@ public partial class DapperWorkCoordinator(
     // 851 (#1627): an order-critical event's published predecessor.
     public long? predecessor_commit_sequence { get; set; }
     public string? predecessor_event_type { get; set; }
+    // 912 (#2800): the version the event's origin appended it at.
+    public long? origin_stream_version { get; set; }
   }
 
   private sealed class InboxBatchRowDto {
