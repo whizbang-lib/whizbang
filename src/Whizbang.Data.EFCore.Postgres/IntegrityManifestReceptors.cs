@@ -749,16 +749,16 @@ public sealed partial class IntegrityManifestReceptor(
     // #2702: a complete re-check answer heals the rows whose bucket neither side holds; with no digest left, that is all.
     // #2815: a page that states its stream bounds leaves its silence to the store, which judges it by each row's window.
     var absentHealed = 0;
-    var compares = (Predicate<string>)(t => keeps(t) && !ownership.IsNotAuthoritative(t, answered.OriginServiceId, ownDomains));
+    bool Compares(string t) => keeps(t) && !ownership.IsNotAuthoritative(t, answered.OriginServiceId, ownDomains);
     if (_isCompleteRecheck(answered) && !_judgesUnnamed(answered)) {
-      absentHealed = await _healAbsentOnBothSidesAsync(services, coordinator, answered, compares, cancellationToken).ConfigureAwait(false);
+      absentHealed = await _healAbsentOnBothSidesAsync(services, coordinator, answered, Compares, cancellationToken).ConfigureAwait(false);
       if (message.Digests.Count == 0) {
         services.GetService<StreamIntegrityMetrics>()?.LedgerRowsRecheckCleared.Add(absentHealed,
           new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
         return;
       }
     } else if (_judgesUnnamed(answered) && message.Digests.Count == 0) {
-      var (cleared, _) = await _proveRecheckWindowAsync(services, coordinator, answered, [], compares, cancellationToken)
+      var (cleared, _) = await _proveRecheckWindowAsync(services, coordinator, answered, [], Compares, cancellationToken)
         .ConfigureAwait(false);
       services.GetService<StreamIntegrityMetrics>()?.LedgerRowsRecheckCleared.Add(cleared,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
@@ -783,9 +783,9 @@ public sealed partial class IntegrityManifestReceptor(
       // #2814: the types the origin reports, by the rule its answer was filtered by and the domains it announced, and of
       // those the ones it stands for here: what a quiet answer is read against.
       var originDomains = claims.Where(c => c.OwnerServiceId == message.OriginServiceId).Select(c => c.Domain).ToList();
-      var originReports = (Predicate<string>)(t => !ownership.IsNotAuthoritative(t, message.OriginServiceId, ownDomains)
-        && IntegrityAnsweredTypes.IsAnswered(t, originDomains));
-      await _handleTypeLevelAsync(services, options, message, new TypeLevelScope(types, settle, exclusions.Pending, originReports),
+      bool OriginReports(string t) => !ownership.IsNotAuthoritative(t, message.OriginServiceId, ownDomains)
+        && IntegrityAnsweredTypes.IsAnswered(t, originDomains);
+      await _handleTypeLevelAsync(services, options, message, new TypeLevelScope(types, settle, exclusions.Pending, OriginReports),
         cancellationToken).ConfigureAwait(false);
       return;
     }
@@ -925,7 +925,7 @@ public sealed partial class IntegrityManifestReceptor(
     if (message.Recheck && message.ComputedThrough is not null) {
       // #2815: a windowed re-check proves its buckets over its slice only; the store heals the rows the slice covers and
       // moves the rest on, by each row's own window. A store that cannot is left the heals below, as before.
-      var (proven, byStore) = await _proveRecheckWindowAsync(services, coordinator, answered, healedKeys, compares, cancellationToken)
+      var (proven, byStore) = await _proveRecheckWindowAsync(services, coordinator, answered, healedKeys, Compares, cancellationToken)
         .ConfigureAwait(false);
       rowsCleared += proven;
       if (byStore) {
