@@ -65,8 +65,9 @@ public class BodyCipherDescriptorFormatTests {
   [Test]
   public async Task SealFormat_TheDeclaredDefaultIs2_ButThisReleasePinsAnUnsetFormatTo1Async() {
     var unset = new AesGcmEnvelopeCipherOptions();
+    var declaredDefault = AesGcmEnvelopeCipherOptions.DEFAULT_SEAL_FORMAT_VERSION;
 
-    await Assert.That(AesGcmEnvelopeCipherOptions.DEFAULT_SEAL_FORMAT_VERSION).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_2)
+    await Assert.That(declaredDefault).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_2)
       .Because("format 2 is the long-term default");
     await Assert.That(unset.SealFormatVersion).IsNull();
     await Assert.That(unset.EffectiveSealFormatVersion).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_1)

@@ -247,21 +247,38 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
 /// <tests>tests/Whizbang.Core.Tests/Offloads/BodyCipherDescriptorFormatTests.cs</tests>
 public sealed class AesGcmEnvelopeCipherOptions {
   /// <summary>
-  /// The descriptor format new seals use. DEFAULT: <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_1"/>, which
-  /// every receiver opens, including releases that predate format 2. Set
-  /// <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_2"/> once every receiver of this sender runs a release that
+  /// The descriptor format every seal uses when <see cref="SealFormatVersion"/> is not set: format 2, which authenticates
+  /// the algorithms a descriptor names and lets data keys be re-wrapped under a newer key. While
+  /// <see cref="RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN"/> is set, it is not yet effective.
+  /// </summary>
+  public const int DEFAULT_SEAL_FORMAT_VERSION = MessageBodyCipherDescriptor.FORMAT_VERSION_2;
+
+  /// <summary>
+  /// RELEASE-COMPATIBILITY PIN: the format an unset <see cref="SealFormatVersion"/> seals in this release, so a rolling
+  /// deploy never sends format 2 to a receiver on an earlier release, which cannot open it. The next release sets this to
+  /// null, and <see cref="DEFAULT_SEAL_FORMAT_VERSION"/> becomes effective. An explicit <see cref="SealFormatVersion"/> is
+  /// never pinned.
+  /// </summary>
+  internal static readonly int? RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN = MessageBodyCipherDescriptor.FORMAT_VERSION_1;
+
+  /// <summary>
+  /// The descriptor format new seals use: <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_1"/>, which every
+  /// receiver opens including releases that predate format 2, or <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_2"/>,
+  /// which authenticates the algorithms a descriptor names and allows re-wrap. DEFAULT: null, meaning
+  /// <see cref="DEFAULT_SEAL_FORMAT_VERSION"/> (2), which this release still seals as format 1; see
+  /// <see cref="EffectiveSealFormatVersion"/>. Set 2 explicitly once every receiver of this sender runs a release that
   /// reads it: a receiver that predates it fails closed on a format 2 body and dead-letters it as an integrity failure.
-  /// Format 2 authenticates the algorithms a descriptor names and lets data keys be re-wrapped under a newer key.
   /// </summary>
   public int? SealFormatVersion { get; init; }
 
-  /// <summary>SCAFFOLD</summary>
-  public const int DEFAULT_SEAL_FORMAT_VERSION = MessageBodyCipherDescriptor.FORMAT_VERSION_2;
+  /// <summary>
+  /// The format a seal actually uses: <see cref="SealFormatVersion"/> when set; otherwise the release-compatibility pin
+  /// (format 1 in this release); otherwise <see cref="DEFAULT_SEAL_FORMAT_VERSION"/>.
+  /// </summary>
+  public int EffectiveSealFormatVersion => ResolveSealFormatVersion(SealFormatVersion, RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN);
 
-  /// <summary>SCAFFOLD</summary>
-  public int EffectiveSealFormatVersion => SealFormatVersion ?? DEFAULT_SEAL_FORMAT_VERSION;
-
-  internal static int ResolveSealFormatVersion(int? configured, int? pin) => throw new NotImplementedException($"{configured}{pin}");
+  /// <summary>The configured format, else the pin, else the declared default.</summary>
+  internal static int ResolveSealFormatVersion(int? configured, int? pin) => configured ?? pin ?? DEFAULT_SEAL_FORMAT_VERSION;
 
   /// <summary>
   /// Further key wrappers, each with its own wrap algorithm, that open bodies sealed under them but never seal; for a
