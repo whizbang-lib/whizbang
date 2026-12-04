@@ -24,6 +24,8 @@ namespace Whizbang.Core.Tests.Workers;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Workers/FlaggedRewindCarryStep.cs</code-under-test>
 [Category("Unit")]
+// The meter listener sees every instrument of these names, so the tests that count them do not run side by side.
+[NotInParallel(nameof(FlaggedRewindCarryStepTests))]
 public class FlaggedRewindCarryStepTests {
   private const string CARRIED_METRIC = "whizbang.perspective.flagged_rewinds_carried";
   private const string CLEARED_METRIC = "whizbang.perspective.flagged_rewinds_cleared";
@@ -34,7 +36,7 @@ public class FlaggedRewindCarryStepTests {
     var logger = new ListLogger();
     var measured = new List<(string Name, long Value)>();
     await using var meterServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
-    using var listener = _listen(measured);
+    using var listener = _listen(measured, meterServices.GetRequiredService<IMeterFactory>());
     var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterServices.GetRequiredService<IMeterFactory>()));
     await using var services = _services(coordinator, new PerspectiveRewindOptions {
       MaxFlaggedRewindsCarriedPerPass = 25,
@@ -46,7 +48,7 @@ public class FlaggedRewindCarryStepTests {
     await Assert.That(carry).IsEqualTo(new FlaggedRewindCarry(4, 0));
     await Assert.That(coordinator.Calls).IsEquivalentTo([(25, TimeSpan.FromMinutes(7))]);
     listener.RecordObservableInstruments();
-    await Assert.That(measured).IsEquivalentTo([(CARRIED_METRIC, 4L)])
+    await Assert.That(measured.Where(m => m.Value != 0)).IsEquivalentTo([(CARRIED_METRIC, 4L)])
       .Because("what was carried is counted; nothing was cleared, so nothing is counted for it");
     await Assert.That(logger.Entries.Select(e => e.Level)).IsEquivalentTo([LogLevel.Information]);
     await Assert.That(logger.Entries[0].Message).Contains("4");
@@ -58,7 +60,7 @@ public class FlaggedRewindCarryStepTests {
     var logger = new ListLogger();
     var measured = new List<(string Name, long Value)>();
     await using var meterServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
-    using var listener = _listen(measured);
+    using var listener = _listen(measured, meterServices.GetRequiredService<IMeterFactory>());
     var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterServices.GetRequiredService<IMeterFactory>()));
     await using var services = _services(coordinator, new PerspectiveRewindOptions(), metrics);
 
@@ -67,7 +69,7 @@ public class FlaggedRewindCarryStepTests {
     await Assert.That(coordinator.Calls).IsEquivalentTo(
       [(PerspectiveRewindOptions.DEFAULT_MAX_FLAGGED_REWINDS_CARRIED_PER_PASS, TimeSpan.FromHours(1))]);
     listener.RecordObservableInstruments();
-    await Assert.That(measured).IsEquivalentTo([(CARRIED_METRIC, 1L), (CLEARED_METRIC, 2L)]);
+    await Assert.That(measured.Where(m => m.Value != 0)).IsEquivalentTo([(CARRIED_METRIC, 1L), (CLEARED_METRIC, 2L)]);
     await Assert.That(logger.Entries.Select(e => e.Level)).IsEquivalentTo([LogLevel.Information, LogLevel.Warning])
       .Because("what was carried is said at Information; a cleared flag is a rewind that will never happen, said at Warning");
   }
@@ -131,10 +133,11 @@ public class FlaggedRewindCarryStepTests {
     return services.BuildServiceProvider();
   }
 
-  private static MeterListener _listen(List<(string Name, long Value)> measured) {
+  private static MeterListener _listen(List<(string Name, long Value)> measured, IMeterFactory factory) {
     var listener = new MeterListener {
       InstrumentPublished = (instrument, l) => {
-        if (instrument.Name is CARRIED_METRIC or CLEARED_METRIC) {
+        // Only this test's meters: a meter a factory creates is scoped to it.
+        if (ReferenceEquals(instrument.Meter.Scope, factory) && instrument.Name is CARRIED_METRIC or CLEARED_METRIC) {
           l.EnableMeasurementEvents(instrument);
         }
       }

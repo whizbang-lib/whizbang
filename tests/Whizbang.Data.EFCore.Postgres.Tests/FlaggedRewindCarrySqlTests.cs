@@ -187,17 +187,26 @@ public class FlaggedRewindCarrySqlTests : EFCoreTestBase {
 
   // ===== Helpers =====
 
+  /// <summary>Opens a connection, with both perspectives reading the event type (a perspective reads only the types its
+  /// association rows name, and a rewind starts only from an event its perspective reads).</summary>
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    await _execAsync(conn, $$"""
+      INSERT INTO wh_message_associations
+        (id, message_type, association_type, target_name, service_name, normalized_message_type, created_at, updated_at)
+      SELECT gen_random_uuid(), '{{EVENT_TYPE}}', 'perspective', p, 'probe-service', '{{EVENT_TYPE}}', NOW(), NOW()
+      FROM unnest(ARRAY['{{PERSPECTIVE}}', '{{OTHER_PERSPECTIVE}}']) p
+      ON CONFLICT DO NOTHING
+      """);
     return conn;
   }
 
   private static async Task<(int Carried, int Cleared)> _carryAsync(NpgsqlConnection conn, int max, TimeSpan retryAfter, DateTimeOffset now) {
     await using var cmd = new NpgsqlCommand("SELECT carried, cleared FROM wh_carry_flagged_rewinds(@max, @retry, @now)", conn);
-    cmd.Parameters.AddWithValue("max", max);
+    cmd.Parameters.AddWithValue(nameof(max), max);
     cmd.Parameters.AddWithValue("retry", retryAfter);
-    cmd.Parameters.AddWithValue("now", now);
+    cmd.Parameters.AddWithValue(nameof(now), now);
     await using var reader = await cmd.ExecuteReaderAsync();
     await reader.ReadAsync();
     return (reader.GetInt32(0), reader.GetInt32(1));

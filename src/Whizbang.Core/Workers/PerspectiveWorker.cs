@@ -1216,12 +1216,51 @@ public partial class PerspectiveWorker(
 
       var rewinds = new StartupRewindSet(rewindCursors);
       PerspectiveStartupScanLog.LogStartupRewindScanStarted(_startupScanLog, rewinds.StreamCount, rewinds.ScanTimeCount);
+      // #2811: a flag no queued work carries is rewound only once its trigger is queued. Carried here, so neither mode waits
+      // a maintenance interval for the flags found at startup, and the Blocking barrier below clears as they are rewound.
+      await _carryStartupRewindsAsync(workCoordinator, rewindCursors.Count, ct);
       // Background mode: the consumer loops pick them up and reads do not wait for them.
       return _rewindOptions.StartupRewindMode == RewindStartupMode.Blocking ? rewinds : null;
     } catch (Exception ex) when (ex is not OperationCanceledException and not ObjectDisposedException) {
       PerspectiveStartupScanLog.LogStartupRewindScanError(_startupScanLog, ex);
       return null;
     }
+  }
+
+  /// <summary>
+  /// #2811: carries the flags the startup scan found, in statements of
+  /// <see cref="PerspectiveRewindOptions.MaxFlaggedRewindsCarriedPerPass"/> cursors and no more statements than it takes to
+  /// carry every cursor found, stopping at a statement that carried less than its bound. A flag already carried by a
+  /// queued row is not carried again (the carry takes only flags with nothing pending). A carry that fails is logged and
+  /// leaves the flags to the maintenance pass; the scan's result stands.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Blocking_TheFlagsTheScanFinds_AreCarried_InStatementsOfTheBound_NoMoreThanTheScanFoundAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Background_TheFlagsTheScanFinds_AreCarried_StoppingAtAStatementShortOfTheBoundAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Startup_ACarryThatThrows_IsLogged_AndTheBarrierStillWaitsOnTheScanTimeCursorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Startup_CarriesNothing_WhenRewindsAreOff_OrTheBoundIsZeroAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.FlaggedWithNoQueuedWork.cs:AFlagOnASettledStream_FoundByABlockingStartup_IsRewound_AndTheBarrierOpensWithItClearedAsync</tests>
+  private async Task _carryStartupRewindsAsync(IWorkCoordinator workCoordinator, int found, CancellationToken ct) {
+    long bound = _rewindOptions.MaxFlaggedRewindsCarriedPerPass;
+    if (!_rewindOptions.Enabled || bound <= 0) {
+      return;
+    }
+    var (carried, cleared) = (0, 0);
+    try {
+      for (long statements = 0; statements * bound < found; statements++) {
+        var carry = await workCoordinator.CarryFlaggedRewindsAsync(
+          (int)bound, _rewindOptions.FlaggedRewindCarryRetryInterval, ct).ConfigureAwait(false);
+        (carried, cleared) = (carried + carry.Carried, cleared + carry.Cleared);
+        if (carry.Carried + carry.Cleared < bound) {
+          break;
+        }
+      }
+    } catch (Exception ex) {
+      // Any failure, a stop included: the barrier wait that follows observes a stop itself, and the maintenance pass
+      // carries what this did not.
+      PerspectiveStartupScanLog.LogStartupRewindCarryFailed(_startupScanLog, ex);
+    }
+    FlaggedRewindCarryStep.Report(_startupScanLog, _metrics, new FlaggedRewindCarry(carried, cleared), "startup scan");
   }
 
   /// <summary>
@@ -6183,6 +6222,13 @@ internal static partial class PerspectiveStartupScanLog {
     Message = "Startup rewind scan: no streams require rewind"
   )]
   internal static partial void LogStartupRewindScanClean(ILogger logger);
+
+  [LoggerMessage(
+    EventId = 96,
+    Level = LogLevel.Warning,
+    Message = "Startup rewind scan could not queue the work that carries the flags it found; the maintenance pass carries them (#2811)"
+  )]
+  internal static partial void LogStartupRewindCarryFailed(ILogger logger, Exception exception);
 
   [LoggerMessage(
     EventId = 56,

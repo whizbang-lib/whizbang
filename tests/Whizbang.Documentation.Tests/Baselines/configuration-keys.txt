@@ -248,8 +248,10 @@ Whizbang:Perspectives:ArchivedStreamRows:*
 Whizbang:Perspectives:Rebuild:StreamReadBatchSize
 Whizbang:Perspectives:Rewind:DebounceWindow
 Whizbang:Perspectives:Rewind:Enabled
+Whizbang:Perspectives:Rewind:FlaggedRewindCarryRetryInterval
 Whizbang:Perspectives:Rewind:MaxConcurrentRewinds
 Whizbang:Perspectives:Rewind:MaxDebounceWindow
+Whizbang:Perspectives:Rewind:MaxFlaggedRewindsCarriedPerPass
 Whizbang:Perspectives:Rewind:RepeatWarningThreshold
 Whizbang:Perspectives:Rewind:StartupRewindMode
 Whizbang:Perspectives:Rewind:StartupScanEnabled

@@ -171,6 +171,7 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
     await _commitAsync(eventId, stream, EVENT_TYPE, flags: 0);
     await _executeAsync("DELETE FROM wh_perspective_events WHERE stream_id = @stream", new { stream });
     await _cursorAsync(stream, eventId, status: 2 | 32, trigger: eventId);
+    await _associateAsync();
 
     var carry = await coordinator.CarryFlaggedRewindsAsync(10, TimeSpan.FromHours(1));
 

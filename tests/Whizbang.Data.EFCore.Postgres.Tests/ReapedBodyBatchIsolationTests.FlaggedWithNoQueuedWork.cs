@@ -84,9 +84,12 @@ public partial class ReapedBodyBatchIsolationTests {
     await pipeline.RegisterAsync(conn, cancellationToken);
     await pipeline.StartAsync(cancellationToken);
 
-    await Assert.That(pipeline.PerspectiveWorker.StartupScanComplete.IsCompletedSuccessfully).IsTrue();
+    await Assert.That(pipeline.PerspectiveWorker.StartupScanComplete.IsCompletedSuccessfully).IsTrue()
+      .Because("reads open once this worker has rewound the scan-time cursor, well inside the wait's cap");
+    // The rewind is the barrier's signal; the queued row it carried completes after the cursor's completion is written.
+    await pipeline.Completed.WaitAsync(items => items.Count > 0, cancellationToken);
     await Assert.That(await _cursorStatusAsync(conn, stream, perspective, cancellationToken)).IsEqualTo(2)
-      .Because("reads open once the scan-time cursor is rewound and no longer flagged");
+      .Because("Completed, with the RewindRequired bit cleared by the rewind");
     await Assert.That(await _readAmountAsync(conn, stream, cancellationToken)).IsEqualTo(20m);
   }
 
@@ -105,9 +108,15 @@ public partial class ReapedBodyBatchIsolationTests {
 
   /// <summary>The row changed by hand, then the cursor flagged by hand from the stream's first event, queueing nothing.</summary>
   private static async Task _tamperAndFlagByHandAsync(NpgsqlConnection conn, Guid stream, string perspective, Guid first, CancellationToken ct) {
+    // The read model's name is its read-only contract; its rows live in the store the contract names.
+    string store;
+    await using (var lookup = conn.CreateCommand()) {
+      lookup.CommandText = "SELECT COALESCE((SELECT store_name FROM wh_read_contracts WHERE contract_name = 'wh_per_order'), 'wh_per_order')";
+      store = (string)(await lookup.ExecuteScalarAsync(ct))!;
+    }
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = """
-      UPDATE wh_per_order SET data = jsonb_set(data, '{Amount}', to_jsonb(@tampered::numeric)) WHERE id = @s;
+    cmd.CommandText = $$"""
+      UPDATE {{store}} SET data = jsonb_set(data, '{Amount}', to_jsonb(@tampered::numeric)) WHERE id = @s;
       UPDATE wh_perspective_cursors SET status = status | 32, rewind_trigger_event_id = @t, rewind_flagged_at = NOW(),
                                         rewind_first_flagged_at = NOW()
       WHERE stream_id = @s AND perspective_name = @p;

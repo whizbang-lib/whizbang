@@ -6776,6 +6776,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await CoordinatorCatalogSql.CursorsRequiringRewindAsync(cmd, PgIdentifier.QualifyPrefix(schema), cancellationToken).ConfigureAwait(false);
   }
 
+  /// <inheritdoc />
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  public async Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+      int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.CarryFlaggedRewindsAsync(cmd, PgIdentifier.QualifyPrefix(schema), maxCursors, retryAfter, cancellationToken)
+      .ConfigureAwait(false);
+  }
+
   /// <summary>
   /// Deletes processed perspective event rows via complete_perspective_events SQL function.
   /// Called after drain mode processing completes for a batch of events.

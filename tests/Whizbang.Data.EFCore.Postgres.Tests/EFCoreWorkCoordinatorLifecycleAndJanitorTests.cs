@@ -471,6 +471,12 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     var eventId = (Guid)TrackedGuid.New();
     await _insertEventStoreRowAsync(connection, eventId, streamId, "T");
     await _insertCursorAsync(connection, streamId, "A.First", eventId, status: 2 | 32, rewindTriggerEventId: eventId);
+    await using (var assoc = connection.CreateCommand()) {
+      // The perspective reads the event's type: a rewind starts only from an event its perspective reads.
+      assoc.CommandText = "INSERT INTO wh_message_associations (id, message_type, association_type, target_name, service_name, "
+        + "normalized_message_type, created_at, updated_at) VALUES (gen_random_uuid(), 'T', 'perspective', 'A.First', 'svc', 'T', NOW(), NOW())";
+      await assoc.ExecuteNonQueryAsync();
+    }
 
     var coordinator = _createCoordinator(dbContext);
     var carry = await coordinator.CarryFlaggedRewindsAsync(10, TimeSpan.FromHours(1));
