@@ -368,6 +368,19 @@ public class ReadContractSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ClearReadModels_WithNoNames_EmptiesEveryReadModelOfTheSchemaAsync() {
+    await using var conn = await _openAsync();
+    await SharedVectorSqlTests.CreateItemsTableAsync(conn, CONTRACT);
+    _ = await _followRenamesAsync(conn);
+    await _insertAsync(conn, STORE, Guid.CreateVersion7(), null);
+
+    var cleared = await _scalarAsync<int>(conn, "SELECT wh_clear_read_models()");
+
+    await Assert.That(cleared).IsGreaterThanOrEqualTo(1);
+    await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM {STORE}")).IsEqualTo(0L);
+  }
+
+  [Test]
   public async Task ClearReadModels_RefusesANameThatIsNoReadModel_NamingItAsync() {
     await using var conn = await _openAsync();
 
