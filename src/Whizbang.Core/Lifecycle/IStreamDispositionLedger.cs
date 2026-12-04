@@ -123,6 +123,13 @@ public enum StreamDispositionReadiness {
 
   /// <summary>The stream is no longer a sealed hot stream (it was archived already); only its schedule is left to clear.</summary>
   Done = 3,
+
+  /// <summary>
+  /// The stream waits for the replay of appends it was restored for (#2802): its restore request is open, or a dead letter
+  /// it refused while archived is due or being replayed. It goes under its policy once they have landed.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#restore-requests</docs>
+  AwaitingReplay = 4,
 }
 
 /// <summary>A stream whose disposition is due.</summary>

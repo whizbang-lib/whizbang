@@ -34,6 +34,15 @@ public static class ArchiveStatus {
   public const string AWAITING_SEAL = "awaiting_seal";
 
   /// <summary>
+  /// The stream waits for the replay of appends it was restored for (#2802): its restore request is open, or a dead letter
+  /// it refused while archived (AwaitingRestore) is due or being replayed. Nothing moved; the stream stays hot until those
+  /// appends land, then its policy applies again. Returned by a whole-stream batch and, through the prefix truncate, by a
+  /// prefix batch.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#restore-requests</docs>
+  public const string AWAITING_REPLAY = "awaiting_replay";
+
+  /// <summary>
   /// A prefix through a version below 1 (#1738). A prefix always removes version 1, so an archived stream always shows a
   /// gap at its start and a read from the start sees it without asking the archive. Nothing moved.
   /// </summary>

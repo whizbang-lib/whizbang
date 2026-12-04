@@ -4,6 +4,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
@@ -34,6 +35,12 @@ namespace Whizbang.Data.Postgres;
 /// after an upgrade with no operator step.
 /// </para>
 /// <para>
+/// Before it claims, each cycle also holds for review each Pending request whose stream was restored
+/// <see cref="StreamLifecycleOptions.MaxRestoresForWaitingAppends"/> times for the same waiting appends, refused again each
+/// time (<c>wh_hold_looping_restore_requests</c>, #2802): the request fails with a message saying why and the waiting
+/// appends are held for review, instead of a restore that something archives again before they can land.
+/// </para>
+/// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. It resolves the
 /// database connection (<see cref="PostgresArchiveConnection"/>) and the <see cref="IArchiveStore"/> from the provider
 /// each run is handed, as the other maintenance steps do, so building the step (enumerating the maintenance steps) needs
@@ -46,6 +53,8 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveRestoreRequestSqlTests.cs:Step_ARestoreThatThrows_FailsThatRequest_AndStillRestoresTheNextAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveAppendPolicyTests.cs:AddWhizbangPostgres_RegistersTheRestoreRequestStep_AsAMaintenanceStepAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:Step_MovesTheHeldWrite_RestoresItsStream_AndTheRecoveryServiceRedrivesItIntoTheStreamAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AStreamRestoredItsLimitOfTimesForTheSameWaitingAppend_IsHeldForReview_NotRestoredAgainAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:WithNoLifecycleOptionsRegistered_TheLimitIsThreeRestoresAsync</tests>
 public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// <summary>
   /// The most requests one cycle restores. A restore copies a whole stream back, so a burst of requests drains over a few
@@ -110,6 +119,13 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     if (requeued > 0) {
       LogRequeued(_logger, requeued);
     }
+    // #2802: a stream restored its limit of times for the same waiting appends, refused again each time, is held for
+    // review rather than restored again: something archives it again before they can land.
+    var limit = services.GetService<IOptions<StreamLifecycleOptions>>()?.Value.MaxRestoresForWaitingAppends
+      ?? StreamLifecycleOptions.DEFAULT_MAX_RESTORES_FOR_WAITING_APPENDS;
+    foreach (var (streamId, restores) in await _holdLoopingAsync(database, limit, cancellationToken).ConfigureAwait(false)) {
+      LogHeldLooping(_logger, streamId, restores);
+    }
     foreach (var streamId in await _claimAsync(database, cancellationToken).ConfigureAwait(false)) {
       string? failure;
       try {
@@ -157,6 +173,21 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
+  private async Task<List<(Guid StreamId, int Restores)>> _holdLoopingAsync(
+      PostgresArchiveConnection database, int limit, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT held_stream_id, restores FROM {_prefix(database)}wh_hold_looping_restore_requests($1, $2)", connection);
+    command.Parameters.AddWithValue(limit);
+    command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
+    var held = new List<(Guid, int)>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      held.Add((reader.GetGuid(0), reader.GetInt32(1)));
+    }
+    return held;
+  }
+
   private async Task<bool> _failAsync(PostgresArchiveConnection database, Guid streamId, string error, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT {_prefix(database)}wh_fail_archive_restore_request($1, $2, $3)", connection);
@@ -169,6 +200,10 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Moved {Count} write(s) an archived stream refused onto its restore: their stream's type now restores on append (AppendToArchived AutoRestore)")]
   static partial void LogRequeued(ILogger logger, int count);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Restore request for archived stream {StreamId} held for review: it was restored {Restores} times for the same waiting appends, and each time they were refused again before they landed (AppendToArchived AutoRestore). Find why the stream is archived again before its waiting appends replay, then restore it and retry them")]
+  static partial void LogHeldLooping(ILogger logger, Guid streamId, int restores);
 
   [LoggerMessage(Level = LogLevel.Information, Message = "Restored archived stream {StreamId} for its queued restore request; its awaiting dead letters are due for recovery")]
   static partial void LogRestored(ILogger logger, Guid streamId);

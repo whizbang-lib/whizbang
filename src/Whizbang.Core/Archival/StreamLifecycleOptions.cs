@@ -5,7 +5,7 @@ namespace Whizbang.Core.Archival;
 
 /// <summary>
 /// How streams end. Bound from <c>Whizbang:StreamLifecycle</c>: <c>FinalizeGrace</c> and <c>SweepBatchSize</c> (#1734),
-/// <c>Enabled</c> (#1740), and per stream type <c>Whizbang:StreamLifecycle:Types:&lt;StreamType&gt;:AppendToArchived</c>
+/// <c>Enabled</c> (#1740), <c>MaxRestoresForWaitingAppends</c> (#2802), and per stream type <c>Whizbang:StreamLifecycle:Types:&lt;StreamType&gt;:AppendToArchived</c>
 /// (<c>Whizbang__StreamLifecycle__Types__&lt;StreamType&gt;__AppendToArchived</c>) and the end-of-life policy's
 /// <c>IdleTtl</c>, <c>MaxAge</c>, <c>KeepTailVersions</c>, <c>TenantByteCap</c> and <c>Action</c> (#1740).
 /// </summary>
@@ -42,6 +42,22 @@ public sealed class StreamLifecycleOptions {
   /// either way.
   /// </summary>
   public bool Enabled { get; set; }
+
+  /// <summary>The default of <see cref="MaxRestoresForWaitingAppends"/>.</summary>
+  public const int DEFAULT_MAX_RESTORES_FOR_WAITING_APPENDS = 3;
+
+  /// <summary>
+  /// The most times a stream is restored for the same waiting appends (#2802)
+  /// (<c>Whizbang__StreamLifecycle__MaxRestoresForWaitingAppends</c>). Default 3; a whole number of 1 or more. An append to
+  /// a stream archived under <see cref="AppendToArchivedPolicy.AutoRestore"/> waits for the stream's restore and is replayed
+  /// once it is back; a stream restored this many times whose waiting appends were refused again each time is not restored
+  /// again: its restore request fails and its waiting appends are held for review, with a message saying why, because
+  /// something archives the stream again before they can land.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#restore-requests</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/StreamLifecycleOptionsBinderTests.cs:MaxRestoresForWaitingAppends_DefaultsToThree_AndBindsAWholeNumberOfOneOrMoreAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AStreamRestoredItsLimitOfTimesForTheSameWaitingAppend_IsHeldForReview_NotRestoredAgainAsync</tests>
+  public int MaxRestoresForWaitingAppends { get; set; } = DEFAULT_MAX_RESTORES_FOR_WAITING_APPENDS;
 
   /// <summary>The <see cref="StreamTypeLifecycleOptions.Action"/> of <paramref name="streamType"/>, or
   /// <see cref="StreamLifecycleAction.Archive"/> for a type not listed or with no type.</summary>

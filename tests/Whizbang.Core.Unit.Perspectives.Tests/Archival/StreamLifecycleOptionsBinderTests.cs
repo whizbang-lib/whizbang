@@ -112,6 +112,33 @@ public class StreamLifecycleOptionsBinderTests {
   }
 
   [Test]
+  public async Task MaxRestoresForWaitingAppends_DefaultsToThree_AndBindsAWholeNumberOfOneOrMoreAsync() {
+    var unset = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    var set = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends", "5")), set);
+    var edge = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends", "1")), edge);
+
+    await Assert.That(unset.MaxRestoresForWaitingAppends).IsEqualTo(3);
+    await Assert.That(set.MaxRestoresForWaitingAppends).IsEqualTo(5);
+    await Assert.That(edge.MaxRestoresForWaitingAppends).IsEqualTo(1);
+  }
+
+  [Test]
+  [Arguments("0")]
+  [Arguments("-1")]
+  [Arguments("many")]
+  public async Task MaxRestoresForWaitingAppends_ThatCannotBeUsed_IsRefusedNamingTheKeyAsync(string value) {
+    var thrown = await Assert.That(() => ArchiveOptionsBinder.Bind(
+        _config(("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends", value)), new StreamLifecycleOptions()))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).Contains("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends");
+    await Assert.That(thrown.Message).Contains(value);
+  }
+
+  [Test]
   public async Task AppendToArchived_AnUnknownValueOrANumber_IsRefusedNamingTheKeyAndTheValuesAsync() {
     foreach (var value in new[] { "Restore", "1", "" }) {
       var thrown = await Assert.That(() => ArchiveOptionsBinder.Bind(
