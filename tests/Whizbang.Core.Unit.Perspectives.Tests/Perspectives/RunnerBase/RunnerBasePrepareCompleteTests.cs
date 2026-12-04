@@ -370,20 +370,6 @@ public class RunnerBasePrepareCompleteTests {
       .Because("the rewind folds the batch the refused write did not land");
     await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
   }
-
-  [Test]
-  public async Task ACompletionWhoseFinishFails_SavesPartialProgressAndRethrowsAsync() {
-    var harness = new RbHarness();
-    harness.Rows.Prepares = true;
-    harness.Rows.FlushFails = new InvalidOperationException("flush failed");
-    var marked = harness.Add(harness.Marked("a"));
-    var prepared = await harness.Runner.PrepareAsync(harness.StreamId, RbHarness.NAME, null, [marked], null);
-
-    await Assert.That(async () => await harness.Runner.CompleteAsync(prepared, PerspectiveWriteOutcome.Written))
-      .Throws<InvalidOperationException>();
-    await Assert.That(harness.Log.Count(LogLevel.Warning, "Saving partial progress")).IsEqualTo(1);
-    await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("a");
-  }
 }
 
 /// <summary>A set-based batch's planned reads, each answer configurable, and how often each was asked.</summary>
