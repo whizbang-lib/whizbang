@@ -76,10 +76,10 @@ public class PhysicalPromotionIndexGenerationTests {
   public async Task EachDocumentIndexOfAPromotedField_IsDroppedByTheNameTheSchemaGaveItAsync() {
     var schema = await _schemaAsync();
 
-    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item', 'idx_item_name_json', 'Name');");
-    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item', 'idx_item_name_fold_trgm', 'Name');");
-    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item', 'idx_item_code_ci_trgm', 'Code');");
-    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item', 'idx_item_code_ci_json', 'Code');");
+    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item__store', 'idx_item_name_json', 'Name');");
+    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item__store', 'idx_item_name_fold_trgm', 'Name');");
+    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item__store', 'idx_item_code_ci_trgm', 'Code');");
+    await Assert.That(schema).Contains("wh_drop_document_index('\"\"testapp\"\".wh_per_item__store', 'idx_item_code_ci_json', 'Code');");
   }
 
   [Test]
@@ -95,10 +95,10 @@ public class PhysicalPromotionIndexGenerationTests {
   public async Task APromotedField_GetsAColumnIndexOfEachKindItDeclaresAsync() {
     var schema = await _schemaAsync();
 
-    await Assert.That(schema).Contains("idx_item_name ON \"\"testapp\"\".wh_per_item (\"\"name\"\")");
-    await Assert.That(schema).Contains("idx_item_name_fold_trgm ON \"\"testapp\"\".wh_per_item USING gin (\"\"testapp\"\".wh_fold(\"\"name\"\") gin_trgm_ops)");
-    await Assert.That(schema).Contains("idx_item_code_ci_trgm ON \"\"testapp\"\".wh_per_item USING gin ((lower(\"\"code\"\")) gin_trgm_ops)");
-    await Assert.That(schema).Contains("idx_item_code_ci ON \"\"testapp\"\".wh_per_item ((lower(\"\"code\"\")))");
+    await Assert.That(schema).Contains("idx_item_name ON \"\"testapp\"\".wh_per_item__store (\"\"name\"\")");
+    await Assert.That(schema).Contains("idx_item_name_fold_trgm ON \"\"testapp\"\".wh_per_item__store USING gin (\"\"testapp\"\".wh_fold(\"\"name\"\") gin_trgm_ops)");
+    await Assert.That(schema).Contains("idx_item_code_ci_trgm ON \"\"testapp\"\".wh_per_item__store USING gin ((lower(\"\"code\"\")) gin_trgm_ops)");
+    await Assert.That(schema).Contains("idx_item_code_ci ON \"\"testapp\"\".wh_per_item__store ((lower(\"\"code\"\")))");
   }
 
   [Test]
@@ -126,7 +126,7 @@ public class PhysicalPromotionIndexGenerationTests {
   public async Task EachBackfillableColumn_IsArmedBeforeItIsAddedAsync() {
     var schema = await _schemaAsync();
 
-    var arm = schema.IndexOf("SELECT \"\"testapp\"\".wh_arm_physical_column('\"\"testapp\"\".wh_per_item', 'rank', 'Rank', $wbfill$(data ->> 'Rank')::integer$wbfill$, false);", StringComparison.Ordinal);
+    var arm = schema.IndexOf("SELECT \"\"testapp\"\".wh_arm_physical_column('\"\"testapp\"\".wh_per_item__store', 'rank', 'Rank', $wbfill$(data ->> 'Rank')::integer$wbfill$, false);", StringComparison.Ordinal);
     var add = schema.IndexOf("ADD COLUMN IF NOT EXISTS \"\"rank\"\" INTEGER", StringComparison.Ordinal);
     await Assert.That(arm).IsGreaterThan(-1);
     await Assert.That(add).IsGreaterThan(arm)

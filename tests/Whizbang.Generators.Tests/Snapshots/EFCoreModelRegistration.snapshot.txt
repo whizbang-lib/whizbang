@@ -194,7 +194,7 @@ public static class GeneratedModelRegistration {
         // Register IPerspectiveStore<global::TestApp.ItemModel> - AOT compatible
         services.AddScoped<global::Whizbang.Core.Perspectives.IPerspectiveStore<global::TestApp.ItemModel>>(sp => {
           var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
-          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.ItemModel>(context, "wh_per_item", upsertStrategy);
+          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.ItemModel>(context, "wh_per_item__store", upsertStrategy);
         });
 
         // Register ILensQuery<global::TestApp.ItemModel> - TRANSIENT (HotChocolate parallel resolver safe)
@@ -206,7 +206,7 @@ public static class GeneratedModelRegistration {
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
-            [typeof(global::TestApp.ItemModel)] = "wh_per_item"
+            [typeof(global::TestApp.ItemModel)] = "wh_per_item__store"
           };
           var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.ItemModel>(lensFactory);
@@ -227,7 +227,7 @@ public static class GeneratedModelRegistration {
         // Register IPerspectiveStore<global::TestApp.TicketModel> - AOT compatible
         services.AddScoped<global::Whizbang.Core.Perspectives.IPerspectiveStore<global::TestApp.TicketModel>>(sp => {
           var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
-          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.TicketModel>(context, "wh_per_ticket", upsertStrategy);
+          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.TicketModel>(context, "wh_per_ticket__store", upsertStrategy);
         });
 
         // Register ILensQuery<global::TestApp.TicketModel> - TRANSIENT (HotChocolate parallel resolver safe)
@@ -239,7 +239,7 @@ public static class GeneratedModelRegistration {
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
-            [typeof(global::TestApp.TicketModel)] = "wh_per_ticket"
+            [typeof(global::TestApp.TicketModel)] = "wh_per_ticket__store"
           };
           var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.TicketModel>(lensFactory);
@@ -260,7 +260,7 @@ public static class GeneratedModelRegistration {
         // Register IPerspectiveStore<global::TestApp.CaseModel> - AOT compatible
         services.AddScoped<global::Whizbang.Core.Perspectives.IPerspectiveStore<global::TestApp.CaseModel>>(sp => {
           var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
-          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.CaseModel>(context, "wh_per_case", upsertStrategy);
+          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.CaseModel>(context, "wh_per_case__store", upsertStrategy);
         });
 
         // Register ILensQuery<global::TestApp.CaseModel> - TRANSIENT (HotChocolate parallel resolver safe)
@@ -272,7 +272,7 @@ public static class GeneratedModelRegistration {
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
-            [typeof(global::TestApp.CaseModel)] = "wh_per_case"
+            [typeof(global::TestApp.CaseModel)] = "wh_per_case__store"
           };
           var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.CaseModel>(lensFactory);
@@ -293,7 +293,7 @@ public static class GeneratedModelRegistration {
         // Register IPerspectiveStore<global::TestApp.OrderModel> - AOT compatible
         services.AddScoped<global::Whizbang.Core.Perspectives.IPerspectiveStore<global::TestApp.OrderModel>>(sp => {
           var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
-          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.OrderModel>(context, "wh_per_order", upsertStrategy);
+          return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresPerspectiveStore<global::TestApp.OrderModel>(context, "wh_per_order__store", upsertStrategy);
         });
 
         // Register ILensQuery<global::TestApp.OrderModel> - TRANSIENT (HotChocolate parallel resolver safe)
@@ -305,7 +305,7 @@ public static class GeneratedModelRegistration {
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
-            [typeof(global::TestApp.OrderModel)] = "wh_per_order"
+            [typeof(global::TestApp.OrderModel)] = "wh_per_order__store"
           };
           var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.OrderModel>(lensFactory);
@@ -328,7 +328,7 @@ public static class GeneratedModelRegistration {
         Whizbang.Data.EFCore.Postgres.QueryTranslation.PhysicalFieldRegistry.Register<global::TestApp.ItemModel>("Code", "code", isVector: false);
         Whizbang.Data.EFCore.Postgres.QueryTranslation.PhysicalFieldRegistry.Register<global::TestApp.ItemModel>("Rank", "rank", isVector: false);
         Whizbang.Data.EFCore.Postgres.QueryTranslation.JsonIndexRegistry.Register<global::TestApp.ItemModel>("Status", Whizbang.Core.Perspectives.IndexKinds.Ordered);
-        Whizbang.Data.EFCore.Postgres.QueryTranslation.JsonIndexRegistry.RegisterForTable("wh_per_item", "Status", Whizbang.Core.Perspectives.IndexKinds.Ordered);
+        Whizbang.Data.EFCore.Postgres.QueryTranslation.JsonIndexRegistry.RegisterForTable("wh_per_item__store", "Status", Whizbang.Core.Perspectives.IndexKinds.Ordered);
 
         // Register physical field hydrator for global::TestApp.ItemModel
         Whizbang.Data.EFCore.Postgres.PhysicalFieldHydratorRegistry.Register<global::TestApp.ItemModel>((materializationData, entity) => {
@@ -494,8 +494,8 @@ public static class GeneratedModelRegistration {
           var factory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
           var context = factory.CreateDbContext();
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
-            [typeof(global::TestApp.OrderModel)] = "wh_per_order",
-            [typeof(global::TestApp.ItemModel)] = "wh_per_item"
+            [typeof(global::TestApp.OrderModel)] = "wh_per_order__store",
+            [typeof(global::TestApp.ItemModel)] = "wh_per_item__store"
           };
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();

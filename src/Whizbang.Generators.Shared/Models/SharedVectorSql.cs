@@ -33,8 +33,18 @@ public static class SharedVectorSql {
   /// <summary>The vector table of a shared field: <c>&lt;table&gt;__&lt;column&gt;_vectors</c>, within the identifier limit.</summary>
   public static string VectorTable(string table, string column) => PostgresIdentifiers.WithinLimit($"{table}__{column}_vectors");
 
-  /// <summary>The read view of a table with a shared field: <c>&lt;table&gt;__read</c>, within the identifier limit.</summary>
+  /// <summary>
+  /// The deprecated read alias of a read model with a shared field (#2629's read view): <c>&lt;table&gt;__read</c>, within
+  /// the identifier limit. Since #2773 it reads the read contract, and refuses writes once the window closes.
+  /// </summary>
   public static string View(string table) => PostgresIdentifiers.WithinLimit($"{table}__read");
+
+  /// <summary>
+  /// The view an EF Core context maps a row with a shared field to (#2773, owner decision D3): <c>&lt;table&gt;__rw</c>,
+  /// within the identifier limit. It reads each shared vector where it is and writes through to the store; only the
+  /// framework writes it.
+  /// </summary>
+  public static string WriteView(string table) => PostgresIdentifiers.WithinLimit($"{table}__rw");
 
   /// <summary>
   /// The <c>USING</c> clause of a shared field's declared vector index, on the vector table's <c>vector</c> column, or
@@ -68,16 +78,30 @@ public static class SharedVectorSql {
   /// <c>"schema".</c> otherwise).
   /// </summary>
   /// <param name="schemaPrefix">The prefix the function is called with.</param>
-  /// <param name="table">The perspective table, unqualified.</param>
+  /// <param name="store">The read model's store (#2773), unqualified: the table the field's rows are in.</param>
+  /// <param name="contract">The read model's contract name, which the vector table and the views are named after.</param>
   /// <param name="field">The shared field.</param>
   /// <param name="indexName">The name of its declared vector index, used when it declares one.</param>
-  public static string Wire(string schemaPrefix, string table, PhysicalFieldInfo field, string indexName) {
+  public static string Wire(string schemaPrefix, string store, string contract, PhysicalFieldInfo field, string indexName) {
     var index = IndexUsing(field);
     var dimensions = (field.VectorDimensions ?? 0).ToString(CultureInfo.InvariantCulture);
     var indexArguments = index is null ? "NULL, NULL" : $"'{indexName}', '{index}'";
-    return $"SELECT {schemaPrefix}wh_share_vector_field('{table}', '{field.ColumnName}', '{VectorTable(table, field.ColumnName)}', "
-      + $"{dimensions}, '{View(table)}', {indexArguments});";
+    return $"SELECT {schemaPrefix}wh_share_vector_field('{store}', '{field.ColumnName}', '{VectorTable(contract, field.ColumnName)}', "
+      + $"{dimensions}, '{WriteView(contract)}', {indexArguments});";
   }
+
+  /// <summary>
+  /// The call that (re)defines a read model's contract view over its store (#2773), last in the model's DDL, qualified
+  /// with <paramref name="schemaPrefix"/>.
+  /// </summary>
+  /// <param name="schemaPrefix">The prefix the function is called with.</param>
+  /// <param name="store">The read model's store, unqualified.</param>
+  /// <param name="contract">The read model's contract name.</param>
+  /// <param name="hasSharedField">Whether the model declares a shared vector field, which keeps its deprecated
+  /// <see cref="View"/> alias.</param>
+  /// <docs>fundamentals/perspectives/read-contract</docs>
+  public static string DefineContract(string schemaPrefix, string store, string contract, bool hasSharedField) =>
+    $"SELECT {schemaPrefix}wh_define_read_contract('{store}', '{contract}', {(hasSharedField ? $"'{View(contract)}'" : "NULL")});";
 
   /// <summary>The index on a shared field's reference column, which the foreign key's checks and the read view join on.</summary>
   public static string HashIndex(string indexName, string qualifiedTable, string column) =>

@@ -105,8 +105,8 @@ public partial class BlueGreenRebuildIntegrationTests {
 
       var reads = new Dictionary<string, int> {
         ["events"] = log.Matching("wh_event_store", "wh_event_body").Count,
-        ["row versions"] = log.Matching("SELECT id, xmin", "wh_per_rebuild_balance").Count,
-        ["row models"] = log.Matching("SELECT w.id", "wh_per_rebuild_balance").Count,
+        ["row versions"] = log.Matching("SELECT id, xmin", "wh_per_rebuild_balance__store").Count,
+        ["row models"] = log.Matching("SELECT w.id", "wh_per_rebuild_balance__store").Count,
         ["purge markers"] = log.Matching("wh_stream_purge_markers").Count,
         ["commit sequences"] = log.Statements.Count(s => s.Contains("w.commit_sequence AS \"CommitSequence\"", StringComparison.Ordinal)
           && !s.Contains("wh_event_body", StringComparison.Ordinal)),
@@ -120,7 +120,7 @@ public partial class BlueGreenRebuildIntegrationTests {
       await Assert.That(log.Matching("wh_complete_rebuilt_cursors").Count).IsEqualTo(1)
         .Because("the run's cursors are written with one statement");
       var rowWrites = log.Statements.Count(statement =>
-        statement.Contains("wh_per_rebuild_balance", StringComparison.Ordinal)
+        statement.Contains("wh_per_rebuild_balance__store", StringComparison.Ordinal)
         && (statement.TrimStart().StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
           || statement.TrimStart().StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)));
       if (blueGreen) {

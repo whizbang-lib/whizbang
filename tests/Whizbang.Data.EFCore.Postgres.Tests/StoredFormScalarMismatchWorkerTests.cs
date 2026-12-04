@@ -182,7 +182,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
     // The stored-form migration, exactly as the generator emits it for the declaration, through the real phase.
     var schema = (string)(await _scalarAsync(conn, "SELECT table_schema FROM information_schema.tables WHERE table_name = 'wh_per_order'", cancellationToken))!;
     var healthyBefore = await _scalarAsync(conn, $"SELECT data::text FROM wh_per_order WHERE id = '{healthy}'", cancellationToken);
-    var migration = StoredFormMigrationSql.Generated(schema, "wh_per_order", "wh_per_order.Status:Int32->String", StoredFormStep.ToText("Status"),
+    var migration = StoredFormMigrationSql.Generated(schema, "wh_per_order__store", "wh_per_order.Status:Int32->String", StoredFormStep.ToText("Status"),
       StoredFormStep.RetryParkedStreams(TypeNameFormatter.GetPerspectiveName(typeof(OrderPerspective))));
     // Waited on from before the migration: the retry falls due the moment the conversion commits.
     var recovered = pipeline.Applied.WaitAsync(items => items.Contains(poisoned), cancellationToken, fromNow: true);
@@ -1017,7 +1017,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
 
   private static async Task _storeStatusAsync(NpgsqlConnection conn, Guid streamId, string jsonValue, CancellationToken ct) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "UPDATE wh_per_order SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
+    cmd.CommandText = "UPDATE wh_per_order__store SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
     cmd.Parameters.AddWithValue("value", jsonValue);
     cmd.Parameters.AddWithValue("id", streamId);
     await Assert.That(await cmd.ExecuteNonQueryAsync(ct)).IsEqualTo(1).Because("the applied row must exist to be changed");

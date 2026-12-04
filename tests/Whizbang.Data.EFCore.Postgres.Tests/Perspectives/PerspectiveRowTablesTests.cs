@@ -36,9 +36,26 @@ public class PerspectiveRowTablesTests {
     var shared = context.Model.FindEntityType(typeof(PerspectiveRow<SharedVectorDocument>))!;
     var inline = context.Model.FindEntityType(typeof(PerspectiveRow<InlineVectorDocument>))!;
 
-    await Assert.That(shared.GetTableName()).IsEqualTo(SharedVectorDbContext.SHARED_TABLE + "__read").Because("control: mapped to the view");
+    await Assert.That(shared.GetTableName()).IsEqualTo(SharedVectorDbContext.SHARED_CONTRACT + "__rw").Because("control: mapped to the write view");
     await Assert.That(PerspectiveRowTables.TableOf(shared)).IsEqualTo(SharedVectorDbContext.SHARED_TABLE);
     await Assert.That(PerspectiveRowTables.TableOf(inline)).IsEqualTo(SharedVectorDbContext.INLINE_TABLE);
+  }
+
+  [Test]
+  public async Task StoreOf_AReadModelsName_IsTheStoreItsRowIsMappedTo_AndAnyOtherName_ItselfAsync() {
+    await using var context = new SharedVectorDbContext(new DbContextOptionsBuilder<SharedVectorDbContext>()
+      .UseNpgsql("Host=unused", o => o.UseVector()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
+
+    await Assert.That(PerspectiveRowTables.StoreOf<SharedVectorDocument>(context, SharedVectorDbContext.SHARED_CONTRACT))
+      .IsEqualTo(SharedVectorDbContext.SHARED_TABLE).Because("#2773: a caller names the read model; its rows are in its store");
+    await Assert.That(PerspectiveRowTables.StoreOf<SharedVectorDocument>(context, SharedVectorDbContext.SHARED_TABLE))
+      .IsEqualTo(SharedVectorDbContext.SHARED_TABLE);
+    await Assert.That(PerspectiveRowTables.StoreOf<InlineVectorDocument>(context, SharedVectorDbContext.INLINE_TABLE))
+      .IsEqualTo(SharedVectorDbContext.INLINE_TABLE).Because("a row mapped to a table under the name given keeps it");
+    await Assert.That(PerspectiveRowTables.StoreOf<string>(context, "wh_per_unmapped"))
+      .IsEqualTo("wh_per_unmapped").Because("a model the context does not map has no store to resolve to");
+    await Assert.That(PerspectiveRowTables.StoreOf<SharedVectorDocument>(context, " ")).IsEqualTo(" ")
+      .Because("a blank name reaches the writer, which declines it");
   }
 
   [Test]

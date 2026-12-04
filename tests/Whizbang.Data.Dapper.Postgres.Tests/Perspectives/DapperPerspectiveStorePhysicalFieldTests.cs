@@ -17,7 +17,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// index that reads a promoted property from its column sees the value rather than NULL.
 /// </summary>
 public class DapperPerspectiveStorePhysicalFieldTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_physical";
+  private const string TABLE_NAME = "wh_per_dapper_physical__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   public enum Tier { Bronze, Gold }

@@ -14,7 +14,8 @@ namespace Whizbang.Generators.Tests;
 public class SharedVectorFieldGenerationTests {
   private const string TABLE = "wh_per_document";
   private const string VECTORS = "wh_per_document__embedding_vectors";
-  private const string VIEW = "wh_per_document__read";
+  private const string VIEW = "wh_per_document__rw";
+  private const string STORE = "wh_per_document__store";
 
   private static string _model(string vectorFieldAttribute, string storage = "[PerspectiveStorage(FieldStorageMode.Split)]") => $$"""
     using System;
@@ -56,8 +57,8 @@ public class SharedVectorFieldGenerationTests {
     var sql = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs");
 
     await Assert.That(sql).IsNotNull();
-    await Assert.That(sql).Contains($"wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 1536, '{VIEW}', NULL, NULL)");
-    await Assert.That(sql).Contains($"CREATE INDEX IF NOT EXISTS ix_{TABLE}_embedding_hash ON {TABLE} (\"\"embedding_hash\"\");");
+    await Assert.That(sql).Contains($"wh_share_vector_field('{STORE}', 'embedding', '{VECTORS}', 1536, '{VIEW}', NULL, NULL)");
+    await Assert.That(sql).Contains($"CREATE INDEX IF NOT EXISTS ix_{TABLE}_embedding_hash ON {STORE} (\"\"embedding_hash\"\");");
   }
 
   [Test]
@@ -69,7 +70,7 @@ public class SharedVectorFieldGenerationTests {
     var sql = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs");
 
     await Assert.That(sql).Contains($"'ix_{TABLE}_embedding_vec', 'USING hnsw (vector vector_l2_ops)')");
-    await Assert.That(sql).DoesNotContain($"ON {TABLE} USING hnsw")
+    await Assert.That(sql).DoesNotContain($"ON {STORE} USING hnsw")
       .Because("the rows hold no vector to index");
   }
 
@@ -106,10 +107,10 @@ public class SharedVectorFieldGenerationTests {
 
     var schema = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions")).SourceText.ToString();
 
-    await Assert.That(schema).Contains($"SELECT \"\"perspectives\"\".wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 1536, '{VIEW}', "
+    await Assert.That(schema).Contains($"SELECT \"\"perspectives\"\".wh_share_vector_field('{STORE}', 'embedding', '{VECTORS}', 1536, '{VIEW}', "
       + "'idx_document_embedding_vec', 'USING ivfflat (vector vector_cosine_ops)');");
-    await Assert.That(schema).Contains($"CREATE INDEX IF NOT EXISTS idx_document_embedding_hash ON \"\"perspectives\"\".{TABLE} (\"\"embedding_hash\"\")");
-    await Assert.That(schema).DoesNotContain($"{TABLE} USING ivfflat").Because("the rows hold no vector to index");
+    await Assert.That(schema).Contains($"CREATE INDEX IF NOT EXISTS idx_document_embedding_hash ON \"\"perspectives\"\".{STORE} (\"\"embedding_hash\"\")");
+    await Assert.That(schema).DoesNotContain($"{STORE} USING ivfflat").Because("the rows hold no vector to index");
   }
 
   [Test]
@@ -119,7 +120,7 @@ public class SharedVectorFieldGenerationTests {
 
     var schema = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions")).SourceText.ToString();
 
-    await Assert.That(schema).Contains($"wh_share_vector_field('{TABLE}', 'embedding', '{VECTORS}', 3072, '{VIEW}', NULL, NULL);")
+    await Assert.That(schema).Contains($"wh_share_vector_field('{STORE}', 'embedding', '{VECTORS}', 3072, '{VIEW}', NULL, NULL);")
       .Because("no pgvector index serves more than 2000 dimensions of vector, so none is declared on the vector table");
   }
 
@@ -147,8 +148,8 @@ public class SharedVectorFieldGenerationTests {
 
     var configuration = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangModelBuilderExtensions.g.cs");
 
-    await Assert.That(configuration).Contains($"entity.ToTable(\"{VIEW}\");");
-    await Assert.That(configuration).Contains($"entity.HasAnnotation(\"Whizbang:PerspectiveTable\", \"{TABLE}\");");
+    await Assert.That(configuration).Contains($"entity.ToTable(\"{VIEW}\", t => t.ExcludeFromMigrations());");
+    await Assert.That(configuration).Contains($"entity.HasAnnotation(\"Whizbang:PerspectiveTable\", \"{STORE}\");");
     await Assert.That(configuration).Contains("entity.Property<byte[]?>(\"embedding_hash\")");
     await Assert.That(configuration).DoesNotContain("_embedding_vec\")")
       .Because("the declared index is on the vector table, not the row");

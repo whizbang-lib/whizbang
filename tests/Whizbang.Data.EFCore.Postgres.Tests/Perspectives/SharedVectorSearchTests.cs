@@ -30,7 +30,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Shard3")]
 [NotInParallel(SharedVectorStates.KEY)]   // the shared vector field states are process-wide
 public class SharedVectorSearchTests : EFCoreTestBase {
-  private const string VECTORS = SharedVectorDbContext.SHARED_TABLE + "__embedding_vectors";
+  private const string VECTORS = SharedVectorDbContext.SHARED_CONTRACT + "__embedding_vectors";
   private const string RARE = "rare";
 
   private NpgsqlDataSource _dataSource = null!;

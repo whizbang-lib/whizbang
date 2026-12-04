@@ -34,7 +34,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 public class RebuildCreatedAtIntegrationTests : EFCoreTestBase {
   private const string PERSPECTIVE = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalancePerspective";
   private const string MODEL = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalanceModel";
-  private const string TABLE = "wh_per_rebuild_balance";
+  private const string TABLE = "wh_per_rebuild_balance__store";
   private static readonly DateTimeOffset _mar1 = new(2020, 3, 1, 9, 0, 0, TimeSpan.Zero);
   private static readonly DateTimeOffset _jun5 = new(2020, 6, 5, 9, 0, 0, TimeSpan.Zero);
   private static readonly DateTimeOffset _sep9 = new(2020, 9, 9, 9, 0, 0, TimeSpan.Zero);

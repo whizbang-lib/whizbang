@@ -37,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Operations;
 public class StreamPurgeTests : EFCoreTestBase {
   private const string EVENT_TYPE = "Purge.Tests.SomethingHappened";
   private const string PERSPECTIVE = "Purge.Tests.SomethingPerspective";
-  private const string PERSPECTIVE_TABLE = "wh_per_action_test";
+  private const string PERSPECTIVE_TABLE = "wh_per_action_test__store";
 
   /// <summary>
   /// Every table a stream owns rows in that the purge removes, as it reports it. <c>wh_stream_digests</c> is not among

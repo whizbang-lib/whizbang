@@ -20,7 +20,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs</code-under-test>
 [Category("Shard1")]
 public class EFCorePostgresPerspectiveStorePrepareTests : EFCoreTestBase {
-  private const string TABLE = "wh_per_action_test";
+  private const string TABLE = "wh_per_action_test__store";
 
   private static PerspectiveMetadata _metadata() =>
     new() { EventType = "E", EventId = Guid.NewGuid().ToString(), Timestamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };

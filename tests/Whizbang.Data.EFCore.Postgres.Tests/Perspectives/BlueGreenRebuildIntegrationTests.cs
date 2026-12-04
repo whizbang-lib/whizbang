@@ -49,7 +49,7 @@ public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
   // PERSPECTIVE name built a world where the old lookup worked, which is how #1308 kept green
   // integration coverage over a mode that could not run against a real schema.
   private const string MODEL = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalanceModel";
-  private const string TABLE = "wh_per_rebuild_balance";
+  private const string TABLE = "wh_per_rebuild_balance__store";
   private const decimal STALE = 999m;
 
   [Test]
@@ -141,7 +141,7 @@ public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
       await store.PurgeByPartitionKeyAsync(id);
       await Assert.That(await store.GetByStreamIdAsync(id)).IsNull();
     }
-    using (PerspectiveTableRedirect.Begin("wh_per_some_other_table", "elsewhere")) {
+    using (PerspectiveTableRedirect.Begin("wh_per_some_other_table__store", "elsewhere")) {
       await Assert.That(await store.GetByStreamIdAsync(id)).IsNull()
         .Because("A redirect of another table leaves this store on its own table.");
     }

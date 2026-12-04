@@ -205,7 +205,7 @@ public partial class BlueGreenRebuildIntegrationTests {
           .Because("a row the load holds is read on its own, which loads it first");
       }
     }
-    using (PerspectiveTableRedirect.Begin("wh_per_some_other_table", "wh_per_some_other_table_bg")) {
+    using (PerspectiveTableRedirect.Begin("wh_per_some_other_table__store", "wh_per_some_other_table_bg")) {
       await Assert.That(await store.ReadForApplyManyAsync([absent])).IsNull()
         .Because("a redirect of another table leaves this store's flow to its own reads");
     }

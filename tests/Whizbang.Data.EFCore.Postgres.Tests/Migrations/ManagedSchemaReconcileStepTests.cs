@@ -26,7 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Integration")]
 [Category("Shard1")]
 public class ManagedSchemaReconcileStepTests {
-  private const string TABLE = "wh_per_document_index_opted_out";
+  private const string TABLE = "wh_per_document_index_opted_out__store";
   private const string RETIRED = "idx_document_index_opted_out_data_gin";
   private static readonly DateTimeOffset _now = new(2026, 10, 9, 12, 5, 0, TimeSpan.Zero);
 

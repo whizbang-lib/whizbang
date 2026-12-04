@@ -15,11 +15,11 @@ internal static class PerspectiveSchemas
 -- Whizbang Perspective Tables - Auto-Generated
 -- 3-Column JSONB Pattern: data (projection state), metadata (correlation/causation), scope (tenant/user)
 
-SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
-ALTER TABLE IF EXISTS wh_per_document ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
+SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+ALTER TABLE IF EXISTS wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
 -- Perspective: DocumentPerspective
 -- Estimated size: ~140 bytes
-CREATE TABLE IF NOT EXISTS wh_per_document (
+CREATE TABLE IF NOT EXISTS wh_per_document__store (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   data JSONB NOT NULL,
   metadata JSONB NOT NULL,
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS wh_per_document (
   ""embedding"" vector(1536)
 );
 
--- Indexes for wh_per_document
+-- Indexes for wh_per_document (on its store, wh_per_document__store)
 -- No updated_at index (#2087): it keeps every update from being HOT. A table that declares row retention gets
 -- it from the managed-object reconcile; a model that queries UpdatedAt declares it with
 -- [PerspectiveIndex(PerspectiveRowColumns.UpdatedAt)]. The one an earlier release built here is retired.
@@ -58,14 +58,15 @@ END $$;
 -- form (t/u/o/c). EFCoreFilterableLensQuery emits WHERE scope->>'t' = ? etc.,
 -- and these btree functional indexes are what makes the planner pick index
 -- scan instead of seq_scan on large perspective tables.
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_tenant ON wh_per_document((scope->>'t')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_user ON wh_per_document((scope->>'u')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_organization ON wh_per_document((scope->>'o')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_customer ON wh_per_document((scope->>'c')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document USING ivfflat (""embedding"" vector_cosine_ops);
--- @whizbang:table-storage wh_per_document
-SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
-SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_tenant ON wh_per_document__store((scope->>'t')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_user ON wh_per_document__store((scope->>'u')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_organization ON wh_per_document__store((scope->>'o')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_customer ON wh_per_document__store((scope->>'c')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document__store USING ivfflat (""embedding"" vector_cosine_ops);
+-- @whizbang:table-storage wh_per_document__store
+SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+SELECT * FROM wh_demote_physical_columns('wh_per_document__store', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
+SELECT wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
 
 ";
 
@@ -74,11 +75,11 @@ SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title
     /// Each entry maps a perspective name to its DDL (CREATE TABLE + indexes).
     /// </summary>
     public static readonly global::System.Collections.Generic.KeyValuePair<string, string>[] Entries = new global::System.Collections.Generic.KeyValuePair<string, string>[] {
-        new global::System.Collections.Generic.KeyValuePair<string, string>("DocumentPerspective", @"SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
-ALTER TABLE IF EXISTS wh_per_document ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
+        new global::System.Collections.Generic.KeyValuePair<string, string>("DocumentPerspective", @"SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+ALTER TABLE IF EXISTS wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
 -- Perspective: DocumentPerspective
 -- Estimated size: ~140 bytes
-CREATE TABLE IF NOT EXISTS wh_per_document (
+CREATE TABLE IF NOT EXISTS wh_per_document__store (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   data JSONB NOT NULL,
   metadata JSONB NOT NULL,
@@ -90,7 +91,7 @@ CREATE TABLE IF NOT EXISTS wh_per_document (
   ""embedding"" vector(1536)
 );
 
--- Indexes for wh_per_document
+-- Indexes for wh_per_document (on its store, wh_per_document__store)
 -- No updated_at index (#2087): it keeps every update from being HOT. A table that declares row retention gets
 -- it from the managed-object reconcile; a model that queries UpdatedAt declares it with
 -- [PerspectiveIndex(PerspectiveRowColumns.UpdatedAt)]. The one an earlier release built here is retired.
@@ -117,14 +118,15 @@ END $$;
 -- form (t/u/o/c). EFCoreFilterableLensQuery emits WHERE scope->>'t' = ? etc.,
 -- and these btree functional indexes are what makes the planner pick index
 -- scan instead of seq_scan on large perspective tables.
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_tenant ON wh_per_document((scope->>'t')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_user ON wh_per_document((scope->>'u')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_organization ON wh_per_document((scope->>'o')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_customer ON wh_per_document((scope->>'c')) WHERE scope IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document USING ivfflat (""embedding"" vector_cosine_ops);
--- @whizbang:table-storage wh_per_document
-SELECT wh_arm_physical_column('wh_per_document', 'embedding', 'Embedding', NULL, false);
-SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_tenant ON wh_per_document__store((scope->>'t')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_user ON wh_per_document__store((scope->>'u')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_organization ON wh_per_document__store((scope->>'o')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_customer ON wh_per_document__store((scope->>'c')) WHERE scope IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document__store USING ivfflat (""embedding"" vector_cosine_ops);
+-- @whizbang:table-storage wh_per_document__store
+SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+SELECT * FROM wh_demote_physical_columns('wh_per_document__store', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
+SELECT wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
 "),
     };
 
@@ -133,23 +135,23 @@ SELECT * FROM wh_demote_physical_columns('wh_per_document', '{""title"": ""Title
     /// managed-object reconcile keeps, and the Whizbang-built objects missing from it are retired.
     /// </summary>
     public static readonly (string Table, string Kind, string Name, string DeclaredBy)[] ManagedObjects = new (string, string, string, string)[] {
-        ("wh_per_document", "index", "ix_wh_per_document_tenant", "DocumentModel"),
-        ("wh_per_document", "index", "ix_wh_per_document_user", "DocumentModel"),
-        ("wh_per_document", "index", "ix_wh_per_document_organization", "DocumentModel"),
-        ("wh_per_document", "index", "ix_wh_per_document_customer", "DocumentModel"),
-        ("wh_per_document", "index", "ix_wh_per_document_embedding_vec", "DocumentModel"),
+        ("wh_per_document__store", "index", "ix_wh_per_document_tenant", "DocumentModel"),
+        ("wh_per_document__store", "index", "ix_wh_per_document_user", "DocumentModel"),
+        ("wh_per_document__store", "index", "ix_wh_per_document_organization", "DocumentModel"),
+        ("wh_per_document__store", "index", "ix_wh_per_document_customer", "DocumentModel"),
+        ("wh_per_document__store", "index", "ix_wh_per_document_embedding_vec", "DocumentModel"),
     };
 
     /// <summary>The service this assembly's perspectives are registered under.</summary>
     public const string ServiceName = "TestAssembly";
 
     /// <summary>The perspective registry payload: one entry per perspective, keyed by the model's CLR type name.</summary>
-    public const string RegistryJson = "[{\"ClrTypeName\":\"MyApp.Perspectives.DocumentModel\",\"TableName\":\"wh_per_document\",\"SchemaJson\":{\"columns\":[{\"name\":\"created_at\",\"type\":\"timestamptz\"},{\"name\":\"data\",\"type\":\"jsonb\"},{\"isVector\":true,\"name\":\"embedding\",\"nullable\":true,\"type\":\"vector(1536)\",\"vectorDimensions\":1536},{\"name\":\"expires_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"isPrimaryKey\":true,\"name\":\"id\",\"type\":\"uuid\"},{\"name\":\"metadata\",\"type\":\"jsonb\"},{\"name\":\"scope\",\"type\":\"jsonb\"},{\"name\":\"sys_created_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"name\":\"sys_updated_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"name\":\"updated_at\",\"type\":\"timestamptz\"},{\"name\":\"version\",\"type\":\"integer\"}],\"indexes\":[{\"columns\":[\"created_at\"],\"name\":\"idx_document_created_at\",\"type\":\"btree\"},{\"columns\":[\"embedding\"],\"name\":\"idx_document_embedding_vec\",\"type\":\"ivfflat\"},{\"columns\":[\"scope\"],\"name\":\"idx_document_scope_gin\",\"type\":\"gin\"}]},\"SchemaHash\":\"9868aaaf9460ba957f3f6beb40cc1cfbe48faf34fe5b815acef689c6eec426fd\",\"ServiceName\":\"TestAssembly\",\"PerspectiveName\":\"MyApp.Perspectives.DocumentPerspective\",\"FormerTableName\":\"wh_per_document_perspective\"}]";
+    public const string RegistryJson = "[{\"ClrTypeName\":\"MyApp.Perspectives.DocumentModel\",\"TableName\":\"wh_per_document__store\",\"ContractName\":\"wh_per_document\",\"SchemaJson\":{\"columns\":[{\"name\":\"created_at\",\"type\":\"timestamptz\"},{\"name\":\"data\",\"type\":\"jsonb\"},{\"isVector\":true,\"name\":\"embedding\",\"nullable\":true,\"type\":\"vector(1536)\",\"vectorDimensions\":1536},{\"name\":\"expires_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"isPrimaryKey\":true,\"name\":\"id\",\"type\":\"uuid\"},{\"name\":\"metadata\",\"type\":\"jsonb\"},{\"name\":\"scope\",\"type\":\"jsonb\"},{\"name\":\"sys_created_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"name\":\"sys_updated_at\",\"nullable\":true,\"type\":\"timestamptz\"},{\"name\":\"updated_at\",\"type\":\"timestamptz\"},{\"name\":\"version\",\"type\":\"integer\"}],\"indexes\":[{\"columns\":[\"created_at\"],\"name\":\"idx_document_created_at\",\"type\":\"btree\"},{\"columns\":[\"embedding\"],\"name\":\"idx_document_embedding_vec\",\"type\":\"ivfflat\"},{\"columns\":[\"scope\"],\"name\":\"idx_document_scope_gin\",\"type\":\"gin\"}]},\"SchemaHash\":\"9868aaaf9460ba957f3f6beb40cc1cfbe48faf34fe5b815acef689c6eec426fd\",\"ServiceName\":\"TestAssembly\",\"PerspectiveName\":\"MyApp.Perspectives.DocumentPerspective\",\"FormerTableName\":\"wh_per_document_perspective\"}]";
 
     /// <summary>Registers this assembly's perspective registry payload, and the model each table stores, at load.</summary>
     [global::System.Runtime.CompilerServices.ModuleInitializer]
     internal static void RegisterPerspectiveRegistry() {
         global::Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Register(ServiceName, RegistryJson);
-        global::Whizbang.Core.Perspectives.PerspectiveDocumentModels.Register("wh_per_document", typeof(global::MyApp.Perspectives.DocumentModel));
+        global::Whizbang.Core.Perspectives.PerspectiveDocumentModels.Register("wh_per_document__store", typeof(global::MyApp.Perspectives.DocumentModel));
     }
 }

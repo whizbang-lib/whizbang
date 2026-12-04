@@ -46,7 +46,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard5")]
 public partial class SetBasedPerspectiveWorkerIntegrationTests : EFCoreTestBase {
-  private const string TABLE = "wh_per_order";
+  private const string TABLE = "wh_per_order__store";
   private const int STREAMS = 12;
   private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(60);
 

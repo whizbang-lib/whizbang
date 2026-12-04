@@ -387,7 +387,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <summary>The vector columns as a C# string array, <c>table.column</c> each.</summary>
   private static string _vectorColumns(List<PerspectiveModelInfo> perspectives) {
     var columns = perspectives
-      .SelectMany(p => p.PhysicalFields.Where(f => f.IsVector).Select(f => _csharpString($"{p.TableName}.{f.ColumnName}")))
+      .SelectMany(p => p.PhysicalFields.Where(f => f.IsVector).Select(f => _csharpString($"{p.StoreName}.{f.ColumnName}")))
       .Distinct(StringComparer.Ordinal)
       .ToList();
     return columns.Count == 0 ? "global::System.Array.Empty<string>()" : $"new string[] {{ {string.Join(", ", columns)} }}";
@@ -688,7 +688,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       return;
     }
 
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
 
     foreach (var index in perspective.CompositeIndexes) {
       var statement = CompositeIndexSql.CreateStatement(index, table, shortName);
@@ -1436,7 +1436,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
 #pragma warning disable S3267
     var modelTableLookup = new Dictionary<string, string>();
     foreach (var perspective in matchingPerspectives) {
-      modelTableLookup[perspective.ModelTypeName] = perspective.TableName;
+      modelTableLookup[perspective.ModelTypeName] = perspective.StoreName;
     }
 #pragma warning restore S3267
 
@@ -2049,7 +2049,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       var perspectiveCode = perspectiveSnippet
           .Replace(MODEL_TYPE, model.ModelTypeName)
           .Replace(DBCONTEXT_FQN, dbContextFqn)
-          .Replace(TABLE_NAME, model.TableName);
+          .Replace(TABLE_NAME, model.StoreName);
       sb.AppendLine(TemplateUtilities.IndentCode(perspectiveCode, INDENT_METHOD_BODY));
       sb.AppendLine();
     }
@@ -2128,7 +2128,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       _appendSnippet(sb, snippets.JsonIndex, INDENT_METHOD_BODY, [
         (MODEL_TYPE, model.ModelTypeName),
         (PROPERTY_NAME, index.PropertyName),
-        (TABLE_NAME, model.TableName),
+        (TABLE_NAME, model.StoreName),
         ("__INDEX_KINDS__", string.Join(" | ", kinds)),
       ]);
     }
@@ -2771,6 +2771,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         _ensureRequiredExtensionsStatement(dbContext, matchingPerspectives.Any(p => p.PhysicalFields.Any(f => f.IsVector))));
       // Replace PERSPECTIVE_ENTRIES region with per-perspective (name, sql) tuples for hash tracking
       template = TemplateUtilities.ReplaceRegion(template, "PERSPECTIVE_ENTRIES", perspectiveEntriesCode);
+      // #2774: each read model with its table, so a test can create the schema of the models it names.
+      template = TemplateUtilities.ReplaceRegion(template, "READ_MODEL_TABLES", _generateReadModelTablesCode(matchingPerspectives));
       // The objects that SQL builds, declared to the managed-object ledger so the reconcile can retire the rest.
       template = TemplateUtilities.ReplaceRegion(template, "MANAGED_OBJECTS",
         _generateManagedObjectsCode(matchingPerspectives, dbContext.Schema));
@@ -3078,6 +3080,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       // rewrites cannot be built in the same transaction as the rewrite.
       _appendStandardIndexes(sb, perspective, quotedSchema);
       _appendPhysicalFieldIndexes(sb, perspective, quotedSchema);
+      _appendReadContract(sb, perspective, quotedSchema);
     }
 
     // Escape for C# verbatim string
@@ -3119,9 +3122,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   private static void _appendFormLedgerRow(StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
     sb.AppendLine("DO $wb$");
     sb.AppendLine("BEGIN");
-    sb.AppendLine($"  IF to_regclass('{quotedSchema}.{perspective.TableName}') IS NULL AND to_regclass('{quotedSchema}.wh_perspective_forms') IS NOT NULL THEN");
+    sb.AppendLine($"  IF to_regclass('{quotedSchema}.{perspective.StoreName}') IS NULL AND to_regclass('{quotedSchema}.wh_perspective_forms') IS NOT NULL THEN");
     sb.AppendLine($"    INSERT INTO {quotedSchema}.wh_perspective_forms (table_name, temporal_form, applied_at, settled_at)");
-    sb.AppendLine($"    VALUES ('{perspective.TableName}', 2, now(), now())");
+    sb.AppendLine($"    VALUES ('{perspective.StoreName}', 2, now(), now())");
     sb.AppendLine("    ON CONFLICT (table_name) DO NOTHING;");
     sb.AppendLine("  END IF;");
     sb.AppendLine("END");
@@ -3139,7 +3142,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     // PerspectiveRow<TModel> has fixed schema defined in Whizbang.Core
     sb.AppendLine($"-- {schema}.{perspective.TableName} (model: {TypeNameUtilities.GetSimpleName(perspective.ModelTypeName)})");
     _appendFormLedgerRow(sb, perspective, quotedSchema);
-    sb.AppendLine($"CREATE TABLE IF NOT EXISTS {quotedSchema}.{perspective.TableName} (");
+    sb.AppendLine($"CREATE TABLE IF NOT EXISTS {quotedSchema}.{perspective.StoreName} (");
     sb.AppendLine("  id UUID NOT NULL PRIMARY KEY,");
     sb.AppendLine("  data JSONB NOT NULL,");
     sb.AppendLine("  metadata JSONB NOT NULL,");
@@ -3170,7 +3173,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine(");");
     _appendPhysicalColumnMigrationSql(sb, perspective, quotedSchema);
     // Additive for tables created before E2-4d — CREATE ... IF NOT EXISTS above skips existing tables.
-    sb.AppendLine($"ALTER TABLE {quotedSchema}.{perspective.TableName} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;");
+    sb.AppendLine($"ALTER TABLE {quotedSchema}.{perspective.StoreName} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;");
     _appendSystemTimeMigrationSql(sb, perspective, quotedSchema);
     _appendLengthConstraintSql(sb, perspective, quotedSchema);
     _appendStorageSql(sb, perspective, quotedSchema);
@@ -3204,7 +3207,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <param name="quotedSchema">The schema, already quoted.</param>
   private static void _appendLengthConstraintSql(
       StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
 
     foreach (var field in perspective.PhysicalFields) {
       if (field.MaxLength is not { } maxLength || !_isTextColumn(field)) {
@@ -3234,7 +3237,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <param name="perspective">The perspective whose table is being written.</param>
   /// <param name="quotedSchema">The schema, already quoted.</param>
   private static void _appendStorageSql(StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
 
     foreach (var statement in ColumnStorageSql.ForTable(table, perspective.TableStorage)) {
       sb.AppendLine(statement);
@@ -3356,7 +3359,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// </remarks>
   private static IEnumerable<string> _standardIndexStatements(
       PerspectiveModelInfo perspective, string quotedSchema, string shortName) {
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
 
     yield return $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_created_at")} ON {table} (created_at);";
     if (perspective.DocumentMatching.BuildsDataIndex) {
@@ -3389,7 +3392,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   private static void _appendDeclaredIndexes(
       StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema, string shortName) {
     JsonIndexSql.AppendScript(
-      sb, perspective.JsonIndexes, $"{quotedSchema}.{perspective.TableName}", shortName,
+      sb, perspective.JsonIndexes, $"{quotedSchema}.{perspective.StoreName}", shortName,
       statement => PerspectiveIndexSql.Ensure(statement, quotedSchema));
     _appendCompositeIndexes(sb, perspective, quotedSchema, shortName);
   }
@@ -3410,10 +3413,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     _appendPromotedFieldIndexes(sb, perspective, quotedSchema, shortName);
 
     foreach (var field in perspective.PhysicalFields) {
-      _appendContainmentIndex(sb, field, shortName, perspective.TableName, quotedSchema);
+      _appendContainmentIndex(sb, field, shortName, perspective.StoreName, quotedSchema);
 
       if (field.IsSharedVector) {
-        _appendSharedVectorWiring(sb, field, shortName, perspective.TableName, quotedSchema);
+        _appendSharedVectorWiring(sb, field, shortName, perspective.StoreName, perspective.TableName, quotedSchema);
         continue;
       }
 
@@ -3422,11 +3425,11 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       }
 
       if (field.IsVector && field.VectorDimensions.HasValue) {
-        _appendVectorIndex(sb, field, shortName, perspective.TableName, quotedSchema);
+        _appendVectorIndex(sb, field, shortName, perspective.StoreName, quotedSchema);
       } else {
         // Regular B-tree index
         sb.AppendLine(PerspectiveIndexSql.Ensure(
-          $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
+          $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.StoreName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
           quotedSchema));
         sb.AppendLine();
       }
@@ -3445,10 +3448,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// read view, then the index on the reference column.
   /// </summary>
   private static void _appendSharedVectorWiring(
-      StringBuilder sb, PhysicalFieldInfo field, string shortName, string tableName, string quotedSchema) {
+      StringBuilder sb, PhysicalFieldInfo field, string shortName, string tableName, string contractName, string quotedSchema) {
     var indexable = field.VectorDimensions is <= 2000 ? field : field with { IsIndexed = false };
     sb.AppendLine(SharedVectorSql.Wire(
-      quotedSchema + ".", tableName, indexable, _indexName($"idx_{shortName}_{field.ColumnName}_vec")));
+      quotedSchema + ".", tableName, contractName, indexable, _indexName($"idx_{shortName}_{field.ColumnName}_vec")));
     sb.AppendLine(PerspectiveIndexSql.Ensure(
       SharedVectorSql.HashIndex(_indexName($"idx_{shortName}_{field.ColumnName}_hash"), $"{quotedSchema}.{tableName}", field.ColumnName),
       quotedSchema));
@@ -3497,7 +3500,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// </remarks>
   private static void _appendPromotedFieldIndexes(
       StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema, string shortName) {
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
     var trigram = perspective.PhysicalFields
       .Where(f => f.IsSearch && !f.IsVector)
       .Select(f => JsonIndexSql.ColumnSearchStatement(f.ColumnName, table, shortName))
@@ -3630,6 +3633,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       // opens, derived at runtime by CanonicalTemporalRewrite from the model and the serializer.
       _generatePerspectiveTableSql(perspSql, perspective, quotedSchema);
       _generatePerspectiveIndexSql(perspSql, perspective, quotedSchema);
+      _appendReadContract(perspSql, perspective, quotedSchema);
 
       var escapedSql = perspSql.ToString()
           .Replace("\"", "\"\"")
@@ -3667,18 +3671,19 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       var perspSql = new StringBuilder();
       _generatePerspectiveTableSql(perspSql, perspective, quotedSchema);
       _generatePerspectiveIndexSql(perspSql, perspective, quotedSchema);
+      _appendReadContract(perspSql, perspective, quotedSchema);
       var model = perspective.ModelTypeName.StartsWith("global::", StringComparison.Ordinal)
         ? perspective.ModelTypeName["global::".Length..]
         : perspective.ModelTypeName;
       var declaredBy = _csharpString(model);
       foreach (var (kind, name) in ManagedObjectNames.Extract(perspSql.ToString())) {
         var method = kind == "constraint" ? "Constraint" : "Index";
-        sb.AppendLine($"    objects.{method}(\"{perspective.TableName}\", {_csharpString(name)}, {declaredBy});");
+        sb.AppendLine($"    objects.{method}(\"{perspective.StoreName}\", {_csharpString(name)}, {declaredBy});");
       }
       // [KeepSchemaObject]: the model's code pins, set again at every start and released when the attribute goes.
       foreach (var kept in perspective.KeptObjects.AsSpan()) {
         var reason = kept.Reason is null ? "null" : _csharpString(kept.Reason);
-        sb.AppendLine($"    objects.Pin(\"{perspective.TableName}\", {_csharpString(kept.Name)}, {reason}, "
+        sb.AppendLine($"    objects.Pin(\"{perspective.StoreName}\", {_csharpString(kept.Name)}, {reason}, "
           + $"{_csharpString(model + " [KeepSchemaObject]")});");
       }
     }
@@ -3688,11 +3693,21 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   private static string _csharpString(string value) =>
     "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
+  /// <summary>
+  /// The read model's contract last (#2773): the view at its name over every column of its store now in place, which a
+  /// raw query of the read model reads whatever layout the store has.
+  /// </summary>
+  private static void _appendReadContract(StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
+    sb.AppendLine(SharedVectorSql.DefineContract(
+      quotedSchema + ".", perspective.StoreName, perspective.TableName, perspective.PhysicalFields.Any(f => f.IsSharedVector)));
+    sb.AppendLine();
+  }
+
   private static void _generatePerspectiveTableSql(
       StringBuilder perspSql, PerspectiveModelInfo perspective, string quotedSchema) {
     // See _appendFormLedgerRow: a table this release creates is recorded as converted at creation.
     _appendFormLedgerRow(perspSql, perspective, quotedSchema);
-    perspSql.AppendLine($"CREATE TABLE IF NOT EXISTS {quotedSchema}.{perspective.TableName} (");
+    perspSql.AppendLine($"CREATE TABLE IF NOT EXISTS {quotedSchema}.{perspective.StoreName} (");
     perspSql.AppendLine("  id UUID NOT NULL PRIMARY KEY,");
     perspSql.AppendLine("  data JSONB NOT NULL,");
     perspSql.AppendLine("  metadata JSONB NOT NULL,");
@@ -3719,7 +3734,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     perspSql.AppendLine(");");
     _appendPhysicalColumnMigrationSql(perspSql, perspective, quotedSchema);
     // Additive for tables created before E2-4d (CREATE ... IF NOT EXISTS skips existing tables).
-    perspSql.AppendLine($"ALTER TABLE {quotedSchema}.{perspective.TableName} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;");
+    perspSql.AppendLine($"ALTER TABLE {quotedSchema}.{perspective.StoreName} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;");
     _appendSystemTimeMigrationSql(perspSql, perspective, quotedSchema);
     _appendLengthConstraintSql(perspSql, perspective, quotedSchema);
     _appendStorageSql(perspSql, perspective, quotedSchema);
@@ -3748,7 +3763,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// </remarks>
   private static void _appendPhysicalColumnMigrationSql(
       StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
     foreach (var field in perspective.PhysicalFields) {
       // A TEXT column an earlier release created for a field that is now jsonb is moved aside first, so the
       // jsonb column is armed, added and filled below like any new column.
@@ -3780,11 +3795,21 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/RecursivePerspectiveRebuildNoticeGenerationTests.cs:EveryPerspectiveOverARecursiveModel_IsListedWithItsTableAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/RecursivePerspectiveRebuildNoticeGenerationTests.cs:AContextWithNoRecursiveModel_ListsNothingAsync</tests>
+  /// <summary>Each perspective's read model with its table, one line per model (#2774).</summary>
+  private static string _generateReadModelTablesCode(IReadOnlyList<PerspectiveModelInfo> perspectives) {
+    var sb = new StringBuilder();
+    foreach (var perspective in perspectives.GroupBy(p => p.ModelTypeName, StringComparer.Ordinal).Select(g => g.First())
+               .OrderBy(p => p.ModelTypeName, StringComparer.Ordinal)) {
+      sb.AppendLine($"      (typeof({perspective.ModelTypeName}), {SymbolDisplay.FormatLiteral(perspective.TableName, quote: true)}),");
+    }
+    return sb.ToString();
+  }
+
   private static string _generateRecursivePerspectivesCode(IReadOnlyList<PerspectiveModelInfo> perspectives) {
     var sb = new StringBuilder();
     foreach (var perspective in perspectives.Where(p => p.IsRecursive).OrderBy(p => p.PerspectiveClrTypeName, StringComparer.Ordinal)) {
       sb.AppendLine($"      ({SymbolDisplay.FormatLiteral(perspective.PerspectiveClrTypeName, quote: true)}, "
-        + $"{SymbolDisplay.FormatLiteral(perspective.TableName, quote: true)}),");
+        + $"{SymbolDisplay.FormatLiteral(perspective.StoreName, quote: true)}),");
     }
     return sb.ToString();
   }
@@ -3808,14 +3833,14 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       foreach (var form in perspective.StoredForms) {
         var steps = _storedFormSteps(perspective, form, schema);
         steps.Add($"global::Whizbang.Data.Postgres.StoredFormStep.RetryParkedStreams({parked})");
-        sb.AppendLine($"      global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"{schema}\", \"{perspective.TableName}\", "
+        sb.AppendLine($"      global::Whizbang.Data.Postgres.StoredFormMigrationSql.Generated(\"{schema}\", \"{perspective.StoreName}\", "
           + $"\"{perspective.TableName}.{form.NameSuffix}\", {string.Join(", ", steps)}),");
       }
       foreach (var custom in customMigrations
           .Where(m => m.Problem is null && m.ModelTypeName == perspective.ModelTypeName)
           .OrderBy(m => m.Order)
           .ThenBy(m => m.ClassName, StringComparer.Ordinal)) {
-        sb.AppendLine($"      global::Whizbang.Data.Postgres.StoredFormMigrationSql.Custom(\"{schema}\", \"{perspective.TableName}\", new {custom.ClassName}(), {parked}),");
+        sb.AppendLine($"      global::Whizbang.Data.Postgres.StoredFormMigrationSql.Custom(\"{schema}\", \"{perspective.StoreName}\", new {custom.ClassName}(), {parked}),");
       }
     }
     return sb.ToString();
@@ -3856,7 +3881,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// it when it still casts to the old type and the rebuild after the pass creates exactly what the schema would.
   /// </summary>
   private static IEnumerable<string> _staleIndexSteps(PerspectiveModelInfo perspective, StoredFormInfo form, string schema) {
-    var table = $"{_quotePostgresIdentifier(schema)}.{perspective.TableName}";
+    var table = $"{_quotePostgresIdentifier(schema)}.{perspective.StoreName}";
     var shortName = perspective.TableName.Replace(PERSPECTIVE_TABLE_PREFIX, "");
     var indexes = perspective.JsonIndexes
       .Where(i => i.JsonKey == form.Path && !i.CaseInsensitive)
@@ -4022,7 +4047,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         enumName = enumName[(enumName.LastIndexOf('.') + 1)..];
         var build = field.EnumIsFlags ? "BuildFlags" : "Build";
         sb.AppendLine($"      (\"enum-column:{perspective.TableName}.{field.ColumnName}\", global::Whizbang.Data.Postgres.EnumColumnRewriteSql.{build}("
-          + $"\"{schema}\", \"{perspective.TableName}\", \"{field.ColumnName}\", \"{enumName}\", \"{_getPostgresColumnType(field)}\", "
+          + $"\"{schema}\", \"{perspective.StoreName}\", \"{field.ColumnName}\", \"{enumName}\", \"{_getPostgresColumnType(field)}\", "
           + $"new (string Name, string Value)[] {{ {string.Join(", ", pairs)} }})),");
       }
     }
@@ -4042,7 +4067,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// </remarks>
   private static void _appendSystemTimeMigrationSql(
       StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
-    var table = $"{quotedSchema}.{perspective.TableName}";
+    var table = $"{quotedSchema}.{perspective.StoreName}";
     sb.AppendLine($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS sys_created_at TIMESTAMPTZ;");
     sb.AppendLine($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;");
     sb.AppendLine($"UPDATE {table} SET sys_created_at = created_at, sys_updated_at = updated_at");
@@ -4069,18 +4094,18 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     _appendDeclaredIndexes(perspSql, perspective, quotedSchema, shortName);
 
     foreach (var field in perspective.PhysicalFields) {
-      _appendContainmentIndex(perspSql, field, shortName, perspective.TableName, quotedSchema);
+      _appendContainmentIndex(perspSql, field, shortName, perspective.StoreName, quotedSchema);
 
       if (field.IsSharedVector) {
-        _appendSharedVectorWiring(perspSql, field, shortName, perspective.TableName, quotedSchema);
+        _appendSharedVectorWiring(perspSql, field, shortName, perspective.StoreName, perspective.TableName, quotedSchema);
       } else if (field.IsIndexed) {
         if (field.IsVector && field.VectorDimensions.HasValue && field.VectorDimensions.Value <= 2000) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
-            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.TableName} USING ivfflat ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} vector_cosine_ops);",
+            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}_vec")} ON {quotedSchema}.{perspective.StoreName} USING ivfflat ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} vector_cosine_ops);",
             quotedSchema));
         } else if (!field.IsVector) {
           perspSql.AppendLine(PerspectiveIndexSql.Ensure(
-            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.TableName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
+            $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{field.ColumnName}")} ON {quotedSchema}.{perspective.StoreName} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)});",
             quotedSchema));
         }
       }
@@ -4181,7 +4206,10 @@ internal sealed record PerspectiveModelInfo(
     ImmutableArray<DeclaredConverterInfo> DeclaredConverters = default,
     ImmutableArray<KeptSchemaObjectInfo> KeptObjects = default,
     bool IsRecursive = false,
-    string? StreamIdPropertyName = null);
+    string? StreamIdPropertyName = null) {
+  /// <summary>The table that holds the model's rows behind its read contract, <see cref="TableName"/> (#2773).</summary>
+  public string StoreName => PerspectiveTableNaming.StoreName(TableName);
+}
 
 /// <summary>
 /// Intermediate candidate for perspective model discovery before table name config is applied.

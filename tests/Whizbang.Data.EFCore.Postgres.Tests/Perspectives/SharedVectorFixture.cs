@@ -51,19 +51,23 @@ public sealed class SharedVectorDbContext : DbContext {
     SplitModeChangeTrackerHydrator.EnsureHooked(this);
   }
 
-  public const string SHARED_TABLE = "wh_per_shared_vector_document";
+  /// <summary>The shared read model's name: its read contract (#2773).</summary>
+  public const string SHARED_CONTRACT = "wh_per_shared_vector_document";
+
+  /// <summary>The shared read model's store, the table the framework addresses.</summary>
+  public const string SHARED_TABLE = SHARED_CONTRACT + "__store";
   public const string INLINE_TABLE = "wh_per_inline_vector_document";
 
   protected override void OnModelCreating(ModelBuilder modelBuilder) {
     modelBuilder.HasDefaultSchema("public");
     modelBuilder.Entity<PerspectiveRow<SharedVectorDocument>>(entity => {
-      // As the generated configuration maps a row with a shared field: to its read view, its table recorded.
-      entity.ToTable(SHARED_TABLE + "__read");
+      // As the generated configuration maps a row with a shared field: to its write view, its store recorded (#2773).
+      entity.ToTable(SHARED_CONTRACT + "__rw", t => t.ExcludeFromMigrations());
       entity.HasAnnotation("Whizbang:PerspectiveTable", SHARED_TABLE);
       _row(entity);
       entity.Property<byte[]?>("embedding_hash").HasColumnName("embedding_hash").HasColumnType("bytea");
       // As the generated configuration maps the field's vector table, which a search over a settled field is driven by.
-      SharedVectorModel.Map(modelBuilder, SHARED_TABLE + "__embedding_vectors", 3);
+      SharedVectorModel.Map(modelBuilder, SHARED_CONTRACT + "__embedding_vectors", 3);
     });
     modelBuilder.Entity<PerspectiveRow<InlineVectorDocument>>(entity => {
       entity.ToTable(INLINE_TABLE);
@@ -112,8 +116,10 @@ public sealed class SharedVectorDbContext : DbContext {
         created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, sys_created_at TIMESTAMPTZ, sys_updated_at TIMESTAMPTZ,
         expires_at TIMESTAMPTZ, version INTEGER NOT NULL, embedding vector(3),
         embedding_hash BYTEA);
-      SELECT wh_share_vector_field('{SHARED_TABLE}', 'embedding', '{SHARED_TABLE}__embedding_vectors', 3, '{SHARED_TABLE}__read', NULL, NULL);
+      SELECT wh_share_vector_field('{SHARED_TABLE}', 'embedding', '{SHARED_CONTRACT}__embedding_vectors', 3, '{SHARED_CONTRACT}__rw', NULL, NULL);
       CREATE INDEX IF NOT EXISTS idx_shared_vector_document_embedding_hash ON {SHARED_TABLE} (embedding_hash);
+      SELECT wh_define_read_contract('{SHARED_TABLE}', '{SHARED_CONTRACT}', '{SHARED_CONTRACT}__read');
+      SELECT wh_close_read_contract_window();
       CREATE TABLE {INLINE_TABLE} (
         id UUID NOT NULL PRIMARY KEY, data JSONB NOT NULL, metadata JSONB NOT NULL, scope JSONB NOT NULL,
         created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, sys_created_at TIMESTAMPTZ, sys_updated_at TIMESTAMPTZ,

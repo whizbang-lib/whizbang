@@ -26,7 +26,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// <remarks>Driven through the generated runner, so the load, the apply and the write are the ones an application runs.</remarks>
 [NotInParallel("SplitPhysicalFieldRegistry.VectorModel")] // its tests register different process-wide split maps for the one test-local VectorModel
 public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_split_reload";
+  private const string TABLE_NAME = "wh_per_dapper_split_reload__store";
   private static readonly float[] _components = [1f, 2f, 3f];
   private static readonly DateTimeOffset _placedAt = new(2026, 3, 4, 5, 6, 7, TimeSpan.Zero);
 
@@ -172,7 +172,7 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
           return model;
         }));
 
-  private DapperPostgresPerspectiveStore<VectorModel> _vectorStore() => new(ConnectionString, "wh_per_dapper_split_vector", new JsonSerializerOptions {
+  private DapperPostgresPerspectiveStore<VectorModel> _vectorStore() => new(ConnectionString, "wh_per_dapper_split_vector__store", new JsonSerializerOptions {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(DapperSplitVectorJsonContext.Default, global::Whizbang.Core.Generated.InfrastructureJsonContext.Default),
   });
 
@@ -180,8 +180,8 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await using var command = new NpgsqlCommand($$"""
-      CREATE TABLE wh_per_dapper_split_vector (id UUID PRIMARY KEY, data JSONB NOT NULL, embedding REAL[]);
-      INSERT INTO wh_per_dapper_split_vector (id, data, embedding) VALUES (@id, '{"Label":"v"}', {{embedding}});
+      CREATE TABLE wh_per_dapper_split_vector__store (id UUID PRIMARY KEY, data JSONB NOT NULL, embedding REAL[]);
+      INSERT INTO wh_per_dapper_split_vector__store (id, data, embedding) VALUES (@id, '{"Label":"v"}', {{embedding}});
       """, connection);
     command.Parameters.AddWithValue(nameof(id), id);
     await command.ExecuteNonQueryAsync();
@@ -197,8 +197,8 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await using (var connection = new NpgsqlConnection(ConnectionString)) {
       await connection.OpenAsync();
       await using var command = new NpgsqlCommand("""
-        CREATE TABLE wh_per_dapper_split_vector (id UUID PRIMARY KEY, data JSONB NOT NULL, "table" REAL[]);
-        INSERT INTO wh_per_dapper_split_vector (id, data, "table") VALUES (@id, '{"Label":"v"}', '{1,2,3}');
+        CREATE TABLE wh_per_dapper_split_vector__store (id UUID PRIMARY KEY, data JSONB NOT NULL, "table" REAL[]);
+        INSERT INTO wh_per_dapper_split_vector__store (id, data, "table") VALUES (@id, '{"Label":"v"}', '{1,2,3}');
         """, connection);
       command.Parameters.AddWithValue(nameof(id), id);
       await command.ExecuteNonQueryAsync();

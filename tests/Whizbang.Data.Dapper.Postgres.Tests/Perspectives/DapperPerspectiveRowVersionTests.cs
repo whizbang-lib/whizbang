@@ -36,7 +36,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 [Category("Shard4")]
 public class DapperPerspectiveRowVersionTests : PostgresTestBase {
 
-  private const string TABLE = "wh_per_dapper_rowversion_test";
+  private const string TABLE = "wh_per_dapper_rowversion_test__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   [Before(Test)]

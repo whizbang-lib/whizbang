@@ -24,7 +24,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class PhysicalFieldPromotionTests {
-  internal const string TABLE = "wh_per_promoted_item";
+  // The read model's store (#2773): every statement below addresses the rows; its read model's name keys the schema ledger.
+  internal const string TABLE = "wh_per_promoted_item__store";
   private const string OPERATOR_INDEX = "operator_name_lookup";
   private static readonly string[] _promotedKeys = ["Name", "Code", "Rank"];
 
@@ -79,6 +80,7 @@ public class PhysicalFieldPromotionTests {
   /// </summary>
   internal static async Task PromoteAsync(string connectionString) {
     await ExecAsync(connectionString, $"""
+      SELECT wh_drop_read_contract('{TABLE}');
       ALTER TABLE {TABLE} DROP COLUMN name, DROP COLUMN code, DROP COLUMN rank;
       INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version)
       SELECT gen_random_uuid(), jsonb_build_object('Name', 'item-' || g, 'Code', 'CODE-' || g, 'Rank', g),
@@ -89,7 +91,7 @@ public class PhysicalFieldPromotionTests {
       CREATE INDEX idx_promoted_item_code_ci_trgm ON {TABLE} USING gin ((lower(data ->> 'Code')) gin_trgm_ops);
       CREATE INDEX idx_promoted_item_rank_json ON {TABLE} (((data ->> 'Rank')::integer));
       CREATE INDEX {OPERATOR_INDEX} ON {TABLE} ((data ->> 'Name'));
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
     await InitializeAsync(connectionString);
   }
@@ -173,7 +175,7 @@ public class PhysicalFieldPromotionTests {
     var armed = await ScalarAsync(_connectionString,
       "SELECT string_agg(column_name || '@' || armed_at::text, ',' ORDER BY column_name) FROM wh_physical_column_fills");
 
-    await ExecAsync(_connectionString, $"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}'");
+    await ExecAsync(_connectionString, $"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}'");
     await InitializeAsync(_connectionString);
 
     var second = await _indexesAsync();

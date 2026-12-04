@@ -24,8 +24,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// </summary>
 /// <remarks>Driven through the generated runner, so the load, the apply and the write are the ones an application runs.</remarks>
 public class DapperJsonbColumnTests : PostgresTestBase {
-  private const string EXTRACTED_TABLE = "wh_per_dapper_jsonb_extracted";
-  private const string SPLIT_TABLE = "wh_per_dapper_jsonb_split";
+  private const string EXTRACTED_TABLE = "wh_per_dapper_jsonb_extracted__store";
+  private const string SPLIT_TABLE = "wh_per_dapper_jsonb_split__store";
   private static readonly string[] _northEast = ["north", "east"];
   private static readonly Guid _owner = Guid.Parse("0190f0a0-0000-7000-8000-000000000001");
 

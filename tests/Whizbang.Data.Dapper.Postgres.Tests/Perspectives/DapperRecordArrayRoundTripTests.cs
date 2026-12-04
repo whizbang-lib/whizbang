@@ -45,7 +45,7 @@ internal sealed partial class DapperRecordArrayJsonContext : JsonSerializerConte
 /// </summary>
 /// <docs>fundamentals/perspectives/perspectives</docs>
 public class DapperRecordArrayRoundTripTests : PostgresTestBase {
-  private const string TABLE = "wh_per_dapper_record_array";
+  private const string TABLE = "wh_per_dapper_record_array__store";
 
   private static readonly JsonSerializerOptions _jsonOptions = new() {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(

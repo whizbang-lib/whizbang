@@ -19,7 +19,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// </summary>
 [NotInParallel("PerEventApplyHooks.Registry")] // swaps the process-wide apply-hook registry, and a racing swapper's restore would leave the other's hook installed
 public class DapperPostgresPerspectiveStoreTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_test";
+  private const string TABLE_NAME = "wh_per_dapper_test__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   [Before(Test)]

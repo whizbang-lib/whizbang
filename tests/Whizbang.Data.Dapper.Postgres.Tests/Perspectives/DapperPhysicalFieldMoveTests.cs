@@ -25,8 +25,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// </remarks>
 /// <docs>fundamentals/perspectives/physical-fields#storage-moves</docs>
 public class DapperPhysicalFieldMoveTests : PostgresTestBase {
-  private const string PROMOTED = "wh_per_dapper_promoted";
-  private const string SPLIT = "wh_per_dapper_split_moved";
+  private const string PROMOTED = "wh_per_dapper_promoted__store";
+  private const string SPLIT = "wh_per_dapper_split_moved__store";
   private static readonly Guid _watcher = Guid.Parse("4d2a7b10-0000-4000-8000-000000000001");
   private static readonly Guid _row = Guid.Parse("4d2a7b10-0000-4000-8000-0000000000cc");
   private static readonly DateTimeOffset _now = new(2026, 10, 1, 12, 3, 0, TimeSpan.Zero);
@@ -57,6 +57,7 @@ public class DapperPhysicalFieldMoveTests : PostgresTestBase {
   private async Task _promoteExtractedAsync() {
     await _startAsync();
     await _execAsync($$"""
+      SELECT wh_drop_read_contract('{{PROMOTED}}');
       ALTER TABLE {{PROMOTED}} DROP COLUMN name, DROP COLUMN rank, DROP COLUMN lane, DROP COLUMN tags;
       INSERT INTO {{PROMOTED}} (id, data, metadata, scope, created_at, updated_at, version)
       SELECT gen_random_uuid(), jsonb_build_object('Name', 'item-' || g, 'Rank', g, 'Lane', g % 3,
@@ -178,6 +179,7 @@ public class DapperPhysicalFieldMoveTests : PostgresTestBase {
   public async Task ASplitPromotion_FillsAndSyncsOnTheSwappedInTableAsync() {
     await _startAsync();
     await _execAsync($$"""
+      SELECT wh_drop_read_contract('{{SPLIT}}');
       ALTER TABLE {{SPLIT}} DROP COLUMN title, DROP COLUMN points, DROP COLUMN watchers;
       INSERT INTO {{SPLIT}} (id, data, metadata, scope, created_at, updated_at, version)
       VALUES ('{{_row}}', '{"Id": "{{_row}}", "Title": "known", "Points": 7, "Watchers": ["{{_watcher}}"], "Score": 0, "Labels": null}',

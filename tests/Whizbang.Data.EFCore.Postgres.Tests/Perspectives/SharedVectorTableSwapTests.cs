@@ -60,7 +60,7 @@ public class SharedVectorTableSwapTests : EFCoreTestBase {
 
     var afterSwap = Guid.CreateVersion7();
     await _insertAsync(Table, afterSwap, "[7,8,9]");
-    var vectors = $"{Table}__embedding_vectors";
+    var vectors = $"{SharedVectorDbContext.SHARED_CONTRACT}__embedding_vectors";
 
     await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM {Table} WHERE embedding IS NOT NULL")).IsEqualTo(0L)
       .Because("the replay into the shadow shared its vectors, as the live table does");
@@ -69,13 +69,13 @@ public class SharedVectorTableSwapTests : EFCoreTestBase {
       .Because("every reference of the swapped-in table names a vector that exists");
     await Assert.That(await _scalarAsync<long>(
       $"SELECT count(*) FROM pg_constraint WHERE conrelid = '{Table}'::regclass AND confrelid = '{vectors}'::regclass")).IsEqualTo(1L);
-    await Assert.That(await _scalarAsync<float[]>($"SELECT embedding::real[] FROM {Table}__read WHERE id = @id", ("id", rebuilt)))
+    await Assert.That(await _scalarAsync<float[]>($"SELECT embedding::real[] FROM {SharedVectorDbContext.SHARED_CONTRACT} WHERE id = @id", ("id", rebuilt)))
       .IsEquivalentTo(_oneTwoThree);
-    await Assert.That(await _scalarAsync<float[]>($"SELECT embedding::real[] FROM {Table}__read WHERE id = @id", ("id", fresh)))
+    await Assert.That(await _scalarAsync<float[]>($"SELECT embedding::real[] FROM {SharedVectorDbContext.SHARED_CONTRACT} WHERE id = @id", ("id", fresh)))
       .IsEquivalentTo(_fourFiveSix);
-    await Assert.That(await _scalarAsync<float[]>($"SELECT embedding::real[] FROM {Table}__read WHERE id = @id", ("id", afterSwap)))
+    await Assert.That(await _scalarAsync<float[]>($"SELECT embedding::real[] FROM {SharedVectorDbContext.SHARED_CONTRACT} WHERE id = @id", ("id", afterSwap)))
       .IsEquivalentTo(_sevenEightNine).Because("the swapped-in table shares a vector written after the swap");
-    await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM {Table}__read WHERE id = @id", ("id", live))).IsEqualTo(0L)
+    await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM {SharedVectorDbContext.SHARED_CONTRACT} WHERE id = @id", ("id", live))).IsEqualTo(0L)
       .Because("the view reads the table swapped in, not the one it replaced");
     await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM {vectors}")).IsEqualTo(3L)
       .Because("the vector table outlives the swap, and the rebuilt row shares the live row's vector");

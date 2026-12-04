@@ -85,11 +85,11 @@ public class OptionalExtensionSchemaPassTests {
       .Because("the block's one CREATE EXTENSION runs under a savepoint in the initializer's transaction, "
         + "and that transaction commits with the rest of the pass");
     await Assert.That(await _scalarAsync(
-        "SELECT count(*) FROM pg_indexes WHERE tablename = 'wh_per_colliding_first' "
+        "SELECT count(*) FROM pg_indexes WHERE tablename = 'wh_per_colliding_first__store' "
         + "AND indexdef LIKE '%gin_trgm_ops%'")).IsEqualTo("1")
       .Because("an index inside an applied block is an index, not a statement the pass skipped");
     await Assert.That(await _scalarAsync(
-        "SELECT count(*) FROM pg_indexes WHERE tablename = 'wh_per_colliding_first' "
+        "SELECT count(*) FROM pg_indexes WHERE tablename = 'wh_per_colliding_first__store' "
         + "AND indexname = 'idx_colliding_first_created_at'")).IsEqualTo("1")
       .Because("the statements outside the block are applied on the same path and in the same pass");
   }

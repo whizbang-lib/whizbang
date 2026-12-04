@@ -521,6 +521,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       var tableCode = createTableSnippet
           .Replace("__CLASS_NAME__", perspective.ClassName)
           .Replace("__ESTIMATED_SIZE__", perspective.EstimatedSizeBytes.ToString(CultureInfo.InvariantCulture))
+          .Replace("__STORE_NAME__", perspective.StoreName)
           .Replace("__TABLE_NAME__", perspective.TableName);
 
       // Insert physical columns before closing parenthesis of CREATE TABLE
@@ -544,7 +545,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       // Collect per-perspective entry
       perspectiveEntries.Add((perspective.ClassName, perspectiveSqlBuilder.ToString()));
       foreach (var (kind, name) in ManagedObjectNames.Extract(perspectiveSqlBuilder.ToString())) {
-        managedObjects.Add((perspective.TableName, kind, name, perspective.ModelClassName));
+        managedObjects.Add((perspective.StoreName, kind, name, perspective.ModelClassName));
       }
 
       // Append to concatenated SQL (backward compat)
@@ -630,7 +631,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     var registeredTables = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
     foreach (var perspective in perspectives.Where(p => registeredTables.Add(p.TableName))) {
       schemaBuilder.AppendLine(
-        $"        global::Whizbang.Core.Perspectives.PerspectiveDocumentModels.Register(\"{perspective.TableName}\", typeof({perspective.ModelFullyQualifiedName}));");
+        $"        global::Whizbang.Core.Perspectives.PerspectiveDocumentModels.Register(\"{perspective.StoreName}\", typeof({perspective.ModelFullyQualifiedName}));");
     }
     // Each closed dictionary type a model holds, once: its stored form, an array of key/value objects, for both writers
     // of the document (#1911). The author declares a plain dictionary; this is what makes it storable.
@@ -659,10 +660,11 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     // does on the other driver: nothing the framework runs matches on metadata, so it is built only
     // for a model whose own queries do.
     var metadataIndex = perspective.BuildsMetadataIndex
-        ? "CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___metadata_gin ON __TABLE_NAME__ USING GIN (metadata jsonb_path_ops);"
+        ? "CREATE INDEX IF NOT EXISTS ix___TABLE_NAME___metadata_gin ON __STORE_NAME__ USING GIN (metadata jsonb_path_ops);"
         : "-- No metadata index: the model does not declare [PerspectiveQueries(MatchOnMetadata = true)].";
     var indexesCode = createIndexesSnippet
         .Replace("__METADATA_GIN_INDEX__", metadataIndex)
+        .Replace("__STORE_NAME__", perspective.StoreName)
         .Replace("__TABLE_NAME__", perspective.TableName);
 
     perspectiveSqlBuilder.AppendLine(indexesCode);
@@ -671,27 +673,27 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     // updated_at index is one of them when the model asks for it, under the name that driver gives it.
     var shortName = perspective.TableName.Replace("wh_per_", "");
     foreach (var index in perspective.CompositeIndexes) {
-      perspectiveSqlBuilder.AppendLine(CompositeIndexSql.CreateStatement(index, perspective.TableName, shortName));
+      perspectiveSqlBuilder.AppendLine(CompositeIndexSql.CreateStatement(index, perspective.StoreName, shortName));
     }
 
     // Generate physical field indexes
-    var physicalIndexesSql = _generatePhysicalIndexesSql(perspective.TableName, perspective.PhysicalFields);
+    var physicalIndexesSql = _generatePhysicalIndexesSql(perspective.TableName, perspective.StoreName, perspective.PhysicalFields);
     if (!string.IsNullOrEmpty(physicalIndexesSql)) {
       perspectiveSqlBuilder.AppendLine(physicalIndexesSql);
     }
 
-    var lengthConstraintsSql = _generateLengthConstraintsSql(perspective.TableName, perspective.PhysicalFields);
+    var lengthConstraintsSql = _generateLengthConstraintsSql(perspective.TableName, perspective.StoreName, perspective.PhysicalFields);
     if (!string.IsNullOrEmpty(lengthConstraintsSql)) {
       perspectiveSqlBuilder.AppendLine(lengthConstraintsSql);
     }
 
     // The declared storage options of the table and its promoted columns, the same statements the EF Core
     // schema emits. Each alters only what differs from the catalog, so a re-apply changes nothing.
-    foreach (var statement in ColumnStorageSql.ForTable(perspective.TableName, perspective.TableStorage)) {
+    foreach (var statement in ColumnStorageSql.ForTable(perspective.StoreName, perspective.TableStorage)) {
       perspectiveSqlBuilder.AppendLine(statement);
     }
     foreach (var field in perspective.PhysicalFields) {
-      foreach (var statement in ColumnStorageSql.ForColumn(perspective.TableName, perspective.TableName, field)) {
+      foreach (var statement in ColumnStorageSql.ForColumn(perspective.StoreName, perspective.TableName, field)) {
         perspectiveSqlBuilder.AppendLine(statement);
       }
     }
@@ -705,18 +707,18 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     // Each promoted column recorded as the framework's, on the table now in place: the pre-table arm cannot
     // see a table that does not exist yet, and a later demotion moves only a recorded column (#1022).
     foreach (var field in fields) {
-      perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.Arm(perspective.TableName, field));
+      perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.Arm(perspective.StoreName, field));
     }
     if (fields.Any(f => f.IsSplit)) {
-      perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.SyncMoves(perspective.TableName));
+      perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.SyncMoves(perspective.StoreName));
     }
     foreach (var field in fields) {
-      var backfill = PhysicalColumnSql.Backfill(perspective.TableName, field);
+      var backfill = PhysicalColumnSql.Backfill(perspective.StoreName, field);
       if (backfill is not null) {
         perspectiveSqlBuilder.AppendLine(backfill);
       }
     }
-    var demote = PhysicalColumnSql.Demote(perspective.TableName, perspective.DocumentProperties, fields);
+    var demote = PhysicalColumnSql.Demote(perspective.StoreName, perspective.DocumentProperties, fields);
     if (demote is not null) {
       perspectiveSqlBuilder.AppendLine(demote);
     }
@@ -724,10 +726,14 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     // Each shared vector field is wired last (#2629), once every column of the table exists: the read view lists them.
     foreach (var field in perspective.PhysicalFields.Where(f => f.IsSharedVector)) {
       perspectiveSqlBuilder.AppendLine(SharedVectorSql.Wire(
-        "", perspective.TableName, field, $"ix_{perspective.TableName}_{field.ColumnName}_vec"));
+        "", perspective.StoreName, perspective.TableName, field, $"ix_{perspective.TableName}_{field.ColumnName}_vec"));
       perspectiveSqlBuilder.AppendLine(SharedVectorSql.HashIndex(
-        $"ix_{perspective.TableName}_{field.ColumnName}_hash", perspective.TableName, field.ColumnName));
+        $"ix_{perspective.TableName}_{field.ColumnName}_hash", perspective.StoreName, field.ColumnName));
     }
+
+    // The read contract last (#2773): the view at the read model's name, over every column of the store now in place.
+    perspectiveSqlBuilder.AppendLine(SharedVectorSql.DefineContract(
+      "", perspective.StoreName, perspective.TableName, perspective.PhysicalFields.Any(f => f.IsSharedVector)));
   }
 
   /// <summary>
@@ -743,9 +749,9 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
   /// </remarks>
   private static void _appendPreTableSql(StringBuilder perspectiveSqlBuilder, PerspectiveSchemaInfo perspective) {
     foreach (var field in _withStorageMode(perspective)) {
-      perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.Arm(perspective.TableName, field));
+      perspectiveSqlBuilder.AppendLine(PhysicalColumnSql.Arm(perspective.StoreName, field));
       perspectiveSqlBuilder.AppendLine(
-        $"ALTER TABLE IF EXISTS {perspective.TableName} ADD COLUMN IF NOT EXISTS {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {_mapToPostgresType(field)};");
+        $"ALTER TABLE IF EXISTS {perspective.StoreName} ADD COLUMN IF NOT EXISTS {PostgresIdentifiers.QuoteFolded(field.ColumnName)} {_mapToPostgresType(field)};");
     }
   }
 
@@ -803,7 +809,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
   /// <param name="fields">The promoted fields.</param>
   /// <returns>The constraint statements, or an empty string when no length was declared.</returns>
   private static string _generateLengthConstraintsSql(
-      string tableName, IReadOnlyList<PhysicalFieldInfo> fields) {
+      string tableName, string storeName, IReadOnlyList<PhysicalFieldInfo> fields) {
     var sb = new StringBuilder();
 
     foreach (var field in fields) {
@@ -821,8 +827,8 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       var name = $"ck_{tableName}_{field.ColumnName}_len";
       sb.AppendLine("DO $$ BEGIN");
       sb.AppendLine($"  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}'");
-      sb.AppendLine($"    AND conrelid = '{tableName}'::regclass) THEN");
-      sb.AppendLine($"    ALTER TABLE {tableName} ADD CONSTRAINT {name}");
+      sb.AppendLine($"    AND conrelid = '{storeName}'::regclass) THEN");
+      sb.AppendLine($"    ALTER TABLE {storeName} ADD CONSTRAINT {name}");
       sb.AppendLine($"      CHECK (length({PostgresIdentifiers.QuoteFolded(field.ColumnName)}) <= {maxLength}) NOT VALID;");
       sb.AppendLine("  END IF;");
       sb.AppendLine("END $$;");
@@ -894,13 +900,13 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
   /// <summary>
   /// Generates SQL index definitions for physical fields.
   /// </summary>
-  private static string _generatePhysicalIndexesSql(string tableName, EquatableArray<PhysicalFieldInfo> physicalFields) {
+  private static string _generatePhysicalIndexesSql(string tableName, string storeName, EquatableArray<PhysicalFieldInfo> physicalFields) {
     var sb = new StringBuilder();
 
     // The rows of a shared field hold no vector: its declared index is built on the vector table (#2629).
     foreach (var field in physicalFields.Where(static f => !f.IsSharedVector)) {
       if (field.IsContainmentIndexed) {
-        sb.AppendLine(PhysicalColumnSql.ContainmentIndex($"ix_{tableName}_{field.ColumnName}_gin", tableName, field.ColumnName));
+        sb.AppendLine(PhysicalColumnSql.ContainmentIndex($"ix_{tableName}_{field.ColumnName}_gin", storeName, field.ColumnName));
       }
 
       if (!field.IsIndexed && !field.IsUnique) {
@@ -909,7 +915,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
 
       if (field.IsVector) {
         // Generate vector index
-        var indexSql = _generateVectorIndexSql(tableName, field);
+        var indexSql = _generateVectorIndexSql(tableName, storeName, field);
         if (!string.IsNullOrEmpty(indexSql)) {
           sb.AppendLine(indexSql);
         }
@@ -917,7 +923,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
         // Generate standard B-tree index
         var indexName = $"ix_{tableName}_{field.ColumnName}";
         var uniqueClause = field.IsUnique ? "UNIQUE " : "";
-        sb.AppendLine($"CREATE {uniqueClause}INDEX IF NOT EXISTS {indexName} ON {tableName}({PostgresIdentifiers.QuoteFolded(field.ColumnName)});");
+        sb.AppendLine($"CREATE {uniqueClause}INDEX IF NOT EXISTS {indexName} ON {storeName}({PostgresIdentifiers.QuoteFolded(field.ColumnName)});");
       }
     }
 
@@ -927,7 +933,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
   /// <summary>
   /// Generates a pgvector index SQL statement.
   /// </summary>
-  private static string _generateVectorIndexSql(string tableName, PhysicalFieldInfo field) {
+  private static string _generateVectorIndexSql(string tableName, string storeName, PhysicalFieldInfo field) {
     if (!field.IsVector || field.VectorIndexType == GeneratorVectorIndexType.None) {
       return string.Empty;
     }
@@ -956,7 +962,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       withClause = $" WITH (lists = {field.VectorIndexLists.Value})";
     }
 
-    return $"CREATE INDEX IF NOT EXISTS {indexName} ON {tableName} USING {indexMethod} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} {opsClass}){withClause};";
+    return $"CREATE INDEX IF NOT EXISTS {indexName} ON {storeName} USING {indexMethod} ({PostgresIdentifiers.QuoteFolded(field.ColumnName)} {opsClass}){withClause};";
   }
 
   /// <summary>
@@ -1013,7 +1019,10 @@ internal sealed record PerspectiveSchemaInfo(
     EquatableArray<string> DictionaryForms,
     EquatableArray<string> DictionaryMembers,
     TableStorageInfo? TableStorage = null
-);
+) {
+  /// <summary>The table that holds the model's rows behind its read contract, <see cref="TableName"/> (#2773).</summary>
+  public string StoreName => PerspectiveTableNaming.StoreName(TableName);
+}
 
 /// <summary>
 /// Field storage mode for physical fields in a perspective.

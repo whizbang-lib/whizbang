@@ -68,6 +68,7 @@ public class SplitPromotionTests {
   /// </summary>
   private async Task _promoteAsync() {
     await _execAsync($$"""
+      SELECT wh_drop_read_contract('{{TABLE}}');
       ALTER TABLE {{TABLE}} DROP COLUMN title, DROP COLUMN points, DROP COLUMN lane, DROP COLUMN watchers,
         DROP COLUMN tags, DROP COLUMN due_at;
       INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version)

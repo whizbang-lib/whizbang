@@ -394,9 +394,9 @@ public class ArchiveReadThroughIntegrationTests : EFCoreTestBase {
     });
     services.AddScoped<IEventStoreQuery>(sp => new EFCoreFilterableEventStoreQuery(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
-      new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_balance"));
+      new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_balance__store"));
     services.AddScoped<IPerspectiveStore<RebuildInventoryModel>>(sp =>
-      new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_inventory"));
+      new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_inventory__store"));
     services.AddScoped<RebuildBalancePerspective>();
     services.AddScoped<RebuildInventoryPerspective>();
     var asm = typeof(ArchiveReadThroughIntegrationTests).Assembly;

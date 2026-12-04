@@ -36,8 +36,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class IndexStatisticsMaintenanceStepTests {
-  private const string OPTED_OUT = "wh_per_document_index_opted_out";
-  private const string UNDECLARED = "wh_per_document_index_undeclared";
+  private const string OPTED_OUT = "wh_per_document_index_opted_out__store";
+  private const string UNDECLARED = "wh_per_document_index_undeclared__store";
 
   private static readonly DateTimeOffset _now = new(2026, 9, 30, 12, 15, 0, TimeSpan.Zero);
 

@@ -210,7 +210,7 @@ public class PhysicalFieldDemotionTests {
     await Assert.That(await _scalarAsync($"SELECT score FROM {TABLE} WHERE id = '{_row}'")).IsEqualTo("9");
     await Assert.That(await _scalarAsync("SELECT direction || ':' || sync_writes FROM wh_physical_column_fills WHERE column_name = 'score'"))
       .IsEqualTo("to_column:true");
-    await Assert.That(await _scalarAsync("SELECT wh_sync_physical_moves('\"public\".wh_per_moved_ticket')")).IsEqualTo("1")
+    await Assert.That(await _scalarAsync("SELECT wh_sync_physical_moves('\"public\".wh_per_moved_ticket__store')")).IsEqualTo("1")
       .Because("the promotion is a Split one again, so its writes are synced for the deploy");
   }
 

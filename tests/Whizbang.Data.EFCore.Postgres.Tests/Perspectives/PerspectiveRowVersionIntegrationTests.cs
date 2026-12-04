@@ -43,7 +43,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard4")]
 public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
-  private const string TABLE = "wh_per_action_test";
+  private const string TABLE = "wh_per_action_test__store";
 
   // A fixed event time: these tests read versions and metadata back, so nothing depends on the clock, and a
   // real-clock read would make the stored metadata differ from run to run.
@@ -340,7 +340,7 @@ public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
   public async Task Upsert_OnTheCurrentVersion_ForAVersionedTarget_WithAnOlderEvent_IsSkippedQuietlyAsync() {
     var id = Guid.CreateVersion7();
     await using var context = CreateDbContext();
-    var store = new EFCorePostgresPerspectiveStore<VersionedItem>(context, "wh_per_versioned_item");
+    var store = new EFCorePostgresPerspectiveStore<VersionedItem>(context, "wh_per_versioned_item__store");
     await store.UpsertAsync(id, new VersionedItem { Id = id, State = "Completed", Value = 2 }, new PerspectiveScope(), false,
       _meta(eventId: "019f0001-0000-7aaa-8000-000000000001"), PerspectiveRowVersion.Absent);
     var read = await store.ReadForApplyAsync(id);

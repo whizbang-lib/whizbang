@@ -91,8 +91,8 @@ public class PerspectiveFanOutDiscoveryGeneratorTests {
             KeyProperty: "CustomerId",
             KeyColumn: "customer_id",
             KeySelector: (global::System.Linq.Expressions.Expression<global::System.Func<global::TestApp.OrderSummary, object?>>)(row => row.CustomerId),
-            TableName: "wh_per_order_summary",
-            CreateExecutor: static factory => factory.Create<global::TestApp.OrderSummary>("wh_per_order_summary"),
+            TableName: "wh_per_order_summary__store",
+            CreateExecutor: static factory => factory.Create<global::TestApp.OrderSummary>("wh_per_order_summary__store"),
             Invoker: static (perspective, evt) => ((global::Whizbang.Core.Perspectives.IPerspectiveFanOutFor<global::TestApp.OrderSummary, global::TestApp.CustomerRenamed>)perspective).Apply((global::TestApp.CustomerRenamed)evt)
           ) {
             CreateInMemoryExecutor = static factory => factory.Create<global::TestApp.OrderSummary>(),

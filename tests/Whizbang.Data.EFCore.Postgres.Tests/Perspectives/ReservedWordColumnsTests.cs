@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class ReservedWordColumnsTests {
-  private const string TABLE = "wh_per_keyword_columns";
+  private const string TABLE = "wh_per_keyword_columns__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;
@@ -130,10 +130,11 @@ public class ReservedWordColumnsTests {
   public async Task AnExistingTable_GainsTheReservedWordColumnsAsync() {
     await _initializeAsync();
     await _executeAsync($$"""
+      SELECT wh_drop_read_contract('{{TABLE}}');
       ALTER TABLE {{TABLE}} DROP COLUMN "only", DROP COLUMN "order";
       INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version)
       VALUES (gen_random_uuid(), '{"Only":"o","Order":7}', '{}', '{}', now(), now(), now(), now(), 1);
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{{TABLE}}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}}';
       """);
 
     await _initializeAsync();
@@ -175,9 +176,9 @@ public class ReservedWordColumnsTests {
       VALUES ('{{id}}', '{}', '{}', '{}', now(), now(), 1, 'o', 7);
       """);
 
-    using (PerspectiveTableRedirect.Begin("wh_per_keyword_split", "wh_per_keyword_split_bg")) {
+    using (PerspectiveTableRedirect.Begin("wh_per_keyword_split__store", "wh_per_keyword_split_bg")) {
       await using var context = _context();
-      var store = new EFCorePostgresPerspectiveStore<KeywordSplitModel>(context, "wh_per_keyword_split");
+      var store = new EFCorePostgresPerspectiveStore<KeywordSplitModel>(context, "wh_per_keyword_split__store");
 
       var model = await store.GetByStreamIdAsync(id);
 

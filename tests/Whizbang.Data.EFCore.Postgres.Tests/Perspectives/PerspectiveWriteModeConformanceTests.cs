@@ -53,8 +53,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard5")]
 public partial class PerspectiveWriteModeConformanceTests : EFCoreTestBase {
-  private const string LEDGER = "wh_per_conformance_ledger";
-  private const string SPLIT_LEDGER = "wh_per_conformance_split_ledger";
+  private const string LEDGER = "wh_per_conformance_ledger__store";
+  private const string SPLIT_LEDGER = "wh_per_conformance_split_ledger__store";
   private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(60);
 
   // ---------------------------------------------------------------------------------------------------------------

@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class JsonbColumnStorageIntegrationTests {
-  private const string TABLE = "wh_per_jsonb_extracted_item";
+  private const string TABLE = "wh_per_jsonb_extracted_item__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;
@@ -61,7 +61,7 @@ public class JsonbColumnStorageIntegrationTests {
     await Assert.That(await _scalarAsync(
         $"SELECT array_to_string(t.reloptions, ',') FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid WHERE c.oid = '{TABLE}'::regclass"))
       .IsEqualTo("autovacuum_vacuum_threshold=300").Because("a toast.* setting lands on the TOAST relation (#1584).");
-    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{TABLE}_grid_filter_size'"))
+    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size'"))
       .Contains("pg_column_size(grid_filter) <= 4096");
   }
 
@@ -77,7 +77,7 @@ public class JsonbColumnStorageIntegrationTests {
       ColumnType: "jsonb", Storage: "MAIN", MaxBytes: 4096);
     var statements = ColumnStorageSql.ForTable(TABLE, new TableStorageInfo("lz4", 512,
         AutovacuumVacuumThreshold: 500, AutovacuumVacuumScaleFactor: 0, ToastAutovacuumVacuumThreshold: 300, FillFactor: 90))
-      .Concat(ColumnStorageSql.ForColumn(TABLE, TABLE, field));
+      .Concat(ColumnStorageSql.ForColumn(TABLE, Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE), field));
 
     await _execAsync("""
       CREATE TABLE ddl_seen (tag text, identity text);
@@ -113,7 +113,7 @@ public class JsonbColumnStorageIntegrationTests {
     }
     await _execAsync($"""
       ALTER TABLE {TABLE} SET (fillfactor = 70);
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
 
     await _initializeAsync();
@@ -125,7 +125,7 @@ public class JsonbColumnStorageIntegrationTests {
 
     await _execAsync($"""
       UPDATE wh_settings SET setting_value = '' WHERE setting_key = 'pending_table_rewrites';
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
     await _initializeAsync();
 
@@ -209,7 +209,7 @@ public class JsonbColumnStorageIntegrationTests {
     await Assert.That(log.Entries.Count(e => e.Level == LogLevel.Information && e.Message.Contains("perspective_storage_manual_tables", StringComparison.Ordinal)))
       .IsEqualTo(1).Because("the tables under the override are listed once per start.");
     await Assert.That(log.Entries.Single(e => e.Level == LogLevel.Information && e.Message.Contains("perspective_storage_manual_tables", StringComparison.Ordinal)).Message)
-      .Contains($"wh_per_other, {TABLE}");
+      .Contains($"wh_per_other__store, {TABLE}").Because("#2773: an operator names a read model; its store is what is left alone");
     var warning = log.Entries.Single(e => e.Level == LogLevel.Warning && e.Message.Contains(TABLE, StringComparison.Ordinal)).Message;
     await Assert.That(warning).Contains("fillfactor=90").And.Contains("autovacuum_vacuum_threshold=500")
       .And.Contains("perspective_storage_manual_tables");
@@ -435,14 +435,14 @@ public class JsonbColumnStorageIntegrationTests {
   [Test]
   public async Task AChangedBudget_ReplacesTheConstraintAsync() {
     await _execAsync($"""
-      ALTER TABLE {TABLE} DROP CONSTRAINT ck_{TABLE}_grid_filter_size;
-      ALTER TABLE {TABLE} ADD CONSTRAINT ck_{TABLE}_grid_filter_size CHECK (pg_column_size(grid_filter) <= 10) NOT VALID;
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      ALTER TABLE {TABLE} DROP CONSTRAINT ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size;
+      ALTER TABLE {TABLE} ADD CONSTRAINT ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size CHECK (pg_column_size(grid_filter) <= 10) NOT VALID;
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
 
     await _initializeAsync();
 
-    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{TABLE}_grid_filter_size'"))
+    await Assert.That(await _scalarAsync($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size'"))
       .Contains("<= 4096");
   }
 
@@ -462,7 +462,7 @@ public class JsonbColumnStorageIntegrationTests {
       store.UpsertWithPhysicalFieldsAsync(id, model, new Dictionary<string, object?> { ["grid_filter"] = model.GridFilter }));
 
     await Assert.That(refused!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
-    await Assert.That(refused.ConstraintName).IsEqualTo($"ck_{TABLE}_grid_filter_size");
+    await Assert.That(refused.ConstraintName).IsEqualTo($"ck_{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}_grid_filter_size");
   }
 
   /// <summary>
@@ -476,12 +476,13 @@ public class JsonbColumnStorageIntegrationTests {
     const string DOCUMENT = """{"GridFilter": {"region": ["north"]}}""";
     const string EMPTY = "{}";
     await _execAsync($"""
+      SELECT wh_drop_read_contract('{TABLE}');
       ALTER TABLE {TABLE} DROP COLUMN grid_filter;
       ALTER TABLE {TABLE} ADD COLUMN grid_filter TEXT;
       INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version, grid_filter, labels, tags, stamp)
       VALUES ('{id}', '{DOCUMENT}', '{EMPTY}', '{EMPTY}', now(), now(), now(), now(), 1,
               'System.Collections.Generic.Dictionary`2[System.String,System.String[]]', '[]', '[]', now());
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}';
       """);
 
     await _initializeAsync();
@@ -494,7 +495,7 @@ public class JsonbColumnStorageIntegrationTests {
     await Assert.That(await _scalarAsync($"SELECT grid_filter::text FROM {TABLE} WHERE id = '{id}'"))
       .IsEqualTo("{\"region\": [\"north\"]}");
 
-    await _execAsync($"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{TABLE}'");
+    await _execAsync($"DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(TABLE)}'");
     await _initializeAsync();
 
     await Assert.That(await _scalarAsync($"SELECT count(*) FROM pg_attribute WHERE attrelid = '{TABLE}'::regclass AND attname LIKE 'grid_filter%' AND NOT attisdropped"))
@@ -504,15 +505,16 @@ public class JsonbColumnStorageIntegrationTests {
   /// <summary>A Split model's document has no copy: the text column is kept as legacy and the jsonb column starts empty.</summary>
   [Test]
   public async Task AnEarlierTextColumnOnASplitModel_IsKeptAsLegacy_AndLeftForARebuildAsync() {
-    const string SPLIT = "wh_per_jsonb_split_item";
+    const string SPLIT = "wh_per_jsonb_split_item__store";
     const string EMPTY = "{}";
     var id = Guid.NewGuid();
     await _execAsync($"""
+      SELECT wh_drop_read_contract('{SPLIT}');
       ALTER TABLE {SPLIT} DROP COLUMN labels;
       ALTER TABLE {SPLIT} ADD COLUMN labels TEXT;
       INSERT INTO {SPLIT} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version, labels)
       VALUES ('{id}', '{EMPTY}', '{EMPTY}', '{EMPTY}', now(), now(), now(), now(), 1, 'System.Collections.Generic.List`1[Label]');
-      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{SPLIT}';
+      DELETE FROM wh_schema_migrations WHERE file_name = 'perspective:{Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(SPLIT)}';
       """);
 
     await _initializeAsync();

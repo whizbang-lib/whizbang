@@ -32,8 +32,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard1")]
 public class MixedCaseColumnsTests {
-  private const string TABLE = "wh_per_mixed_case_columns";
-  private const string SPLIT_TABLE = "wh_per_mixed_case_split";
+  private const string TABLE = "wh_per_mixed_case_columns__store";
+  private const string SPLIT_TABLE = "wh_per_mixed_case_split__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;
