@@ -113,32 +113,18 @@ public sealed partial class DapperPerspectiveSnapshotStore(
     return await SnapshotStreamOrderLookup.FindAsync(connection, streamId, perspectiveName, beforeEventId, ct);
   }
 
+  /// <summary>
+  /// The latest snapshot before <paramref name="beforeEventId"/> in the stream's own order (#2801): the stream-order
+  /// lookup (<see cref="SnapshotStreamOrderLookup"/>), by version where the event can be placed. It compared snapshot
+  /// event ids, and an id is identity, never a stream position: ids derived inside a cascade sort by a hash.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/snapshots</docs>
   public async Task<(Guid SnapshotEventId, JsonDocument SnapshotData)?> GetLatestSnapshotBeforeAsync(Guid streamId, string perspectiveName, Guid beforeEventId, CancellationToken ct = default) {
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(ct);
-
-    const string sql = """
-      SELECT snapshot_event_id, snapshot_data
-      FROM wh_perspective_snapshots
-      WHERE stream_id = @p_stream_id AND perspective_name = @p_perspective_name
-        AND snapshot_event_id < @p_before_event_id
-      ORDER BY snapshot_event_id DESC
-      LIMIT 1
-      """;
-
-    await using var cmd = new NpgsqlCommand(sql, connection);
-    cmd.Parameters.AddWithValue(PARAM_STREAM_ID, streamId);
-    cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, perspectiveName);
-    cmd.Parameters.AddWithValue("p_before_event_id", beforeEventId);
-
-    await using var reader = await cmd.ExecuteReaderAsync(ct);
-    if (!await reader.ReadAsync(ct)) {
-      return null;
-    }
-
-    var snapshotEventId = reader.GetGuid(0);
-    var snapshotJson = reader.GetString(1);
-    return (snapshotEventId, JsonDocument.Parse(snapshotJson));
+    return await SnapshotStreamOrderLookup.FindAsync(connection, streamId, perspectiveName, beforeEventId, ct) is { } found
+      ? (found.SnapshotEventId, found.SnapshotData)
+      : null;
   }
 
   public async Task<bool> HasAnySnapshotAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) {
