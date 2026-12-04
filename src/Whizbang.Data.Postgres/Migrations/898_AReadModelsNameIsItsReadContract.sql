@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 897_AReadModelsNameIsItsReadContract.sql
+-- Migration: 898_AReadModelsNameIsItsReadContract.sql
 -- Date: 2026-12-03
 -- Description: A read model's table name is its read contract; how its rows are stored is the framework's own (#2773).
 --
@@ -59,7 +59,7 @@
 --
 --              Hot paths: none. Reads of a plain contract are inlined by the planner. Writes address the store.
 --
---              Number 897: the next free number after 896.
+--              Number 898: the next free number after 897.
 --
 -- Reversal: reversible (the down file renames each store back to its contract name, moves the keyed rows back, drops
 --           the views, the record and the window, and restores the previous last word of each function)

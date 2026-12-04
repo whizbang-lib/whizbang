@@ -16,7 +16,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// vector model's view joins its vector table, and every contract view refuses writes.
 /// </summary>
 /// <docs>fundamentals/perspectives/read-contract</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/897_AReadModelsNameIsItsReadContract.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/898_AReadModelsNameIsItsReadContract.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
 public class ReadContractSqlTests : EFCoreTestBase {

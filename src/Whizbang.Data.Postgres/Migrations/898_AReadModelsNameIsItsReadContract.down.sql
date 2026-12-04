@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration: 897_AReadModelsNameIsItsReadContract.down.sql
+-- Down migration: 898_AReadModelsNameIsItsReadContract.down.sql
 -- Puts every read model back under its own name: each store is renamed back to its contract name once its views are
 -- dropped, every row a framework table keys by the store's name moves back, a shared vector field's trigger and read
 -- view are defined again under the table's name, and the record, the window and the new functions go. The previous last

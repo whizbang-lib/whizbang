@@ -18,7 +18,7 @@ Remaining: the parent session's PR, the Sonar pre-flight and CI.
 | #2774: `ReadModelSeeder` (EF Core driver; store-prepared rows, binary copy) | done |
 | #2774: `StorageLayoutMatrix` (`Whizbang.Testing`) and the #2773 reproduction test | done |
 | #2774: docs page `operations/testing/read-model-sql` (docs worktree) | done |
-| #2773 migration 897: store rename at the schema pass, contract views, keyed-row move, window close, `__read` alias, swap fence | done (tests in `ReadContractSqlTests`) |
+| #2773 migration 898: store rename at the schema pass, contract views, keyed-row move, window close, `__read` alias, swap fence | done (tests in `ReadContractSqlTests`) |
 | #2773 generators: DDL and every framework statement on the store, names on the contract, `ExcludeFromMigrations`, `__rw` write view | done (tests in `ReadContractGenerationTests`) |
 | #2773 runtime: `PerspectiveStoreNames`, Dapper store and collective names, retention and managed-object names, vector table names | done |
 | #2773 heartbeat marker `read_contract_level` and the `read-contract-window` maintenance step | done |
@@ -190,7 +190,7 @@ Found while implementing (2026-12-03): the migrator side of the standby handshak
 `AwaitPeersStandingByAsync`) is not wired into any migration path. Nothing in `src/` calls it, so "only the rename step
 runs under the standby handshake" has no mechanism to stand on. What fences an earlier release today, as built:
 
-- **Restarts**: an earlier library that starts after migration 897 is in the ledger stands down at Assess (the rollback
+- **Restarts**: an earlier library that starts after migration 898 is in the ledger stands down at Assess (the rollback
   gate), so it runs no schema pass and no registry reconcile.
 - **Serving instances**: once this release serves, the cluster-wide stand-down stops every older instance (signal, or
   the 60 second re-assessment). A rebuild it has already claimed still finishes.
@@ -202,7 +202,7 @@ runs under the standby handshake" has no mechanism to stand on. What fences an e
   rebuild was in flight when the contract opened, renames the contract view away (`ALTER TABLE ... RENAME` succeeds on a
   view) and puts its rebuilt table at the read model's name. Silent divergence until noticed.
 
-**Decided by the owner (2026-12-03): option (c).** Implemented in 897's `wh_open_read_contract`: when the table's
+**Decided by the owner (2026-12-03): option (c).** Implemented in 898's `wh_open_read_contract`: when the table's
 blue-green shadow (`<table>_bg`, shortened as the swapper shortens it) exists and an instance of an earlier release
 (live, no `read_contract_level` marker) is live, the opening raises before anything is renamed or created; the start
 stops and a later start opens the contract once the rebuild has swapped. A shadow with no earlier release live (left by
