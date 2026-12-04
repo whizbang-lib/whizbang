@@ -662,7 +662,7 @@ public sealed class PostgresSchemaInitializer {
     await using (var exists = connection.CreateCommand()) {
       exists.CommandText = "SELECT to_regprocedure(@p_function) IS NOT NULL";
       exists.Parameters.AddWithValue("p_function", function + "()");
-      if (await exists.ExecuteScalarAsync(cancellationToken) is not true) {
+      if (!(bool)(await exists.ExecuteScalarAsync(cancellationToken))!) {
         return;
       }
     }
