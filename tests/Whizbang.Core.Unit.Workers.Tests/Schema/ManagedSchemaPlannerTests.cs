@@ -81,6 +81,20 @@ public class ManagedSchemaPlannerTests {
   }
 
   [Test]
+  public async Task OnAReadModelsStore_WhizbangsNamingIsTheReadModelsNameAsync() {
+    var live = new[] {
+      new LiveSchemaObject("wh_per_job__store", "idx_job_status", ManagedObjectKind.Index, "x", null),
+      new LiveSchemaObject("wh_per_job__store", "ix_wh_per_job_lane", ManagedObjectKind.Index, "x", null),
+      new LiveSchemaObject("wh_per_job__store", "ck_wh_per_job_code_len", ManagedObjectKind.Constraint, "x", null),
+    };
+
+    var plan = ManagedSchemaPlanner.Plan(new ManagedSchemaObjectSet(), live, ledger: [], _settings(), _now);
+
+    await Assert.That(plan.Records.Select(r => r.Owner)).IsEquivalentTo([ManagedOwners.WHIZBANG, ManagedOwners.WHIZBANG, ManagedOwners.WHIZBANG])
+      .Because("#2773: the store keeps the indexes and constraints an earlier release named after the read model");
+  }
+
+  [Test]
   public async Task OnATableWithoutThePerspectivePrefix_WhizbangsNamingIsTheTablesOwnNameAsync() {
     var live = new[] { new LiveSchemaObject("orders", "idx_orders_status", ManagedObjectKind.Index, "x", null) };
 
