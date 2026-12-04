@@ -20,8 +20,8 @@
 --                                 cursor generation joined in the same statement by the cursor's key: a worker holding an
 --                                 older one reads the cursor again before it applies anything. Measured on copies of the
 --                                 tables at 100 to 100,000 fetched rows: 4 more shared buffers at every size (each pair's
---                                 cursor is read once) and time within noise; a wrapper over the 576 function instead
---                                 cost up to 40% more time, from re-materializing and re-sorting its rows
+--                                 cursor is read once) and 3% to 11% more time (a column attached to each row); a wrapper over
+--                                 the 576 function cost up to 40% more, from re-materializing and re-sorting its rows
 --                complete_perspective_cursor_work, update_perspective_cursors  copied whole (455, 531) with a fence: a
 --                                 completion naming the generation its run read, when the stored one has moved on,
 --                                 leaves the cursor as it is (flag, trigger and position) and only retires its events
