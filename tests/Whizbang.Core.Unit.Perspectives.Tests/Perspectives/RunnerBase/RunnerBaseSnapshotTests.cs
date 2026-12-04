@@ -308,15 +308,21 @@ public class RunnerBaseSnapshotTests {
   [Test]
   public async Task AFailureAfterAnApplyThatThrew_SavesTheRowAtThatEvent_WithTheTypeItHadAsync() {
     var harness = new RbHarness();
-    harness.Runner.Apply = (_, _) => throw new InvalidOperationException("bad");
-    harness.Rows.FlushFails = new InvalidOperationException("flush failed");
+    // The Apply that throws is skipped and the fold stops before the next event, so the partial save is the fold's.
+    using var interrupted = new CancellationTokenSource();
+    harness.Runner.Apply = (_, _) => {
+      interrupted.Cancel();
+      throw new InvalidOperationException("bad");
+    };
     var cursor = harness.Add(harness.Marked("a"));
     harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, cursor.MessageId.Value, eventType: null);
     harness.Rows.Versioned = false;
     var next = harness.Add(harness.Marked("b"), nullHops: true);
+    var after = harness.Add(harness.Marked("c"));
 
-    await Assert.That(async () => await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, cursor.MessageId.Value, [next]))
-      .Throws<InvalidOperationException>();
+    await Assert.That(async () => await harness.Runner.RunWithEventsAsync(
+        harness.StreamId, RbHarness.NAME, cursor.MessageId.Value, [next, after], interrupted.Token))
+      .Throws<OperationCanceledException>();
     await Assert.That(harness.Log.Count(LogLevel.Warning, "Saving partial progress")).IsEqualTo(1);
     await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(next.MessageId.Value.ToString("D"));
   }

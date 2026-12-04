@@ -910,6 +910,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public JsonDocument? ModelAtLastEvent;
 
     // The write.
+    // #2805: set once the batch's row write begins. From then on a failure is the write's: nothing in the batch is
+    // applied, so no partial progress is saved over it.
+    public bool RowWriteBegun;
     public RowWriteKind RowWrite;
     public long SaveStartTicks;
     public bool SnapshotDue;
@@ -1914,6 +1917,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// written with. Shared by the per-pair write and a prepare, so both write the same row.
   /// </summary>
   private async Task _beginRowWriteAsync(ApplyState state, CancellationToken cancellationToken) {
+    state.RowWriteBegun = true;
     var eventsProcessed = state.EventsProcessed;
     var pendingPurge = state.PendingPurge;
     var updatedModel = state.UpdatedModel;
@@ -2296,6 +2300,15 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// The partial-success path of a failed apply: saves the row up to the last event that applied, so the checkpoint
   /// moves past what was folded. The caller rethrows the failure; a failure of this save is thrown in its place.
   /// </summary>
+  /// <remarks>
+  /// Only a fold that stopped part-way has progress to save (#2805). Once the batch's row write has begun, the failure
+  /// is the write's (a rejected row, a fence lock refused for any reason, a failed flush, an ownership change): nothing in
+  /// the batch is applied, so nothing is saved and the row keeps the stamp of the last event that was written. A second
+  /// write here would stamp the row at an event whose write failed, from a model the failed write may have stripped in
+  /// place, and the idempotency filter would then drop that event as already applied on every later run.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/apply-exactly-once#a-failed-write-is-never-checkpointed</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseFailedWriteTests.cs</tests>
   [SuppressMessage("Major Code Smell", "S2139:Exceptions should be either logged or rethrown but not both", Justification = "The worker that receives the rethrown save failure retries and dead-letters the batch; this Warning is the one line that says the partial-progress save, not the apply, failed (#1976)")]
   private async Task _savePartialProgressAsync(ApplyState state, Exception ex, CancellationToken cancellationToken) {
     var streamId = state.StreamId;
@@ -2314,6 +2327,19 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var lastSuccessfulEventType = state.LastSuccessfulEventType;
     var lastSuccessfulEventAt = state.LastSuccessfulEventAt;
     var rowVersion = state.RowVersion;
+
+    if (state.RowWriteBegun) {
+      // #1976: rethrown to the worker, which retries the batch and dead-letters it at the bound, so a Warning.
+      _logger.LogWarning(
+          ex,
+          "[diag.write.failed] {PerspectiveName} stream {StreamId}: the row write of {EventCount} events failed; nothing is checkpointed and the batch is retried from {CheckpointEventId}",
+          perspectiveName,
+          streamId,
+          eventsProcessed,
+          lastProcessedEventId
+      );
+      return;
+    }
 
     // Partial success: save checkpoint up to last successful event
     if (lastSuccessfulEventId is { } successful && lastProcessedEventId != successful) {
