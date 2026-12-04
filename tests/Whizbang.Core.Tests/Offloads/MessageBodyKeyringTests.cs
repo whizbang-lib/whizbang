@@ -71,6 +71,7 @@ public class MessageBodyKeyringTests {
     await Assert.That(() => new RotatingAesKeyWrapper(new AesKeyEncryptionKey("kek-3", _k3), [new AesKeyEncryptionKey("kek-1", _k1), new AesKeyEncryptionKey("kek-1", _k2)]))
       .Throws<ArgumentException>();
     await Assert.That(() => new RotatingAesKeyWrapper(new AesKeyEncryptionKey("kek-3", _k3), null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => new RotatingAesKeyWrapper(new AesKeyEncryptionKey("kek-3", _k3), [null!])).Throws<ArgumentException>();
     await Assert.That(() => new RotatingAesKeyWrapper(null!, [])).Throws<ArgumentNullException>();
   }
 
@@ -139,6 +140,20 @@ public class MessageBodyKeyringTests {
 
     var ex = await Assert.That(() => _fromSettings(values)).Throws<InvalidOperationException>();
     await Assert.That(ex!.Message).Contains($"Whizbang:BodyOffload:Cipher:{named}");
+  }
+
+  [Test]
+  public async Task Settings_ARetiredKeyIdThePreviousKeyAlreadyUses_FailsAtStartupAsync() {
+    var ex = await Assert.That(() => _fromSettings(new() {
+      ["Whizbang:BodyOffload:CipherName"] = "kv-test",
+      ["Whizbang:BodyOffload:Cipher:KeyId"] = "kek-3",
+      ["Whizbang:BodyOffload:Cipher:KeyEncryptionKey"] = Convert.ToBase64String(_k3),
+      ["Whizbang:BodyOffload:Cipher:PreviousKeyId"] = "kek-2",
+      ["Whizbang:BodyOffload:Cipher:PreviousKeyEncryptionKey"] = Convert.ToBase64String(_k2),
+      ["Whizbang:BodyOffload:Cipher:RetiredKeys:0:KeyId"] = "kek-2",
+      ["Whizbang:BodyOffload:Cipher:RetiredKeys:0:KeyEncryptionKey"] = Convert.ToBase64String(_k1),
+    })).Throws<InvalidOperationException>();
+    await Assert.That(ex!.Message).Contains("Whizbang:BodyOffload:Cipher:RetiredKeys:0:KeyId");
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -222,6 +237,25 @@ public class MessageBodyKeyringTests {
     await Assert.That(usage["kek-2"].Wraps).IsEqualTo(2);
     await Assert.That(usage["kek-2"].Limit).IsEqualTo(1L << 32);
     await Assert.That(usage["kek-2"].WrapAlgorithm).IsEqualTo(LocalAesKeyWrapper.WRAP_ALGORITHM);
+  }
+
+  [Test]
+  public async Task Budget_RecordWrap_RejectsNoWrapperAsync() {
+    await Assert.That(() => new MessageBodyKeyWrapBudget(new MessageBodyOffloadOptions()).RecordWrap(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task Wiring_ABudgetTheCallerPasses_IsTheOneCountedAsync() {
+    var own = new MessageBodyKeyWrapBudget(new MessageBodyOffloadOptions());
+    var services = new ServiceCollection();
+    services.AddWhizbangAesGcmBodyCipher("kv-a", _ => new LocalAesKeyWrapper("kek-a", _k1), new AesGcmEnvelopeCipherOptions { WrapBudget = own, SealFormatVersion = 2 });
+    await using var sp = services.BuildServiceProvider();
+
+    var sealedBody = await sp.GetRequiredKeyedService<IMessageBodyCipher>("kv-a").SealAsync("x"u8.ToArray());
+
+    await Assert.That(sealedBody.Descriptor.FormatVersion).IsEqualTo(2);
+    await Assert.That(own.Snapshot().Single().Wraps).IsEqualTo(1);
+    await Assert.That(sp.GetRequiredService<MessageBodyKeyWrapBudget>().Snapshot()).IsEmpty();
   }
 
   [Test]

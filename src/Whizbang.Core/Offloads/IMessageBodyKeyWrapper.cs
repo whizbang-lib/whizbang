@@ -25,7 +25,11 @@ public interface IMessageBodyKeyWrapper {
   /// </summary>
   string WrapAlgorithm { get; }
 
-  /// <summary>SCAFFOLD</summary>
+  /// <summary>
+  /// How many data keys one key encryption key may wrap before it must be rotated, or null when the scheme sets no
+  /// such limit (a vault or key service that manages its own nonces). Every wrap is counted against it by
+  /// <see cref="MessageBodyKeyWrapBudget"/>, which raises a health warning as the count approaches it.
+  /// </summary>
   long? WrapLimit => null;
 
   /// <summary>Wraps a data key under the current key encryption key.</summary>
@@ -62,7 +66,13 @@ public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
   /// The wrap algorithm this wrapper records: AES-256-GCM key wrapping with a random 96-bit nonce (the JOSE name).
   /// </summary>
   public const string WRAP_ALGORITHM = "A256GCMKW";
+  /// <summary>
+  /// The most data keys one key encryption key may wrap: 2^32, the NIST SP 800-38D limit for AES-GCM with random 96-bit
+  /// nonces, past which the chance of a repeated nonce under one key is no longer negligible.
+  /// </summary>
+  public const long RANDOM_NONCE_WRAP_LIMIT = 1L << 32;
 #pragma warning restore CA1707
+
   private const int KEY_BYTES = 32;
   private const int NONCE_BYTES = 12;
   private const int TAG_BYTES = 16;
@@ -85,6 +95,9 @@ public sealed class LocalAesKeyWrapper : IMessageBodyKeyWrapper {
 
   /// <inheritdoc />
   public string WrapAlgorithm => WRAP_ALGORITHM;
+
+  /// <inheritdoc />
+  public long? WrapLimit => RANDOM_NONCE_WRAP_LIMIT;
 
   /// <inheritdoc />
   public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {

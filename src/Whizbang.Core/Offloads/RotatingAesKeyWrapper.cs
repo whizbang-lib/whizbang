@@ -6,33 +6,61 @@ using System.Security.Cryptography;
 namespace Whizbang.Core.Offloads;
 
 /// <summary>
-/// A key wrapper for the rotation window: seals under the current key encryption key and opens
-/// under either the current or the previous one, chosen by the key id the claim names.
+/// A keyring of local key encryption keys: seals under the current key and opens under the current key or any retired
+/// one, chosen by the key id the claim names (#2792).
 /// </summary>
 /// <remarks>
 /// <para>
-/// The key id is bound into every sealed body, so a body sealed under one label opens only under
-/// that label. A rotation therefore needs a window in which the new key seals and the old key still
-/// opens what was sealed before. This wrapper composes two <see cref="LocalAesKeyWrapper"/>s: wrap
-/// always goes to the current key, unwrap goes to whichever key the claim's id names, and an id
-/// outside the window is a <see cref="CryptographicException"/> the receiver dead-letters as an
-/// integrity failure rather than a guess.
+/// A body opens only under the key its claim names, so a rotation needs the old key kept for as long as bodies sealed
+/// under it are retained. This wrapper composes <see cref="LocalAesKeyWrapper"/>s: wrap always goes to the current key,
+/// unwrap goes to whichever key the claim's id names, and an id the keyring does not hold is a
+/// <see cref="CryptographicException"/> naming it, which the receiver dead-letters as an integrity failure rather than
+/// a guess. Any number of keys may be retired; a retired key can be dropped once no stored body needs it, which
+/// <see cref="AesGcmEnvelopeCipher.RewrapAsync"/> brings about for format 2 bodies.
 /// </para>
 /// <para>
-/// Half a window (a previous id without a key, or the reverse) and a shared label for both keys are
-/// rejected at construction: both would make a claim's key id ambiguous or unresolvable.
+/// Two keys under one id are rejected at construction: they would make a claim's key id ambiguous.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/offloads/message-body-store#cipher-from-settings</docs>
+/// <docs>fundamentals/security/cryptography#keyring</docs>
 /// <tests>tests/Whizbang.Core.Tests/Offloads/RotatingAesKeyWrapperTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Tests/Offloads/MessageBodyKeyringTests.cs</tests>
 public sealed class RotatingAesKeyWrapper : IMessageBodyKeyWrapper {
   private readonly LocalAesKeyWrapper _current;
-  private readonly LocalAesKeyWrapper? _previous;
+  private readonly Dictionary<string, LocalAesKeyWrapper> _byKeyId = new(StringComparer.Ordinal);
 
   /// <summary>
-  /// Creates the wrapper. <paramref name="previousKeyId"/> and
-  /// <paramref name="previousKeyEncryptionKey"/> are given together during a rotation window and
-  /// omitted together outside one.
+  /// Creates a keyring of the current key and the retired keys that still open what they sealed.
+  /// </summary>
+  /// <param name="current">The key new bodies are sealed under.</param>
+  /// <param name="retiredKeys">Keys that open what they sealed and never seal; none outside a rotation.</param>
+  /// <exception cref="ArgumentException">Two keys share an id, or a key is not 32 bytes.</exception>
+  public RotatingAesKeyWrapper(AesKeyEncryptionKey current, IEnumerable<AesKeyEncryptionKey> retiredKeys) {
+    ArgumentNullException.ThrowIfNull(current);
+    ArgumentNullException.ThrowIfNull(retiredKeys);
+    _current = new LocalAesKeyWrapper(current.KeyId, current.KeyEncryptionKey);
+    _byKeyId.Add(_current.KeyId, _current);
+    var retired = new List<string>();
+    foreach (var key in retiredKeys) {
+      if (key is null) {
+        throw new ArgumentException("A retired key is null.", nameof(retiredKeys));
+      }
+      if (!_byKeyId.TryAdd(key.KeyId, new LocalAesKeyWrapper(key.KeyId, key.KeyEncryptionKey))) {
+        throw new ArgumentException(
+          $"Two keys use the key id '{key.KeyId}'; two keys under one label would make every claim's key id ambiguous.",
+          nameof(retiredKeys));
+      }
+      retired.Add(key.KeyId);
+    }
+    RetiredKeyIds = retired;
+  }
+
+  /// <summary>
+  /// Creates the wrapper for a rotation window of one previous key. <paramref name="previousKeyId"/> and
+  /// <paramref name="previousKeyEncryptionKey"/> are given together during a rotation window and omitted together
+  /// outside one; <see cref="RotatingAesKeyWrapper(AesKeyEncryptionKey, IEnumerable{AesKeyEncryptionKey})"/> takes
+  /// any number of retired keys.
   /// </summary>
   /// <exception cref="ArgumentException">
   /// Half a window was given, or the previous label equals the current one.
@@ -41,32 +69,21 @@ public sealed class RotatingAesKeyWrapper : IMessageBodyKeyWrapper {
       string currentKeyId,
       ReadOnlyMemory<byte> currentKeyEncryptionKey,
       string? previousKeyId,
-      ReadOnlyMemory<byte>? previousKeyEncryptionKey) {
-    _current = new LocalAesKeyWrapper(currentKeyId, currentKeyEncryptionKey);
+      ReadOnlyMemory<byte>? previousKeyEncryptionKey)
+    : this(new AesKeyEncryptionKey(currentKeyId, currentKeyEncryptionKey), _previous(previousKeyId, previousKeyEncryptionKey)) { }
+
+  private static AesKeyEncryptionKey[] _previous(string? previousKeyId, ReadOnlyMemory<byte>? previousKeyEncryptionKey) {
     var hasPreviousId = !string.IsNullOrWhiteSpace(previousKeyId);
-    var hasPreviousKey = previousKeyEncryptionKey is not null;
-    if (hasPreviousId != hasPreviousKey) {
+    if (hasPreviousId != previousKeyEncryptionKey.HasValue) {
       throw new ArgumentException(
         "A rotation window needs both the previous key id and the previous key encryption key, or neither.",
         hasPreviousId ? nameof(previousKeyEncryptionKey) : nameof(previousKeyId));
     }
-    if (hasPreviousId) {
-      if (string.Equals(previousKeyId, currentKeyId, StringComparison.Ordinal)) {
-        throw new ArgumentException(
-          $"The previous key id '{previousKeyId}' equals the current one; two keys under one label would make every claim's key id ambiguous.",
-          nameof(previousKeyId));
-      }
-      _previous = new LocalAesKeyWrapper(previousKeyId!, previousKeyEncryptionKey!.Value);
-    }
+    return hasPreviousId ? [new AesKeyEncryptionKey(previousKeyId!, previousKeyEncryptionKey!.Value)] : [];
   }
 
-  /// <summary>SCAFFOLD</summary>
-  public RotatingAesKeyWrapper(AesKeyEncryptionKey current, IEnumerable<AesKeyEncryptionKey> retiredKeys) : this(current.KeyId, current.KeyEncryptionKey, null, null) {
-    _ = retiredKeys;
-  }
-
-  /// <summary>SCAFFOLD</summary>
-  public IReadOnlyList<string> RetiredKeyIds => [];
+  /// <summary>The ids of the retired keys, in the order given; a key not referenced by any stored body can be dropped.</summary>
+  public IReadOnlyList<string> RetiredKeyIds { get; }
 
   /// <inheritdoc />
   public string KeyId => _current.KeyId;
@@ -75,23 +92,26 @@ public sealed class RotatingAesKeyWrapper : IMessageBodyKeyWrapper {
   public string WrapAlgorithm => LocalAesKeyWrapper.WRAP_ALGORITHM;
 
   /// <inheritdoc />
+  public long? WrapLimit => _current.WrapLimit;
+
+  /// <inheritdoc />
   public ValueTask<ReadOnlyMemory<byte>> WrapAsync(ReadOnlyMemory<byte> dataKey, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default)
     => _current.WrapAsync(dataKey, associatedData, cancellationToken);
 
   /// <inheritdoc />
   public ValueTask<ReadOnlyMemory<byte>> UnwrapAsync(ReadOnlyMemory<byte> wrappedDataKey, string keyId, ReadOnlyMemory<byte> associatedData, CancellationToken cancellationToken = default) {
-    if (string.Equals(keyId, _current.KeyId, StringComparison.Ordinal)) {
-      return _current.UnwrapAsync(wrappedDataKey, keyId, associatedData, cancellationToken);
-    }
-    if (_previous is not null && string.Equals(keyId, _previous.KeyId, StringComparison.Ordinal)) {
-      return _previous.UnwrapAsync(wrappedDataKey, keyId, associatedData, cancellationToken);
+    if (_byKeyId.TryGetValue(keyId, out var key)) {
+      return key.UnwrapAsync(wrappedDataKey, keyId, associatedData, cancellationToken);
     }
     throw new CryptographicException(
-      _previous is null
-        ? $"The claim was sealed under key '{keyId}', but this wrapper holds '{_current.KeyId}' and no previous key."
-        : $"The claim was sealed under key '{keyId}', but this wrapper holds '{_current.KeyId}' and '{_previous.KeyId}'.");
+      RetiredKeyIds.Count == 0
+        ? $"The claim was sealed under key '{keyId}', but this wrapper holds '{_current.KeyId}' and no retired key."
+        : $"The claim was sealed under key '{keyId}', but this wrapper holds '{_current.KeyId}' and the retired keys {string.Join(", ", RetiredKeyIds.Select(static id => $"'{id}'"))}.");
   }
 }
 
-/// <summary>SCAFFOLD</summary>
+/// <summary>A local key encryption key and the id claims record for it.</summary>
+/// <param name="KeyId">The rotation label recorded on every claim sealed under the key; never the key.</param>
+/// <param name="KeyEncryptionKey">The 32-byte AES-256 key encryption key.</param>
+/// <docs>fundamentals/security/cryptography#keyring</docs>
 public sealed record AesKeyEncryptionKey(string KeyId, ReadOnlyMemory<byte> KeyEncryptionKey);

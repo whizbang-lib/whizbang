@@ -91,6 +91,12 @@ public sealed class MessageBodyOffloadOptions {
   /// </summary>
   public TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(100);
 
-  /// <summary>SCAFFOLD</summary>
-  public double KeyWrapBudgetWarningFraction { get; set; }
+  /// <summary>
+  /// The fraction of a key encryption key's wrap limit (2^32 for the built-in local keys) one process may use before the
+  /// <c>offload-key-budget</c> health component reads degraded, the signal to rotate the key. Each process counts only its
+  /// own wraps since it started, so the default, 1/64, warns a fleet of up to 32 replicas sealing evenly before the fleet
+  /// has used half the limit. Lower it for a larger fleet. See <see cref="MessageBodyKeyWrapBudget"/>.
+  /// </summary>
+  /// <docs>fundamentals/security/cryptography#wrap-budget</docs>
+  public double KeyWrapBudgetWarningFraction { get; set; } = 1.0 / 64;
 }

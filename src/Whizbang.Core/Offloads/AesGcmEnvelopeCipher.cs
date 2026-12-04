@@ -53,6 +53,7 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
   private readonly IMessageBodyKeyWrapper _keyWrapper;
   private readonly IMessageBodyKeyWrapper[] _wrappers;
   private readonly int _sealFormatVersion;
+  private readonly MessageBodyKeyWrapBudget? _wrapBudget;
 
   /// <summary>Creates the cipher under a registered name with the wrapper that protects data keys.</summary>
   /// <param name="cipherName">The name sender and receiver register the cipher under.</param>
@@ -84,6 +85,7 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     _keyWrapper = keyWrapper;
     _wrappers = [.. wrappers];
     _sealFormatVersion = options.SealFormatVersion;
+    _wrapBudget = options.WrapBudget;
   }
 
   /// <inheritdoc />
@@ -98,6 +100,7 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     var keyId = _keyWrapper.KeyId;
     var wrapAlgorithm = _keyWrapper.WrapAlgorithm;
     var wrappedKey = await _keyWrapper.WrapAsync(dataKey, _wrapContext(_sealFormatVersion, wrapAlgorithm), cancellationToken).ConfigureAwait(false);
+    _wrapBudget?.RecordWrap(_keyWrapper);
 
     var sealedBytes = new byte[body.Length + TAG_BYTES];
     using (var aes = new AesGcm(dataKey, TAG_BYTES)) {
@@ -135,9 +138,45 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     throw firstFailure!;
   }
 
-  /// <summary>SCAFFOLD</summary>
-  public ValueTask<MessageBodyCipherDescriptor> RewrapAsync(MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+  /// <summary>
+  /// Re-wraps a format 2 body's data key under the current key of the wrapper that wrapped it, without touching the
+  /// body: the returned descriptor differs only in <see cref="MessageBodyCipherDescriptor.KeyId"/> and
+  /// <see cref="MessageBodyCipherDescriptor.WrappedKey"/>, so the stored bytes and their claim hash stay valid. Once no
+  /// stored descriptor names a retired key, that key can be dropped from the keyring (#2792).
+  /// </summary>
+  /// <param name="descriptor">A descriptor this cipher sealed.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-wrapped descriptor, or <paramref name="descriptor"/> itself when it is already under the current key.</returns>
+  /// <exception cref="NotSupportedException">A format 1 descriptor: its body's tag binds the key id, so a new key id would not open it.</exception>
+  /// <exception cref="CryptographicException">The descriptor is another cipher's, was altered, or names a key this cipher no longer holds.</exception>
+  /// <docs>fundamentals/security/cryptography#keyring</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Offloads/MessageBodyKeyringTests.cs</tests>
+  public async ValueTask<MessageBodyCipherDescriptor> RewrapAsync(MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(descriptor);
+    if (!string.Equals(descriptor.CipherName, CipherName, StringComparison.Ordinal)
+        || !string.Equals(descriptor.Algorithm, ALGORITHM, StringComparison.Ordinal)) {
+      throw new CryptographicException(
+        $"The descriptor under key '{descriptor.KeyId}' is for cipher '{descriptor.CipherName}' ({descriptor.Algorithm}), not '{CipherName}' ({ALGORITHM}).");
+    }
+    var wrapper = _wrappersFor(descriptor)[0];
+    if (descriptor.FormatVersion == MessageBodyCipherDescriptor.FORMAT_VERSION_1) {
+      throw new NotSupportedException(
+        $"The body under key '{descriptor.KeyId}' is descriptor format 1, whose tag binds the key id: re-wrapping it under another key would leave it unopenable. Keep key '{descriptor.KeyId}' until the body expires.");
+    }
+    if (string.Equals(descriptor.KeyId, wrapper.KeyId, StringComparison.Ordinal)) {
+      return descriptor;
+    }
+    var context = _wrapContext(descriptor.FormatVersion, descriptor.WrapAlgorithm!);
+    var dataKey = await wrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, context, cancellationToken).ConfigureAwait(false);
+    try {
+      var keyId = wrapper.KeyId;
+      var wrappedKey = await wrapper.WrapAsync(dataKey, context, cancellationToken).ConfigureAwait(false);
+      _wrapBudget?.RecordWrap(wrapper);
+      return descriptor with { KeyId = keyId, WrappedKey = wrappedKey };
+    } finally {
+      CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(dataKey).Span);
+    }
+  }
 
   // The wrappers that may hold the descriptor's data key: the one its wrap algorithm names, or, for a format 1
   // descriptor written before the wrap algorithm was recorded, every wrapper with the sealing one first.
@@ -213,6 +252,9 @@ public sealed class AesGcmEnvelopeCipherOptions {
   /// </summary>
   public IReadOnlyList<IMessageBodyKeyWrapper> OpenOnlyWrappers { get; init; } = [];
 
-  /// <summary>SCAFFOLD</summary>
+  /// <summary>
+  /// Where every wrap this cipher makes is counted against its key's limit; the registrations pass the shared
+  /// <see cref="MessageBodyKeyWrapBudget"/>. DEFAULT: null (not counted).
+  /// </summary>
   public MessageBodyKeyWrapBudget? WrapBudget { get; init; }
 }
