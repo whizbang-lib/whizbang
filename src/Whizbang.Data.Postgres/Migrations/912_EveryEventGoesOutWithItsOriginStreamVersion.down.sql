@@ -454,4 +454,6 @@ COMMENT ON FUNCTION __SCHEMA__.fetch_outbox_batch_in_stream_order(UUID[], UUID, 
   'its result for a caller built before it. 851 (#1627): an order-critical (until-stamped) event written here also returns its published predecessor''s commit sequence and type, as the stamper recorded them.';
 
 
+-- RECLAIM: the column is a nullable BIGINT set only on received events, so a dropped value keeps at most eight bytes on
+--          such a row; operators who reverse this on a large received store can run pg_repack on wh_event_store after it.
 ALTER TABLE __SCHEMA__.wh_event_store DROP COLUMN IF EXISTS origin_stream_version;

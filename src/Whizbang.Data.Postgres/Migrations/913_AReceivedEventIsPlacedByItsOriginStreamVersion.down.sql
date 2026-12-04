@@ -1497,4 +1497,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- RECLAIM: not required: wh_inbox rows are deleted once processed, so the eight dropped bytes leave with the rows they
+--          were written on.
 ALTER TABLE __SCHEMA__.wh_inbox DROP COLUMN IF EXISTS source_stream_version;
