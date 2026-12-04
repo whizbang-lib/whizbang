@@ -213,4 +213,34 @@ public class StalledTestMonitorTests {
 
     await Assert.That(monitor).IsNotNull();
   }
+
+  [Test]
+  public async Task FromEnvironment_ReadsTheQuietPeriodAndDirectoryTheRunSetAsync() {
+    var read = new List<string>();
+    using var monitor = ReportStalledTestsAttribute.FromEnvironment(name => {
+      read.Add(name);
+      return name == ReportStalledTestsAttribute.AFTER_VARIABLE ? "5m" : null;
+    }, new FakeTimeProvider());
+
+    await Assert.That(monitor).IsNotNull();
+    await Assert.That(read).IsEquivalentTo([ReportStalledTestsAttribute.AFTER_VARIABLE, ReportStalledTestsAttribute.DIRECTORY_VARIABLE]);
+  }
+
+  [Test]
+  public async Task FromEnvironment_NothingSet_TurnsTheReportOffAsync() {
+    await Assert.That(ReportStalledTestsAttribute.FromEnvironment(_ => null, new FakeTimeProvider())).IsNull();
+  }
+
+  [Test]
+  public async Task TheReceiverEveryModuleCarries_TakesItsMonitorFromTheRunsSettingsAsync() {
+    // The parameterless receiver is the one the assembly attribute creates; its monitor is the process's, from the
+    // run's settings, so this only checks that it reaches it without failing the test it observes.
+    var receiver = new ReportStalledTestsAttribute();
+    var context = TestContext.Current!;
+
+    await Assert.That(async () => {
+      await receiver.OnTestStart(context);
+      await receiver.OnTestEnd(context);
+    }).ThrowsNothing();
+  }
 }
