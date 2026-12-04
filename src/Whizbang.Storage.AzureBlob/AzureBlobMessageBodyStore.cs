@@ -156,7 +156,8 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
     try {
       var response = await blobClient.DownloadStreamingAsync(cancellationToken: cancellationToken);
       await using var content = response.Value.Content;
-      return (await _readAtMostAsync(content, claim, cancellationToken), response.Value.Details?.Metadata);
+      // The service always returns the blob's properties with its content, so Details is never null.
+      return (await _readAtMostAsync(content, claim, cancellationToken), response.Value.Details.Metadata);
     } catch (RequestFailedException ex) when (ex.Status == 404) {
       throw new InvalidOperationException(
         $"Body not found at '{claim.StorageKey}' in container '{_options.ContainerName}'. " +
@@ -179,7 +180,8 @@ public sealed class AzureBlobMessageBodyStore : IMessageBodyStore {
     var pages = _containerClient.GetBlobsAsync(new GetBlobsOptions { Traits = BlobTraits.Metadata }, cancellationToken);
     await foreach (var blob in pages.ConfigureAwait(false)) {
       yield return new StoredMessageBody(
-        blob.Name, MessageBodyCipherDescriptorCodec.Decode(_storedCipher(blob.Metadata)), blob.Properties.ETag?.ToString() ?? string.Empty);
+        // A listed blob always carries its ETag; the version is that ETag's text.
+        blob.Name, MessageBodyCipherDescriptorCodec.Decode(_storedCipher(blob.Metadata)), blob.Properties.ETag.ToString());
     }
   }
 
