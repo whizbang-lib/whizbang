@@ -85,7 +85,8 @@ Describe 'Every test suite takes a hang dump (#2402)' {
       $upload[0].If | Should -Match 'failure\(\)'
       $upload[0].If | Should -Match 'cancelled\(\)' # review-checks:allow (GitHub expression function name)
       $text = $upload[0].Text -join "`n"
-      foreach ($glob in 'TestResults/*_hang.dmp', 'TestResults/*_hang.log', 'tests/**/TestResults/*_hang.dmp', 'tests/**/TestResults/*_hang.log', 'samples/**/TestResults/*_hang.dmp', 'samples/**/TestResults/*_hang.log') {
+      # TestResults/*_stalled.log: the tests a stalled module was still running, which it writes itself (#2733).
+      foreach ($glob in 'TestResults/*_hang.dmp', 'TestResults/*_hang.log', 'tests/**/TestResults/*_hang.dmp', 'tests/**/TestResults/*_hang.log', 'samples/**/TestResults/*_hang.dmp', 'samples/**/TestResults/*_hang.log', 'TestResults/*_stalled.log') {
         $text | Should -Match ([regex]::Escape($glob))
       }
       $upload[0].Index | Should -BeGreaterThan ($Runs | Measure-Object -Property Index -Maximum).Maximum
@@ -115,6 +116,10 @@ Describe 'The hang dump fires under dotnet test (#2402)' {
     $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
     foreach ($a in 'test', '--root-directory', $Out, '--test-modules', $module, '--hangdump', '--hangdump-timeout', '5s') { $psi.ArgumentList.Add($a) }
     $psi.WorkingDirectory = $shapes
+    # The module's own stall report (tests/StalledTestReport.cs, compiled into HangRunner as into every test module):
+    # on before the hang dump fires, so it is written while the hung test still runs (#2733).
+    $psi.Environment['WHIZBANG_STALLED_TEST_REPORT_AFTER'] = '2s'
+    $psi.Environment['WHIZBANG_STALLED_TEST_REPORT_DIRECTORY'] = $Results
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $process = [System.Diagnostics.Process]::Start($psi)
@@ -144,5 +149,16 @@ Describe 'The hang dump fires under dotnet test (#2402)' {
   It 'writes the dump and its test list to TestResults in the working directory, where the suites upload them from' {
     @(Get-ChildItem -Path $Results -Filter '*_hang.dmp' -ErrorAction SilentlyContinue).Count | Should -Be 1
     @(Get-ChildItem -Path $Results -Filter '*_hang.log' -ErrorAction SilentlyContinue).Count | Should -Be 1
+  }
+
+  # The platform prints its list only after it names the dump file, and naming it can throw (#2733: a
+  # BadImageFormatException reading the entry assembly's attributes, about one run in six with the CI suites' options),
+  # which aborts the module with no list at all. The module's own report does not depend on the platform.
+  It 'names the test still running in the module''s own stall report, whatever becomes of the dump' {
+    $reports = @(Get-ChildItem -Path $Results -Filter 'HangRunner_*_stalled.log' -ErrorAction SilentlyContinue)
+    $reports.Count | Should -Be 1 -Because "the run wrote:`n$((Get-ChildItem -Path $Results -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join "`n")`n$Output"
+    $text = Get-Content -LiteralPath $reports[0].FullName -Raw
+    $text | Should -Match 'No test in this module has started or finished for 00:00:02'
+    $text | Should -Match 'HangRunner\.Hang\.NeverCompletesAsync'
   }
 }

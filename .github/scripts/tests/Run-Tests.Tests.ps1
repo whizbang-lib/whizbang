@@ -85,6 +85,12 @@ case "$1" in
     else
       mkdir -p TestResults && echo '<TestRun />' > TestResults/cwd.trx
     fi
+    # The stalled-test report settings the modules inherit (#2733), and the report a stalled module writes.
+    echo "stall-report after=$WHIZBANG_STALLED_TEST_REPORT_AFTER directory=$WHIZBANG_STALLED_TEST_REPORT_DIRECTORY" >> "$FAKE_LOG"
+    if [ -n "$FAKE_STALL_REPORT" ] && [ -n "$WHIZBANG_STALLED_TEST_REPORT_DIRECTORY" ]; then
+      mkdir -p "$WHIZBANG_STALLED_TEST_REPORT_DIRECTORY"
+      echo "$FAKE_STALL_REPORT" > "$WHIZBANG_STALLED_TEST_REPORT_DIRECTORY/A.Tests_99_stalled.log"
+    fi
     if [ -n "$FAKE_TEST_OUTPUT" ]; then cat "$FAKE_TEST_OUTPUT"; fi
     exit "${FAKE_TEST_EXIT:-0}";;
   run)
@@ -144,12 +150,12 @@ esac
   # $TestOutput and exits $TestExitCode. $Frameworks is what the build targets, ';'-separated as MSBuild
   # prints it (net10.0 when empty). Returns the exit code, the combined output and the fake's call log.
   function Invoke-RunTests {
-    param([string]$Repo, [string[]]$Arguments, [string]$TestOutput = '', [int]$TestExitCode = 0, [switch]$BuildWritesNothing, [string]$Frameworks = '')
+    param([string]$Repo, [string[]]$Arguments, [string]$TestOutput = '', [int]$TestExitCode = 0, [switch]$BuildWritesNothing, [string]$Frameworks = '', [string]$StallReport = '')
     $outputFile = Join-Path $Repo '.fake' 'test-output.txt'
     $log = Join-Path $Repo '.fake' 'calls.log'
     Set-Content -LiteralPath $outputFile -Value $TestOutput
     Set-Content -LiteralPath $log -Value ''
-    $saved = @{ PATH = $env:PATH; FAKE_LOG = $env:FAKE_LOG; FAKE_REPO = $env:FAKE_REPO; FAKE_TEST_OUTPUT = $env:FAKE_TEST_OUTPUT; FAKE_TEST_EXIT = $env:FAKE_TEST_EXIT; FAKE_BUILD_NO_OUTPUT = $env:FAKE_BUILD_NO_OUTPUT; FAKE_FRAMEWORKS = $env:FAKE_FRAMEWORKS; GITHUB_ACTIONS = $env:GITHUB_ACTIONS }
+    $saved = @{ PATH = $env:PATH; FAKE_LOG = $env:FAKE_LOG; FAKE_REPO = $env:FAKE_REPO; FAKE_TEST_OUTPUT = $env:FAKE_TEST_OUTPUT; FAKE_TEST_EXIT = $env:FAKE_TEST_EXIT; FAKE_BUILD_NO_OUTPUT = $env:FAKE_BUILD_NO_OUTPUT; FAKE_FRAMEWORKS = $env:FAKE_FRAMEWORKS; GITHUB_ACTIONS = $env:GITHUB_ACTIONS; FAKE_STALL_REPORT = $env:FAKE_STALL_REPORT; WHIZBANG_STALLED_TEST_REPORT_AFTER = $env:WHIZBANG_STALLED_TEST_REPORT_AFTER; WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY }
     try {
       $env:PATH = "$(Join-Path $Repo '.fake' 'bin')$([IO.Path]::PathSeparator)$($saved.PATH)"
       $env:FAKE_LOG = $log
@@ -159,6 +165,7 @@ esac
       $env:FAKE_BUILD_NO_OUTPUT = if ($BuildWritesNothing) { '1' } else { $null }
       $env:FAKE_FRAMEWORKS = if ($Frameworks) { $Frameworks } else { $null }
       $env:GITHUB_ACTIONS = $null
+      $env:FAKE_STALL_REPORT = if ($StallReport) { $StallReport } else { $null }
       Push-Location $Repo
       try {
         $out = & pwsh -NoProfile -File (Join-Path $Repo 'scripts' 'Run-Tests.ps1') @Arguments 2>&1 | Out-String
@@ -358,6 +365,59 @@ Test run summary: Passed! - A.Tests.dll (net10.0|arm64)
     $r.ExitCode | Should -Not -Be 0
     $r.Output | Should -Match '-Coverage and -ModuleCoverage are alternatives'
     $r.Output | Should -Not -Match 'ScriptHalted'
+  }
+}
+
+# A module that stops making progress is ended by the platform's hang dump, which names the tests still running only
+# after it names the dump file; when that throws (#2733) the process aborts and the hung test goes unnamed. So with a
+# hang dump every module also reports its own stalls (tests/StalledTestReport.cs) after half the timeout, to
+# TestResults under the repository root, and the run prints what they wrote.
+Describe 'Run-Tests.ps1 has stalled modules name their running tests (#2733)' -Skip:$NoPosixShell {
+  BeforeAll {
+    $script:Passing = @'
+Test run summary: Passed! - A.Tests.dll (net10.0|arm64)
+  total: 3
+  failed: 0
+  succeeded: 3
+  skipped: 0
+'@
+  }
+
+  It 'turns the report on for every module after half the hang dump timeout' {
+    $repo = New-FakeRepo -TestType 'Component'
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'Component', '-Configuration', 'Release', '-NoBuild', '-HangDumpTimeout', '10m') -TestOutput $Passing
+    $results = Join-Path $repo 'TestResults'
+    ($r.Calls -join "`n") | Should -Match "(?m)^stall-report after=300s directory=$([regex]::Escape($results))$"
+    $r.ExitCode | Should -Be 0
+  }
+
+  It 'leaves the report off without a hang dump, even when the calling shell had it on' {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $env:WHIZBANG_STALLED_TEST_REPORT_AFTER = '1s'
+    $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = '/somewhere/else'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'Unit', '-Configuration', 'Release', '-NoBuild') -TestOutput $Passing
+    ($r.Calls -join "`n") | Should -Match '(?m)^stall-report after= directory=$' -Because 'the test step must have run with the report off'
+  }
+
+  It 'prints what a stalled module wrote, in <Mode> mode' -ForEach @(@{ Mode = 'Component' }, @{ Mode = 'AiComponent' }) {
+    $repo = New-FakeRepo -TestType 'Component'
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', $Mode, '-Configuration', 'Release', '-NoBuild', '-HangDumpTimeout', '10m') -TestOutput $HangDumpOutput -TestExitCode 134 -StallReport '  [00:07:00] Ns.Class.NeverFinishesAsync'
+    $r.Output | Should -Match 'A\.Tests_99_stalled\.log'
+    $r.Output | Should -Match 'Ns\.Class\.NeverFinishesAsync'
+    $r.ExitCode | Should -Not -Be 0
+  }
+
+  It 'removes a report an earlier run left before it starts' {
+    $repo = New-FakeRepo -TestType 'Component'
+    Set-Built $repo 'Release'
+    New-Item -ItemType Directory -Path (Join-Path $repo 'TestResults') | Out-Null
+    Set-Content -LiteralPath (Join-Path $repo 'TestResults' 'Old.Tests_1_stalled.log') -Value '  [00:09:00] Ns.Old.FromYesterdayAsync'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'Component', '-Configuration', 'Release', '-NoBuild', '-HangDumpTimeout', '10m') -TestOutput $Passing
+    $r.Output | Should -Not -Match 'FromYesterdayAsync'
+    Test-Path -LiteralPath (Join-Path $repo 'TestResults' 'Old.Tests_1_stalled.log') | Should -BeFalse
   }
 }
 

@@ -6,6 +6,11 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The stall report every test module under tests/ compiles in (tests/Directory.Build.props), so the suite test
+         proves it names the hung test under `dotnet test` (#2733). -->
+    <Compile Include="../../../../../tests/StalledTestReport.cs" Link="StalledTestReport.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
   </ItemGroup>
