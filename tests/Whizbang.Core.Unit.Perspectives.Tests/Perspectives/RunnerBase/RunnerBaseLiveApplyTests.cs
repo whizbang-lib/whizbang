@@ -353,20 +353,16 @@ public class RunnerBaseLiveApplyTests {
   }
 
   [Test]
-  public async Task AFailedApply_SavesItsPartialProgress_AndAFailedSaveIsThrownInItsPlaceAsync() {
+  public async Task AFlushThatFailsAfterTheWrite_IsRethrown_AndNotAnsweredWithASecondWriteAsync() {
     var harness = new RbHarness();
     harness.Rows.FlushFails = new InvalidOperationException("flush failed");
-    harness.Rows.WriteFails = null;
     var marked = harness.Add(harness.Marked("a"));
-    harness.Rows.BeforeWrite = _ => {
-      if (harness.Rows.Writes > 1) {
-        harness.Rows.WriteFails = new TimeoutException("save failed");
-      }
-    };
 
     await Assert.That(async () => await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [marked]))
-      .Throws<TimeoutException>();
-    await Assert.That(harness.Log.Count(LogLevel.Warning, "Failed to save partial progress")).IsEqualTo(1);
+      .Throws<InvalidOperationException>();
+    await Assert.That(harness.Rows.Writes).IsEqualTo(1)
+      .Because("a failure after the row write began is the write's, so no partial progress is saved over it (#2805)");
+    await Assert.That(harness.Log.Count(LogLevel.Warning, "[diag.write.failed]")).IsEqualTo(1);
   }
 
   [Test]
