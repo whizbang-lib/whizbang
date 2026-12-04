@@ -16,8 +16,9 @@ namespace Whizbang.Core.Messaging;
 /// <strong>Layout:</strong> the shared derived layout (see <see cref="DerivedIdentity"/>) at the cause's position: the
 /// handled message's first 80 bits, the message's ordinal among the messages of this kind the handling has created, then
 /// the low 36 bits of SHA-256 over the UTF-8 canonical string
-/// <c>whizbang.sent-message.in-handling.v1\n{cause:N}\n{service}\n{handler}\n{type}\n{ordinal}</c>. It sorts with the
-/// handling, the handling's sends sort in the order it made them, and it stays a version 7 id.
+/// <c>whizbang.sent-message.in-handling.v1\n{cause:N}\n{service}\n{handler}\n{type}\n{ordinal}</c>. It stays a version 7
+/// id near its cause in every index, and one handling's sends sort by their ordinals among themselves; an id orders
+/// nothing beyond that (#2801).
 /// </para>
 /// <para>
 /// An event a handling creates takes <see cref="EmissionIdentity"/> on the handling's emission ordinals instead. These

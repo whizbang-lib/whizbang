@@ -7,8 +7,8 @@ using System.Text;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// The one layout for ids the framework derives instead of mints. A derived id sorts where its source sorts, then by
-/// its ordinal within the derivation, and is repeatable: the same inputs always produce the same id.
+/// The one layout for ids the framework derives instead of mints. A derived id keeps its source's position (its first
+/// 80 bits), then its ordinal within the derivation, and is repeatable: the same inputs always produce the same id.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -21,17 +21,21 @@ namespace Whizbang.Core.Messaging;
 ///  bits  92..127  SHA-256 of the canonical string
 /// </code>
 /// <para>
-/// Events are versioned, claimed and applied in id order. Keeping the source's millisecond alone was not enough:
-/// two sources issued in the same millisecond differ only in the counter, so ids that replaced it with hash bits
-/// sorted in random order, and two commands sent back to back on one stream could have their events versioned
-/// the other way round. Keeping the counter preserves the source order; the ordinal then orders the several ids
-/// one source derives (a handler's emissions, a composite's children).
+/// <strong>An id is identity, never a stream position (#2801).</strong> Keeping the source's millisecond and counter
+/// keeps a derived id near its source in every index, and the ordinal orders the several ids one source derives (a
+/// handler's emissions, a composite's children) among themselves. It orders nothing across derivations: a derived id
+/// replaces its source's ordinal with its own, so every level of a cascade collapses onto the root's prefix, and the
+/// ids two nested handlings derive (each counting from zero) sort by their hash bits, which are random. A stream is
+/// versioned in emission order where it is written and placed by its origin's positions where it is received (#2800);
+/// no ordering decision reads an id except as the last tie-break.
 /// </para>
 /// <para>
 /// Past ordinal 4095 the field saturates: the ids still sort after every lower ordinal and stay unique, because
 /// the hash covers the full ordinal, but their order among themselves is the hash's. The hash also separates
 /// derivations that share a source and an ordinal (two handlers of one message): 36 bits, so a collision needs
-/// about 2^36 such pairs.
+/// about 2^36 such pairs. Two nested handlings never derive from the same canonical string (it names the source message
+/// in full, and each handling's source is a different message), so their ids differ unless those 36 hash bits collide
+/// between two ids that also share the root's prefix and an ordinal.
 /// </para>
 /// <para>
 /// Used by <see cref="EmissionIdentity"/> (a handler's emissions), <see cref="CompositeChildIdentity"/> (a
