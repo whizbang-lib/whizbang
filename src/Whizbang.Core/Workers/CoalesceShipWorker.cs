@@ -276,7 +276,9 @@ public sealed partial class CoalesceShipWorker(
       InnerStreamIds = [.. batch.Singles.Select(m => m.StreamId ?? Guid.Empty)],
       // #1628: each single's position in this service's commit lane rides the wire, so each child carries the
       // sequence a direct delivery of its single would, not the composite's (zero: a composite is never event-stored).
-      InnerCommitSequences = [.. batch.Singles.Select(m => m.SourceCommitSequence)]
+      InnerCommitSequences = [.. batch.Singles.Select(m => m.SourceCommitSequence)],
+      // #2800: and each single's stream version, so a child of a single folded before its stamp still has a position.
+      InnerStreamVersions = [.. batch.Singles.Select(m => m.SourceStreamVersion)]
     };
   }
 
