@@ -23,12 +23,26 @@ namespace Whizbang.Storage.AzureBlob.Tests;
 /// <docs>fundamentals/security/cryptography#rewrap-command</docs>
 public class AzureBlobStoredDescriptorFailureTests {
 
+  private static AzureBlobMessageBodyStore _store(int status) => new(
+    "refusing",
+    new AzureBlobOffloadOptions { ConnectionString = "UseDevelopmentStorage=true", ContainerName = "refusing" },
+    new RefusingContainerClient(status));
+
+  [Test]
+  [Arguments(404)]
+  [Arguments(412)]
+  public async Task Replace_ABlobGoneOrChangedSinceItWasListed_IsAConflict_NotAnErrorAsync(int status) {
+    var descriptor = new MessageBodyCipherDescriptor("kv", AesGcmEnvelopeCipher.ALGORITHM, "kek-2", new byte[12], new byte[60]);
+
+    var replaced = await _store(status).ReplaceCipherDescriptorAsync(new StoredMessageBody("2026/12/04/a.bin", descriptor, "\"0x1\""), descriptor);
+
+    await Assert.That(replaced).IsFalse()
+      .Because("a deleted or changed blob is a conflict the re-wrap reports, and a later run settles it");
+  }
+
   [Test]
   public async Task Replace_AFailureOtherThanGoneOrChanged_ReachesTheCallerAsync() {
-    var store = new AzureBlobMessageBodyStore(
-      "refusing",
-      new AzureBlobOffloadOptions { ConnectionString = "UseDevelopmentStorage=true", ContainerName = "refusing" },
-      new RefusingContainerClient());
+    var store = _store(403);
     var descriptor = new MessageBodyCipherDescriptor("kv", AesGcmEnvelopeCipher.ALGORITHM, "kek-2", new byte[12], new byte[60]);
 
     var ex = await Assert.That(async () => await store.ReplaceCipherDescriptorAsync(new StoredMessageBody("2026/12/04/a.bin", descriptor, "\"0x1\""), descriptor))
@@ -37,13 +51,14 @@ public class AzureBlobStoredDescriptorFailureTests {
     await Assert.That(ex!.Status).IsEqualTo(403);
   }
 
-  /// <summary>A container whose blobs refuse every request with 403, as an account key without write access would.</summary>
-  private sealed class RefusingContainerClient : BlobContainerClient {
-    public override BlobClient GetBlobClient(string blobName) => new RefusingBlobClient();
+  /// <summary>A container whose blobs refuse every request with one status: 403 as an account key without write access
+  /// would, 404 for a deleted blob, 412 for a blob changed since it was listed.</summary>
+  private sealed class RefusingContainerClient(int status) : BlobContainerClient {
+    public override BlobClient GetBlobClient(string blobName) => new RefusingBlobClient(status);
   }
 
-  private sealed class RefusingBlobClient : BlobClient {
+  private sealed class RefusingBlobClient(int status) : BlobClient {
     public override Task<Response<BlobProperties>> GetPropertiesAsync(BlobRequestConditions? conditions = null, CancellationToken cancellationToken = default) =>
-      throw new RequestFailedException(403, "This request is not authorized to perform this operation.");
+      throw new RequestFailedException(status, "The request was refused.");
   }
 }
