@@ -195,7 +195,8 @@ public sealed partial class PostgresReceivedStreamResequencer(
     if (streams.Length > 0) {
       await using var read = new NpgsqlCommand(
         "SELECT stream_id, event_id, version, COALESCE(origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid), "
-        + $"COALESCE(origin_commit_sequence, 0) FROM {_prefix}wh_event_store WHERE stream_id = ANY($1) ORDER BY stream_id, version",
+        + $"COALESCE(origin_commit_sequence, 0), origin_stream_version FROM {_prefix}wh_event_store WHERE stream_id = ANY($1) "
+        + "ORDER BY stream_id, version",
         connection, transaction);
       read.Parameters.Add(new NpgsqlParameter { Value = streams, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
       await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -204,7 +205,10 @@ public sealed partial class PostgresReceivedStreamResequencer(
         if (!events.TryGetValue(stream, out var list)) {
           events[stream] = list = [];
         }
-        list.Add(new StoredStreamEvent(reader.GetGuid(1), reader.GetInt32(2), reader.GetGuid(3), reader.GetInt64(4)));
+        // #2800: the origin stream version places an event received before its stamp, as the receive chain stored it.
+        list.Add(new StoredStreamEvent(reader.GetGuid(1), reader.GetInt32(2), reader.GetGuid(3), reader.GetInt64(4)) {
+          OriginStreamVersion = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
+        });
       }
     }
     var plans = new Dictionary<Guid, IReadOnlyList<ResequencedEvent>>();
