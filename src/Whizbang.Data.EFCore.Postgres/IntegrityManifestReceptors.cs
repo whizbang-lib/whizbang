@@ -345,6 +345,10 @@ public sealed partial class IntegrityManifestRequestReceptor(
           RequestedEventTypes = message.Level == ManifestLevel.Streams ? eventTypes : null,
           NothingSettledAbove = nothingSettledAbove,
           ReceivedFromRequester = receivedFromRequester,
+          // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
+          PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
+            ? message.ResumeAfterStreamId ?? Guid.Empty
+            : null,
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -631,6 +635,15 @@ public sealed partial class IntegrityManifestReceptor(
     message.Level == ManifestLevel.Streams && message.ResumeAfterStreamId is not null && message.RequestedEventTypes is { Count: > 0 };
 
   /// <summary>
+  /// #2815: a windowed stream-level re-check page, in one chunk, that names the types it was asked for and states the
+  /// stream it starts after. With its resume cursor, those bound the streams it covered, so a stream inside them it does
+  /// not name holds nothing at the origin in the window.
+  /// </summary>
+  private static bool _judgesUnnamed(IntegrityManifest message) =>
+    message.Recheck && message.Level == ManifestLevel.Streams && message.ComputedThrough is not null && message.ChunkCount == 1
+    && message.PageAfterStreamId is not null && message.RequestedEventTypes is { Count: > 0 };
+
+  /// <summary>
   /// #2702: a stream-level re-check answer that is the whole answer (one chunk, no cursor) and names the types it was
   /// asked for. Its silence about a stream is then an answer: the origin holds nothing of it the re-check covered.
   /// </summary>
@@ -734,13 +747,22 @@ public sealed partial class IntegrityManifestReceptor(
     message = exclusions.Message;
 
     // #2702: a complete re-check answer heals the rows whose bucket neither side holds; with no digest left, that is all.
+    // #2815: a page that states its stream bounds leaves its silence to the store, which judges it by each row's window.
     var absentHealed = 0;
-    if (_isCompleteRecheck(answered)) {
-      absentHealed = await _healAbsentOnBothSidesAsync(services, coordinator, answered,
-        t => keeps(t) && !ownership.IsNotAuthoritative(t, answered.OriginServiceId, ownDomains), cancellationToken).ConfigureAwait(false);
+    var compares = (Predicate<string>)(t => keeps(t) && !ownership.IsNotAuthoritative(t, answered.OriginServiceId, ownDomains));
+    if (_isCompleteRecheck(answered) && !_judgesUnnamed(answered)) {
+      absentHealed = await _healAbsentOnBothSidesAsync(services, coordinator, answered, compares, cancellationToken).ConfigureAwait(false);
       if (message.Digests.Count == 0) {
         services.GetService<StreamIntegrityMetrics>()?.LedgerRowsRecheckCleared.Add(absentHealed,
           new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
+        return;
+      }
+    } else if (_judgesUnnamed(answered) && message.Digests.Count == 0) {
+      var (cleared, _) = await _proveRecheckWindowAsync(services, coordinator, answered, [], compares, cancellationToken)
+        .ConfigureAwait(false);
+      services.GetService<StreamIntegrityMetrics>()?.LedgerRowsRecheckCleared.Add(cleared,
+        new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
+      if (!_continuesAWalk(message)) {
         return;
       }
     }
@@ -900,6 +922,16 @@ public sealed partial class IntegrityManifestReceptor(
     // #2115: the rows this comparison removed, which a re-check's answer counts (a ledger that cannot say what it removed
     // counts nothing, never a guess).
     var rowsCleared = absentHealed;
+    if (message.Recheck && message.ComputedThrough is not null) {
+      // #2815: a windowed re-check proves its buckets over its slice only; the store heals the rows the slice covers and
+      // moves the rest on, by each row's own window. A store that cannot is left the heals below, as before.
+      var (proven, byStore) = await _proveRecheckWindowAsync(services, coordinator, answered, healedKeys, compares, cancellationToken)
+        .ConfigureAwait(false);
+      rowsCleared += proven;
+      if (byStore) {
+        healedKeys.Clear();
+      }
+    }
     if (undecidedKeys.Count > 0) {
       // Forgotten without a heal age: the bucket did not heal, it stopped being a confirmed deficit. Only the number of
       // rows removed is read back, for the re-check's count.
@@ -1743,6 +1775,50 @@ public sealed partial class IntegrityManifestReceptor(
     _recordHeals(services, ages);
     return ages?.Count ?? 0;
   }
+
+  /// <summary>
+  /// #2815: asks the store what a windowed re-check answer proves of the origin's rows
+  /// (<see cref="IWorkCoordinator.IntegrityProveRecheckWindowAsync"/>): the <paramref name="matched"/> buckets, and, on a
+  /// page that states its stream bounds, the rows of the asked types this service compares whose stream the page did not
+  /// name. Each heal is recorded on the heal histogram. A store that cannot prove a slice leaves the matched buckets to
+  /// the caller's heal, and, for a complete answer, heals by absence as #2702 does.
+  /// </summary>
+  /// <returns>The rows removed, and whether the store decided the matched buckets.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.RecheckWalk.cs</tests>
+  private async Task<(int Cleared, bool ByStore)> _proveRecheckWindowAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, IntegrityManifest answered,
+      List<IntegrityRepairLedger.DivergenceKey> matched, Predicate<string> compares, CancellationToken cancellationToken) {
+    var judgesUnnamed = _judgesUnnamed(answered);
+    List<string> unnamed = judgesUnnamed ? [.. answered.RequestedEventTypes!.Where(t => compares(t))] : [];
+    if (matched.Count == 0 && unnamed.Count == 0) {
+      return (0, true);   // nothing to prove, and nothing for any other heal either.
+    }
+    var outcome = await coordinator.IntegrityProveRecheckWindowAsync(new IntegrityRecheckWindowProof {
+      OriginServiceId = answered.OriginServiceId,
+      Since = answered.SinceSequence ?? 0,
+      Through = answered.ComputedThrough!.Value,
+      Matched = [.. matched],
+      UnnamedTypes = unnamed,
+      PageAfterStreamId = judgesUnnamed ? answered.PageAfterStreamId : null,
+      PageThroughStreamId = answered.ResumeAfterStreamId,
+      PresentStreams = [.. answered.Digests.Select(d => d.StreamId).Distinct()],
+    }, cancellationToken).ConfigureAwait(false);
+    if (outcome is null) {
+      var absent = judgesUnnamed && _isCompleteRecheck(answered)
+        ? await _healAbsentOnBothSidesAsync(services, coordinator, answered, compares, cancellationToken).ConfigureAwait(false)
+        : 0;
+      return (absent, false);
+    }
+    _recordHeals(services, outcome.HealAges);
+    LogRecheckWindowProven(logger, answered.OriginServiceName, answered.SinceSequence ?? 0, answered.ComputedThrough.Value,
+      outcome.HealAges.Count, outcome.Advanced);
+    return (outcome.HealAges.Count, true);
+  }
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Re-check of '{OriginServiceName}' proved [{Since}, {Through}): {Healed} row(s) healed, {Advanced} row(s) moved on to the rest of their window (#2815)")]
+  private static partial void LogRecheckWindowProven(ILogger logger, string originServiceName, long since, long through, int healed, int advanced);
 
   /// <summary>
   /// #2699: the comparison proved the whole consumed surface through <paramref name="through"/>, so every type-lane row

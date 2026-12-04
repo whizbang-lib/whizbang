@@ -1790,6 +1790,62 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_prove_recheck_window</c> (migration 907). Null on any failure (logged): nothing
+  /// is healed or moved, and the next re-check asks again.</remarks>
+  public async Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+      IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(proof);
+    try {
+      return await _withCoordinatorCommandAsync<IntegrityRecheckWindowOutcome?>(async (cmd, schema) => {
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+        cmd.CommandText = "SELECT healed, age_seconds, was_open FROM " +
+          $"{BuildSchemaQualifiedName(schema, "wh_integrity_prove_recheck_window")}(@p_origin_service_id,@p_since,@p_through," +
+          "@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_unnamed_types,@p_page_after,@p_page_through,@p_present_streams)";
+#pragma warning restore S2077
+        _bindDivergenceKeyArrays((Npgsql.NpgsqlCommand)cmd, proof.OriginServiceId, proof.Matched);
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Since });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Through });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_unnamed_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = proof.UnnamedTypes.ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_page_after", NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)proof.PageAfterStreamId ?? DBNull.Value
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_page_through", NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)proof.PageThroughStreamId ?? DBNull.Value
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_present_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = proof.PresentStreams.ToArray()
+        });
+        var ages = new List<double>();
+        var advanced = 0;
+        var closed = 0;
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+          while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+            if (!reader.GetBoolean(0)) {
+              advanced++;
+              continue;
+            }
+            ages.Add(reader.GetDouble(1));
+            closed += reader.GetBoolean(2) ? 1 : 0;
+          }
+        }
+        _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
+        return new IntegrityRecheckWindowOutcome(ages, advanced);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next re-check asks again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_prove_recheck_window failed for origin {OriginServiceId}; its rows stay as they are until the next re-check.",
+        proof.OriginServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call to <c>wh_integrity_stored_digests_match</c> (migration 855), which reads <c>wh_stream_digests</c>
   /// by primary key. Null on any failure (logged): nothing is proven, and the rows stay for the next re-check.</remarks>
   public async Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
