@@ -124,9 +124,10 @@ public class CursorGenerationSqlTests : EFCoreTestBase {
 
     await Assert.That(await _cursorStateAsync(stream)).IsEqualTo($"{e[0]} {2 | REWIND_REQUIRED} {e[2]}");
 
-    await _coordinatorReportAsync(_completion(stream, e[1], generation: 1));
+    await _coordinatorReportAsync(_completion(stream, e[2], generation: 1));
 
-    await Assert.That(await _cursorStateAsync(stream)).IsEqualTo($"{e[1]} 2 ");
+    await Assert.That(await _cursorStateAsync(stream)).IsEqualTo($"{e[2]} 2 ")
+      .Because("a run that read the current generation and reached the trigger settles the flag (#2366 keeps it until then)");
   }
 
   /// <summary>Lock-in: a completion that names no generation (an older instance in a rolling deploy) is written as before.</summary>

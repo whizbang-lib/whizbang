@@ -6400,7 +6400,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         completion.StreamId, completion.PerspectiveName,
         completion.LastEventId, completion.ProcessedEventIds,
         (short)completion.Status, Error: null,
-        completion.ReplayedThroughCommitSequence),
+        completion.ReplayedThroughCommitSequence, completion.Generation),
       cancellationToken);
 
     await _logCheckpointDiagnosticAsync(completion.StreamId, completion.PerspectiveName, cancellationToken);
@@ -6413,14 +6413,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
     Guid StreamId, string PerspectiveName, Guid LastEventId,
     Guid[] ProcessedEventIds,
     short Status, string? Error,
-    long? ReplayedThroughCommitSequence);
+    long? ReplayedThroughCommitSequence, long? Generation = null);
 
   /// <summary>
   /// Executes the complete_perspective_cursor_work SQL function within a managed transaction.
   /// Creates a new transaction if one does not already exist on the DbContext.
   /// </summary>
   private async Task _executeCursorCompletionAsync(CursorCompletionWrite write, CancellationToken cancellationToken) {
-    var (streamId, perspectiveName, lastEventId, processedEventIds, status, error, replayedThroughCommitSequence) = write;
+    var (streamId, perspectiveName, lastEventId, processedEventIds, status, error, replayedThroughCommitSequence, generation) = write;
     var transaction = _dbContext.Database.CurrentTransaction;
     var needsCommit = transaction == null;
 
@@ -6432,7 +6432,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var schema = _resolveSchema(typeof(OutboxRecord));
       var functionName = BuildSchemaQualifiedName(schema, "complete_perspective_cursor_work");
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant; parameters use EF Core positional placeholders ({0}..{6})
-      var sql = $"SELECT {functionName}({{0}}, {{1}}, {{2}}, {{3}}::jsonb, {{4}}, {{5}}::text, {{6}}::bigint)";
+      var sql = $"SELECT {functionName}({{0}}, {{1}}, {{2}}, {{3}}::jsonb, {{4}}, {{5}}::text, {{6}}::bigint, {{7}}::bigint)";
 #pragma warning restore S2077
 
       // Serialize ProcessedEventIds as JSON string for the JSONB parameter (AOT-safe)
@@ -6443,7 +6443,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       await _dbContext.Database.ExecuteSqlRawAsync(
         sql,
         // #2366: the replay frontier, stored on the cursor; a typed null when the run was not a replay.
-        [streamId, perspectiveName, lastEventId, processedEventIdsJson, status, error!, replayedThroughCommitSequence!],
+        [streamId, perspectiveName, lastEventId, processedEventIdsJson, status, error!, replayedThroughCommitSequence!, generation!],
         cancellationToken);
 
       if (needsCommit && transaction != null) {
@@ -6569,7 +6569,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var sql = "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, "
             + "c.rewind_trigger_event_id, e.commit_sequence AS last_commit_sequence, "
             // #2366: the frontier a completed replay read through, from the live cursor.
-            + "lc.replayed_through_commit_sequence "
+            + "lc.replayed_through_commit_sequence, "
+            // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
+            + "lc.generation "
             + $"FROM {resumeCursors}(ARRAY[{{0}}]::uuid[], {{1}}) c "
             + $"LEFT JOIN {eventStoreTable} e ON e.event_id = c.last_event_id "
             + $"LEFT JOIN {cursorsTable} lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -6591,7 +6593,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       Status = (PerspectiveProcessingStatus)result.Status,
       RewindTriggerEventId = result.RewindTriggerEventId,
       LastCommitSequence = result.LastCommitSequence,
-      ReplayedThroughCommitSequence = result.ReplayedThroughCommitSequence
+      ReplayedThroughCommitSequence = result.ReplayedThroughCommitSequence,
+      Generation = result.Generation
     };
   }
 
@@ -6841,8 +6844,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
 
     var schema = _resolveSchema(typeof(OutboxRecord));
-    // 576 (#2551): the read that carries each event's version, its stream position.
-    var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_in_stream_order");
+    // 576 (#2551): the read that carries each event's version, its stream position. 899 (#2788): and each row's cursor
+    // generation, which the drain compares with the cursor it holds.
+    var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_with_cursor_generation");
 
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
@@ -6908,6 +6912,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     // 576 (#2551): the event's version, its stream position.
     var versionOrdinal = reader.GetOrdinal("out_version");
+    var generationOrdinal = reader.GetOrdinal("out_cursor_generation");
     var eventDataOrdinal = reader.GetOrdinal("out_event_data");
     while (await reader.ReadAsync(cancellationToken)) {
       // AOT-safe: read columns by ordinal, parse event_data as string
@@ -6940,6 +6945,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
           : 0,
         IsFirstInStream = firstInStreamOrdinal >= 0 && reader.GetBoolean(firstInStreamOrdinal),
         Version = reader.GetInt64(versionOrdinal),
+        CursorGeneration = await reader.IsDBNullAsync(generationOrdinal, cancellationToken).ConfigureAwait(false)
+          ? null
+          : reader.GetInt64(generationOrdinal),
       });
     }
 
@@ -7622,6 +7630,10 @@ internal class CheckpointDiagnostic {
 /// Used by GetPerspectiveCursorAsync.
 /// </summary>
 internal class CursorQueryResult {
+  /// <summary>#2788: the live cursor's generation; null for a parked cursor.</summary>
+  [Column("generation")]
+  public long? Generation { get; set; }
+
   [Column("stream_id")]
   public Guid StreamId { get; set; }
 

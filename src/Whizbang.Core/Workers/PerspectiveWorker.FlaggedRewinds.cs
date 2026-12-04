@@ -43,7 +43,7 @@ public partial class PerspectiveWorker {
       if (cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired)
           && cursor.RewindTriggerEventId is Guid trigger
           && unapplied.TryGetValue((cursor.StreamId, cursor.PerspectiveName), out var pairRows)) {
-        await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, ct).ConfigureAwait(false);
+        await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, cursor.Generation, ct).ConfigureAwait(false);
       }
     }
   }
@@ -84,7 +84,7 @@ public partial class PerspectiveWorker {
 
   /// <summary>One flagged pair's rewind, in its own scope and under its affinity gate, as a drain pair's rewind runs.</summary>
   private async Task _rewindFlaggedPairAsync(
-      Guid streamId, string perspectiveName, Guid trigger, List<StreamEventData> rows, CancellationToken ct) {
+      Guid streamId, string perspectiveName, Guid trigger, List<StreamEventData> rows, long? generation, CancellationToken ct) {
     await using var scope = _scopeFactory.CreateAsyncScope();
     // The registry is there: this path runs only once the worker has read its perspectives from it.
     var runner = scope.ServiceProvider.GetRequiredService<IPerspectiveRunnerRegistry>().GetRunner(perspectiveName, scope.ServiceProvider);
@@ -109,6 +109,8 @@ public partial class PerspectiveWorker {
         await _parkLeasedRowsAsync(workIds, ex.Message, MessageFailureReason.Unknown, ct).ConfigureAwait(false);
         return;
       }
+      // #2788: the completion names the cursor generation this rewind was read under.
+      result = result with { Generation = generation };
       await _completionStrategy.ReportCompletionAsync(result, workCoordinator, ct).ConfigureAwait(false);
       if (result.Status == PerspectiveProcessingStatus.Completed) {
         foreach (var workId in workIds) {

@@ -2501,6 +2501,8 @@ public partial class PerspectiveWorker(
     }
     cache.SetRewindRequest(cursor.StreamId, cursor.PerspectiveName,
       cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired) ? cursor.RewindTriggerEventId : null);
+    // #2788: the generation the drain compares each fetched row's with.
+    cache.SetGeneration(cursor.StreamId, cursor.PerspectiveName, cursor.Generation ?? 0);
   }
 
   /// <summary>
