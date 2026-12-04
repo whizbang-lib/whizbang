@@ -421,7 +421,6 @@ public class AzureServiceBusErrorHandlingTests {
   /// </summary>
   [Test]
   [Arguments(ServiceBusFailureReason.ServiceCommunicationProblem)]
-  [Arguments(ServiceBusFailureReason.ServiceBusy)]
   [Arguments(ServiceBusFailureReason.ServiceTimeout)]
   public async Task ProcessorError_ConnectionError_InvokesRecoveryHandlerAsync(ServiceBusFailureReason reason) {
     var (transport, client) = _createTransport(enableSessions: false);
@@ -433,6 +432,23 @@ public class AzureServiceBusErrorHandlingTests {
       _errorArgs(new ServiceBusException("connection error", reason)));
 
     await Assert.That(recoveryInvocations).IsEqualTo(1);
+  }
+
+  /// <summary>
+  /// Namespace throttling is not a lost connection (#2826): re-subscribing every destination cannot help a throttled
+  /// namespace and only adds load to it, so a ServiceBusy error asks for no recovery.
+  /// </summary>
+  [Test]
+  public async Task ProcessorError_ServiceBusy_DoesNotInvokeRecoveryHandlerAsync() {
+    var (transport, client) = _createTransport(enableSessions: false);
+    await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
+    var recoveryInvocations = 0;
+    transport.SetRecoveryHandler(_ => { recoveryInvocations++; return Task.CompletedTask; });
+
+    await client.LastProcessor!.RaiseErrorAsync(
+      _errorArgs(new ServiceBusException("namespace throttled", ServiceBusFailureReason.ServiceBusy)));
+
+    await Assert.That(recoveryInvocations).IsEqualTo(0);
   }
 
   /// <summary>Non-connection Service Bus errors do not trigger recovery.</summary>
