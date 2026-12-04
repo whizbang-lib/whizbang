@@ -21,12 +21,15 @@
 --                    hold-back key    (arrival, origin, origin position, origin version, id);
 --                    copy             wh_event_store.origin_stream_version (912's column) for a received event;
 --                    straggler        a newcomer with a version is late when an applied position or an applied origin
---                                     version of its origin is after its own; one without keeps 903's rule and is also
---                                     judged late once any versioned event of its origin was applied.
---                _wh_origin_marks_of, _wh_merged_origin_marks  903's definitions copied: each origin's highest applied
---                                     origin version ('w') is kept in mark_other_origins under the origin's key, the
---                                     first origin's too, so the cursor columns and the completion functions that call
---                                     these two are unchanged.
+--                                     version of its origin is after its own, or an applied positioned id without a
+--                                     version is above its id; one without keeps 903's rule and is also judged late
+--                                     once any versioned event of its origin was applied.
+--                _wh_origin_marks_of, _wh_merged_origin_marks  903's definitions copied: once a versioned event of an
+--                                     origin is applied, its highest applied origin version ('w') and highest applied
+--                                     positioned id without a version ('r') are kept in mark_other_origins under the
+--                                     origin's key, the first origin's too, so the cursor columns and the completion
+--                                     functions that call these two are unchanged; before that 'r' is the positioned
+--                                     mark the cursor already keeps, and nothing new is written.
 --
 --              Rolling deploys: an older producer sends no version, and its events order exactly as before (the id is
 --              the last resort); an older consumer build sends no SourceStreamVersion, read as NULL. An older instance's
@@ -474,29 +477,37 @@ BEGIN
   -- picks the origin a cursor keeps in its columns. A live run's events by their keys; a rewind's, also every event of the
   -- perspective's types it replayed (at or below its frontier).
   IF p_replayed_through IS NULL THEN
-    SELECT jsonb_object_agg(x.origin, jsonb_strip_nulls(jsonb_build_object('p', x.p, 'i', x.i, 'u', x.u, 'q', x.q, 'v', x.v, 'w', x.w)))
+    SELECT jsonb_object_agg(x.origin, jsonb_strip_nulls(jsonb_build_object('p', x.p, 'i', x.i, 'u', x.u, 'q', x.q, 'v', x.v, 'w', x.w, 'r', x.r)))
     INTO v_marks
     FROM (
       SELECT e.origin_service_id AS origin, max(e.origin_commit_sequence) AS p, __SCHEMA__.wh_max_uuid(e.event_id) AS i,
              __SCHEMA__.wh_max_uuid(e.event_id) FILTER (WHERE e.origin_commit_sequence IS NULL) AS u,
              __SCHEMA__.wh_max_uuid(e.event_id) FILTER (WHERE e.origin_commit_sequence IS NOT NULL) AS q,
              min(e.version) AS v,
-             -- 913 (#2800): the highest origin stream version applied.
-             max(e.origin_stream_version) AS w
+             -- 913 (#2800): the highest origin stream version applied, and the highest id among the applied events
+             -- with a position and no version (history from before versions, which a versioned event is placed among
+             -- by id).
+             max(e.origin_stream_version) AS w,
+             __SCHEMA__.wh_max_uuid(e.event_id) FILTER (WHERE e.origin_commit_sequence IS NOT NULL
+                                                         AND e.origin_stream_version IS NULL) AS r
       FROM __SCHEMA__.wh_event_store e
       WHERE e.event_id = ANY(p_event_ids) AND e.stream_id = p_stream_id AND e.origin_service_id IS NOT NULL
       GROUP BY e.origin_service_id
     ) x;
   ELSE
-    SELECT jsonb_object_agg(x.origin, jsonb_strip_nulls(jsonb_build_object('p', x.p, 'i', x.i, 'u', x.u, 'q', x.q, 'v', x.v, 'w', x.w)))
+    SELECT jsonb_object_agg(x.origin, jsonb_strip_nulls(jsonb_build_object('p', x.p, 'i', x.i, 'u', x.u, 'q', x.q, 'v', x.v, 'w', x.w, 'r', x.r)))
     INTO v_marks
     FROM (
       SELECT e.origin_service_id AS origin, max(e.origin_commit_sequence) AS p, __SCHEMA__.wh_max_uuid(e.event_id) AS i,
              __SCHEMA__.wh_max_uuid(e.event_id) FILTER (WHERE e.origin_commit_sequence IS NULL) AS u,
              __SCHEMA__.wh_max_uuid(e.event_id) FILTER (WHERE e.origin_commit_sequence IS NOT NULL) AS q,
              min(e.version) AS v,
-             -- 913 (#2800): the highest origin stream version applied.
-             max(e.origin_stream_version) AS w
+             -- 913 (#2800): the highest origin stream version applied, and the highest id among the applied events
+             -- with a position and no version (history from before versions, which a versioned event is placed among
+             -- by id).
+             max(e.origin_stream_version) AS w,
+             __SCHEMA__.wh_max_uuid(e.event_id) FILTER (WHERE e.origin_commit_sequence IS NOT NULL
+                                                         AND e.origin_stream_version IS NULL) AS r
       FROM __SCHEMA__.wh_event_store e
       WHERE e.stream_id = p_stream_id AND e.origin_service_id IS NOT NULL
         AND (e.event_id = ANY(p_event_ids)
@@ -513,7 +524,7 @@ $$ LANGUAGE plpgsql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_origin_marks_of(UUID, TEXT, UUID[], BIGINT) IS
 '903 (#2788): per origin, the highest position, id, unpositioned id and positioned id of a run''s events (a rewind''s: '
-'also the perspective''s events at or below its frontier), with each origin''s first version. 913 (#2800): and the highest origin stream version (w).';
+'also the perspective''s events at or below its frontier), with each origin''s first version. 913 (#2800): and the highest origin stream version (w) and positioned id without a version (r).';
 
 
 -- ── _wh_merged_origin_marks: last word 903, copied whole, merging the version mark into the map (913) ──
@@ -546,11 +557,17 @@ BEGIN
         id := GREATEST(id, (v_mark ->> 'i')::UUID);
         uid := GREATEST(uid, (v_mark ->> 'u')::UUID);
         pid := GREATEST(pid, (v_mark ->> 'q')::UUID);
-        -- 913 (#2800): the version mark of every origin, the first one's too, is kept in the map under the origin's key,
-        -- so the columns and the completion functions are unchanged. Nothing is written for an origin with no version.
-        IF v_mark ? 'w' THEN
+        -- 913 (#2800): the version marks of every origin, the first one's too, are kept in the map under the origin's key,
+        -- so the columns and the completion functions are unchanged. Nothing is written until a versioned event of the
+        -- origin is applied: until then every positioned event of it has no version, so the highest positioned id without
+        -- a version ('r') is the positioned mark itself, and the first 'r' written starts from it (the input mark, before
+        -- this merge raised it).
+        IF v_mark ? 'w' OR (other -> v_key) ? 'w' THEN
           other := COALESCE(other, '{}'::JSONB) || jsonb_build_object(v_key, COALESCE(other -> v_key, '{}'::JSONB)
-            || jsonb_build_object('w', GREATEST((other -> v_key ->> 'w')::BIGINT, (v_mark ->> 'w')::BIGINT)));
+            || jsonb_strip_nulls(jsonb_build_object(
+                 'w', GREATEST((other -> v_key ->> 'w')::BIGINT, (v_mark ->> 'w')::BIGINT),
+                 'r', GREATEST(CASE WHEN (other -> v_key) ? 'w' THEN (other -> v_key ->> 'r')::UUID ELSE p_positioned_id END,
+                               (v_mark ->> 'r')::UUID))));
         END IF;
       ELSE
         other := COALESCE(other, '{}'::JSONB) || jsonb_build_object(v_key, jsonb_strip_nulls(jsonb_build_object(
@@ -558,7 +575,12 @@ BEGIN
           'i', GREATEST((other -> v_key ->> 'i')::UUID, (v_mark ->> 'i')::UUID),
           'u', GREATEST((other -> v_key ->> 'u')::UUID, (v_mark ->> 'u')::UUID),
           'q', GREATEST((other -> v_key ->> 'q')::UUID, (v_mark ->> 'q')::UUID),
-          'w', GREATEST((other -> v_key ->> 'w')::BIGINT, (v_mark ->> 'w')::BIGINT))));
+          'w', GREATEST((other -> v_key ->> 'w')::BIGINT, (v_mark ->> 'w')::BIGINT),
+          -- 913 (#2800): as for the first origin, kept once a versioned event of the origin is applied.
+          'r', CASE WHEN (other -> v_key) ? 'w' OR v_mark ? 'w'
+                    THEN GREATEST(CASE WHEN (other -> v_key) ? 'w' THEN (other -> v_key ->> 'r')::UUID
+                                       ELSE (other -> v_key ->> 'q')::UUID END,
+                                  (v_mark ->> 'r')::UUID) END)));
       END IF;
     END LOOP;
   END IF;
@@ -568,7 +590,7 @@ $$ LANGUAGE plpgsql IMMUTABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_merged_origin_marks(UUID, BIGINT, UUID, UUID, UUID, JSONB, JSONB) IS
 '903 (#2788): origin marks merged into a cursor''s (each the greater): the stream''s first origin in the columns, any '
-'other in the map. 913 (#2800): every origin''s highest origin stream version (w) in the map, the first one''s too.';
+'other in the map. 913 (#2800): every origin''s highest origin stream version (w) and positioned id without a version (r) in the map, the first one''s too.';
 
 
 -- ── _emit_event_store_chain_for_inbox: last word 903, copied whole, with the origin stream version (913) ──
@@ -1491,8 +1513,14 @@ BEGIN
                   ELSE (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'u')::UUID END AS uid,
              CASE WHEN c.mark_origin = se.origin_service_id THEN c.mark_positioned_id
                   ELSE (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'q')::UUID END AS pid,
-             -- 913 (#2800): the highest applied origin version, kept in the map for every origin.
-             (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'w')::BIGINT AS ver
+             -- 913 (#2800): the highest applied origin version, and the highest applied positioned id without a version,
+             -- kept in the map for every origin.
+             (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'w')::BIGINT AS ver,
+             -- No version mark yet: every applied positioned event of the origin has no version, so the positioned mark is it.
+             CASE WHEN (c.mark_other_origins -> (se.origin_service_id::TEXT)) ? 'w'
+                  THEN (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'r')::UUID
+                  WHEN c.mark_origin = se.origin_service_id THEN c.mark_positioned_id
+                  ELSE (c.mark_other_origins -> (se.origin_service_id::TEXT) ->> 'q')::UUID END AS rid
     ) AS mk
     WHERE pe.event_id = ANY(v_stored_event_ids)
       AND pe.processed_at IS NULL
@@ -1503,13 +1531,15 @@ BEGIN
                -- straggler when an applied position is after its own, or when an applied unpositioned event's id sorts
                -- above both its own and every applied positioned id (the replay then places that event after it); an
                -- unpositioned one, when any applied id of its origin sorts above its own.
-               -- 913 (#2800): a newcomer with an origin version is placed by it among the origin's versioned events, and
-               -- every event of the origin's that carries none is history from before it: a straggler when an applied
-               -- position or an applied origin version is after its own. A newcomer without one keeps 903's rule, and is
-               -- also judged late once any versioned event of its origin was applied, which the id cannot place.
+               -- 913 (#2800): a newcomer with an origin version is placed by it among the origin's versioned events and by
+               -- its id among the positioned ones without a version: a straggler when an applied position or an applied
+               -- origin version is after its own, or an applied positioned id without a version is above its id (that
+               -- event, or one placed before it, then follows it). A newcomer without one keeps 903's rule, and is also
+               -- judged late once any versioned event of its origin was applied, which the id cannot place.
                WHEN COALESCE(c.marks_complete, FALSE) THEN
                  CASE WHEN se.origin_stream_version IS NOT NULL
                       THEN COALESCE(mk.pos > se.origin_commit_sequence, FALSE) OR COALESCE(mk.ver > se.origin_stream_version, FALSE)
+                        OR COALESCE(mk.rid > se.event_id, FALSE)
                       WHEN se.origin_commit_sequence IS NOT NULL
                       THEN mk.pos > se.origin_commit_sequence
                         OR (mk.uid > se.event_id AND (mk.uid > mk.pid OR mk.pid IS NULL OR mk.ver IS NOT NULL))
