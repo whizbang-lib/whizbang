@@ -133,8 +133,8 @@ public class EFCoreWorkCoordinatorCoverageTests : EFCoreTestBase {
 
     await using (var replace = conn.CreateCommand()) {
       replace.CommandText = """
-        DROP FUNCTION IF EXISTS get_stream_events_in_stream_order(uuid, uuid[], timestamptz, integer);
-        CREATE FUNCTION get_stream_events_in_stream_order(
+        DROP FUNCTION IF EXISTS get_stream_events_with_cursor_generation(uuid, uuid[], timestamptz, integer);
+        CREATE FUNCTION get_stream_events_with_cursor_generation(
           p_instance_id UUID,
           p_stream_ids UUID[],
           p_now TIMESTAMPTZ DEFAULT NOW(),

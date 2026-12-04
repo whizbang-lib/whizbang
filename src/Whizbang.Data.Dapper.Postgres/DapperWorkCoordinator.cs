@@ -882,7 +882,7 @@ public partial class DapperWorkCoordinator(
       // #1734: the live cursor, else the one a whole-stream archive parked (a NewGeneration stream resumes after it).
       // #2366: and the frontier a completed replay read through, from the live cursor.
       // #2788: and the live cursor's generation, which the drain compares with the one each fetched row names.
-      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, lc.generation "
+      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, COALESCE(lc.generation, 0) AS generation "
       + $"FROM {prefix}wh_perspective_resume_cursors(ARRAY[@StreamId]::uuid[], @PerspectiveName) c "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name",
       new { StreamId = streamId, PerspectiveName = perspectiveName },

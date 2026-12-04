@@ -6571,7 +6571,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
             // #2366: the frontier a completed replay read through, from the live cursor.
             + "lc.replayed_through_commit_sequence, "
             // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
-            + "lc.generation "
+            + "COALESCE(lc.generation, 0) AS generation "
             + $"FROM {resumeCursors}(ARRAY[{{0}}]::uuid[], {{1}}) c "
             + $"LEFT JOIN {eventStoreTable} e ON e.event_id = c.last_event_id "
             + $"LEFT JOIN {cursorsTable} lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -6912,7 +6912,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     // 576 (#2551): the event's version, its stream position.
     var versionOrdinal = reader.GetOrdinal("out_version");
-    var generationOrdinal = reader.GetOrdinal("out_cursor_generation");
+    var generationOrdinal = -1;
+    try {
+      generationOrdinal = reader.GetOrdinal("out_cursor_generation");
+    } catch (IndexOutOfRangeException) {
+      // An older fetch without the cursor generation (#2788): the field stays null, and the drain keeps its cached cursor.
+    }
     var eventDataOrdinal = reader.GetOrdinal("out_event_data");
     while (await reader.ReadAsync(cancellationToken)) {
       // AOT-safe: read columns by ordinal, parse event_data as string
@@ -6945,7 +6950,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           : 0,
         IsFirstInStream = firstInStreamOrdinal >= 0 && reader.GetBoolean(firstInStreamOrdinal),
         Version = reader.GetInt64(versionOrdinal),
-        CursorGeneration = await reader.IsDBNullAsync(generationOrdinal, cancellationToken).ConfigureAwait(false)
+        CursorGeneration = generationOrdinal < 0 || await reader.IsDBNullAsync(generationOrdinal, cancellationToken).ConfigureAwait(false)
           ? null
           : reader.GetInt64(generationOrdinal),
       });

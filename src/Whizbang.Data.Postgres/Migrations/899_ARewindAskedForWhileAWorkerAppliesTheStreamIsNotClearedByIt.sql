@@ -41,10 +41,11 @@
 --          complete_perspective_cursor_work, update_perspective_cursors
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
-ALTER TABLE __SCHEMA__.wh_perspective_cursors ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE __SCHEMA__.wh_perspective_cursors ADD COLUMN IF NOT EXISTS generation BIGINT DEFAULT 0;
 
 COMMENT ON COLUMN __SCHEMA__.wh_perspective_cursors.generation IS
-'899 (#2788): raised each time a writer asks for a rewind on the cursor (_wh_raise_cursor_generation). A worker that '
+'899 (#2788): raised each time a writer asks for a rewind on the cursor (_wh_raise_cursor_generation); NULL reads as 0 (a '
+'cursor restored from an archive''s parked record names none). A worker that '
 'read an older generation reads the cursor again before applying, and its completion leaves a newer rewind in place.';
 
 -- <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
@@ -53,7 +54,7 @@ COMMENT ON COLUMN __SCHEMA__.wh_perspective_cursors.generation IS
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs:TheGenerationTrigger_WatchesEveryRewindColumnOfTheTableAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_raise_cursor_generation() RETURNS TRIGGER AS $$
 BEGIN
-  NEW.generation := CASE WHEN TG_OP = 'UPDATE' THEN OLD.generation ELSE NEW.generation END + 1;
+  NEW.generation := COALESCE(CASE WHEN TG_OP = 'UPDATE' THEN OLD.generation ELSE NEW.generation END, 0) + 1;
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -109,7 +110,7 @@ BEGIN
   RETURN QUERY
   SELECT g.out_stream_id, g.out_event_id, g.out_event_type, g.out_event_data, g.out_metadata, g.out_scope,
          g.out_event_work_id, g.out_perspective_name, g.out_commit_sequence, g.out_attempts, g.out_failures,
-         g.out_first_in_stream, g.out_version, pc.generation
+         g.out_first_in_stream, g.out_version, CASE WHEN pc.stream_id IS NOT NULL THEN COALESCE(pc.generation, 0) END
   FROM __SCHEMA__.get_stream_events_in_stream_order(p_instance_id, p_stream_ids, p_now, p_lease_seconds)
          WITH ORDINALITY AS g(out_stream_id, out_event_id, out_event_type, out_event_data, out_metadata, out_scope,
                               out_event_work_id, out_perspective_name, out_commit_sequence, out_attempts, out_failures,
@@ -180,7 +181,7 @@ BEGIN
 
   -- The cursor as it stands, locked: CatchingUp, its position's version, its frontier and the trigger it is flagged for.
   SELECT TRUE, (c.status & 8) = 8, ce.version, c.replayed_through_commit_sequence,
-         CASE WHEN (c.status & 32) = 32 THEN c.rewind_trigger_event_id END, c.generation
+         CASE WHEN (c.status & 32) = 32 THEN c.rewind_trigger_event_id END, COALESCE(c.generation, 0)
   INTO v_found, v_is_catching_up, v_cursor_version, v_replayed_through, v_trigger, v_generation
   FROM __SCHEMA__.wh_perspective_cursors c
   LEFT JOIN __SCHEMA__.wh_event_store ce ON ce.event_id = c.last_event_id
@@ -441,7 +442,7 @@ BEGIN
       AND NOT EXISTS (
         SELECT 1 FROM pairs f
         WHERE f.stream_id = pc.stream_id AND f.perspective_name = pc.perspective_name
-          AND f.generation IS NOT NULL AND f.generation <> pc.generation)
+          AND f.generation IS NOT NULL AND f.generation <> COALESCE(pc.generation, 0))
     RETURNING pc.stream_id, pc.perspective_name
   )
   INSERT INTO __SCHEMA__.wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, replayed_through_commit_sequence)
