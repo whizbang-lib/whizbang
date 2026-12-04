@@ -37,8 +37,9 @@ public sealed record PackedVectorMeasuredEvent([property: StreamId] Guid ChunkId
 /// </para>
 /// <para>
 /// Reported per event: the body's text length (what the JSON is), its stored size (<c>pg_column_size</c>, after the
-/// column's lz4 compression, which is what the table pays), and the stored size of the raw bits alone. The table's size
-/// after a rewrite (<c>VACUUM FULL</c>) before and after, and what each body would store packed, measured as the pass
+/// column's lz4 compression, which is what the table pays), and the stored size of the raw bits alone. What the rows
+/// the test wrote store before and after (<see cref="EventBodyFootprint"/>: only those rows, #2806, since the
+/// relation's size also counts what else the table holds), and what each body would store packed, measured as the pass
 /// judges it (a copy of the table with the same compression). Gates: at full precision every body is packed and stores
 /// over 30% smaller; with 4 decimals packing would store larger, so the pass keeps every body as JSON numbers.
 /// </para>
@@ -46,9 +47,11 @@ public sealed record PackedVectorMeasuredEvent([property: StreamId] Guid ChunkId
 /// Measured (PostgreSQL in the local test container, 2026-11-28, per event): full precision, JSON numbers 41,218
 /// characters stored in 26,613 bytes after lz4, packed 16,472 characters stored in 16,476 bytes (38.1% smaller; the table
 /// after a rewrite 35.4% smaller); 4 decimals, JSON numbers 25,850 characters stored in 11,351 bytes, packed stored in
-/// 12,960 bytes (14.2% larger), so the history pass now keeps them. The raw bits alone store in 12,292 bytes. jsonb holds each number as a numeric, which lz4
-/// compresses in proportion to how few digits it has, while binary32 bits of a decimal value are close to random: the
-/// saving depends on the vectors' digits, not on their dimension.
+/// 12,960 bytes (14.2% larger), so the history pass now keeps them. (The 35.4% was the relation after a
+/// <c>VACUUM FULL</c>, which is no longer measured: it counts the dead versions any open snapshot keeps.) The raw
+/// bits alone store in 12,292 bytes. jsonb holds each number as a numeric, which lz4 compresses in proportion to how
+/// few digits it has, while binary32 bits of a decimal value are close to random: the saving depends on the vectors'
+/// digits, not on their dimension.
 /// </para>
 /// </remarks>
 /// <docs>data/event-store#what-packing-saves</docs>
@@ -72,6 +75,7 @@ public class PackedVectorBodySizeScenarioTests : EFCoreTestBase {
     var earlier = (Guid)TrackedGuid.New();
     await _executeAsync(conn, "SELECT record_heartbeat(@i, 'vector-svc', 'earlier-release', 2, '{\"stored_form_level\": 1}'::jsonb)", ("i", earlier));
     var random = new Random(2628);
+    var written = new List<Guid>(EVENTS);
     for (var i = 0; i < EVENTS; i++) {
       var vector = new float[DIMENSIONS];
       for (var d = 0; d < DIMENSIONS; d++) {
@@ -81,14 +85,18 @@ public class PackedVectorBodySizeScenarioTests : EFCoreTestBase {
       var payload = JsonSerializer.Serialize(new PackedVectorMeasuredEvent((Guid)TrackedGuid.New(), $"chunk {i}", vector),
         _json.GetTypeInfo(typeof(PackedVectorMeasuredEvent)));
       var stream = (Guid)TrackedGuid.New();
+      var eventId = (Guid)TrackedGuid.New();
       await _executeAsync(conn, """
         SELECT wh_append_event(@id, @sid, @sid, split_part(@type, ',', 1), @type, @body::jsonb, '{}'::jsonb, NULL, @at, 0)
-        """, ("id", (Guid)TrackedGuid.New()), ("sid", stream), ("type", type), ("body", payload), ("at", _t0));
+        """, ("id", eventId), ("sid", stream), ("type", type), ("body", payload), ("at", _t0));
+      written.Add(eventId);
     }
     await _executeAsync(conn, "SELECT stamp_pending_commit_sequences(100000)");
 
-    var before = await _measureAsync(conn, type, cancellationToken);
-    var packedWouldStore = await _packedWouldStoreAsync(conn, type);
+    // Only the rows this test wrote are measured (#2806): the table's size also counts what it holds besides them.
+    var ids = written.ToArray();
+    var before = await EventBodyFootprint.MeasureAsync(conn, written, cancellationToken);
+    var packedWouldStore = await _packedWouldStoreAsync(conn, ids);
     await _executeAsync(conn, "DELETE FROM wh_service_instances WHERE instance_id = @i", ("i", earlier));
     var services = _services();
     await using (var dbContext = CreateDbContext()) {
@@ -103,18 +111,18 @@ public class PackedVectorBodySizeScenarioTests : EFCoreTestBase {
       pass = await StoredVectorConversionStep.FromServices(services).ConvertAsync(services, cancellationToken);
       kept += pass.BodiesKept;
     } while (pass.Status == "ok");
-    var after = await _measureAsync(conn, type, cancellationToken);
+    var after = await EventBodyFootprint.MeasureAsync(conn, written, cancellationToken);
     var raw = await _scalarAsync<double>(conn, """
       SELECT avg(pg_column_size(decode(_wh_pack_vectors(b.event_data, '[["Embedding"]]'::jsonb) ->> 'Embedding', 'base64')))::float8
-      FROM wh_event_body b JOIN wh_event_store es ON es.event_id = b.event_id WHERE es.event_type = @t
-      """, ("t", type));
+      FROM wh_event_body b WHERE b.event_id = ANY(@ids)
+      """, ("ids", ids));
 
     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
       $"Vector event body, {EVENTS} events of {DIMENSIONS} floats ({(decimals == 0 ? "full precision" : $"{decimals} decimals")}): JSON numbers {before.Text:F0} chars, stored {before.Stored:F0} B; " +
       $"packed it would store {packedWouldStore:F0} B ({1 - (packedWouldStore / before.Stored):P1} smaller); {kept} of {EVENTS} kept as numbers; " +
       $"after the pass {after.Text:F0} chars, stored {after.Stored:F0} B ({1 - (after.Stored / before.Stored):P1} smaller stored, " +
       $"{1 - (after.Text / before.Text):P1} smaller as text); raw bits stored {raw:F0} B; " +
-      $"table after a rewrite {before.Table:N0} B -> {after.Table:N0} B ({1 - ((double)after.Table / before.Table):P1} smaller)"));
+      $"the rows {before.Footprint:N0} B -> {after.Footprint:N0} B ({1 - ((double)after.Footprint / before.Footprint):P1} smaller)"));
 
     await Assert.That(raw).IsLessThan(packedWouldStore + 1).Because("the raw bits are the floor any binary32 form can reach");
     if (decimals == 0) {
@@ -122,7 +130,7 @@ public class PackedVectorBodySizeScenarioTests : EFCoreTestBase {
       await Assert.That(kept).IsEqualTo(0L);
       await Assert.That(after.Stored).IsLessThan(before.Stored * 0.7).Because("packing saves over 30% of a full-precision vector body");
       await Assert.That(after.Text).IsLessThan(before.Text);
-      await Assert.That(after.Table).IsLessThan(before.Table);
+      await Assert.That(after.Footprint).IsLessThan(before.Footprint);
     } else {
       // Short decimals compress well as numerics and their binary32 bits do not: packed they would store larger, so the
       // history pass keeps every one as it was written.
@@ -134,32 +142,16 @@ public class PackedVectorBodySizeScenarioTests : EFCoreTestBase {
 
   // What the bodies would store packed, measured the way the pass judges it: written to a copy of the table with the same
   // compression, so each is compressed as the table would compress it.
-  private static async Task<double> _packedWouldStoreAsync(NpgsqlConnection conn, string type) {
+  private static async Task<double> _packedWouldStoreAsync(NpgsqlConnection conn, Guid[] ids) {
     await _executeAsync(conn, "CREATE TEMP TABLE packed_probe (LIKE wh_event_body INCLUDING COMPRESSION)");
     await _executeAsync(conn, """
       INSERT INTO packed_probe (event_id, event_data, metadata)
       SELECT b.event_id, _wh_pack_vectors(b.event_data, '[["Embedding"]]'::jsonb), b.metadata
-      FROM wh_event_body b JOIN wh_event_store es ON es.event_id = b.event_id WHERE es.event_type = @t
-      """, ("t", type));
+      FROM wh_event_body b WHERE b.event_id = ANY(@ids)
+      """, ("ids", ids));
     var size = await _scalarAsync<double>(conn, "SELECT avg(pg_column_size(event_data))::float8 FROM packed_probe");
     await _executeAsync(conn, "DROP TABLE packed_probe");
     return size;
-  }
-
-  private readonly record struct Measure(double Text, double Stored, long Table);
-
-  private static async Task<Measure> _measureAsync(NpgsqlConnection conn, string type, CancellationToken cancellationToken) {
-    await _executeAsync(conn, "VACUUM FULL wh_event_body");
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = """
-      SELECT avg(octet_length(b.event_data::text))::float8, avg(pg_column_size(b.event_data))::float8,
-             pg_total_relation_size('wh_event_body')
-      FROM wh_event_body b JOIN wh_event_store es ON es.event_id = b.event_id WHERE es.event_type = @t
-      """;
-    cmd.Parameters.AddWithValue("t", type);
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-    await reader.ReadAsync(cancellationToken);
-    return new Measure(reader.GetDouble(0), reader.GetDouble(1), reader.GetInt64(2));
   }
 
   private ServiceProvider _services() =>
