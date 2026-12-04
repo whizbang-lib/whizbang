@@ -9,7 +9,7 @@ namespace Whizbang.Core.Security;
 /// <remarks>
 /// Default configuration follows the principle of least privilege:
 /// - AllowAnonymous is false by default (must explicitly opt-in)
-/// - ValidateCredentials is true by default
+/// - ValidateCredentials is true by default (reserved for signed-scope verification; no effect today)
 /// - PropagateToOutgoingMessages is true by default
 /// </remarks>
 /// <docs>fundamentals/security/message-security#configuration</docs>
@@ -64,14 +64,21 @@ public sealed class MessageSecurityOptions {
   public bool EnableAuditLogging { get; set; } = true;
 
   /// <summary>
-  /// When true, extractors should validate tokens/credentials.
-  /// DEFAULT: TRUE.
+  /// Reserved: the switch for verifying signed scope on incoming messages, which is planned and not yet
+  /// available. It has NO effect today. DEFAULT: TRUE.
   /// </summary>
   /// <remarks>
-  /// When true, extractors that handle tokens (JWT, etc.) should validate
-  /// signatures, expiration, and other security properties.
-  /// Set to false only in development/testing scenarios.
+  /// <para>No built-in extractor reads this setting. The default hop extractor
+  /// (<see cref="Extractors.MessageHopSecurityExtractor"/>) trusts the scope carried on a message as written: tenant,
+  /// user, roles, permissions and principals are not signed, so anyone who can write to the transport or to the
+  /// outbox and inbox tables can set them. Transport and database write access is the trust boundary; restrict it
+  /// accordingly.</para>
+  /// <para>When signed scope ships, this becomes the switch that makes receivers verify it, so leave it at its
+  /// default. A custom <see cref="ISecurityContextExtractor"/> that validates its own credentials (a token in the
+  /// payload, for example) may read it to decide whether to validate.</para>
   /// </remarks>
+  /// <docs>fundamentals/security/message-security#trust-boundary</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Security/MessageHopSecurityExtractorTests.cs:ExtractAsync_ValidateCredentialsIsReserved_TheExtractionIsTheSameEitherWayAsync</tests>
   public bool ValidateCredentials { get; set; } = true;
 
   /// <summary>
