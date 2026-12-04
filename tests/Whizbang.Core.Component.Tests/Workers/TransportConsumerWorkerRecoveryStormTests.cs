@@ -103,9 +103,12 @@ public class TransportConsumerWorkerRecoveryStormTests {
     await Assert.That(pending.Destination.Address).IsEqualTo("orders");
     await Assert.That(pending.AttemptCountAtRaise).IsEqualTo(1)
       .Because("recovery no longer resets the attempts before it re-subscribes");
+    // Passive counters are observable: one collection reports each series' running total.
+    recoveries.RecordObservableInstruments();
+    suppressed.RecordObservableInstruments();
     await Assert.That(recoveries.GetMeasurementSnapshot().EvaluateAsCounter()).IsEqualTo(1);
     await Assert.That(suppressed.GetMeasurementSnapshot().EvaluateAsCounter()).IsEqualTo(9);
-    await Assert.That(suppressed.GetMeasurementSnapshot().All(m => Equals(m.Tags["reason"], "in_flight"))).IsTrue();
+    await Assert.That(_reasons(suppressed.GetMeasurementSnapshot())).IsEqualTo("in_flight");
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -136,9 +139,10 @@ public class TransportConsumerWorkerRecoveryStormTests {
     await transport.RaiseRecoveryAsync().WaitAsync(_guard, cancellationToken);
     await Assert.That(transport.CallsTo("orders")).IsEqualTo(3).Because("once the cooldown has passed, a recovery runs again");
 
+    suppressed.RecordObservableInstruments();
     var snapshot = suppressed.GetMeasurementSnapshot();
     await Assert.That(snapshot.EvaluateAsCounter()).IsEqualTo(2);
-    await Assert.That(snapshot.All(m => Equals(m.Tags["reason"], "cooldown"))).IsTrue();
+    await Assert.That(_reasons(snapshot)).IsEqualTo("cooldown");
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -159,6 +163,26 @@ public class TransportConsumerWorkerRecoveryStormTests {
 
     await Assert.That(transport.CallsTo("orders")).IsEqualTo(3)
       .Because("a zero cooldown keeps recovery single-flight only: sequential recoveries each run");
+
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task WorkerWithoutMetrics_RecoveryInsideTheCooldown_IsStillSkippedAsync(CancellationToken cancellationToken) {
+    var clock = new FakeTimeProvider(_start);
+    var transport = new ScriptedRecoveryTransport();
+    var worker = _buildWorker(transport, ["orders"], _resilience(TimeSpan.FromSeconds(30)), clock, metrics: null);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await worker.WaitForSubscriptionsReadyAsync(cancellationToken).WaitAsync(_guard, cancellationToken);
+
+    await transport.RaiseRecoveryAsync().WaitAsync(_guard, cancellationToken);
+    await transport.RaiseRecoveryAsync().WaitAsync(_guard, cancellationToken);
+
+    await Assert.That(transport.CallsTo("orders")).IsEqualTo(2)
+      .Because("the cooldown does not depend on metrics being wired");
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -188,8 +212,9 @@ public class TransportConsumerWorkerRecoveryStormTests {
       .Because("the re-subscribe failed for good and partial subscriptions are not allowed");
     await transport.RaiseRecoveryAsync().WaitAsync(_guard, cancellationToken);
 
-    await Assert.That(transport.CallsTo("orders")).IsEqualTo(2)
-      .Because("the failed recovery released the single-flight, and the next one found no live subscription to replace");
+    await Assert.That(transport.CallsTo("orders")).IsEqualTo(3)
+      .Because("the failed recovery released the single-flight, and the next one tried the failed subscription again");
+    await Assert.That(_state(worker, "orders").Status).IsEqualTo(SubscriptionStatus.Healthy);
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -205,6 +230,14 @@ public class TransportConsumerWorkerRecoveryStormTests {
     HealthCheckInterval = TimeSpan.FromHours(1),
     ConnectionRecoveryCooldown = cooldown,
   };
+
+  /// <summary>The distinct <c>reason</c> tags of the series that counted anything (a passive counter also reports its
+  /// untagged series, at zero).</summary>
+  private static string _reasons(IReadOnlyList<CollectedMeasurement<long>> measurements) =>
+    string.Join(",", measurements
+      .Where(m => m.Value != 0)
+      .Select(m => m.Tags.TryGetValue("reason", out var reason) ? reason as string : "<none>")
+      .Distinct());
 
   private static SubscriptionState _state(TransportConsumerWorker worker, string address) =>
     worker.SubscriptionStates.Single(s => s.Key.Address == address).Value;

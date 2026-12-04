@@ -116,6 +116,8 @@ public class AzureServiceBusThrottleRecoveryTests {
     await client.LastProcessor!.RaiseErrorAsync(_error(ServiceBusFailureReason.ServiceBusy));
     await client.LastProcessor!.RaiseErrorAsync(_error(ServiceBusFailureReason.ServiceBusy));
     await client.LastProcessor!.RaiseErrorAsync(_error(ServiceBusFailureReason.ServiceCommunicationProblem));
+    // The counter is observable: one collection reports its running total per series.
+    listener.RecordObservableInstruments();
 
     await Assert.That(Interlocked.Read(ref throttled)).IsEqualTo(2)
       .Because("each throttled receive is counted, and a connection error is not throttling");
