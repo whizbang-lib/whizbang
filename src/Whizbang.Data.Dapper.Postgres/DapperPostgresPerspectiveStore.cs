@@ -216,10 +216,40 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
 
-    var sql = $"DELETE FROM {_table} WHERE id = @p_id";
+    // #2788: a strict perspective's purge lands only while its cursor holds the generation the worker read.
+    var fence = PerspectiveCursorFences.For(streamId);
+    var sql = $"DELETE FROM {_table} WHERE id = @p_id" + (fence is null ? "" : " AND " + _hold("@p_id"));
     await using var cmd = new NpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
-    await cmd.ExecuteNonQueryAsync(cancellationToken);
+    await _executeFencedAsync(cmd, streamId, fence, cancellationToken);
+  }
+
+  /// <summary>#2788: an upsert's id expression and update predicate under the fence in scope, or the plain ones.</summary>
+  private static (string Id, string UpdatePredicate) _fencedRowSql(PerspectiveCursorFence? fence) =>
+    fence is null
+      ? ("@p_id", "")
+      : (PerspectiveCursorFenceSql.HeldId("", "@p_id", "@p_cn", "@p_cg", "@p_ch"), " AND " + _hold("@p_id"));
+
+  /// <summary>#2788: the cursor hold of a row write, by the search path the table is named by.</summary>
+  private static string _hold(string id) => PerspectiveCursorFenceSql.Hold("", id, "@p_cn", "@p_cg", "@p_ch");
+
+  /// <summary>
+  /// #2788: runs a row write with its cursor fence bound, when one is in scope; a write the fence stopped throws
+  /// <see cref="PerspectiveCursorMovedException"/>, and the worker redoes the stream. Returns the rows affected.
+  /// </summary>
+  private static async Task<int> _executeFencedAsync(
+      NpgsqlCommand cmd, Guid streamId, PerspectiveCursorFence? fence, CancellationToken cancellationToken) {
+    if (fence is not { } held) {
+      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+    cmd.Parameters.Add(PerspectiveCursorFenceSql.PerspectiveParameter("p_cn", held));
+    cmd.Parameters.Add(PerspectiveCursorFenceSql.GenerationParameter("p_cg", held));
+    cmd.Parameters.Add(PerspectiveCursorFenceSql.HolderParameter("p_ch", held));
+    try {
+      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    } catch (PostgresException ex) when (PerspectiveCursorFenceSql.IsMoved(ex)) {
+      throw new PerspectiveCursorMovedException(streamId, held.PerspectiveName, ex);
+    }
   }
 
   /// <inheritdoc/>
@@ -304,9 +334,13 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // when the row moved, which the refusal below reads as a conflict. The unchecked form is the
     // statement this store always issued, so the common path still costs one statement.
     var physicalUpdate = string.Concat(physical.Select(pf => $", {pf.Column} = @{pf.Parameter.ParameterName}"));
+    // #2788: a strict perspective's row is written only while its cursor holds the generation the worker read: the
+    // insert's id holds it (before any conflict is resolved), and the update's predicate does.
+    var fence = PerspectiveCursorFences.For(id);
+    var (heldId, heldUpdate) = _fencedRowSql(fence);
     var insert = $"""
       INSERT INTO {_table} (id, data, metadata, scope, created_at, updated_at, version{physicalColumns})
-      VALUES (@p_id, @p_data::jsonb, @p_metadata::jsonb, @p_scope::jsonb, @p_created, @p_updated, 1{physicalValues})
+      VALUES ({heldId}, @p_data::jsonb, @p_metadata::jsonb, @p_scope::jsonb, @p_created, @p_updated, 1{physicalValues})
       """;
     var sql = expectedVersion.State switch {
       PerspectiveRowVersionState.Present => $"""
@@ -316,7 +350,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
           updated_at = @p_updated,
           version = {_table}.version + @p_versionbump{(forceUpdateScope ? ", scope = @p_scope::jsonb" : "")}{physicalUpdate}
         WHERE {_table}.id = @p_id AND {_table}.xmin = @p_expectedversion
-          AND ({guard("@p_metadata::jsonb")})
+          AND ({guard("@p_metadata::jsonb")}){heldUpdate}
         """,
       // The separator is explicit: a raw string literal keeps no trailing newline, so concatenating
       // onto `insert` without one would run ON CONFLICT straight into the VALUES list.
@@ -345,7 +379,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       cmd.Parameters.Add(PerspectiveRowVersionCommands.ExpectedVersionParameter("p_expectedversion", expectedVersion));
     }
 
-    var affected = await cmd.ExecuteNonQueryAsync(cancellationToken);
+    var affected = await _executeFencedAsync(cmd, id, fence, cancellationToken);
     if (affected == 0 && expectedVersion.IsChecked) {
       await _explainRefusedWriteAsync(conn, id, expectedVersion, cancellationToken);
     }

@@ -114,7 +114,7 @@ public partial class StrictOrderWritePathGuardTests {
       .Because("precondition: the scan finds the set-based sink");
     await Assert.That(writers.Keys).Contains("Whizbang.Data.Dapper.Postgres.DapperPostgresPerspectiveStore`1");
     await Assert.That(writers.Keys).Contains("Whizbang.Data.EFCore.Postgres.BaseUpsertStrategy");
-    var setBasedWriter = File.ReadAllText(Path.Combine(
+    var setBasedWriter = await File.ReadAllTextAsync(Path.Combine(
       _repositoryRoot(), "src", "Whizbang.Data.Postgres", "Perspectives", "PostgresPerspectiveWriter.cs"));
     await Assert.That(setBasedWriter).Contains(CODE_FENCE)
       .Because("the set-based sink's exemption rests on the writer it hands every write to carrying the fence");
