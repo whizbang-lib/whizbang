@@ -46,12 +46,7 @@ internal sealed class ReportStalledTestsAttribute : Attribute, ITestStartEventRe
   /// <summary>The directory the report is written to.</summary>
   internal const string DIRECTORY_VARIABLE = "WHIZBANG_STALLED_TEST_REPORT_DIRECTORY";
 
-  private static readonly Lazy<StalledTestMonitor?> _fromEnvironment = new(() => FromSettings(
-    Environment.GetEnvironmentVariable(AFTER_VARIABLE),
-    Environment.GetEnvironmentVariable(DIRECTORY_VARIABLE),
-    AppDomain.CurrentDomain.FriendlyName,
-    Environment.ProcessId,
-    TimeProvider.System));
+  private static readonly Lazy<StalledTestMonitor?> _fromEnvironment = new(() => FromEnvironment(Environment.GetEnvironmentVariable, TimeProvider.System));
 
   private readonly Func<StalledTestMonitor?> _monitor;
 
@@ -61,6 +56,10 @@ internal sealed class ReportStalledTestsAttribute : Attribute, ITestStartEventRe
 
   /// <summary>A receiver reporting to <paramref name="monitor"/>; null for none.</summary>
   internal ReportStalledTestsAttribute(Func<StalledTestMonitor?> monitor) => _monitor = monitor;
+
+  /// <summary>The monitor the run's settings ask for, read through <paramref name="variable"/>, for this process.</summary>
+  internal static StalledTestMonitor? FromEnvironment(Func<string, string?> variable, TimeProvider clock) =>
+    FromSettings(variable(AFTER_VARIABLE), variable(DIRECTORY_VARIABLE), AppDomain.CurrentDomain.FriendlyName, Environment.ProcessId, clock);
 
   /// <summary>
   /// The monitor the settings ask for: none without a quiet period, else one writing to <paramref name="directory"/>.
