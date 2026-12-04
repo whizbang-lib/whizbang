@@ -46,7 +46,7 @@ internal sealed class ReportStalledTestsAttribute : Attribute, ITestStartEventRe
   /// <summary>The directory the report is written to.</summary>
   internal const string DIRECTORY_VARIABLE = "WHIZBANG_STALLED_TEST_REPORT_DIRECTORY";
 
-  private static readonly Lazy<StalledTestMonitor?> _fromEnvironment = new(() => FromEnvironment(Environment.GetEnvironmentVariable, TimeProvider.System));
+  private static readonly Lazy<StalledTestMonitor?> _fromEnvironment = new(() => FromEnvironment(Environment.GetEnvironmentVariable, TimeProvider.System)); // review-checks:allow the stall report watches real elapsed time in a live run; tests inject a FakeTimeProvider
 
   private readonly Func<StalledTestMonitor?> _monitor;
 

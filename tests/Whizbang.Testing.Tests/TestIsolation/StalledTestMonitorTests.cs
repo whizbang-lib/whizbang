@@ -204,7 +204,7 @@ public class StalledTestMonitorTests {
 
   [Test]
   public async Task FromSettings_NoQuietPeriod_TurnsTheReportOffAsync() {
-    await Assert.That(ReportStalledTestsAttribute.FromSettings(null, "/results", "Module.Tests", 1, TimeProvider.System)).IsNull();
+    await Assert.That(ReportStalledTestsAttribute.FromSettings(null, "/results", "Module.Tests", 1, new FakeTimeProvider())).IsNull();
   }
 
   [Test]

@@ -157,7 +157,7 @@ public class PerStreamSerializerTests {
       await sut.FlushAndStopAsync();
 
       await Assert.That(peakInFlight).IsEqualTo(2)
-        .Because("stream affinity serializes WITHIN a stream, not across them — one shared worker "
+        .Because("stream affinity serializes WITHIN a stream, not across them: one shared worker "
                + "would cap concurrency at 1 and make a slow stream stall every other stream");
     } finally {
       canFinish.TrySetResult();
@@ -574,7 +574,7 @@ public class PerStreamSerializerTests {
       var i2 = new StreamItem(streamId, _idProvider.NewGuid());
       await sut.EnqueueAsync(i1);
       await processorStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-      await sut.EnqueueAsync(i2);   // sits in the channel — the worker is blocked processing i1
+      await sut.EnqueueAsync(i2);   // sits in the channel, as the worker is blocked processing i1
 
       var waitTask = sut.WaitForIdleAsync(TimeSpan.FromSeconds(5));
       releaseProcessor.TrySetResult();
@@ -583,7 +583,7 @@ public class PerStreamSerializerTests {
 
       await Assert.That(processedOrder).IsEquivalentTo([i1.MessageId, i2.MessageId])
         .Because("WaitForIdleAsync must not return while an item is still queued behind in-flight " +
-                 "work — it has to loop and recheck, not just sample the queue once");
+                 "work: it has to loop and recheck, not just sample the queue once");
     } finally {
       releaseProcessor.TrySetResult();
     }
