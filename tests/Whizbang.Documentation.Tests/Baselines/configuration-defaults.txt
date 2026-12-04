@@ -573,6 +573,7 @@ Whizbang:Workers:Perspective:MaxConcurrentPerspectives=30
 Whizbang:Workers:Perspective:MaxPerspectiveEventAttempts=10
 Whizbang:Workers:Perspective:MaxStreamsPerBatch=300
 Whizbang:Workers:Perspective:NotifyHealthyPollingIntervalMilliseconds=1000
+Whizbang:Workers:Perspective:OrderGuarantee=RepairsAfter
 Whizbang:Workers:Perspective:PartitionCount=10000
 Whizbang:Workers:Perspective:PerspectiveBatchSize=100
 Whizbang:Workers:Perspective:PollingIntervalMilliseconds=1000

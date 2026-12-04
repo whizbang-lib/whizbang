@@ -6360,6 +6360,17 @@ public class PerspectiveWorkerOptions {
   public PerspectiveWriteMode WriteMode { get; set; } = PerspectiveWriteMode.SetBased;
 
   /// <summary>
+  /// What the service's perspective rows promise about the order their events were folded in when a writer asks for a
+  /// rewind while the worker applies the stream (#2788). <see cref="PerspectiveOrderGuarantee.RepairsAfter"/>, the
+  /// default, lets a row show arrival order until the rewind repairs it, at no extra cost;
+  /// <see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/> fences every row write by the cursor's generation.
+  /// A perspective overrides it with <see cref="PerspectiveOrderGuaranteeAttribute"/>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs:WorkerOptions_DefaultToRepairsAfterAsync</tests>
+  public PerspectiveOrderGuarantee OrderGuarantee { get; set; } = PerspectiveOrderGuarantee.RepairsAfter;
+
+  /// <summary>
   /// The bounds of the write-behind model cache (#2247), bound from <c>Whizbang:Workers:Perspective:WriteBehind</c>.
   /// Required (<see cref="PerspectiveWriteBehindOptions.MaxModels"/> and <see cref="PerspectiveWriteBehindOptions.MaxBytes"/>)
   /// whenever any perspective writes behind; the worker does not start without them.

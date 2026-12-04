@@ -855,6 +855,7 @@ Whizbang:Workers:Perspective:MaxConcurrentPerspectives
 Whizbang:Workers:Perspective:MaxPerspectiveEventAttempts
 Whizbang:Workers:Perspective:MaxStreamsPerBatch
 Whizbang:Workers:Perspective:NotifyHealthyPollingIntervalMilliseconds
+Whizbang:Workers:Perspective:OrderGuarantee
 Whizbang:Workers:Perspective:PartitionCount
 Whizbang:Workers:Perspective:PerspectiveBatchSize
 Whizbang:Workers:Perspective:PollingIntervalMilliseconds

@@ -1311,6 +1311,18 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     private int _runWithEventsCallCount;
 
     public Exception? RunWithEventsException { get; init; }
+
+    /// <summary>#2788: the cursor fence in scope at each run and rewind, in order.</summary>
+    public ConcurrentQueue<PerspectiveCursorFence?> ObservedFences { get; } = new();
+
+    /// <summary>#2788: the first runs that end as a strict write whose cursor moved on.</summary>
+    public int CursorMovedOnFirstRuns { get; init; }
+
+    /// <summary>#2788: runs as a hit is reported, where a test raises the stored cursor's generation.</summary>
+    public Action? BeforeCursorMoved { get; set; }
+
+    /// <summary>#2788: every rewind ends as a strict write whose cursor moved on.</summary>
+    public bool RewindCursorMoves { get; init; }
     /// <summary>Runs immediately before <see cref="RunWithEventsException"/> is thrown.</summary>
     public Action? BeforeThrow { get; init; }
     public bool BlockUntilCanceled { get; init; }
@@ -1333,6 +1345,11 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
         Guid streamId, string perspectiveName, Guid? lastProcessedEventId,
         IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken = default) {
       var call = Interlocked.Increment(ref _runWithEventsCallCount);
+      ObservedFences.Enqueue(PerspectiveCursorFences.Current);
+      if (call <= CursorMovedOnFirstRuns) {
+        BeforeCursorMoved?.Invoke();
+        throw new PerspectiveCursorMovedException(streamId, perspectiveName);
+      }
       ReceivedBatches.Enqueue([.. events.Select(e => e.MessageId.Value)]);
       ObservedCursors.Enqueue(lastProcessedEventId);
       _started.TrySetResult();
@@ -1429,6 +1446,10 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
 
     public Task<PerspectiveCursorCompletion> RewindAndRunAsync(Guid streamId, string perspectiveName, Guid triggeringEventId, long? triggeringCommitSequence, CancellationToken cancellationToken = default) {
       RewindCalls.Enqueue((triggeringEventId, triggeringCommitSequence));
+      ObservedFences.Enqueue(PerspectiveCursorFences.Current);
+      if (RewindCursorMoves) {
+        return Task.FromException<PerspectiveCursorCompletion>(new PerspectiveCursorMovedException(streamId, perspectiveName));
+      }
       if (RewindException is not null) {
         return Task.FromException<PerspectiveCursorCompletion>(RewindException);
       }
