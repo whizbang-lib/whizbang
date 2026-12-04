@@ -667,7 +667,7 @@ public sealed class PostgresSchemaInitializer {
   private static async Task _closeReadContractWindowAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
     var function = PgIdentifier.Qualify(schema, "wh_close_read_contract_window");
-    // Only where migration 896 has run: an initializer given its own migration set (or none) has no window to close.
+    // Only where migration 897 has run: an initializer given its own migration set (or none) has no window to close.
     if (!await _functionExistsAsync(connection, function + "()", cancellationToken)) {
       return;
     }

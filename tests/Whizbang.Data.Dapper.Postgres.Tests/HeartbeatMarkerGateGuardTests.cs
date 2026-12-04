@@ -44,7 +44,7 @@ public partial class HeartbeatMarkerGateGuardTests {
       ["565_PartitionsAreOwnedByThePublishedMap.sql"]),
     new(HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, 1, "#2518 strong ids stored as UUID strings", [STRONG_ID_MIGRATION]),
     new(HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, 1, "#2773 read contracts",
-      ["896_AReadModelsNameIsItsReadContract.sql"]),
+      ["897_AReadModelsNameIsItsReadContract.sql"]),
   ];
 
   /// <summary>The marker shared before this rule; the features already on it stay, and no other joins them.</summary>
