@@ -3386,6 +3386,16 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(TypeLaneHealAges);
     }
 
+    /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
+    public List<IntegrityRecheckWindowProof> RecheckProofs { get; } = [];
+    public IntegrityRecheckWindowOutcome? RecheckProofOutcome { get; set; }
+
+    public Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+        IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) {
+      RecheckProofs.Add(proof);
+      return Task.FromResult(RecheckProofOutcome);
+    }
+
     /// <summary>#2702: each absent-on-both-sides heal asked for, and the ages it answers (null: unsupported).</summary>
     public List<(Guid Origin, IReadOnlyList<string> Types, long? Since, long? Through, IReadOnlyList<Guid> Present)> AbsentHeals { get; } = [];
     public IReadOnlyList<double>? AbsentHealAges { get; set; } = [];

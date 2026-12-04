@@ -308,6 +308,16 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public IReadOnlyList<Guid>? ReceivedFromRequester { get; init; }
 
   /// <summary>
+  /// #2815: on a windowed stream-level answer, the stream this page starts after: the ask's
+  /// <see cref="RequestIntegrityManifest.ResumeAfterStreamId"/>, or <see cref="Guid.Empty"/> for a window's first page.
+  /// With <see cref="ResumeAfterStreamId"/> (the page's last stream) it bounds the streams the page covered, so a re-check
+  /// knows that a stream inside those bounds the page did not name holds nothing in the window at the origin. Null on
+  /// every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public Guid? PageAfterStreamId { get; init; }
+
+  /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its
   /// own over the types both name, and halts the pair on a mismatch. Null from a sender on a release that predates the
   /// field, which the receiver treats as a mismatch: it may count differently.
