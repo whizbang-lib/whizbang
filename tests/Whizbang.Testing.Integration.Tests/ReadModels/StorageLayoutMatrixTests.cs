@@ -4,10 +4,9 @@
 using Npgsql;
 using Pgvector;
 using Whizbang.Data.EFCore.Postgres;
-using Whizbang.Testing.ReadModels;
-
 using Whizbang.Testing.Integration.Tests;
 using Whizbang.Testing.Integration.Tests.Generated;
+using Whizbang.Testing.ReadModels;
 
 namespace Whizbang.Testing.Tests.ReadModels;
 
