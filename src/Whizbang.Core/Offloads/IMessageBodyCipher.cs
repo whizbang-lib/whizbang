@@ -69,7 +69,16 @@ public sealed record SealedBody(ReadOnlyMemory<byte> Bytes, MessageBodyCipherDes
 /// <param name="KeyId">The key encryption key's identifier (a vault key URI, a rotation label), not the key.</param>
 /// <param name="Nonce">The per-body nonce.</param>
 /// <param name="WrappedKey">The per-body data key, wrapped by the key encryption key; empty when the cipher does not use envelope encryption.</param>
+/// <param name="FormatVersion">The descriptor format (#2793): <see cref="FORMAT_VERSION_1"/> when absent, which is how
+/// every descriptor written before the field existed reads. A reader refuses a format it does not know.</param>
+/// <param name="WrapAlgorithm">The algorithm that wrapped <paramref name="WrappedKey"/>, which picks the key wrapper on
+/// open; null on descriptors written before the field existed. Authenticated from format 2 on.</param>
+/// <remarks>
+/// Stored and sent data: fields are only ever added, each with a default that means what the older descriptors meant,
+/// so a reader on an older release ignores a field it does not know and a newer reader accepts every older descriptor.
+/// </remarks>
 /// <docs>fundamentals/offloads/message-body-store</docs>
+/// <docs>fundamentals/security/cryptography#descriptor-format</docs>
 public sealed record MessageBodyCipherDescriptor(
   string CipherName,
   string Algorithm,
@@ -80,9 +89,13 @@ public sealed record MessageBodyCipherDescriptor(
   string? WrapAlgorithm = null
 ) {
 #pragma warning disable CA1707
-  /// <summary>SCAFFOLD</summary>
+  /// <summary>Format 1: the body's tag binds the cipher name and key id; the wrapped key binds the key id.</summary>
   public const int FORMAT_VERSION_1 = 1;
-  /// <summary>SCAFFOLD</summary>
+
+  /// <summary>
+  /// Format 2: the body's tag and the wrapped key both bind the cipher name, the body algorithm and the wrap algorithm;
+  /// the body's tag leaves the key id out, so the data key can be re-wrapped without touching the body.
+  /// </summary>
   public const int FORMAT_VERSION_2 = 2;
 #pragma warning restore CA1707
 }

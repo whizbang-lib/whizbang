@@ -13,15 +13,34 @@ namespace Whizbang.Core.Offloads;
 /// <see cref="IMessageBodyKeyWrapper"/> and travels on the claim in wrapped form only. The stored
 /// bytes are ciphertext followed by the 16-byte authentication tag, so the body's integrity is
 /// checked by the tag when it is opened, after the claim hash has already verified the stored
-/// bytes. The cipher name and key identifier are bound into the tag as associated data, so a
-/// sealed body cannot be replayed under a different cipher registration or key label.
+/// bytes.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The descriptor is versioned (#2793). Format 1 binds the cipher name and key identifier into the
+/// body's tag, so a sealed body cannot be replayed under a different cipher registration or key
+/// label. Format 2 binds the cipher name, the body algorithm and the key-wrap algorithm into both the
+/// body's tag and the wrapped key, so every algorithm a stored body names is authenticated, and
+/// leaves the key identifier out of the body's tag so the data key can be re-wrapped under a newer
+/// key encryption key without touching the body. Both formats open; which one new seals use is
+/// <see cref="AesGcmEnvelopeCipherOptions.SealFormatVersion"/>.
+/// </para>
+/// <para>
+/// One cipher can hold several key wrappers, one per wrap algorithm: it seals with the wrapper it was
+/// created with and opens with whichever wrapper the descriptor names, so a deployment can move to a
+/// new wrap scheme (a vault, a post-quantum key encapsulation) while bodies sealed under the old one
+/// still open. A format 1 descriptor written by a release that did not record the wrap algorithm is
+/// tried under each wrapper, the sealing one first, and the tag decides.
+/// </para>
+/// <para>
 /// Allocation-light and trim-safe: <see cref="AesGcm"/> is a platform primitive, the descriptor is
 /// a plain record, no reflection anywhere. Size overhead per body is the 16-byte tag.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/offloads/message-body-store</docs>
+/// <docs>fundamentals/security/cryptography#descriptor-format</docs>
 /// <tests>tests/Whizbang.Core.Tests/Offloads/AesGcmEnvelopeCipherTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Tests/Offloads/BodyCipherDescriptorFormatTests.cs</tests>
 public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
 #pragma warning disable CA1707
   /// <summary>The algorithm identifier recorded on descriptors this cipher produces.</summary>
@@ -32,17 +51,39 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
   private const int NONCE_BYTES = 12;
   private const int TAG_BYTES = 16;
   private readonly IMessageBodyKeyWrapper _keyWrapper;
+  private readonly IMessageBodyKeyWrapper[] _wrappers;
+  private readonly int _sealFormatVersion;
 
   /// <summary>Creates the cipher under a registered name with the wrapper that protects data keys.</summary>
   /// <param name="cipherName">The name sender and receiver register the cipher under.</param>
-  /// <param name="keyWrapper">The key encryption key holder that wraps per-body data keys.</param>
-  /// <param name="options">SCAFFOLD</param>
+  /// <param name="keyWrapper">The key encryption key holder that wraps per-body data keys; new seals use it.</param>
+  /// <param name="options">The seal format and any further wrappers that open older bodies; null for the defaults.</param>
+  /// <exception cref="ArgumentException">A further wrapper is null, or two wrappers share a wrap algorithm.</exception>
+  /// <exception cref="ArgumentOutOfRangeException">The seal format is not one this release writes.</exception>
   public AesGcmEnvelopeCipher(string cipherName, IMessageBodyKeyWrapper keyWrapper, AesGcmEnvelopeCipherOptions? options = null) {
     ArgumentException.ThrowIfNullOrWhiteSpace(cipherName);
     ArgumentNullException.ThrowIfNull(keyWrapper);
-    _ = options;
+    options ??= new AesGcmEnvelopeCipherOptions();
+    if (options.SealFormatVersion is not (MessageBodyCipherDescriptor.FORMAT_VERSION_1 or MessageBodyCipherDescriptor.FORMAT_VERSION_2)) {
+      throw new ArgumentOutOfRangeException(nameof(options), options.SealFormatVersion,
+        $"The seal format must be {MessageBodyCipherDescriptor.FORMAT_VERSION_1} or {MessageBodyCipherDescriptor.FORMAT_VERSION_2}.");
+    }
+    var wrappers = new List<IMessageBodyKeyWrapper> { keyWrapper };
+    foreach (var wrapper in options.OpenOnlyWrappers) {
+      if (wrapper is null) {
+        throw new ArgumentException("An open-only key wrapper is null.", nameof(options));
+      }
+      if (wrappers.Exists(held => string.Equals(held.WrapAlgorithm, wrapper.WrapAlgorithm, StringComparison.Ordinal))) {
+        throw new ArgumentException(
+          $"Two key wrappers use the wrap algorithm '{wrapper.WrapAlgorithm}'; a descriptor's wrap algorithm must name exactly one. Put every key of one scheme in one wrapper (a keyring).",
+          nameof(options));
+      }
+      wrappers.Add(wrapper);
+    }
     CipherName = cipherName;
     _keyWrapper = keyWrapper;
+    _wrappers = [.. wrappers];
+    _sealFormatVersion = options.SealFormatVersion;
   }
 
   /// <inheritdoc />
@@ -55,15 +96,18 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     var nonce = new byte[NONCE_BYTES];
     RandomNumberGenerator.Fill(nonce);
     var keyId = _keyWrapper.KeyId;
-    var wrappedKey = await _keyWrapper.WrapAsync(dataKey, ReadOnlyMemory<byte>.Empty, cancellationToken).ConfigureAwait(false);
+    var wrapAlgorithm = _keyWrapper.WrapAlgorithm;
+    var wrappedKey = await _keyWrapper.WrapAsync(dataKey, _wrapContext(_sealFormatVersion, wrapAlgorithm), cancellationToken).ConfigureAwait(false);
 
     var sealedBytes = new byte[body.Length + TAG_BYTES];
     using (var aes = new AesGcm(dataKey, TAG_BYTES)) {
-      aes.Encrypt(nonce, body.Span, sealedBytes.AsSpan(0, body.Length), sealedBytes.AsSpan(body.Length, TAG_BYTES), _associatedData(keyId));
+      aes.Encrypt(nonce, body.Span, sealedBytes.AsSpan(0, body.Length), sealedBytes.AsSpan(body.Length, TAG_BYTES),
+        _bodyAssociatedData(_sealFormatVersion, keyId, wrapAlgorithm));
     }
     CryptographicOperations.ZeroMemory(dataKey);
 
-    return new SealedBody(sealedBytes, new MessageBodyCipherDescriptor(CipherName, ALGORITHM, keyId, nonce, wrappedKey));
+    return new SealedBody(sealedBytes,
+      new MessageBodyCipherDescriptor(CipherName, ALGORITHM, keyId, nonce, wrappedKey, _sealFormatVersion, wrapAlgorithm));
   }
 
   /// <inheritdoc />
@@ -78,7 +122,40 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     if (sealedBody.Length < TAG_BYTES) {
       throw new CryptographicException("The sealed body is too short to carry an authentication tag.");
     }
-    var dataKey = await _keyWrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, ReadOnlyMemory<byte>.Empty, cancellationToken).ConfigureAwait(false);
+
+    CryptographicException? firstFailure = null;
+    foreach (var wrapper in _wrappersFor(descriptor)) {
+      try {
+        return await _openWithAsync(wrapper, sealedBody, descriptor, cancellationToken).ConfigureAwait(false);
+      } catch (CryptographicException ex) {
+        // Only a format 1 descriptor that names no wrap algorithm reaches a second wrapper; the tag decides.
+        firstFailure ??= ex;
+      }
+    }
+    throw firstFailure!;
+  }
+
+  // The wrappers that may hold the descriptor's data key: the one its wrap algorithm names, or, for a format 1
+  // descriptor written before the wrap algorithm was recorded, every wrapper with the sealing one first.
+  private IMessageBodyKeyWrapper[] _wrappersFor(MessageBodyCipherDescriptor descriptor) {
+    var version = descriptor.FormatVersion;
+    if (version is not (MessageBodyCipherDescriptor.FORMAT_VERSION_1 or MessageBodyCipherDescriptor.FORMAT_VERSION_2)) {
+      throw new CryptographicException(
+        $"The body under key '{descriptor.KeyId}' was sealed in descriptor format {version}; this release reads formats {MessageBodyCipherDescriptor.FORMAT_VERSION_1} and {MessageBodyCipherDescriptor.FORMAT_VERSION_2}. The sender runs a newer release than this receiver.");
+    }
+    if (descriptor.WrapAlgorithm is null) {
+      return version == MessageBodyCipherDescriptor.FORMAT_VERSION_2
+        ? throw new CryptographicException($"The format 2 descriptor under key '{descriptor.KeyId}' names no wrap algorithm; format 2 always records one, so the descriptor was altered.")
+        : _wrappers;
+    }
+    var named = Array.Find(_wrappers, wrapper => string.Equals(wrapper.WrapAlgorithm, descriptor.WrapAlgorithm, StringComparison.Ordinal));
+    return named is not null ? [named] : throw new CryptographicException(
+      $"The body under key '{descriptor.KeyId}' was wrapped with '{descriptor.WrapAlgorithm}', but cipher '{CipherName}' holds no key wrapper for it (it holds {string.Join(", ", _wrappers.Select(static w => $"'{w.WrapAlgorithm}'"))}).");
+  }
+
+  private async ValueTask<ReadOnlyMemory<byte>> _openWithAsync(IMessageBodyKeyWrapper wrapper, ReadOnlyMemory<byte> sealedBody, MessageBodyCipherDescriptor descriptor, CancellationToken cancellationToken) {
+    var wrapAlgorithm = descriptor.WrapAlgorithm ?? wrapper.WrapAlgorithm;
+    var dataKey = await wrapper.UnwrapAsync(descriptor.WrappedKey, descriptor.KeyId, _wrapContext(descriptor.FormatVersion, wrapAlgorithm), cancellationToken).ConfigureAwait(false);
     try {
       // AES-GCM also accepts 16- and 24-byte keys, so the length is the only thing that holds the
       // descriptor's AES-256 claim on the open path (#2789).
@@ -89,7 +166,8 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
       var plaintextLength = sealedBody.Length - TAG_BYTES;
       var plaintext = new byte[plaintextLength];
       using var aes = new AesGcm(dataKey.Span, TAG_BYTES);
-      aes.Decrypt(descriptor.Nonce.Span, sealedBody.Span[..plaintextLength], sealedBody.Span[plaintextLength..], plaintext, _associatedData(descriptor.KeyId));
+      aes.Decrypt(descriptor.Nonce.Span, sealedBody.Span[..plaintextLength], sealedBody.Span[plaintextLength..], plaintext,
+        _bodyAssociatedData(descriptor.FormatVersion, descriptor.KeyId, wrapAlgorithm));
       return plaintext;
     } finally {
       // The wrapper handed this buffer over for this open alone; zero it in place, not a copy.
@@ -97,13 +175,37 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
     }
   }
 
-  private byte[] _associatedData(string keyId) => Encoding.UTF8.GetBytes($"whizbang.body:{CipherName}:{keyId}");
+  // Format 1 binds the cipher name and key id. Format 2 binds the cipher name and both algorithms, and leaves the key id
+  // out so a re-wrap under a newer key encryption key does not invalidate the tag.
+  private byte[] _bodyAssociatedData(int formatVersion, string keyId, string wrapAlgorithm) =>
+    formatVersion == MessageBodyCipherDescriptor.FORMAT_VERSION_1
+      ? Encoding.UTF8.GetBytes($"whizbang.body:{CipherName}:{keyId}")
+      : Encoding.UTF8.GetBytes($"whizbang.body:v2:{CipherName}:{ALGORITHM}:{wrapAlgorithm}");
+
+  // What the wrapper authenticates beside its own key id: nothing for format 1 (exactly the previous release's wrap), the
+  // cipher name and both algorithms for format 2.
+  private ReadOnlyMemory<byte> _wrapContext(int formatVersion, string wrapAlgorithm) =>
+    formatVersion == MessageBodyCipherDescriptor.FORMAT_VERSION_1
+      ? ReadOnlyMemory<byte>.Empty
+      : Encoding.UTF8.GetBytes($"whizbang.body-key:v2:{CipherName}:{ALGORITHM}:{wrapAlgorithm}");
 }
 
-/// <summary>SCAFFOLD</summary>
+/// <summary>How an <see cref="AesGcmEnvelopeCipher"/> seals, and which further key wrappers it opens with.</summary>
+/// <docs>fundamentals/security/cryptography#descriptor-format</docs>
+/// <tests>tests/Whizbang.Core.Tests/Offloads/BodyCipherDescriptorFormatTests.cs</tests>
 public sealed class AesGcmEnvelopeCipherOptions {
-  /// <summary>SCAFFOLD</summary>
+  /// <summary>
+  /// The descriptor format new seals use. DEFAULT: <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_1"/>, which
+  /// every receiver opens, including releases that predate format 2. Set
+  /// <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_2"/> once every receiver of this sender runs a release that
+  /// reads it: a receiver that predates it fails closed on a format 2 body and dead-letters it as an integrity failure.
+  /// Format 2 authenticates the algorithms a descriptor names and lets data keys be re-wrapped under a newer key.
+  /// </summary>
   public int SealFormatVersion { get; init; } = MessageBodyCipherDescriptor.FORMAT_VERSION_1;
-  /// <summary>SCAFFOLD</summary>
+
+  /// <summary>
+  /// Further key wrappers, each with its own wrap algorithm, that open bodies sealed under them but never seal; for a
+  /// move from one wrap scheme to another. DEFAULT: none.
+  /// </summary>
   public IReadOnlyList<IMessageBodyKeyWrapper> OpenOnlyWrappers { get; init; } = [];
 }
