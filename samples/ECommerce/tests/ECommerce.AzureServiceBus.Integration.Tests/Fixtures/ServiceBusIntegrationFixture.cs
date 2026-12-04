@@ -966,10 +966,10 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
               EXCEPTION WHEN undefined_table THEN NULL; END $$;
             ", cancellationToken);
 
-          Console.WriteLine("[ServiceBusFixture] Truncating inventory perspective tables...");
+          Console.WriteLine("[ServiceBusFixture] Clearing inventory read models...");
           await dbContext.Database.ExecuteSqlRawAsync(@"
               DO $$ BEGIN
-                TRUNCATE TABLE inventory.wh_per_inventory_level, inventory.wh_per_product CASCADE;
+                PERFORM inventory.wh_clear_read_models();
               EXCEPTION WHEN undefined_table THEN NULL; END $$;
             ", cancellationToken);
 
@@ -980,10 +980,10 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
               EXCEPTION WHEN undefined_table THEN NULL; END $$;
             ", cancellationToken);
 
-          Console.WriteLine("[ServiceBusFixture] Truncating BFF perspective tables...");
+          Console.WriteLine("[ServiceBusFixture] Clearing BFF read models...");
           await dbContext.Database.ExecuteSqlRawAsync(@"
               DO $$ BEGIN
-                TRUNCATE TABLE bff.wh_per_inventory_level, bff.wh_per_product CASCADE;
+                PERFORM bff.wh_clear_read_models();
               EXCEPTION WHEN undefined_table THEN NULL; END $$;
             ", cancellationToken);
           Console.WriteLine("[ServiceBusFixture] All tables truncated.");
