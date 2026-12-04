@@ -2022,7 +2022,7 @@ public partial class IntegrityManifestReceptorTests {
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor) _consumer(
       long seal, IReadOnlyList<StreamDigest> local, bool originTopicKnown = true, bool withTracker = true,
       bool withInstanceProvider = true, Whizbang.Core.Routing.RoutingOptions? routing = null,
-      StreamIntegrityOptions? options = null) {
+      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null) {
     var coordinator = new AuditCoordinator {
       Seal = seal,
       WindowedTypeResult = new WindowedDigestResult { Digests = local, ComputedThrough = 1_100 },
@@ -2033,7 +2033,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     }
     var sp = _provider(coordinator, transport, options, tracker: withTracker ? tracker : null, routing: routing,
-      consumers: new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
+      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor);
@@ -3429,8 +3429,13 @@ public partial class IntegrityManifestReceptorTests {
       WindowedSinceSeen = sinceSequence;
       WindowedUntilSeen = untilSequence;
       WindowedTypesSeen = eventTypes;
-      return Task.FromResult(WindowedTypeResult);
+      WindowedTypeUntilsSeen.Add(untilSequence);
+      return Task.FromResult(WindowedTypeFor is { } answer ? answer(sinceSequence, untilSequence) : WindowedTypeResult);
     }
+
+    /// <summary>#2813: when set, the windowed type fold answers per asked window instead of <see cref="WindowedTypeResult"/>.</summary>
+    public Func<long, long?, WindowedDigestResult?>? WindowedTypeFor { get; set; }
+    public List<long?> WindowedTypeUntilsSeen { get; } = [];
 
     public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedAsync(
       Guid? originServiceId, IReadOnlyList<string>? eventTypes,
