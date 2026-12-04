@@ -28,6 +28,10 @@ Describe 'Get-StalledTestReportEnvironment' {
     $settings['WHIZBANG_STALLED_TEST_REPORT_DIRECTORY'] | Should -Be '/r/TestResults'
   }
 
+  It 'refuses the timeout <Timeout>, which it cannot halve' -ForEach @(@{ Timeout = '10' }, @{ Timeout = '0m' }, @{ Timeout = '10min' }) {
+    { Get-StalledTestReportEnvironment -HangDumpTimeout $Timeout -ResultsDirectory '/r/TestResults' } | Should -Throw "*$Timeout*"
+  }
+
   It 'turns the report off when no hang dump was asked for' {
     $settings = Get-StalledTestReportEnvironment -HangDumpTimeout '' -ResultsDirectory '/r/TestResults'
     $settings.Keys | Should -Contain 'WHIZBANG_STALLED_TEST_REPORT_AFTER' -Because 'a value left over from an earlier run must be cleared, not inherited'
@@ -74,6 +78,14 @@ Describe 'Remove-StalledTestReport' {
     Remove-StalledTestReport -ResultsDirectory $results
     Test-Path -LiteralPath (Join-Path $results 'A.Tests_11_stalled.log') | Should -BeFalse
     Test-Path -LiteralPath (Join-Path $results 'dotnet_1_hang.log') | Should -BeTrue
+  }
+
+  It 'removes nothing under -WhatIf' {
+    $results = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $results | Out-Null
+    Set-Content -LiteralPath (Join-Path $results 'A.Tests_11_stalled.log') -Value 'old'
+    Remove-StalledTestReport -ResultsDirectory $results -WhatIf
+    Test-Path -LiteralPath (Join-Path $results 'A.Tests_11_stalled.log') | Should -BeTrue
   }
 
   It 'does nothing when the results directory was never created' {

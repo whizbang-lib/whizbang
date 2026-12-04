@@ -385,6 +385,8 @@ $testRunVerdictModule = Join-Path $PSScriptRoot "lib" "TestRunVerdict.psm1"
 Import-Module $testRunVerdictModule -Force
 # Each test module's results back beside its DLL (Testing Platform 2.5 writes them under the working directory)
 Import-Module (Join-Path $PSScriptRoot "lib" "ModuleTestResults.psm1") -Force
+# The test modules' own stall report (#2733): the settings that turn it on, and printing what the modules wrote.
+Import-Module (Join-Path $PSScriptRoot "lib" "StalledTestReport.psm1") -Force
 # How many test modules run at once: one at a time for an integration run on several frameworks
 Import-Module (Join-Path $PSScriptRoot "lib" "TestModuleParallelism.psm1") -Force
 
@@ -1032,6 +1034,7 @@ function Invoke-CoverageReport {
 $failFastTriggered = $false
 $script:moduleResultsRoot = $null
 $script:testModulePaths = @()
+$script:stalledTestReportEnvironment = @{}
 try {
     # Determine parallel level
     $MaxParallel = Get-TestModuleParallelism -Mode $Mode -Frameworks $script:TestFrameworks -Requested $MaxParallel -ProcessorCount ([Environment]::ProcessorCount)
@@ -2083,6 +2086,20 @@ try {
     $script:moduleResultsRoot = Join-Path $repoRoot "TestResults" "by-module"
     $testArgs += Get-ModuleResultsArgument -ResultsRoot $script:moduleResultsRoot
 
+    # Every module also reports its own stalls (#2733, tests/StalledTestReport.cs): after half the hang dump timeout with
+    # no test starting or finishing it writes the tests still running to TestResults/<module>_<pid>_stalled.log, where
+    # the suites upload the hang dumps from. The platform's hang dump prints that list only after naming the dump file,
+    # and naming it can throw, which aborts the module with no list at all. Without a hang dump the report is off, even
+    # when the calling shell had it on; the finally block below puts the shell's values back.
+    $script:stalledTestReportDirectory = Join-Path $repoRoot "TestResults"
+    foreach ($setting in (Get-StalledTestReportEnvironment -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $script:stalledTestReportDirectory).GetEnumerator()) {
+        $script:stalledTestReportEnvironment[$setting.Key] = [Environment]::GetEnvironmentVariable($setting.Key)
+        [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
+    }
+    if ($HangDumpTimeout) {
+        Remove-StalledTestReport -ResultsDirectory $script:stalledTestReportDirectory
+    }
+
     # Use --treenode-filter for test name filtering (MTP native filtering)
     # Pattern: /*/*/*/*{Filter}* matches any assembly/namespace/class/method containing the filter
     if ($TestFilter) {
@@ -3025,6 +3042,11 @@ try {
 
     Move-ModuleTestResult -ResultsRoot $script:moduleResultsRoot -ModulePath $script:testModulePaths | Out-Null
 
+    # The tests each stalled module was still running, in the run's own output (#2733).
+    if ($HangDumpTimeout) {
+        Write-StalledTestReport -ResultsDirectory $script:stalledTestReportDirectory | Out-Null
+    }
+
     # Check exit code (also consider projectErrors in AI mode since they may not affect LASTEXITCODE)
     if ($useAiOutput -or $useVerboseLogging) {
         # In AI/Verbose mode, check captured errors AND process exit code as safety net
@@ -3174,6 +3196,11 @@ try {
     if ($script:moduleResultsRoot) {
         try { Move-ModuleTestResult -ResultsRoot $script:moduleResultsRoot -ModulePath $script:testModulePaths | Out-Null }
         catch { Write-Warning "Could not move the test modules' results beside their DLLs: $_" }
+    }
+
+    # The stall report settings the calling shell had before the run (#2733).
+    foreach ($setting in $script:stalledTestReportEnvironment.GetEnumerator()) {
+        [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
     }
 
     # Clean up test containers after test run completes (especially important after fail-fast)
