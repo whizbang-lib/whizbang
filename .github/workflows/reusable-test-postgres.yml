@@ -156,7 +156,9 @@ jobs:
       # `dotnet test`) and is killed, so the run fails with time left to upload them (#2402).
       # Since Testing Platform 2.5 they land in TestResults under `dotnet test`'s working directory, which
       # Run-Tests.ps1 sets to the repository root; the module globs cover a module run on its own.
-      # Canceled too: a dump taken just before the job limit is still kept.
+      # Canceled too: a dump taken just before the job limit is still kept. TestResults/*_stalled.log is the tests a
+      # stalled module was still running, written by the module itself at half the timeout, since the dump can fail
+      # before it names them (#2733, docs/TEST-PROJECTS.md "Stall reports").
       - name: Upload hang dumps
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -165,6 +167,7 @@ jobs:
           path: |
             TestResults/*_hang.dmp
             TestResults/*_hang.log
+            TestResults/*_stalled.log
             tests/**/TestResults/*_hang.dmp
             tests/**/TestResults/*_hang.log
             samples/**/TestResults/*_hang.dmp

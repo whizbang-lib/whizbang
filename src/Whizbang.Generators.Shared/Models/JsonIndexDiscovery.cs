@@ -104,6 +104,10 @@ public static class JsonIndexDiscovery {
       return JsonIndexCast.Uuid;
     }
 
+    if (_isStrongId(type)) {
+      return JsonIndexCast.StrongId;
+    }
+
     // One cast for the whole family, because every kind stores in the same eight-byte unit. A date
     // once cast through int4 over a day count, which baked a second unit into the schema.
     return CanonicalTemporalDiscovery.KindOf(type) switch {
@@ -111,6 +115,26 @@ public static class JsonIndexDiscovery {
       _ => JsonIndexCast.Int8,
     };
   }
+
+  /// <summary>
+  /// Whether a type is a strong id: one declared with <c>[WhizbangId]</c>.
+  /// </summary>
+  /// <param name="type">The type, its nullable wrapper already removed.</param>
+  /// <returns><c>true</c> for a strong id.</returns>
+  /// <remarks>
+  /// <para>
+  /// Matched by the attribute's simple name, as the id generator and the persistence context generator match it, so
+  /// the three agree on which types are ids. The attribute is kept in metadata, so an id declared in a referenced
+  /// assembly is recognized too.
+  /// </para>
+  /// <para>
+  /// Before #2560 a strong id had no cast at all: <c>[Indexed]</c> on one was refused (WHIZ303), a blanket declaration
+  /// skipped it and a composite naming it was dropped, so no index was ever built over one under another expression.
+  /// </para>
+  /// </remarks>
+  private static bool _isStrongId(ITypeSymbol type) =>
+    type.GetAttributes().Any(static a =>
+      TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "WhizbangIdAttribute" or "WhizbangId");
 
   /// <summary>
   /// The index kinds a property declares for itself, or null when it declares nothing.

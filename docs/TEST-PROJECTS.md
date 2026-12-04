@@ -225,6 +225,19 @@ test never completes (`shapes/HangRunner`) under `dotnet test` to prove the dump
 2.0.2 the extension accepted the options under `dotnet test` and never dumped; 2.2.3 does. 2.3.2 and later
 abort the TUnit version in use (exit 134), so a bump of the extension or the platform has to pass that test.
 
+### Stall reports
+
+The platform prints the tests still running only after it has named the dump file, and naming it can throw: with
+coverage, the TRX report and the crash dump on together, as the CI suites run, about one hang dump in six aborts
+with a `BadImageFormatException` reading the entry assembly's attributes, and the module ends with no test list, no
+dump and no TRX (#2733). So every test module also reports its own stalls, without the platform:
+`tests/StalledTestReport.cs`, compiled into every test executable by `tests/Directory.Build.props`, tracks the
+tests the module is running and, once no test has started or finished for `WHIZBANG_STALLED_TEST_REPORT_AFTER`,
+writes them, longest first, to `<module>_<pid>_stalled.log` in `WHIZBANG_STALLED_TEST_REPORT_DIRECTORY` and to
+standard error. `Run-Tests.ps1 -HangDumpTimeout` sets both, with half the hang dump timeout and `TestResults` under
+the repository root, so the report is written while the hung test still runs; the run prints every report when it
+ends, and the suites upload them with the hang dumps. Without a hang dump the report is off.
+
 ## Crash dumps
 
 A test host process the runtime kills (an internal CLR error, an access violation, an `Environment.FailFast`)

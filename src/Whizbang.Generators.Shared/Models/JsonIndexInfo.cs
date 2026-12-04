@@ -69,6 +69,17 @@ public enum JsonIndexCast {
 
   /// <summary>A <c>uuid</c>, for an identifier.</summary>
   Uuid = 8,
+
+  /// <summary>
+  /// A <c>uuid</c> read out of either stored form of a strong id (<c>[WhizbangId]</c>): the UUID string, or the
+  /// object <c>{"Value": "&lt;uuid&gt;"}</c> an earlier release wrote.
+  /// </summary>
+  /// <remarks>
+  /// A query reads a strong id this way, so a rewrite of the stored form that has not finished, or a row an earlier
+  /// release writes during a rolling deploy, is still found (#2518). The index is built over the same expression, or it
+  /// is a different index and the planner never uses it (#2560).
+  /// </remarks>
+  StrongId = 9,
 }
 
 /// <summary>
@@ -128,7 +139,7 @@ public static class JsonIndexSql {
     JsonIndexCast.Float4 => "real",
     JsonIndexCast.Float8 => "double precision",
     JsonIndexCast.Bool => "boolean",
-    JsonIndexCast.Uuid => "uuid",
+    JsonIndexCast.Uuid or JsonIndexCast.StrongId => "uuid",
     _ => null,
   };
 
@@ -168,10 +179,35 @@ public static class JsonIndexSql {
       return $"(lower{extraction})";
     }
 
+    if (cast == JsonIndexCast.StrongId) {
+      return $"({StrongIdRead(extraction)}::uuid)";
+    }
+
     var storeType = StoreType(cast);
 
     return storeType is null ? extraction : $"({extraction}::{storeType})";
   }
+
+  /// <summary>
+  /// The text of a strong id in either stored form, before its cast to uuid:
+  /// <c>(CASE WHEN x LIKE '{%' THEN jsonb_extract_path_text(x::jsonb, 'Value') ELSE x END)</c>.
+  /// </summary>
+  /// <param name="extraction">The parenthesized text extraction, for example <c>(data -&gt;&gt; 'OrderId')</c>.</param>
+  /// <returns>The parenthesized expression.</returns>
+  /// <remarks>
+  /// <para>
+  /// The expression Entity Framework's strong-id rewrite produces for a read of the id
+  /// (<c>StrongIdToleranceRewriter</c>), and the one the collective predicate compiler writes, term for term: the
+  /// planner matches an index by its expression tree, so the casts, the function and the pattern have to be these.
+  /// <c>StrongIdJsonIndexUsageTests</c> plans every query shape against the index built from it, on both paths.
+  /// </para>
+  /// <para>
+  /// Every part is immutable (<c>LIKE</c>, the casts to <c>jsonb</c> and <c>uuid</c>, <c>jsonb_extract_path_text</c>),
+  /// which is what lets PostgreSQL build an index over it at all.
+  /// </para>
+  /// </remarks>
+  public static string StrongIdRead(string extraction) =>
+    $"(CASE WHEN {extraction} LIKE '{{%' THEN jsonb_extract_path_text({extraction}::jsonb, 'Value') ELSE {extraction} END)";
 
   /// <summary>
   /// The index statements a declared field needs, one per kind, idempotent so the schema pass can run

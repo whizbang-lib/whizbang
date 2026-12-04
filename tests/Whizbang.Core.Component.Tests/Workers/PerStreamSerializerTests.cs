@@ -142,19 +142,26 @@ public class PerStreamSerializerTests {
       },
       logger: NullLogger.Instance);
 
-    await sut.EnqueueAsync(new StreamItem(streamA, _idProvider.NewGuid(), "A"));
-    await sut.EnqueueAsync(new StreamItem(streamB, _idProvider.NewGuid(), "B"));
+    // The processor ignores its token, so disposing the serializer waits on the gate: release it on every exit, or
+    // a wait below that fails (#2733) leaves the test hung in disposal instead of failed, and every test queued behind
+    // it with it.
+    try {
+      await sut.EnqueueAsync(new StreamItem(streamA, _idProvider.NewGuid(), "A"));
+      await sut.EnqueueAsync(new StreamItem(streamB, _idProvider.NewGuid(), "B"));
 
-    // Both processors must have started before either is allowed to finish.
-    // Different-stream → parallel: this times out if they were serialized.
-    await Task.WhenAll(aStarted.Task, bStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+      // Both processors must have started before either is allowed to finish.
+      // Different-stream → parallel: this times out if they were serialized.
+      await Task.WhenAll(aStarted.Task, bStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
 
-    canFinish.SetResult();
-    await sut.FlushAndStopAsync();
+      canFinish.SetResult();
+      await sut.FlushAndStopAsync();
 
-    await Assert.That(peakInFlight).IsEqualTo(2)
-      .Because("stream affinity serializes WITHIN a stream, not across them — one shared worker "
-             + "would cap concurrency at 1 and make a slow stream stall every other stream");
+      await Assert.That(peakInFlight).IsEqualTo(2)
+        .Because("stream affinity serializes WITHIN a stream, not across them: one shared worker "
+               + "would cap concurrency at 1 and make a slow stream stall every other stream");
+    } finally {
+      canFinish.TrySetResult();
+    }
   }
 
   // ===== Null stream id routes to default channel =====
@@ -559,20 +566,27 @@ public class PerStreamSerializerTests {
         DrainBatchWindow = TimeSpan.Zero,
       });
 
-    var i1 = new StreamItem(streamId, _idProvider.NewGuid());
-    var i2 = new StreamItem(streamId, _idProvider.NewGuid());
-    await sut.EnqueueAsync(i1);
-    await processorStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    await sut.EnqueueAsync(i2);   // sits in the channel — the worker is blocked processing i1
+    // The processor ignores its token, so disposing the serializer waits on the gate: release it on every exit, or
+    // a wait below that fails (#2733) leaves the test hung in disposal instead of failed, and every test queued behind
+    // it with it.
+    try {
+      var i1 = new StreamItem(streamId, _idProvider.NewGuid());
+      var i2 = new StreamItem(streamId, _idProvider.NewGuid());
+      await sut.EnqueueAsync(i1);
+      await processorStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+      await sut.EnqueueAsync(i2);   // sits in the channel, as the worker is blocked processing i1
 
-    var waitTask = sut.WaitForIdleAsync(TimeSpan.FromSeconds(5));
-    releaseProcessor.TrySetResult();
+      var waitTask = sut.WaitForIdleAsync(TimeSpan.FromSeconds(5));
+      releaseProcessor.TrySetResult();
 
-    await waitTask;
+      await waitTask;
 
-    await Assert.That(processedOrder).IsEquivalentTo([i1.MessageId, i2.MessageId])
-      .Because("WaitForIdleAsync must not return while an item is still queued behind in-flight " +
-               "work — it has to loop and recheck, not just sample the queue once");
+      await Assert.That(processedOrder).IsEquivalentTo([i1.MessageId, i2.MessageId])
+        .Because("WaitForIdleAsync must not return while an item is still queued behind in-flight " +
+                 "work: it has to loop and recheck, not just sample the queue once");
+    } finally {
+      releaseProcessor.TrySetResult();
+    }
   }
 
   // ===== Drain batch window bounded by capacity =====
