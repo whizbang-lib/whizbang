@@ -68,7 +68,13 @@ public sealed class LastInReplayOrder(Func<MessageEnvelope<IEvent>, bool>? alsoT
   /// <summary>The last event under each ordering <see cref="ReplayEventOrder"/> can choose.</summary>
   private sealed class Candidates {
     private MessageEnvelope<IEvent>? _byOrigin;
-    private MessageEnvelope<IEvent>? _unpositionedById;
+    private MessageEnvelope<IEvent>? _unversionedById;
+    // #2800: the unpositioned events that carry an origin version and that no other such event follows in both version
+    // and id. Whichever thresholds the positioned events set, the last event after them all is among these.
+    private readonly List<MessageEnvelope<IEvent>> _versionedFrontier = [];
+    private long? _maxPositionedVersion;
+    private string? _maxPositionedId;
+    private string? _maxPositionedIdWithoutVersion;
     private MessageEnvelope<IEvent>? _byVersion;
     private MessageEnvelope<IEvent>? _byCommit;
     private MessageEnvelope<IEvent>? _byId;
@@ -76,9 +82,11 @@ public sealed class LastInReplayOrder(Func<MessageEnvelope<IEvent>, bool>? alsoT
     public void Offer(MessageEnvelope<IEvent> envelope) {
       // A later event wins a tie, as the stable sort leaves it last.
       if (envelope.SourceCommitSequence > 0) {
-        _byOrigin = _atLeast(envelope, _byOrigin, static e => e.SourceCommitSequence) ? envelope : _byOrigin;
+        _offerPositioned(envelope);
+      } else if (_originVersion(envelope) is { } version) {
+        _offerVersioned(envelope, version);
       } else {
-        _unpositionedById = _atLeast(envelope, _unpositionedById, static _ => 0) ? envelope : _unpositionedById;
+        _unversionedById = _atLeast(envelope, _unversionedById, static _ => 0) ? envelope : _unversionedById;
       }
       _byVersion = _atLeast(envelope, _byVersion, static e => e.LocalStreamVersion.GetValueOrDefault()) ? envelope : _byVersion;
       _byCommit = _atLeast(envelope, _byCommit, static e => e.LocalCommitSequence.GetValueOrDefault()) ? envelope : _byCommit;
@@ -98,17 +106,49 @@ public sealed class LastInReplayOrder(Func<MessageEnvelope<IEvent>, bool>? alsoT
       return order._allStamped ? _byCommit : _byId;
     }
 
-    // ReplayEventOrder merges the origin's unpositioned events among its positioned ones by id (#2379): the last
-    // unpositioned event follows the last positioned one exactly when its id sorts after it.
-    private MessageEnvelope<IEvent>? _lastOfTheOrigin() {
-      if (_unpositionedById is null) {
-        return _byOrigin;
+    private void _offerPositioned(MessageEnvelope<IEvent> envelope) {
+      _byOrigin = _atLeast(envelope, _byOrigin, static e => e.SourceCommitSequence) ? envelope : _byOrigin;
+      var id = ReplayEventOrder.TieBreak(envelope);
+      _maxPositionedId = _later(_maxPositionedId, id);
+      if (_originVersion(envelope) is { } version) {
+        _maxPositionedVersion = Math.Max(_maxPositionedVersion ?? long.MinValue, version);
+      } else {
+        _maxPositionedIdWithoutVersion = _later(_maxPositionedIdWithoutVersion, id);
       }
-      return _byOrigin is null
-          || string.CompareOrdinal(ReplayEventOrder.TieBreak(_unpositionedById), ReplayEventOrder.TieBreak(_byOrigin)) > 0
-        ? _unpositionedById
-        : _byOrigin;
     }
+
+    private void _offerVersioned(MessageEnvelope<IEvent> envelope, long version) {
+      var id = ReplayEventOrder.TieBreak(envelope);
+      if (_versionedFrontier.Any(f => _originVersion(f) >= version && string.CompareOrdinal(ReplayEventOrder.TieBreak(f), id) >= 0)) {
+        return;
+      }
+      _versionedFrontier.RemoveAll(f => _originVersion(f) <= version && string.CompareOrdinal(ReplayEventOrder.TieBreak(f), id) <= 0);
+      _versionedFrontier.Add(envelope);
+    }
+
+    // ReplayEventOrder places an origin's unpositioned event before the first positioned event it precedes (#2379, #2800),
+    // so an unpositioned event is last only when it precedes none of them: a versioned one when no positioned version is
+    // above its own and no positioned id without a version is above its id; one without a version when no positioned id
+    // is above its id. Among those, a versioned event follows one without, the higher version last.
+    private MessageEnvelope<IEvent>? _lastOfTheOrigin() {
+      var lastVersioned = _versionedFrontier
+        .Where(f => (_maxPositionedVersion is null || _originVersion(f) >= _maxPositionedVersion)
+          && (_maxPositionedIdWithoutVersion is null
+            || string.CompareOrdinal(ReplayEventOrder.TieBreak(f), _maxPositionedIdWithoutVersion) > 0))
+        .OrderBy(static f => _originVersion(f))
+        .ThenBy(ReplayEventOrder.TieBreak, StringComparer.Ordinal)
+        .LastOrDefault();
+      return lastVersioned ?? (_unversionedById is not null
+          && (_maxPositionedId is null || string.CompareOrdinal(ReplayEventOrder.TieBreak(_unversionedById), _maxPositionedId) > 0)
+        ? _unversionedById
+        : _byOrigin);
+    }
+
+    private static long? _originVersion(MessageEnvelope<IEvent> envelope) =>
+      envelope.SourceStreamVersion is > 0 and var version ? version : null;
+
+    private static string _later(string? held, string next) =>
+      held is null || string.CompareOrdinal(next, held) > 0 ? next : held;
 
     // The ordering ReplayEventOrder sorts by: the key, then the id's canonical text.
     private static bool _atLeast(MessageEnvelope<IEvent> envelope, MessageEnvelope<IEvent>? current, Func<MessageEnvelope<IEvent>, long> key) {
