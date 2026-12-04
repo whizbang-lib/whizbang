@@ -401,10 +401,11 @@ internal static class ClosedRunReclaimScenarios {
 
     await Assert.That(scan).IsNotNull();
     await Assert.That(scan!.ResumeAfter).IsNull().Because("a window that reads fewer claims than it may has reached the end");
-    await Assert.That(scan.Unarmed).IsEquivalentTo(new[] {
-      new UnarmedClosedRun("Other:Name", noClosingEvent, noClosingEventClosedAt, null, Guid.Empty),
-      new UnarmedClosedRun(SAGA_NAME, unarmed, unarmedClosedAt, "tenant-a", entity),
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    UnarmedClosedRun[] expected = [
+      new("Other:Name", noClosingEvent, noClosingEventClosedAt, null, Guid.Empty),
+      new(SAGA_NAME, unarmed, unarmedClosedAt, "tenant-a", entity),
+    ];
+    await Assert.That(scan.Unarmed).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("closed claims are read in key order; a saga name may hold a colon, the run id is what follows the last one");
   }
 

@@ -53,8 +53,9 @@ public class ClosedRunReclaimSweepTests {
     return new Host(new StrandedSagaSweepStep(log), services.BuildServiceProvider(), emitter, options, log);
   }
 
-  private static async Task<Guid> _closeAsync(ClaimTableEmitter emitter, string sagaName, string? tenant = null, Guid? entity = null) {
-    var runId = Guid.CreateVersion7();
+  private static async Task<Guid> _closeAsync(
+      ClaimTableEmitter emitter, string sagaName, string? tenant = null, Guid? entity = null, Guid? run = null) {
+    var runId = run ?? Guid.CreateVersion7();
     await emitter.Claims.TryClaimAsync(SagaClosedGuard.ClaimKey(sagaName, runId), Guid.CreateVersion7(), CancellationToken.None);
     emitter.ClosingEvents[runId] = (tenant, entity ?? Guid.Empty);
     return runId;
@@ -119,7 +120,8 @@ public class ClosedRunReclaimSweepTests {
       var armed = await _closeAsync(host.Emitter, DECLARED);
       await host.Emitter.Claims.TryClaimAsync(SagaReclaimGuard.ClaimKey(DECLARED, armed), Guid.CreateVersion7(), CancellationToken.None);
     }
-    var last = await _closeAsync(host.Emitter, DECLARED);
+    // The highest run id, so its closed claim sorts after every other: it is in no window but the second.
+    var last = await _closeAsync(host.Emitter, DECLARED, run: Guid.Parse("ffffffff-ffff-7fff-bfff-ffffffffffff"));
     var firstWindowEnd = host.Emitter.Claims.Rows.Select(r => r.Key).Where(k => k.StartsWith("saga-closed:", StringComparison.Ordinal))
       .Order(StringComparer.Ordinal).ElementAt(StrandedSagaSweepStep.CLOSED_RUN_SCAN_WINDOW - 1);
 
@@ -133,8 +135,8 @@ public class ClosedRunReclaimSweepTests {
       (firstWindowEnd, StrandedSagaSweepStep.CLOSED_RUN_SCAN_WINDOW),
       (null, StrandedSagaSweepStep.CLOSED_RUN_SCAN_WINDOW),
     }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(_triggers(host.Emitter).Single().StreamId).IsEqualTo(last);
-    await Assert.That(armedByTheFirst + 1).IsEqualTo(_triggers(host.Emitter).Length)
+    await Assert.That(armedByTheFirst).IsEqualTo(0).Because("the first window holds only armed runs");
+    await Assert.That(_triggers(host.Emitter).Single().StreamId).IsEqualTo(last)
       .Because("the run past the first window is reached by the second pass, however many armed runs come before it");
   }
 
@@ -198,6 +200,52 @@ public class ClosedRunReclaimSweepTests {
     await Assert.That(_triggers(blind.Emitter)).IsEmpty();
     await Assert.That(_triggers(emitter)).IsEmpty();
     await Assert.That(emitter.Scans).IsEmpty();
+  }
+
+  /// <summary>
+  /// A host with saga options but no emitter scans nothing, and one with no scan cursor still arms from the first window
+  /// each pass.
+  /// </summary>
+  [Test]
+  public async Task Sweep_NoEmitter_ScansNothing_AndNoCursor_StillArmsAsync() {
+    var clock = new ManualClock(_start);
+    var emitter = new ClaimTableEmitter(new ClaimTable(clock));
+    var runId = await _closeAsync(emitter, DECLARED);
+    var options = new SagaOptions { TimeProvider = clock };
+    var noEmitter = new ServiceCollection().AddSingleton(options).BuildServiceProvider();
+    var noCursor = new ServiceCollection()
+      .AddSingleton<ISagaEventEmitter>(emitter)
+      .AddSingleton(options)
+      .AddSingleton<IWorkCoordinator>(new PendingCoordinator(new HashSet<Guid>()))
+      .BuildServiceProvider();
+
+    await new StrandedSagaSweepStep(new LogSink()).RunAsync(noEmitter, CancellationToken.None);
+    await new StrandedSagaSweepStep(new LogSink()).RunAsync(noCursor, CancellationToken.None);
+
+    await Assert.That(_triggers(emitter).Single().StreamId).IsEqualTo(runId);
+    await Assert.That(emitter.Scans).IsEquivalentTo(new (string?, int)[] { (null, StrandedSagaSweepStep.CLOSED_RUN_SCAN_WINDOW) });
+  }
+
+  /// <summary>
+  /// A run whose arming is canceled without the sweep being canceled is that run's failure, logged; the sweep's own
+  /// cancellation stops the sweep.
+  /// </summary>
+  [Test]
+  public async Task Sweep_ArmingCanceled_IsThatRunsFailureUnlessTheSweepWasCanceledAsync() {
+    var host = _host();
+    var runId = await _closeAsync(host.Emitter, DECLARED);
+    using var cts = new CancellationTokenSource();
+    host.Emitter.BeforeClaimAsync = _ => throw new OperationCanceledException();
+
+    await host.Step.RunAsync(host.Services, CancellationToken.None);
+    host.Emitter.BeforeClaimAsync = _ => {
+      cts.Cancel();
+      throw new OperationCanceledException(cts.Token);
+    };
+
+    await Assert.That(host.Log.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains(runId.ToString(), StringComparison.Ordinal))).IsTrue();
+    await Assert.That(async () => await host.Step.RunAsync(host.Services, cts.Token)).Throws<OperationCanceledException>();
+    await Assert.That(_triggers(host.Emitter)).IsEmpty();
   }
 
   /// <summary>A run whose trigger fails to arm is logged, and the runs after it are still given theirs.</summary>

@@ -158,6 +158,8 @@ public static class SagaServiceCollectionExtensions {
     // A lost tick ends a saga's watchdog chain for good. The maintenance cycle re-arms sagas whose
     // chain has ended.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, StrandedSagaSweepStep>());
+    // The sweep's closed-run scan reads one window of closed claims per pass and resumes where the last ended (#2762).
+    services.TryAddSingleton<ClosedRunScanCursor>();
     // The claims a saga spends as it runs are pruned once past their retention; the stall and closed claims, records,
     // are kept.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, SagaClaimPruneStep>());
