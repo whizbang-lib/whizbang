@@ -79,6 +79,14 @@ public interface IIdentityPreservingComposite : ICompositeEvent {
   IReadOnlyList<long?>? InnerCommitSequences => null;
 
   /// <summary>
+  /// #2800: original origin stream versions, parallel to <see cref="InnerEventIds"/> (same order and count when non-null;
+  /// a null entry is an event with no version). Null list = not carried: the children then carry no version, and their
+  /// commit sequence or id places them as before.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  IReadOnlyList<long?>? InnerStreamVersions => null;
+
+  /// <summary>
   /// The window of origin commit sequences the bundle answers (#2143), echoed from the request; null when the origin did
   /// not say (an origin that predates the field), in which case a bundle that changed nothing marks its buckets as before.
   /// </summary>

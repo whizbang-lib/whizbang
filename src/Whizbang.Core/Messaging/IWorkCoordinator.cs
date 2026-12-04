@@ -4769,6 +4769,13 @@ public sealed record ArchivedEvent(
 
   /// <summary>The event's commit sequence in its origin service, for a received event.</summary>
   public long? OriginCommitSequence { get; init; }
+
+  /// <summary>
+  /// #2800: the version the event's origin appended it at in its stream, for a received event; null for a local one, an
+  /// event archived before the archive kept it, or one received from an origin that sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  public long? OriginStreamVersion { get; init; }
 }
 
 /// <summary>
@@ -5187,6 +5194,18 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoalesceFoldCoordinatorSqlTests.cs:FetchPendingCoalesce_ReadsEachSinglesPositionInThisServicesCommitLaneAsync</tests>
   [JsonIgnore]
   public long? SourceCommitSequence { get; init; }
+
+  /// <summary>
+  /// #2800: the version this service's store appended the message at in its stream, read by the coalesce fetch beside
+  /// <see cref="SourceCommitSequence"/>: the version a direct delivery of the message carries (<c>sver</c>), present
+  /// whether or not the stamper has reached it. Null when the message is not stored as an event here, when it was
+  /// forwarded from another origin, and on every message not read back by that fetch.
+  /// </summary>
+  /// <remarks>Never written: storing a message ignores it.</remarks>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoalesceFoldCoordinatorSqlTests.cs:FetchPendingCoalesce_ReadsEachSinglesStreamVersionAsync</tests>
+  [JsonIgnore]
+  public long? SourceStreamVersion { get; init; }
 
   /// <summary>
   /// Set on a collective with an ordering key (#1003): the type it is named by when it becomes a predecessor
