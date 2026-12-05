@@ -829,6 +829,44 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     await step.RunAsync(services, CancellationToken.None);
   }
 
+  /// <summary>
+  /// #2817: a receiver that consumes far more of an origin's events than the base budget fills per cycle falls behind for
+  /// good; once one origin's backlog reaches <c>CatchUpBacklog</c>, the cycle takes <c>CatchUpMaxBatchesPerCycle</c>
+  /// batches of the same size instead, and never fewer than the base budget.
+  /// </summary>
+  [Test]
+  [Arguments(6L, 4, 4, true)]
+  [Arguments(7L, 4, 2, false)]
+  [Arguments(6L, 1, 2, true)]
+  public async Task Step_AnOriginsBacklogAtTheCatchUpMark_TakesTheCatchUpBudget_AndNeverLessThanTheBaseAsync(
+      long catchUpBacklog, int catchUpBatches, int expectedBatches, bool catchUpLogged) {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    for (var i = 0; i < 6; i++) {
+      _ = await _seedAsync(conn, origin, null, minutesAgo: 60 - i);
+    }
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "busy-svc", _t0, "busy.requests");
+    var options = new StreamIntegrityOptions {
+      OriginPositionFill = {
+        BatchSize = 1, MaxBatchesPerCycle = 2, CatchUpBacklog = catchUpBacklog, CatchUpMaxBatchesPerCycle = catchUpBatches,
+      },
+    };
+    await using var services = _services(options, transport, tracker, metrics: null);
+    var logger = new ListLogger();
+
+    var cycle = await new OriginPositionFillStep(logger).FillAsync(services, CancellationToken.None);
+
+    await Assert.That(cycle).IsEqualTo(new OriginPositionFillCycle(expectedBatches, expectedBatches, "budget"))
+      .Because("six held events of one origin, one per batch: the budget, not the backlog, ends the cycle");
+    await Assert.That(transport.Published.Count(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true))
+      .IsEqualTo(expectedBatches).Because("each batch is still one request of the base size");
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Information && e.Message.Contains("catching up", StringComparison.Ordinal)
+        && e.Message.Contains(origin.ToString(), StringComparison.Ordinal)))
+      .IsEqualTo(catchUpLogged).Because("a cycle that takes the catch-up budget says so, naming the origin with the largest backlog");
+  }
+
   [Test]
   public async Task Step_IsSkipped_WhenOffOrWithoutTheWire_AndItsArgumentsAreCheckedAsync() {
     await using var off = _services(new StreamIntegrityOptions { OriginPositionFill = { Enabled = false } }, null, null, null);

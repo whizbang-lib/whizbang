@@ -63,6 +63,7 @@ public class OutboxDrainWorkerGapTests {
 
   private sealed class GapCompletionChannel : IOutboxCompletionChannel {
     public ConcurrentBag<Guid> AllIds { get; } = [];
+    public ConcurrentBag<Guid> SentWithoutPosition { get; } = [];
     public int Target { get; set; } = 1;
     public TaskCompletionSource ReachedTarget { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default) {
@@ -71,6 +72,12 @@ public class OutboxDrainWorkerGapTests {
         ReachedTarget.TrySetResult();
       }
       return ValueTask.CompletedTask;
+    }
+    public ValueTask EnqueueAsync(Guid outboxMessageId, bool sentWithoutPosition, CancellationToken cancellationToken = default) {
+      if (sentWithoutPosition) {
+        SentWithoutPosition.Add(outboxMessageId);
+      }
+      return EnqueueAsync(outboxMessageId, cancellationToken);
     }
   }
 
@@ -437,6 +444,43 @@ public class OutboxDrainWorkerGapTests {
     await Assert.That(envelope.StateOnly).IsTrue();
     await Assert.That(envelope.SourceServiceId).IsEqualTo(origin);
     await Assert.That(envelope.SourceCommitSequence).IsEqualTo(12L);
+  }
+
+  /// <summary>
+  /// #2825: each completion says whether the message left without its commit sequence, read from the row the drain
+  /// published, never after the fact: an event written here and not stamped when fetched did; a stamped one, a received
+  /// one carrying its origin's position, and a message that is not an event did not. On both publish paths.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task OutboxDrainWorker_CompletesEachRow_SayingWhetherItLeftWithoutItsPositionAsync(bool bulk) {
+    var streamId = (Guid)TrackedGuid.New();
+    var unstamped = (Guid)TrackedGuid.New();
+    var stamped = (Guid)TrackedGuid.New();
+    var received = (Guid)TrackedGuid.New();
+    var command = (Guid)TrackedGuid.New();
+    var coord = new GapWorkCoordinator { LocalServiceId = (Guid)TrackedGuid.New() };
+    coord.RowsByStream[streamId] = [
+      _row(unstamped, streamId) with { IsEvent = true },
+      _row(stamped, streamId, commitSequence: 7) with { IsEvent = true },
+      _row(received, streamId, originServiceId: (Guid)TrackedGuid.New(), originCommitSequence: 12) with { IsEvent = true },
+      _row(command, streamId)];
+    var drainChannel = new GapDrainChannel();
+    var completion = new GapCompletionChannel { Target = 4 };
+    IMessagePublishStrategy publish = bulk ? new GapBulkPublishStrategy() : new GapPublishStrategy { TargetCount = 4 };
+    var worker = _worker(_sp(coord), drainChannel, completion, new GapFailureChannel(),
+      new OutboxDrainWorkerOptions { Enabled = true }, publish);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+
+    await drainChannel.WriteAsync(streamId);
+    await completion.ReachedTarget.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(completion.AllIds).IsEquivalentTo([unstamped, stamped, received, command]);
+    await Assert.That(completion.SentWithoutPosition).IsEquivalentTo([unstamped]);
   }
 
   private static OutboxBatchRow _badRow(Guid messageId, Guid streamId, string eventData) =>

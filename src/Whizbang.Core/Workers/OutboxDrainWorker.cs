@@ -993,7 +993,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = result.MessageId,
             Destination = row.Destination
           });
-          await _completionChannel.EnqueueAsync(result.MessageId, ct);
+          await _completionChannel.EnqueueAsync(result.MessageId, _sentWithoutPosition(row), ct);
           _markPublished(row);
         } else {
           _markStreamFailed(row);
@@ -1110,7 +1110,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         Destination = row.Destination
       });
-      await _completionChannel.EnqueueAsync(row.MessageId, ct);
+      await _completionChannel.EnqueueAsync(row.MessageId, _sentWithoutPosition(row), ct);
       _markPublished(row);
       return true;
     }
@@ -1406,6 +1406,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     }
     return true;
   }
+
+  // #2825: whether the envelope _toOutboxWork built for this row carries no commit sequence: an event whose row was
+  // fetched before the stamper reached it (and not received with its origin's). The completion records it, so a stamp
+  // that lands before the completion does not leave the event marked as published with its sequence.
+  private static bool _sentWithoutPosition(OutboxBatchRow row) =>
+    row.IsEvent && (row.OriginCommitSequence ?? row.CommitSequence) is null;
 
   private OutboxWork _toOutboxWork(OutboxBatchRow row) {
     var typeInfo = _jsonOptions.GetTypeInfo(typeof(MessageEnvelope<JsonElement>));
