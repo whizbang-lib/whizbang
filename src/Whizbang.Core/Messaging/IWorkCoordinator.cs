@@ -3496,6 +3496,27 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #2815: the origin's answer to a re-check that names its streams: the digests of exactly <paramref name="streamIds"/>
+  /// on this service's own lane over the window <c>[sinceSequence, untilSequence)</c>, clamped at the settled head as
+  /// <see cref="ComputeStreamDigestsWindowedAsync"/> clamps it, folded by the same rule, unpaged (the asker bounds the
+  /// streams it names). A stream with nothing in the window has no row. Null when this engine cannot fold a window by
+  /// stream; the origin then answers every stream of the types, paged.
+  /// </summary>
+  /// <param name="eventTypes">The types asked for; null = all.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled head.</param>
+  /// <param name="streamIds">The streams to fold.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The window's digests of those streams and the watermark, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
   /// The CHUNK-BOUNDED local fold for stream-level manifest COMPARISON: digests for exactly
   /// <paramref name="streamIds"/> on the origin's received lane, optionally limited to the
   /// half-open window <c>[sinceSequence, untilSequence)</c> (both null = full history). The local

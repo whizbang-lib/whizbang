@@ -3457,6 +3457,17 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(WindowedStreamResult);
     }
 
+    /// <summary>#2815: the by-stream window fold's answer (null: unsupported, as the default), and what it was asked.</summary>
+    public WindowedDigestResult? ForStreamsResult { get; set; }
+    public List<(long Since, long? Until, IReadOnlyList<Guid> Streams)> ForStreamsAsks { get; } = [];
+
+    public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+        IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      ForStreamsAsks.Add((sinceSequence, untilSequence, streamIds));
+      return Task.FromResult(ForStreamsResult);
+    }
+
     public IReadOnlyList<Guid>? ForChunkStreamsSeen;
     public long? ForChunkSinceSeen;
     public long? ForChunkUntilSeen;

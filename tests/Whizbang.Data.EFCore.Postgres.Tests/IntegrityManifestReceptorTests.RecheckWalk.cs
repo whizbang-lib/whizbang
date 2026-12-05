@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -266,5 +267,80 @@ public partial class IntegrityManifestReceptorTests {
     await receptor.HandleAsync(_recheckSlice(coordinator, [], pageAfter: Guid.Empty));
 
     await Assert.That(coordinator.RecheckProofs).Count().IsEqualTo(1).Because("a host without metrics counts nothing, and proves the same");
+  }
+
+  // ── #2815 follow-up: a re-check names its rows' streams, so every row is reached in one page ──
+
+  [Test]
+  public async Task RequestReceptor_ARecheckNamingItsStreams_IsAnsweredForThoseStreamsAlone_InOnePageAsync() {
+    var first = TrackedGuid.New().Value;
+    var second = TrackedGuid.New().Value;
+    var coordinator = new AuditCoordinator {
+      ForStreamsResult = new WindowedDigestResult { Digests = [_digest(first, 1, 2, 3)], ComputedThrough = 1_400 },
+      WindowedStreamResult = new WindowedDigestResult { Digests = [_digest(TrackedGuid.New().Value, 1, 2, 3)], ComputedThrough = 1_400 },
+    };
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { MaxAuditWindowSequences = 1_000 });
+    var receptor = new IntegrityManifestRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(_windowedAsk(since: 400, until: 5_000, ManifestLevel.Streams) with {
+      Recheck = true,
+      StreamIds = [first, second],
+    });
+
+    await Assert.That((coordinator.ForStreamsAsks.Single().Since, coordinator.ForStreamsAsks.Single().Until))
+      .IsEqualTo((400L, (long?)1_400L)).Because("the window is clamped at the origin's cap as every windowed answer is");
+    await Assert.That(coordinator.ForStreamsAsks.Single().Streams).IsEquivalentTo([first, second]);
+    await Assert.That(coordinator.WindowedSinceSeen).IsNull().Because("the type's paged window is not read at all");
+    var answer = _deserializeManifest(transport.Published.Single().Envelope);
+    await Assert.That(answer.Digests.Select(d => d.StreamId)).IsEquivalentTo([first]);
+    await Assert.That(answer.RequestedStreamIds).IsEquivalentTo([first, second])
+      .Because("the asker reads silence about a named stream as nothing held there");
+    await Assert.That((answer.ResumeAfterStreamId, answer.PageAfterStreamId, answer.ComputedThrough, answer.WindowCapped))
+      .IsEqualTo(((Guid?)null, (Guid?)Guid.Empty, (long?)1_400L, true)).Because("one page, still capped at the origin's window cap");
+  }
+
+  [Test]
+  public async Task RequestReceptor_ARecheckNamingItsStreams_OnAnEngineThatCannotFoldByStream_IsAnsweredPagedAsync() {
+    var coordinator = new AuditCoordinator {
+      WindowedStreamResult = new WindowedDigestResult { Digests = [_digest(TrackedGuid.New().Value, 1, 2, 3)], ComputedThrough = 900 },
+    };
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport);
+    var receptor = new IntegrityManifestRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(_windowedAsk(since: 400, until: 900, ManifestLevel.Streams) with {
+      Recheck = true,
+      StreamIds = [TrackedGuid.New().Value],
+    });
+
+    await Assert.That(coordinator.ForStreamsAsks).Count().IsEqualTo(1);
+    var answer = _deserializeManifest(transport.Published.Single().Envelope);
+    await Assert.That(answer.RequestedStreamIds).IsNull().Because("the answer covered every stream of the type, paged, as before");
+    await Assert.That(coordinator.WindowedSinceSeen).IsEqualTo(400L);
+  }
+
+  [Test]
+  public async Task RequestReceptor_AnAskNamingStreams_ThatIsNoWindowedStreamLevelAsk_IgnoresThemAsync() {
+    var (types, _) = await _answerAsync(_windowedAsk(since: 400) with { StreamIds = [TrackedGuid.New().Value] }, computedThrough: 900);
+    var (empty, _) = await _answerAsync(
+      _windowedAsk(since: 400, until: 900, ManifestLevel.Streams) with { Recheck = true, StreamIds = [] }, computedThrough: 900);
+
+    await Assert.That(types.ForStreamsAsks).IsEmpty().Because("a type-level answer has no streams to name");
+    await Assert.That(empty.ForStreamsAsks).IsEmpty().Because("naming no stream asks for every stream, as before");
+  }
+
+  [Test]
+  public async Task Recheck_AnAnswerForNamedStreams_JudgesOnlyThoseStreamsByItsSilenceAsync() {
+    var (coordinator, _, _, receptor, _) = _recheckFixture();
+    var named = TrackedGuid.New().Value;
+    var silent = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [_digest(named, 0x1, 0x1, 1)];
+    coordinator.RecheckProofOutcome = new IntegrityRecheckWindowOutcome([], 0);
+
+    await receptor.HandleAsync(_recheckSlice(coordinator, [_digest(named, 0x1, 0x1, 1)], pageAfter: Guid.Empty)
+      with { RequestedStreamIds = [named, silent] });
+
+    await Assert.That(coordinator.RecheckProofs.Single().OnlyStreams).IsEquivalentTo([named, silent]);
   }
 }

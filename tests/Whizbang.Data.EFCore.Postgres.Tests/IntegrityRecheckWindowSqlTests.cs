@@ -184,6 +184,66 @@ public class IntegrityRecheckWindowSqlTests : EFCoreTestBase {
     await Assert.That(_how(metrics, CLOSED, "healed")).IsEqualTo(0L).Because("the mark already counted the row closed");
   }
 
+  [Test]
+  public async Task WithOnlySomeStreamsAsked_OnlyTheirRowsAreJudgedBySilenceAsync() {
+    var (coordinator, _, conn, origin, type) = await _arrangeAsync();
+    var asked = new IntegrityRepairLedger.DivergenceKey(origin, null, type, TrackedGuid.New().Value);
+    var notAsked = new IntegrityRepairLedger.DivergenceKey(origin, null, type, TrackedGuid.New().Value);
+    foreach (var key in new[] { asked, notAsked }) {
+      await _reportAsync(coordinator, key, deficit: true);
+    }
+    await coordinator.IntegrityStampRepairWindowsAsync(origin, [asked, notAsked], 0, 900);
+
+    var outcome = await ((IWorkCoordinator)coordinator).IntegrityProveRecheckWindowAsync(new IntegrityRecheckWindowProof {
+      OriginServiceId = origin,
+      Since = 0,
+      Through = 500,
+      UnnamedTypes = [type],
+      PageAfterStreamId = Guid.Empty,
+      OnlyStreams = [asked.StreamId],
+    });
+
+    await Assert.That(outcome!.Advanced).IsEqualTo(1);
+    await Assert.That(await _windowAsync(conn, origin, asked.StreamId)).IsEqualTo((500L, 900L));
+    await Assert.That(await _windowAsync(conn, origin, notAsked.StreamId)).IsEqualTo((0L, 900L))
+      .Because("the answer said nothing of a stream it was not asked for");
+  }
+
+  [Test]
+  public async Task TheByStreamWindowFold_EqualsThePagedFoldForTheAskedStreams_AndNamesNoOtherAsync() {
+    var (coordinator, _, conn, _, _) = await _arrangeAsync();
+    var type = "Contracts.ByStreamProbe" + TrackedGuid.New().Value.ToString("N");
+    var baseSeq = await _scalarAsync<long>(conn, "SELECT COALESCE(MAX(commit_sequence), 0) + 1000 FROM wh_event_store");
+    Guid[] streams = [TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value];
+    for (var i = 0; i < streams.Length; i++) {
+      await _ownEventAsync(conn, streams[i], type, baseSeq + i);          // inside the window
+      await _ownEventAsync(conn, streams[i], type, baseSeq + 100 + i);    // past its end
+    }
+    var asked = new[] { streams[0], streams[2], TrackedGuid.New().Value };
+    IWorkCoordinator work = coordinator;
+
+    var byStream = await work.ComputeStreamDigestsWindowedForStreamsAsync([type], baseSeq, baseSeq + 50, asked, TimeSpan.Zero);
+    var paged = await work.ComputeStreamDigestsWindowedAsync(null, [type], baseSeq, baseSeq + 50, null, 100, TimeSpan.Zero);
+    var nothingSettled = await work.ComputeStreamDigestsWindowedForStreamsAsync([type], long.MaxValue - 1, null, asked, TimeSpan.Zero);
+
+    await Assert.That(byStream!.ComputedThrough).IsEqualTo(baseSeq + 50);
+    await Assert.That(byStream.Digests.Select(d => (d.StreamId, d.DigestLo, d.DigestHi, d.EventCount, d.IdLo, d.IdHi)))
+      .IsEquivalentTo(paged!.Digests.Where(d => asked.Contains(d.StreamId)).Select(d => (d.StreamId, d.DigestLo, d.DigestHi, d.EventCount, d.IdLo, d.IdHi)))
+      .Because("the same fold of the same window, of the asked streams only");
+    await Assert.That(byStream.Digests.Select(d => d.StreamId)).IsEquivalentTo([streams[0], streams[2]]);
+    await Assert.That((nothingSettled!.Digests.Count, nothingSettled.ComputedThrough)).IsEqualTo((0, long.MaxValue - 1))
+      .Because("nothing settled at or above the start: an empty, honest answer whose watermark stays put");
+  }
+
+  private static async Task _ownEventAsync(NpgsqlConnection conn, Guid stream, string type, long sequence) {
+    var id = TrackedGuid.New().Value;
+    await _execAsync(conn, """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, flags, created_at)
+      VALUES ($1, $2, $2, 'TestAggregate', $3, 'null'::jsonb, $4, $4, 0, NOW() - INTERVAL '2 hours')
+      """, id, stream, type, sequence);
+    await _execAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, '{}'::jsonb, '{}'::jsonb)", id);
+  }
+
   // ===== helpers =====
 
   private async Task<(EFCoreWorkCoordinator<WorkCoordinationDbContext> Coordinator, StreamIntegrityMetrics Metrics,

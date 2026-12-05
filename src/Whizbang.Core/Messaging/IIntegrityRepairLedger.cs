@@ -103,6 +103,12 @@ public sealed record IntegrityRecheckWindowProof {
 
   /// <summary>Every stream the page named.</summary>
   public IReadOnlyList<Guid> PresentStreams { get; init; } = [];
+
+  /// <summary>
+  /// When the answer covered only some streams (<see cref="IntegrityManifest.RequestedStreamIds"/>), those streams: no
+  /// row of another stream is judged by the page's silence. Null judges every stream inside the page's bounds.
+  /// </summary>
+  public IReadOnlyList<Guid>? OnlyStreams { get; init; }
 }
 
 /// <summary>

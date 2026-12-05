@@ -224,6 +224,32 @@ public class LedgerRecheckWorkerTests {
     await Assert.That(metrics.Rechecked).IsEqualTo(3L);
   }
 
+  /// <summary>
+  /// #2815 follow-up: a windowed re-check names the streams of its rows, so the origin answers those streams alone, in one
+  /// page. Asking for the whole type's window reached only the streams on the first pages a walk may follow, so rows on
+  /// later pages of a large type were never compared. A whole-history ask is a recompute the origin pages itself.
+  /// </summary>
+  [Test]
+  public async Task RecheckTick_AWindowedAsk_NamesTheStreamsOfItsRows_AWholeHistoryAskNamesNoneAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, transport, _) = _build(new StreamIntegrityOptions(), origin);
+    var first = TrackedGuid.New().Value;
+    var second = TrackedGuid.New().Value;
+    coordinator.Stale.AddRange([
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", first, 100, 500),
+      new IntegrityRepairDrainItem(origin, "tenant-b", "Contracts.TypeA", second, 100, 500),
+      new IntegrityRepairDrainItem(origin, "tenant-c", "Contracts.TypeA", first, 100, 500),
+      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, null, null),
+    ]);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    var requests = transport.Published.ConvertAll(p => _deserializeManifestRequest(p.Envelope));
+    await Assert.That(requests.Single(r => r.Windowed).StreamIds).IsEquivalentTo([first, second])
+      .Because("the origin answers exactly the rows' streams, each once, whatever its tenants");
+    await Assert.That(requests.Single(r => !r.Windowed).StreamIds).IsNull();
+  }
+
   [Test]
   public async Task RecheckTick_ClaimsTheStalestRows_BoundedPerTick_OlderThanTheThresholdAsync() {
     var origin = TrackedGuid.New().Value;

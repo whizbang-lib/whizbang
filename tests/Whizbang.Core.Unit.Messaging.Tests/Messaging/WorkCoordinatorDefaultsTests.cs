@@ -1357,6 +1357,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ComputeStreamDigestsWindowedForStreamsAsync_WithoutProviderSupport_CannotFoldAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var folded = await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(null, 0, 1, [], TimeSpan.Zero);
+
+    await Assert.That(folded).IsNull()
+      .Because("#2815: an engine that cannot fold a window by stream says so, and the origin answers every stream, paged");
+  }
+
+  [Test]
   public async Task IntegrityProveRecheckWindowAsync_WithoutProviderSupport_ProvesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

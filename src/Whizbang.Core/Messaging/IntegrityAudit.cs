@@ -166,6 +166,15 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-consumer-reports-the-seal-it-holds</docs>
   public long? ConsumerSealedThrough { get; init; }
+
+  /// <summary>
+  /// #2815: on a windowed stream-level re-check, the streams of the ledger rows it re-checks. The origin answers those
+  /// streams alone, in one page, and echoes them (<see cref="IntegrityManifest.RequestedStreamIds"/>), so every row is
+  /// compared however many streams the type has in the window. Null asks for every stream of the types, paged; an origin
+  /// that predates the field answers so.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public IReadOnlyList<Guid>? StreamIds { get; init; }
 }
 
 /// <summary>
@@ -318,6 +327,14 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
   public Guid? PageAfterStreamId { get; init; }
+
+  /// <summary>
+  /// #2815: the echo of the ask's <see cref="RequestIntegrityManifest.StreamIds"/> when the origin answered only those
+  /// streams: the answer is then the whole of them over its window, and its silence about one of them means the origin
+  /// holds nothing of it there. Null on every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public IReadOnlyList<Guid>? RequestedStreamIds { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its
