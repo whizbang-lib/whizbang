@@ -441,7 +441,7 @@ public static class TransportSubscriptionBuilderExtensions {
       var inboxStrategy = sp.GetService<IInboxRoutingStrategy>() ?? routingOptions?.InboxStrategy;
       var outboxStrategy = sp.GetService<IOutboxRoutingStrategy>() ?? routingOptions?.OutboxStrategy;
       if (routingOptions is null || inboxStrategy is null || outboxStrategy is null) {
-        // No routing configured — an empty manifest keeps manifest provisioning a no-op.
+        // No routing configured: an empty manifest keeps manifest provisioning a no-op.
         return new TopologyManifest(serviceName, [], []);
       }
 
