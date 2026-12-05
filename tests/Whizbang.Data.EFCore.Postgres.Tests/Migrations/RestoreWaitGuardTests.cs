@@ -13,8 +13,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// #2802: a stream restored for the appends waiting on it is not archived, cut or ended until they are replayed. The rule
 /// is one function, <c>_wh_stream_awaits_replay</c>, and every path that removes a stream's events or decides whether a
 /// stream may go reads it. The paths are found by machine, never listed by hand: each function's latest definition that
-/// deletes from <c>wh_event_store</c>, and each that applies the destruction gates (a perspective's unprocessed work and an
-/// active destruction hold), must call the rule or be named below with the reason it does not need to.
+/// deletes from <c>wh_event_store</c>, each that applies the destruction gates (a perspective's unprocessed work and an
+/// active destruction hold), and each that seals a stream (writes its <c>sealed_at</c>) or calls one that does (#2808: a
+/// seal refuses the waiting appends for another reason than their restore), must call the rule or be named below with the
+/// reason it does not need to.
 /// </summary>
 /// <remarks>
 /// Comments are removed before the check, so a comment that names the rule never satisfies it. A function on the exempt
@@ -36,6 +38,8 @@ public partial class RestoreWaitGuardTests {
     ["wh_remove_rewind_lifecycle_events_batch"] = "rule-shaped: the rewind's own lifecycle markers, not a stream's history",
     ["wh_retire_event_types"] = "an operator retiring a type by name, across streams; no stream is archived or ended",
     ["wh_perform_maintenance"] = "purges finished work rows, never a stream's events",
+    ["wh_finalize_stream"] = "an application's explicit IStreamFinalizer call: its own decision that the stream is done, as an "
+      + "explicit purge is the operator's; closing the books and the saga reclaim call it only after reading the rule",
   };
 
   [GeneratedRegex(@"--[^\n]*")]
@@ -50,6 +54,11 @@ public partial class RestoreWaitGuardTests {
   [GeneratedRegex(@"processed_at\s+IS\s+NULL", RegexOptions.IgnoreCase)]
   private static partial Regex ReadsUnprocessedWork();
 
+  // #2808: a seal sets sealed_at to its own time; an append's lifecycle upsert keeps the earlier one (COALESCE), and a
+  // qualified sealed_at (l.sealed_at = ...) is a comparison.
+  [GeneratedRegex(@"(?<![.\w])sealed_at\s*=(?!\s*(?:COALESCE|NULL)\b)", RegexOptions.IgnoreCase)]
+  private static partial Regex SealsTheStream();
+
   [Test]
   public async Task EveryPathThatArchivesCutsOrEndsAStream_ReadsTheRestoreWaitRuleAsync() {
     var latest = _latest(_migrations());
@@ -62,6 +71,9 @@ public partial class RestoreWaitGuardTests {
     await Assert.That(paths).Contains("wh_stream_disposition_readiness");
     await Assert.That(paths).Contains("wh_due_stream_dispositions");
     await Assert.That(paths).Contains("wh_reclaim_closed_saga_run");
+    await Assert.That(paths).Contains("wh_finalize_stream").Because("precondition: the seal shape finds the finalizer");
+    await Assert.That(paths).Contains("wh_seal_stream_if_unchanged");
+    await Assert.That(paths).Contains("wh_close_books").Because("closing the books calls the finalizer, so it seals (#2808)");
 
     var offenders = _offenders(latest);
 
@@ -91,6 +103,21 @@ public partial class RestoreWaitGuardTests {
           PERFORM 1 FROM __SCHEMA__.wh_event_destruction_hold h;
         END;
         $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_seal_probe(p UUID) RETURNS void AS $$
+        BEGIN
+          UPDATE __SCHEMA__.wh_stream_lifecycle l SET sealed_at = NOW() WHERE l.stream_id = p AND l.sealed_at = NOW();
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_seal_caller_probe(p UUID) RETURNS void AS $$
+        BEGIN
+          PERFORM __SCHEMA__.wh_seal_probe(p);
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_append_probe(p UUID) RETURNS void AS $$
+        BEGIN
+          UPDATE __SCHEMA__.wh_stream_lifecycle l SET sealed_at = COALESCE(l.sealed_at, NOW()) WHERE l.stream_id = p;
+        END;
+        $$ LANGUAGE plpgsql;
         CREATE OR REPLACE FUNCTION __SCHEMA__.wh_perform_maintenance() RETURNS void AS $$
         BEGIN
           PERFORM 1;
@@ -101,29 +128,41 @@ public partial class RestoreWaitGuardTests {
 
     var offenders = _offenders(probe);
 
-    await Assert.That(offenders).Contains("wh_archive_stream: removes or gates a stream's events without the restore wait rule");
-    await Assert.That(offenders).Contains("wh_readiness_probe: removes or gates a stream's events without the restore wait rule")
+    await Assert.That(offenders).Contains("wh_archive_stream: removes, gates or seals a stream's events without the restore wait rule");
+    await Assert.That(offenders).Contains("wh_readiness_probe: removes, gates or seals a stream's events without the restore wait rule")
       .Because("a function applying the destruction gates decides whether a stream may go, whatever it is called");
-    await Assert.That(offenders).Contains("wh_perform_maintenance: exempt, but it no longer removes or gates a stream's events");
+    await Assert.That(offenders).Contains("wh_seal_probe: removes, gates or seals a stream's events without the restore wait rule")
+      .Because("a seal refuses the waiting appends (#2808)");
+    await Assert.That(offenders).Contains("wh_seal_caller_probe: removes, gates or seals a stream's events without the restore wait rule")
+      .Because("a function that calls a seal seals");
+    await Assert.That(offenders.Any(o => o.StartsWith("wh_append_probe", StringComparison.Ordinal))).IsFalse()
+      .Because("an append's lifecycle upsert keeps the earlier seal; it is not one");
+    await Assert.That(offenders).Contains("wh_perform_maintenance: exempt, but it no longer removes, gates or seals a stream's events");
     await Assert.That(offenders.Any(o => o.StartsWith("wh_truncate_stream_prefix", StringComparison.Ordinal))).IsFalse();
   }
 
-  // Every function that removes a stream's events or applies the destruction gates.
-  private static List<string> _paths(IReadOnlyDictionary<string, string> latest) =>
-    [.. latest
-      .Where(f => DeletesEvents().IsMatch(f.Value) || (ReadsTheHold().IsMatch(f.Value) && ReadsUnprocessedWork().IsMatch(f.Value)))
+  // Every function that removes a stream's events, applies the destruction gates, seals a stream, or calls a function that
+  // seals one.
+  private static List<string> _paths(IReadOnlyDictionary<string, string> latest) {
+    var sealers = latest.Where(f => SealsTheStream().IsMatch(f.Value)).Select(f => f.Key).ToList();
+    return [.. latest
+      .Where(f => DeletesEvents().IsMatch(f.Value)
+        || (ReadsTheHold().IsMatch(f.Value) && ReadsUnprocessedWork().IsMatch(f.Value))
+        || SealsTheStream().IsMatch(f.Value)
+        || sealers.Exists(sealer => f.Value.Contains($"__SCHEMA__.{sealer}(", StringComparison.Ordinal)))
       .Select(f => f.Key)
       .Order(StringComparer.Ordinal)];
+  }
 
   private static List<string> _offenders(IReadOnlyDictionary<string, string> latest) {
     var paths = _paths(latest);
     var offenders = paths
       .Where(name => !_exempt.ContainsKey(name) && !latest[name].Contains(RULE, StringComparison.Ordinal))
-      .Select(name => $"{name}: removes or gates a stream's events without the restore wait rule")
+      .Select(name => $"{name}: removes, gates or seals a stream's events without the restore wait rule")
       .ToList();
     offenders.AddRange(_exempt.Keys
       .Where(name => latest.ContainsKey(name) && !paths.Contains(name))
-      .Select(name => $"{name}: exempt, but it no longer removes or gates a stream's events"));
+      .Select(name => $"{name}: exempt, but it no longer removes, gates or seals a stream's events"));
     return offenders;
   }
 

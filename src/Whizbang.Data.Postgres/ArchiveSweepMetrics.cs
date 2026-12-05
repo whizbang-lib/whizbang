@@ -17,6 +17,9 @@ namespace Whizbang.Data.Postgres;
 /// or <c>marker_unclaimable</c> (<see cref="PostgresObjectArchiveStore.SweepRefusal"/>). Every reason exists at zero from
 /// construction. <b>PositionIndexObjectsUnreadable</b> counts every archived object the position read-back could not read
 /// or check; sustained non-zero means objects storage lost or altered, whose events their origin cannot place.
+/// <b>PositionIndexObjectsRemaining</b> reports, after each maintenance cycle of the read-back, the archived objects of
+/// the configured location still to read for their events' positions or their carried events (#2727); it reports nothing
+/// until the first cycle measured it, and falls to zero once the read-back caught up.
 /// </remarks>
 /// <docs>operations/deployment/restoring-an-environment-with-an-archive#one-database-per-container</docs>
 /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreOwnerMarkerTests.cs</tests>
@@ -38,6 +41,17 @@ public sealed class ArchiveSweepMetrics {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AnUnreadableObject_IsCounted_NotMarkedIndexed_DoesNotHoldBackTheRest_AndIsReadAgainNextLapAsync</tests>
   public PassiveCounter<long> PositionIndexObjectsUnreadable { get; }
 
+  /// <summary>
+  /// The archived objects still to read for their events' positions (#2701) or for the received events a cut carried
+  /// without a position (#2727), as the last read-back cycle measured them.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-without-a-position-are-placed</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchivedCarriedEventsTests.cs:Step_ReportsTheObjectsLeftToRead_AndNothingBeforeItMeasuredAsync</tests>
+  public ObservableGauge<long> PositionIndexObjectsRemaining { get; }
+
+  // -1 until a cycle measured it; read and written whole.
+  private long _objectsRemaining = -1;
+
   /// <summary>Creates the metrics on the host's meter factory.</summary>
   /// <param name="whizbangMetrics">The host's metrics root.</param>
   public ArchiveSweepMetrics(WhizbangMetrics whizbangMetrics) {
@@ -50,6 +64,20 @@ public sealed class ArchiveSweepMetrics {
     PositionIndexObjectsUnreadable = meter.CreatePassiveCounter<long>(
       "whizbang.archive.position_index.unreadable",
       description: "Archived objects the event-position read-back could not read or check, left for a later lap");
+    PositionIndexObjectsRemaining = meter.CreateObservableGauge(
+      "whizbang.archive.position_index.remaining", _remaining, unit: "{object}",
+      description: "Archived objects still to read for their events' positions or the received events a cut carried without one");
+  }
+
+  /// <summary>Records what the read-back's last cycle left to read, reported on <see cref="PositionIndexObjectsRemaining"/>.</summary>
+  /// <param name="objects">The objects still to read.</param>
+  internal void RecordObjectsRemaining(long objects) => Interlocked.Exchange(ref _objectsRemaining, objects);
+
+  private IEnumerable<Measurement<long>> _remaining() {
+    var objects = Interlocked.Read(ref _objectsRemaining);
+    if (objects >= 0) {
+      yield return new Measurement<long>(objects);
+    }
   }
 
   private static readonly string[] _reasons = [

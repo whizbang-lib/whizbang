@@ -43,7 +43,10 @@ namespace Whizbang.Core.Lifecycle;
 /// ledger which open streams a trigger picks (<see cref="IStreamDispositionLedger.GetPolicyCandidatesAsync"/>). A stream
 /// picked whole (idle, age, tenant byte cap) goes the way a due sealed stream does, with the trigger's reason; a purge or
 /// a compaction first seals it, only if nothing was appended since it was picked. A stream over its version cap has its
-/// prefix cut by the <see cref="IStreamPrefixTruncator"/>, and the cut is recorded.
+/// prefix cut by the <see cref="IStreamPrefixTruncator"/>, and the cut is recorded. A stream whose type closes its books
+/// is read in the same readiness query; while it waits for the replay of appends it was restored for
+/// (<see cref="StreamDispositionReadiness.AwaitingReplay"/>) the book-closing handler is not asked and the stream is
+/// offered again after the backoff (#2808).
 /// </para>
 /// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. One stream's failure
@@ -179,12 +182,14 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   // The end-of-life policies: the streams a trigger picks, whole or by their prefix.
   private async Task _applyPoliciesAsync(Run run, IReadOnlyList<StreamEndOfLifePolicy> policies, CancellationToken ct) {
     var candidates = await run.Ledger.GetPolicyCandidatesAsync(policies, run.Now, run.Lifecycle.SweepBatchSize, ct).ConfigureAwait(false);
-    // Readiness gates a destruction; closing the books destroys nothing, so a stream whose type closes them is not asked.
-    var whole = candidates
-      .Where(c => c.Trigger != StreamEndOfLifeTrigger.VersionCap && run.Lifecycle.ActionFor(c.StreamType) != StreamLifecycleAction.CloseBooks)
+    // Readiness gates a destruction, so a stream ended whole is asked. Closing the books destroys nothing, but its seal waits
+    // for a restored stream's replay (#2808), so a stream whose type closes them is asked too, in the same one read, and
+    // the handler is not asked for books the closer would refuse.
+    var asked = candidates
+      .Where(c => run.Lifecycle.ActionFor(c.StreamType) == StreamLifecycleAction.CloseBooks || c.Trigger != StreamEndOfLifeTrigger.VersionCap)
       .Select(c => c.StreamId)
       .ToList();
-    var readiness = whole.Count == 0 ? _noReadiness : await run.Ledger.GetReadinessAsync(whole, ct).ConfigureAwait(false);
+    var readiness = asked.Count == 0 ? _noReadiness : await run.Ledger.GetReadinessAsync(asked, ct).ConfigureAwait(false);
     foreach (var candidate in candidates) {
       await _guardedAsync(run, candidate.StreamId, () => _endOfLifeAsync(run, candidate, readiness, ct), ct).ConfigureAwait(false);
     }
@@ -193,7 +198,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   // One picked stream: its books closed when its type says so (#1741), else its prefix cut or the whole stream ended.
   private Task _endOfLifeAsync(Run run, StreamPolicyCandidate candidate, IReadOnlyDictionary<Guid, StreamDispositionReadiness> readiness, CancellationToken ct) {
     if (run.Lifecycle.ActionFor(candidate.StreamType) == StreamLifecycleAction.CloseBooks) {
-      return _closeBooksAsync(run, candidate, ct);
+      return _closeBooksAsync(run, candidate, readiness, ct);
     }
     return candidate.Trigger == StreamEndOfLifeTrigger.VersionCap
       ? _cutPrefixAsync(run, candidate, ct)
@@ -204,7 +209,16 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   // the closer appends the summary, seals the stream and opens its successor in one transaction. A handler not ready
   // defers the stream; a close the closer refuses (appended meanwhile, sealed, archived) is logged, and the next cycle
   // decides afresh.
-  private async Task _closeBooksAsync(Run run, StreamPolicyCandidate candidate, CancellationToken ct) {
+  private async Task _closeBooksAsync(Run run, StreamPolicyCandidate candidate, IReadOnlyDictionary<Guid, StreamDispositionReadiness> readiness,
+      CancellationToken ct) {
+    // #2808: while the stream waits for the replay of appends it was restored for, the closer would refuse to seal it; the
+    // application's handler is not asked, and the stream is offered again after the backoff. Only this wait stops a close:
+    // the destruction gates guard the sealed predecessor's own disposition later.
+    if (readiness.GetValueOrDefault(candidate.StreamId, StreamDispositionReadiness.Ready) == StreamDispositionReadiness.AwaitingReplay) {
+      LogBooksAwaitReplay(_logger, candidate.StreamId, run.RetryAt);
+      await run.Ledger.SetDueAsync(candidate.StreamId, run.RetryAt, ct).ConfigureAwait(false);
+      return;
+    }
     var handler = run.Services.GetService<IBookClosingHandler>();
     var closer = run.Services.GetService<IBookCloser>();
     if (handler is null || closer is null) {
@@ -406,6 +420,10 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     DestructionReason.TenantByteCapExceeded => "The tenant's streams of the type exceed its TenantByteCap, and its end-of-life action purges it",
     _ => "The sealed stream's FinalizeGrace passed and its disposition purges it",
   };
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Closing the books of stream {StreamId} deferred until {RetryAt}: AwaitingReplay, it waits for the replay of appends it was restored for; the book-closing handler was not asked (#2808)")]
+  static partial void LogBooksAwaitReplay(ILogger logger, Guid streamId, DateTimeOffset retryAt);
 
   [LoggerMessage(Level = LogLevel.Debug, Message = "Disposition of stream {StreamId} deferred until {RetryAt}: {Readiness}")]
   static partial void LogNotReady(ILogger logger, Guid streamId, StreamDispositionReadiness readiness, DateTimeOffset retryAt);

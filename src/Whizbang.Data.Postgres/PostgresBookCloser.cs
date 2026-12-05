@@ -73,6 +73,8 @@ public sealed class PostgresBookCloser(
       "already_sealed" => new BookCloseResult(BookCloseStatus.AlreadySealed),
       "archived" => new BookCloseResult(BookCloseStatus.Archived),
       "stream_changed" => new BookCloseResult(BookCloseStatus.StreamChanged),
+      // 911 (#2808): the stream waits for the replay of appends it was restored for.
+      "awaiting_replay" => new BookCloseResult(BookCloseStatus.AwaitingReplay),
       _ => new BookCloseResult(BookCloseStatus.NothingToClose),
     };
   }
