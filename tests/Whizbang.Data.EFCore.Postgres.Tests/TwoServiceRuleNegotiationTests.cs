@@ -198,7 +198,7 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
       .Because("the seal row is untouched: no version is written to it, nothing about it moves");
     var asks = h.ManifestAskRequests().Skip(asksBefore).ToList();
     await Assert.That(asks.Count).IsGreaterThan(0);
-    await Assert.That(asks.Select(a => a.SinceSequence).Distinct().ToList()).IsEquivalentTo(new[] { seal })
+    await Assert.That(asks.Select(a => a.SinceSequence).Distinct().ToList()).IsEquivalentTo([seal])
       .Because("every ask after the change starts at the seal: nothing below it is compared again");
     await Assert.That(asks.All(a => !a.Recheck)).IsTrue();
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, """
