@@ -336,26 +336,160 @@ public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     await Assert.That(await _countAsync(setup, [t, r1])).IsEqualTo(0);
   }
 
+  // --- process_outbox_failures takes every outbox row it writes in one pass (#2830) ----------------
+
+  [Test]
+  public async Task ProcessOutboxFailures_TwoFailuresOfAStream_WhileAnotherTransactionCompletesTheSecondAndTheRun_NeverDeadlocksAsync() {
+    // One stream, in (created_at, message_id) order: F1 and R leased to one instance, F2 between them leased to
+    // another. A flush fails F1 and F2. The run F1 releases is R (F2 has another holder, so it is not in the run).
+    // Visited failure by failure, the flush took F1, then R, then waited on F2: R before F2, against the one order.
+    // Another transaction completing F2 and then R, in that order, waited on R while the flush waited on F2: the
+    // deadlock the concurrent rounds below found once in 600 rounds. Taken in one pass (F1, F2, R) the flush waits on
+    // F2 before it holds R, so the other transaction finishes and the flush follows.
+    var holder = Guid.CreateVersion7();
+    var otherHolder = Guid.CreateVersion7();
+    var stream = Guid.CreateVersion7();
+    var ids = Enumerable.Range(0, 3).Select(_ => Guid.CreateVersion7()).Order().ToList();
+    var (f1, f2, r) = (ids[0], ids[1], ids[2]);
+    await using var setup = await _openAsync();
+    await _insertRowAtAsync(setup, f1, stream, holder, secondsAfterStart: 0);
+    await _insertRowAtAsync(setup, f2, stream, otherHolder, secondsAfterStart: 1);
+    await _insertRowAtAsync(setup, r, stream, holder, secondsAfterStart: 2);
+
+    var deadlock = await _whileAnotherTransactionCompletesAsync(firstCompleted: f2, thenCompleted: r, async flusher => {
+      await using var cmd = flusher.CreateCommand();
+      cmd.CommandText = "SELECT process_outbox_failures(@f::jsonb, NOW())";
+      cmd.Parameters.AddWithValue("f", _failuresJson([f1, f2]));
+      await cmd.ExecuteNonQueryAsync();
+    });
+
+    await Assert.That(deadlock).IsNull()
+      .Because("process_outbox_failures must lock its failed rows and the runs they release in one ordered pass");
+    await Assert.That(await _countAsync(setup, [f1], "instance_id IS NULL AND (status & 32768) <> 0")).IsEqualTo(1)
+      .Because("the flush still records the first failure once the other transaction is done");
+    await Assert.That(await _countAsync(setup, [f2, r])).IsEqualTo(0)
+      .Because("the other transaction completed the second failed row and the run; the flush found them gone");
+  }
+
+  [Test]
+  public async Task ProcessOutboxFailures_ARowLeasedBehindAFailureAfterItsRowsAreLocked_IsNotTakenOutOfOrderAsync() {
+    // Two streams, S1 before S2. S1: F1 leased to the holder, then R unleased. S2: F2 leased to the holder. A flush
+    // fails F1 and F2, and its lock pass is held up on F1. Meanwhile the holder leases R (its claim takes the run behind
+    // a row it still holds) and another transaction completes R. Released, the pass locks F1 and F2. R was not in the
+    // run when the pass read it, so if the release behind F1 read the run again it would lock R now, after F2, against
+    // the one order: it waits on the other transaction, which then completes F2 and waits on the flush. The flush
+    // releases exactly the rows its pass locked, so it never waits after the pass.
+    var holder = Guid.CreateVersion7();
+    var streams = _ascending(2);
+    var f1 = Guid.CreateVersion7();
+    var r = Guid.CreateVersion7();
+    var f2 = Guid.CreateVersion7();
+    await using var setup = await _openAsync();
+    await _insertRowAsync(setup, f1, streams[0], holder);
+    await _insertRowAsync(setup, r, streams[0], leasedTo: null);
+    await _insertRowAsync(setup, f2, streams[1], holder);
+
+    await using var lockHolder = await _openAsync();
+    await using var hold = await lockHolder.BeginTransactionAsync();
+    await using (var first = lockHolder.CreateCommand()) {
+      first.Transaction = hold;
+      first.CommandText = "SELECT message_id FROM wh_outbox WHERE message_id = @key FOR UPDATE";
+      first.Parameters.AddWithValue("key", f1);
+      await first.ExecuteNonQueryAsync();
+    }
+
+    await using var flusher = await _openAsync();
+    async Task FlushAsync() {
+      await using var cmd = flusher.CreateCommand();
+      cmd.CommandText = "SELECT process_outbox_failures(@f::jsonb, NOW())";
+      cmd.Parameters.AddWithValue("f", _failuresJson([f1, f2]));
+      await cmd.ExecuteNonQueryAsync();
+    }
+    var flushing = FlushAsync();
+    await _waitUntilWaitingOnALockAsync(flusher.ProcessID, flushing);
+
+    await using (var lease = setup.CreateCommand()) {
+      lease.CommandText = "UPDATE wh_outbox SET instance_id = @inst, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @id";
+      lease.Parameters.AddWithValue("inst", holder);
+      lease.Parameters.AddWithValue("id", r);
+      await lease.ExecuteNonQueryAsync();
+    }
+    await using var other = await _openAsync();
+    await using var otherTx = await other.BeginTransactionAsync();
+    await _completeAsync(other, otherTx, r);
+
+    await hold.RollbackAsync();
+    await _waitUntilBlockedByOrDoneAsync(flusher.ProcessID, other.ProcessID, flushing);
+
+    string? deadlock = null;
+    try {
+      await _completeAsync(other, otherTx, f2);
+      await otherTx.CommitAsync();
+    } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DeadlockDetected) {
+      deadlock = $"the other transaction lost: {ex.Detail}";
+    }
+    try {
+      await flushing;
+    } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DeadlockDetected) {
+      deadlock = $"the flush lost: {ex.Detail}";
+    }
+
+    await Assert.That(deadlock).IsNull()
+      .Because("after its ordered pass the flush must write only the rows the pass locked");
+    await Assert.That(await _countAsync(setup, [f1], "instance_id IS NULL AND (status & 32768) <> 0")).IsEqualTo(1)
+      .Because("the first failure is recorded");
+    await Assert.That(await _countAsync(setup, [r, f2])).IsEqualTo(0)
+      .Because("the other transaction completed R and F2 once the flush was done");
+  }
+
+  /// <summary>
+  /// Waits until the server reports <paramref name="pid"/> blocked by <paramref name="blockerPid"/>, or until
+  /// <paramref name="running"/> has finished without being blocked by it. Bounded.
+  /// </summary>
+  private async Task _waitUntilBlockedByOrDoneAsync(int pid, int blockerPid, Task running) {
+    await using var watch = await _openAsync();
+    await using var cmd = watch.CreateCommand();
+    cmd.CommandText = "SELECT @blocker = ANY(pg_blocking_pids(@pid))";
+    cmd.Parameters.AddWithValue(nameof(pid), pid);
+    cmd.Parameters.AddWithValue("blocker", blockerPid);
+    // The signal is the server's own pg_blocking_pids; the token only bounds a wait that never comes.
+    using var bound = new CancellationTokenSource(_signalDeadline);
+    while (!bound.IsCancellationRequested) {
+      if (running.IsCompleted || (bool)(await cmd.ExecuteScalarAsync())!) {
+        return;
+      }
+    }
+    throw new TimeoutException($"The statement neither finished nor waited on session {blockerPid} within {_signalDeadline}.");
+  }
+
   /// <summary>
   /// Another transaction completes <paramref name="firstCompleted"/>, then flush_completions starts and is
   /// left waiting on a lock, then the other transaction completes <paramref name="thenCompleted"/> and
   /// commits. Returns the deadlock either side was chosen to lose, or null.
   /// </summary>
-  private async Task<string?> _flushWhileAnotherTransactionCompletesAsync(
-      Guid firstCompleted, Guid thenCompleted, Guid[] flushCompletes, Guid[] flushFails) {
-    await using var other = await _openAsync();
-    await using var otherTx = await other.BeginTransactionAsync();
-    await _completeAsync(other, otherTx, firstCompleted);
-
-    await using var flusher = await _openAsync();
-    async Task FlushAsync() {
+  private Task<string?> _flushWhileAnotherTransactionCompletesAsync(
+      Guid firstCompleted, Guid thenCompleted, Guid[] flushCompletes, Guid[] flushFails) =>
+    _whileAnotherTransactionCompletesAsync(firstCompleted, thenCompleted, async flusher => {
       await using var cmd = flusher.CreateCommand();
       cmd.CommandText = "SELECT flush_completions(@outbox, '[]'::jsonb, ARRAY[]::uuid[], @failures::jsonb)";
       cmd.Parameters.AddWithValue("outbox", flushCompletes);
       cmd.Parameters.AddWithValue("failures", $"[{{\"Category\":\"outbox\",\"Items\":{_failuresJson(flushFails)}}}]");
       await cmd.ExecuteNonQueryAsync();
-    }
-    var flushing = FlushAsync();
+    });
+
+  /// <summary>
+  /// Another transaction completes <paramref name="firstCompleted"/>, then <paramref name="flush"/> starts on a
+  /// session of its own and is left waiting on a lock, then the other transaction completes
+  /// <paramref name="thenCompleted"/> and commits. Returns the deadlock either side was chosen to lose, or null.
+  /// </summary>
+  private async Task<string?> _whileAnotherTransactionCompletesAsync(
+      Guid firstCompleted, Guid thenCompleted, Func<NpgsqlConnection, Task> flush) {
+    await using var other = await _openAsync();
+    await using var otherTx = await other.BeginTransactionAsync();
+    await _completeAsync(other, otherTx, firstCompleted);
+
+    await using var flusher = await _openAsync();
+    var flushing = flush(flusher);
     await _waitUntilWaitingOnALockAsync(flusher.ProcessID, flushing);
 
     string? deadlock = null;
@@ -368,7 +502,7 @@ public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     try {
       await flushing;
     } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DeadlockDetected) {
-      deadlock = $"flush_completions lost: {ex.Detail}";
+      deadlock = $"the flush lost: {ex.Detail}";
     }
     return deadlock;
   }
@@ -860,8 +994,9 @@ public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     await using var cmd = watch.CreateCommand();
     cmd.CommandText = "SELECT count(*) FROM pg_stat_activity WHERE pid = @pid AND wait_event_type = 'Lock'";
     cmd.Parameters.AddWithValue(nameof(pid), pid);
-    var deadline = DateTimeOffset.UtcNow + _signalDeadline;
-    while (DateTimeOffset.UtcNow < deadline) {
+    // The signal is the server's own pg_blocking_pids; the token only bounds a wait that never comes.
+    using var bound = new CancellationTokenSource(_signalDeadline);
+    while (!bound.IsCancellationRequested) {
       if (running.IsCompleted) {
         await running;
         throw new InvalidOperationException("The statement finished without waiting on the held row; the test's premise is broken.");
