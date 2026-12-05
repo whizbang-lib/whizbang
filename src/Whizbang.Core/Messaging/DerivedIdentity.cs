@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -60,16 +61,18 @@ internal static class DerivedIdentity {
     FromCanonical(source, ordinal, canonical, out _);
 
   /// <summary>
-  /// Derives the id <see cref="FromCanonical(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832).
+  /// Derives the id <see cref="FromCanonical(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832):
+  /// bytes 5 to 8 of the same SHA-256, which the id does not use, read big-endian. Two derivations that reach one id
+  /// from different canonical strings differ here unless 32 more bits collide, so a store that finds the id written can
+  /// tell a retry of the emission (the same fingerprint) from another emission (a different one) at no second hash.
   /// </summary>
   internal static Guid FromCanonical(Guid source, int ordinal, string canonical, out int fingerprint) {
-    fingerprint = 0;
     Span<byte> id = stackalloc byte[16];
     _writeSourcePrefix(source, id);
     var field = Math.Min(ordinal, MAX_ORDINAL_FIELD);
     id[10] = (byte)(field >> 4);
     id[11] = (byte)((field & 0x0F) << 4);
-    return _withHash(id, canonical);
+    return _withHash(id, canonical, out fingerprint);
   }
 
   /// <summary>
@@ -81,7 +84,7 @@ internal static class DerivedIdentity {
     Span<byte> id = stackalloc byte[16];
     _writeSourcePrefix(source, id);
     id[11] &= 0xF0;
-    return _withHash(id, canonical);
+    return _withHash(id, canonical, out _);
   }
 
   private static void _writeSourcePrefix(Guid source, Span<byte> id) {
@@ -90,11 +93,12 @@ internal static class DerivedIdentity {
     id[8] = (byte)(0x80 | (id[8] & 0x3F));   // RFC variant 10xx
   }
 
-  private static Guid _withHash(Span<byte> id, string canonical) {
+  private static Guid _withHash(Span<byte> id, string canonical, out int fingerprint) {
     Span<byte> hash = stackalloc byte[32];
     SHA256.HashData(Encoding.UTF8.GetBytes(canonical), hash);
     id[11] |= (byte)(hash[0] & 0x0F);
     hash[1..5].CopyTo(id[12..]);
+    fingerprint = BinaryPrimitives.ReadInt32BigEndian(hash[5..9]);
     return new Guid(id, bigEndian: true);
   }
 }

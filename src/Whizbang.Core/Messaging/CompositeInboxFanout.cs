@@ -391,14 +391,22 @@ public static partial class CompositeInboxFanout {
         sourceStreamVersion = null;   // #2800: a version in the answerer's stream, which the owner's does not number
         reattributed++;
       }
+      // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
+      // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key. #2832: a derived
+      // child carries the fingerprint of that derivation; a carried id was derived elsewhere and carries none.
+      int? childFingerprint = null;
+      Guid childId;
+      if (identityIds is not null) {
+        childId = identityIds[i];
+      } else {
+        childId = CompositeChildIdentity.ForChild(source.MessageId.Value, i, wireTypeName, out var derivedFingerprint);
+        childFingerprint = derivedFingerprint;
+      }
       var childEnvelope = new MessageEnvelope<JsonElement> {
         Version = source.Version,
         DispatchContext = source.DispatchContext,
-        // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
-        // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key.
-        MessageId = identityIds is not null
-          ? new MessageId(identityIds[i])
-          : new MessageId(CompositeChildIdentity.ForChild(source.MessageId.Value, i, wireTypeName)),
+        MessageId = new MessageId(childId),
+        DerivationFingerprint = childFingerprint,
         Payload = payloads[i],
         Hops = childHops,
         SourceServiceId = sourceServiceId,
@@ -485,6 +493,14 @@ public static partial class CompositeInboxFanout {
     var sourceCommitSequence = sequenceOverride ?? source.SourceCommitSequence;
     // The child's type; its id is derived from it the one canonical way every path uses (#2266).
     var innerType = inner.GetType();
+    int? childFingerprint = null;
+    Guid childId;
+    if (originalId is { } oid) {
+      childId = oid;
+    } else {
+      childId = CompositeChildIdentity.ForChild(source.MessageId.Value, ordinal, innerType, out var derivedFingerprint);
+      childFingerprint = derivedFingerprint;
+    }
     var childEnvelope = new MessageEnvelope<IMessage> {
       Version = source.Version,
       DispatchContext = source.DispatchContext,
@@ -492,9 +508,9 @@ public static partial class CompositeInboxFanout {
       // convergence rides the event-id conflict skip. Everything else derives its id from the composite,
       // the ordinal and the type (#737): a second expansion of the same composite yields the same rows
       // and the inbox primary key absorbs the repeat instead of storing a second copy.
-      MessageId = originalId is { } oid
-        ? new MessageId(oid)
-        : new MessageId(CompositeChildIdentity.ForChild(source.MessageId.Value, ordinal, innerType)),
+      MessageId = new MessageId(childId),
+      // #2832: a derived child carries the fingerprint of its derivation; a carried original id carries none.
+      DerivationFingerprint = childFingerprint,
       Payload = inner,
       // Composite-lineage hop chain (shared by reference across the batch): the creation hop traces
       // each child back to the parent composite; the composite's own journey follows for audit.

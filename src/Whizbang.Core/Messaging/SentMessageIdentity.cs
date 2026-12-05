@@ -58,7 +58,6 @@ public static class SentMessageIdentity {
   /// <summary>Derives the id <see cref="Derive(Guid, string, string?, string, int)"/> derives, and the fingerprint of its inputs (#2832).</summary>
   internal static Guid Derive(Guid causeId, string serviceName, string? handlerName, string messageTypeName, int ordinal,
       out int fingerprint) {
-    fingerprint = 0;
     if (causeId == Guid.Empty) {
       throw new ArgumentException("A message id derived from a handling needs the id of the message being handled.", nameof(causeId));
     }
@@ -73,7 +72,7 @@ public static class SentMessageIdentity {
       handlerName ?? string.Empty, "\n",
       messageTypeName, "\n",
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    return DerivedIdentity.FromCanonical(causeId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(causeId, ordinal, canonical, out fingerprint);
   }
 
   /// <summary>

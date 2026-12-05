@@ -107,18 +107,17 @@ public static class CompositeChildIdentity {
     _derive(compositeMessageId, ordinal, childTypeName);
 
   /// <summary>The id <see cref="ForChild(Guid, int, Type)"/> derives, and the fingerprint of its inputs (#2832).</summary>
-  internal static Guid ForChild(Guid compositeMessageId, int ordinal, Type childType, out int fingerprint) {
-    fingerprint = 0;
-    return _derive(compositeMessageId, ordinal, HashedTypeName(childType));
-  }
+  internal static Guid ForChild(Guid compositeMessageId, int ordinal, Type childType, out int fingerprint) =>
+    _derive(compositeMessageId, ordinal, HashedTypeName(childType), out fingerprint);
 
   /// <summary>The id <see cref="ForChild(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832).</summary>
-  internal static Guid ForChild(Guid compositeMessageId, int ordinal, string wireTypeName, out int fingerprint) {
-    fingerprint = 0;
-    return _derive(compositeMessageId, ordinal, wireTypeName);
-  }
+  internal static Guid ForChild(Guid compositeMessageId, int ordinal, string wireTypeName, out int fingerprint) =>
+    _derive(compositeMessageId, ordinal, wireTypeName, out fingerprint);
 
-  private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName) {
+  private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName) =>
+    _derive(compositeMessageId, ordinal, childTypeName, out _);
+
+  private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName, out int fingerprint) {
     if (compositeMessageId == Guid.Empty) {
       throw new ArgumentException("A deterministic child id needs the composite it was expanded from.", nameof(compositeMessageId));
     }
@@ -131,6 +130,6 @@ public static class CompositeChildIdentity {
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture), "\n",
       HashedTypeName(childTypeName));
 
-    return DerivedIdentity.FromCanonical(compositeMessageId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(compositeMessageId, ordinal, canonical, out fingerprint);
   }
 }

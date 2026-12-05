@@ -214,6 +214,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
       PredecessorCommitSequence = original.PredecessorCommitSequence,
       PredecessorType = original.PredecessorType,
       SourceStreamVersion = original.SourceStreamVersion,
+      DerivationFingerprint = original.DerivationFingerprint,   // #2832: the claim replaces the body, not the identity
       Priority = original.Priority,   // the claim replaces the body, not the scheduling decision
     };
   }

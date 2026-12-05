@@ -125,8 +125,15 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
 
   /// <summary>
   /// #2832: a fingerprint of the inputs this message's id was derived from, so a store that finds the id already written
-  /// can tell a retry of the same emission from a different emission that derived the same id.
+  /// can tell a retry of the same emission from a different emission that derived the same id. Stamped where the
+  /// envelope is serialized for storage or the wire, from the derivation the dispatcher recorded (see
+  /// <c>DerivationFingerprints</c>); null for a minted id, a carried one, or an older producer, and omitted from the
+  /// wire when null, so such a wire reads as before.
   /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeDerivationFingerprintWireTests.cs</tests>
+  [JsonPropertyName("dfp")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public int? DerivationFingerprint { get; init; }
 
   /// <summary>

@@ -65,7 +65,6 @@ public static class EmissionIdentity {
   /// <summary>Derives the id <see cref="Derive(Guid, string, string?, string, int)"/> derives, and the fingerprint of its inputs (#2832).</summary>
   internal static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal,
       out int fingerprint) {
-    fingerprint = 0;
     if (sourceMessageId == Guid.Empty) {
       throw new ArgumentException("A deterministic emission id needs the source message it was emitted from.", nameof(sourceMessageId));
     }
@@ -81,7 +80,7 @@ public static class EmissionIdentity {
       emittedTypeName, "\n",
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    return DerivedIdentity.FromCanonical(sourceMessageId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(sourceMessageId, ordinal, canonical, out fingerprint);
   }
 }
 
