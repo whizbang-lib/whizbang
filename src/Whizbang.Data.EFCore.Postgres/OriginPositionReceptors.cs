@@ -116,7 +116,9 @@ public sealed partial class OriginPositionsAnswerReceptor(
         Unknown = [.. message.Unknown.Where(id => !excluded.Contains(id))],
       };
     }
-    var result = await new OriginPositionStore(database).FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    var store = new OriginPositionStore(database);
+    message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
+    var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
     var metrics = services.GetService<StreamIntegrityMetrics>();
     if (metrics is not null) {
       var origin = new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString());
@@ -132,6 +134,49 @@ public sealed partial class OriginPositionsAnswerReceptor(
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
       message.NotYetStamped.Count, result.UnknownRecorded, result.StreamsReordered, result.PerspectivesRewound);
   }
+
+  /// <summary>
+  /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and
+  /// resolves each answered unknown <see cref="OriginPositionFillOptions.UnknownAnswersBeforeResolution"/> times: one whose
+  /// stream holds the origin's copy is excluded by rule, and left out of the answer so the fill records nothing for it;
+  /// the rest are reported for an operator's exclusion.
+  /// </summary>
+  /// <returns>The answer, without the events excluded by rule.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownResolution.cs</tests>
+  private async Task<OriginPositionsAnswer> _resolveRepeatedUnknownAsync(
+      IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    if (message.Unknown.Count == 0) {
+      return message;
+    }
+    var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
+    var resolved = await store.ResolveRepeatedUnknownAsync(message.OriginServiceId, message.Unknown,
+      options.OriginPositionFill.UnknownAnswersBeforeResolution, services.GetService<IServiceInstanceProvider>()?.ServiceName, now,
+      cancellationToken).ConfigureAwait(false);
+    var byRule = resolved.Where(r => r.Excluded).Select(r => r.EventId).ToHashSet();
+    var waiting = resolved.Count - byRule.Count;
+    if (waiting > 0) {
+      LogUnknownAwaitingOperator(logger, waiting, message.OriginServiceName, message.OriginServiceId,
+        options.OriginPositionFill.UnknownAnswersBeforeResolution);
+    }
+    if (byRule.Count == 0) {
+      return message;
+    }
+    LogUnknownExcludedByRule(logger, byRule.Count, message.OriginServiceName, message.OriginServiceId);
+    return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
+  }
+
+  [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+    Message = "{Count} event(s) received from '{OriginServiceName}' ({OriginServiceId}) were answered unknown by it {Answers} " +
+              "times and their stream holds no copy of theirs from it: their windows stay undecided until an operator " +
+              "excludes them (selection: OriginServiceId = {OriginServiceId}, Unresolved = UnknownAnswers) (#2818)")]
+  static partial void LogUnknownAwaitingOperator(ILogger logger, int count, string? originServiceName, Guid originServiceId, int answers);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Information,
+    Message = "Excluded {Count} event(s) from integrity by rule: '{OriginServiceName}' ({OriginServiceId}) answered each " +
+              "unknown, and its stream holds the origin's copy of it (#2818)")]
+  static partial void LogUnknownExcludedByRule(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "A generated structured log message: each value is its own searchable property.")]
