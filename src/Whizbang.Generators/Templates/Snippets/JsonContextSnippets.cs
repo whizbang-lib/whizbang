@@ -336,7 +336,10 @@ if (type == typeof(global::System.Collections.Generic.List<__INTERFACE_TYPE__>))
 /// One shard of this context's type metadata factories. The runtime allows at most 65,535 methods in one type, and
 /// every non-capturing lambda a factory declares becomes a method of its containing type's compiler-generated lambda
 /// class, so the factories are spread over shards of bounded size instead of all living in the context (#2856).
+/// Marked compiler-generated, as its lambda classes are, so a tool that attributes a method to the type a developer
+/// wrote, walking out of compiler-generated types, attributes every factory to the context, as before the shards.
 /// </summary>
+[global::System.Runtime.CompilerServices.CompilerGenerated]
 private sealed class __SHARD_NAME__ {
   private readonly MessageJsonContext _context;
 
