@@ -4,6 +4,7 @@
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -59,7 +60,7 @@ public class ConsumerDirectoryWorkerTests {
 
   private static Service _build(
       ITransport bus, string name, Func<KeepSet> keepSet, AddressedDeliveryOptions? options = null, IConsumerDirectoryStore? store = null,
-      ISignalBus? signals = null, WhizbangRunPermit? permit = null) {
+      ISignalBus? signals = null, WhizbangRunPermit? permit = null, ILogger<ConsumerDirectoryWorker>? logger = null) {
     options ??= new AddressedDeliveryOptions { ChangeDebounceSeconds = 0 };
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
     store ??= new InMemoryConsumerDirectoryStore(time);
@@ -76,7 +77,7 @@ public class ConsumerDirectoryWorkerTests {
       NullLogger<OperatingModeControlTopicWorker>.Instance,
       [new ConsumerDirectoryControlHandler(directory, signals ?? NullSignalBus.Instance)]);
     var worker = new ConsumerDirectoryWorker(directory, store, transport, new EnvelopeSerializer(), instance, Options.Create(options), keepSet,
-      registry, signals ?? NullSignalBus.Instance, time, metrics, NullLogger<ConsumerDirectoryWorker>.Instance,
+      registry, signals ?? NullSignalBus.Instance, time, metrics, logger ?? NullLogger<ConsumerDirectoryWorker>.Instance,
       permit ?? new WhizbangRunPermit());
     return new Service {
       Directory = directory,
@@ -255,6 +256,76 @@ public class ConsumerDirectoryWorkerTests {
   }
 
   [Test]
+  public async Task HostedLoop_AStopDuringTheDebounce_EndsTheLoopAsync(CancellationToken cancellationToken) {
+    await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Create([_probe], []),
+      new AddressedDeliveryOptions { ChangeDebounceSeconds = 2 });
+    using var waiting = new SemaphoreSlim(0);
+    var debouncing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    orders.Worker.Waiting += () => waiting.Release();
+    orders.Worker.Debouncing += () => debouncing.TrySetResult();
+    await orders.Worker.StartAsync(cancellationToken);
+    await waiting.WaitAsync(cancellationToken);
+
+    orders.Registry.Raise();
+    await debouncing.Task.WaitAsync(cancellationToken);
+    await orders.Worker.StopAsync(cancellationToken);
+    await orders.Worker.ExecuteTask!.WaitAsync(cancellationToken);
+
+    await Assert.That(orders.Registry.Subscribers).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task HostedLoop_AStopWhileThePermitIsClosed_EndsTheLoopAsync(CancellationToken cancellationToken) {
+    var permit = new WhizbangRunPermit();
+    await permit.ChangeAsync(RunState.Paused, cancellationToken);
+    await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Empty, permit: permit);
+    var cycled = false;
+    orders.Worker.Cycled += _ => cycled = true;
+
+    await orders.Worker.StartAsync(cancellationToken);
+    await orders.Worker.StopAsync(cancellationToken);
+    await orders.Worker.ExecuteTask!.WaitAsync(cancellationToken);
+
+    await Assert.That(cycled).IsFalse();
+    await Assert.That(orders.Registry.Subscribers).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task HostedLoop_AFailedCycleWithNoListener_IsStillRetriedAsync(CancellationToken cancellationToken) {
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
+    await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Create([_probe], []),
+      store: new FailingOnceStore(new InMemoryConsumerDirectoryStore(time)));
+    var cycled = new TaskCompletionSource<ConsumerDirectoryCycle>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var waiting = new SemaphoreSlim(0);
+    orders.Worker.Waiting += () => waiting.Release();
+
+    await orders.Worker.StartAsync(cancellationToken);
+    await waiting.WaitAsync(cancellationToken);
+    orders.Worker.Cycled += cycle => cycled.TrySetResult(cycle);
+    orders.Time.Advance(new AddressedDeliveryOptions().AdvertiseInterval);
+
+    await Assert.That((await cycled.Task.WaitAsync(cancellationToken)).Published).IsNotNull();
+  }
+
+  [Test]
+  public async Task HostedLoop_AReloadAfterAPeersSignalThatFails_IsLoggedAsync(CancellationToken cancellationToken) {
+    var signals = new LoopbackSignalBus();
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
+    var store = new FailingLoadStore(new InMemoryConsumerDirectoryStore(time));
+    var logger = new SignalingLogger(eventId: 7);
+    await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Empty, store: store, signals: signals, logger: logger);
+    using var waiting = new SemaphoreSlim(0);
+    orders.Worker.Waiting += () => waiting.Release();
+    await orders.Worker.StartAsync(cancellationToken);
+    await waiting.WaitAsync(cancellationToken);
+
+    store.FailLoads = true;
+    await signals.PublishAsync(new ConsumerDirectoryChangedSignal(), cancellationToken: cancellationToken);
+
+    await Assert.That(await logger.Logged.Task.WaitAsync(cancellationToken)).IsTypeOf<InvalidOperationException>();
+  }
+
+  [Test]
   public async Task HostedLoop_Disabled_NeitherAdvertisesNorStampsAsync(CancellationToken cancellationToken) {
     await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Create([_probe], []),
       new AddressedDeliveryOptions { Enabled = false });
@@ -385,6 +456,47 @@ public class ConsumerDirectoryWorkerTests {
 
     public Task<IReadOnlyList<string>> RetireSilentAsync(TimeSpan silentFor, CancellationToken cancellationToken) =>
       inner.RetireSilentAsync(silentFor, cancellationToken);
+  }
+
+  /// <summary>A store whose loads fail once the test says so.</summary>
+  internal sealed class FailingLoadStore(IConsumerDirectoryStore inner) : IConsumerDirectoryStore {
+    public bool FailLoads { get; set; }
+
+    public Task RegisterInstanceKeepSetAsync(InstanceKeepSet keepSet, CancellationToken cancellationToken) =>
+      inner.RegisterInstanceKeepSetAsync(keepSet, cancellationToken);
+
+    public Task<ServiceKeepSetEntry?> ClaimAdvertisementAsync(string serviceName, TimeSpan interval, TimeSpan shrinkDwell, bool force,
+        CancellationToken cancellationToken) =>
+      inner.ClaimAdvertisementAsync(serviceName, interval, shrinkDwell, force, cancellationToken);
+
+    public Task<IReadOnlyList<KeepSetMember>> ReadKeepSetMembersAsync(string serviceName, CancellationToken cancellationToken) =>
+      inner.ReadKeepSetMembersAsync(serviceName, cancellationToken);
+
+    public Task<bool> RecordAdvertisementAsync(ConsumerDirectoryAdvertisement advertisement, CancellationToken cancellationToken) =>
+      inner.RecordAdvertisementAsync(advertisement, cancellationToken);
+
+    public Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) =>
+      FailLoads ? throw new InvalidOperationException("the database is unavailable") : inner.LoadAsync(cancellationToken);
+
+    public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+
+    public Task<IReadOnlyList<string>> RetireSilentAsync(TimeSpan silentFor, CancellationToken cancellationToken) =>
+      inner.RetireSilentAsync(silentFor, cancellationToken);
+  }
+
+  /// <summary>A logger that completes when an entry of one event id is written, with its exception.</summary>
+  internal sealed class SignalingLogger(int eventId) : ILogger<ConsumerDirectoryWorker> {
+    public TaskCompletionSource<Exception?> Logged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId1, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (eventId1.Id == eventId) {
+        Logged.TrySetResult(exception);
+      }
+    }
   }
 
   private sealed class MeterFactory : IMeterFactory {

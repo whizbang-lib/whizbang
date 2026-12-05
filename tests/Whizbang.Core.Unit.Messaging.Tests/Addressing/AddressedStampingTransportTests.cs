@@ -7,6 +7,8 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Addressing;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Routing;
 using Whizbang.Core.Observability;
 using Whizbang.Core.OperatingMode;
 using Whizbang.Core.Transports;
@@ -153,6 +155,39 @@ public class AddressedStampingTransportTests {
     await Assert.That(((ITransportDecorator)resolved).Inner).IsTypeOf<AddressedStampingTransport>();
     await Assert.That(TransportDecorators.Innermost(resolved)).IsSameReferenceAs(inner);
     await Assert.That(provider.GetRequiredService<IConsumerDirectory>()).IsNotNull();
+  }
+
+  [Test]
+  public async Task TheRegisteredWorker_EnumeratesTheKeepSetFromTheContainer_AndAdvertisesItAsync() {
+    // A host that registers nothing else: every dependency falls back to its default.
+    var bareInner = new RecordingTransport();
+    var bare = new ServiceCollection();
+    bare.AddWhizbangTransport(_ => bareInner);
+    await using var bareProvider = bare.BuildServiceProvider();
+
+    // A host that registers each source of the keep set and every optional service.
+    var inner = new RecordingTransport();
+    var full = new ServiceCollection();
+    full.AddLogging();
+    full.AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch));
+    full.AddSingleton<Whizbang.Core.Signals.ISignalBus>(Whizbang.Core.Signals.NullSignalBus.Instance);
+    full.AddSingleton(new Whizbang.Core.RunControl.WhizbangRunPermit());
+    full.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer());
+    full.AddSingleton<IConsumerRegistry>(new FixedConsumerRegistry(Wire<AddressedOrderPlaced>()));
+    full.AddSingleton<IMessageTypeCatalog>(new Catalog(typeof(AddressedOrderPlaced)));
+    full.AddSingleton<IReceptorRegistry>(new RuntimeRegistry());
+    full.AddSingleton(Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions().AbsorbNamespaces("archive.ns")));
+    full.AddRuntimeEventSubscription<AddressedOrderShipped>();
+    full.AddWhizbangTransport(_ => inner);
+    await using var fullProvider = full.BuildServiceProvider();
+
+    var bareCycle = await bareProvider.GetRequiredService<ConsumerDirectoryWorker>().RunOnceAsync(force: false, CancellationToken.None);
+    var fullCycle = await fullProvider.GetRequiredService<ConsumerDirectoryWorker>().RunOnceAsync(force: false, CancellationToken.None);
+
+    await Assert.That(bareCycle.Published!.Types).IsEmpty();
+    await Assert.That(fullCycle.Published!.Types).IsEquivalentTo([Wire<AddressedOrderPlaced>(), Wire<AddressedOrderShipped>()]);
+    await Assert.That(fullCycle.Published.Namespaces).IsEquivalentTo(["archive.ns"]);
+    await Assert.That(inner.Destinations.Single().Address).IsEqualTo(Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.NAME);
   }
 
   internal class PlainTransport : ITransport {

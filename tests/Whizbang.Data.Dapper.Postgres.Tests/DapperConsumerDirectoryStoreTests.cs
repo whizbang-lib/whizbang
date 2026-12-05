@@ -48,5 +48,12 @@ public class DapperConsumerDirectoryStoreTests : PostgresTestBase {
     await Assert.That(loaded.Single().Types).IsEquivalentTo(["A, X"]);
     await Assert.That(loaded.Single().Complete).IsFalse().Because("an advertisement that does not say it is complete reads as incomplete");
     await Assert.That(loaded.Single().Applied).IsEmpty();
+
+    // A host that registers its configuration resolves the same store over it.
+    var configured = new ServiceCollection().AddWhizbangPostgres(ConnectionString, Generated.WhizbangJsonContext.CreateOptions(), false, (string?)null, null);
+    configured.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+    await using var configuredProvider = configured.BuildServiceProvider();
+    await Assert.That((await configuredProvider.GetRequiredService<IConsumerDirectoryStore>().LoadAsync(cancellationToken)).Single().ServiceName)
+      .IsEqualTo("orders");
   }
 }

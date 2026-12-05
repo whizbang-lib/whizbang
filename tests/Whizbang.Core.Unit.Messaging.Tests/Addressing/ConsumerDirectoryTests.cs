@@ -121,6 +121,25 @@ public class ConsumerDirectoryTests {
   }
 
   [Test]
+  public async Task Stamping_AnEntryLiveAtStartThenRetired_KeepsTheDirectoryWarmingUntilFreshnessAsync() {
+    var (_, store, time) = Directory();
+    _ = await store.RecordAdvertisementAsync(Advertisement("billing", 1, Wire<AddressedOrderPlaced>()), CancellationToken.None);
+    time.Advance(TimeSpan.FromSeconds(10));
+    var restarted = new ConsumerDirectory(store, Microsoft.Extensions.Options.Options.Create(_options), time,
+      NullMessageTypeCatalog.Instance, new AddressedDeliveryMetrics(new TestMeterFactory()),
+      Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance, Whizbang.Core.Signals.NullSignalBus.Instance);
+    await restarted.ReloadAsync(CancellationToken.None);
+    await restarted.ReceiveAsync(Advertisement("shipping", 1, Wire<AddressedOrderShipped>()), CancellationToken.None);
+
+    _ = await restarted.RetireAsync("billing", CancellationToken.None);
+
+    await Assert.That(restarted.State).IsEqualTo(ConsumerDirectoryState.WarmingUp);
+    time.Advance(_options.Freshness);
+    await restarted.ReceiveAsync(Advertisement("shipping", 1, Wire<AddressedOrderShipped>()), CancellationToken.None);
+    await Assert.That(restarted.State).IsEqualTo(ConsumerDirectoryState.Settled);
+  }
+
+  [Test]
   public async Task Directory_SilentEntry_KeepsItsRecipientsAsync() {
     var (directory, _, time) = Directory();
     await directory.ReloadAsync(CancellationToken.None);

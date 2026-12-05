@@ -35,10 +35,12 @@ public class InMemoryConsumerDirectoryStoreTests {
     var (store, _, _) = _build();
     await store.RegisterInstanceKeepSetAsync(_instance(_a, 1, "A, X"), CancellationToken.None);
     await store.RegisterInstanceKeepSetAsync(_instance(_b, 0, "B, X"), CancellationToken.None);
+    await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(Guid.Parse("0193d1c0-0000-7000-8000-00000000000c"), "billing",
+      KeepSet.Create(["C, X"], []), 1), CancellationToken.None);
 
     var entry = await store.ClaimAdvertisementAsync("orders", _interval, _dwell, force: false, CancellationToken.None);
 
-    await Assert.That(entry!.KeepSet.Types).IsEquivalentTo(["A, X", "B, X"]);
+    await Assert.That(entry!.KeepSet.Types).IsEquivalentTo(["A, X", "B, X"]).Because("another service's instance is not this service's");
     await Assert.That(entry.ProtocolLevel).IsEqualTo(0);
     await Assert.That(entry.Generation).IsEqualTo(1);
     await Assert.That(entry.ServiceName).IsEqualTo("orders");
