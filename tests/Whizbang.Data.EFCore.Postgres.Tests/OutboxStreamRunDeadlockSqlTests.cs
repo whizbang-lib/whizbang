@@ -452,8 +452,9 @@ public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     cmd.CommandText = "SELECT @blocker = ANY(pg_blocking_pids(@pid))";
     cmd.Parameters.AddWithValue(nameof(pid), pid);
     cmd.Parameters.AddWithValue("blocker", blockerPid);
-    var deadline = DateTimeOffset.UtcNow + _signalDeadline;
-    while (DateTimeOffset.UtcNow < deadline) {
+    // The signal is the server's own pg_blocking_pids; the token only bounds a wait that never comes.
+    using var bound = new CancellationTokenSource(_signalDeadline);
+    while (!bound.IsCancellationRequested) {
       if (running.IsCompleted || (bool)(await cmd.ExecuteScalarAsync())!) {
         return;
       }
@@ -993,8 +994,9 @@ public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     await using var cmd = watch.CreateCommand();
     cmd.CommandText = "SELECT count(*) FROM pg_stat_activity WHERE pid = @pid AND wait_event_type = 'Lock'";
     cmd.Parameters.AddWithValue(nameof(pid), pid);
-    var deadline = DateTimeOffset.UtcNow + _signalDeadline;
-    while (DateTimeOffset.UtcNow < deadline) {
+    // The signal is the server's own pg_blocking_pids; the token only bounds a wait that never comes.
+    using var bound = new CancellationTokenSource(_signalDeadline);
+    while (!bound.IsCancellationRequested) {
       if (running.IsCompleted) {
         await running;
         throw new InvalidOperationException("The statement finished without waiting on the held row; the test's premise is broken.");
