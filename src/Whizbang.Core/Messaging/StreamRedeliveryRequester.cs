@@ -167,7 +167,7 @@ public sealed partial class StreamRedeliveryRequester(
         StateOnly = request.StateOnly,
         OperatorRequested = true,
         AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp(request.EventTypes),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(request.OriginService, IntegrityPairSide.Consumer, request.EventTypes),
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
       };

@@ -218,7 +218,7 @@ public class IntegrityCheckpointReceptorTests {
     fx.Coordinator.Counts = _ => [];
 
     var own = new IntegrityCheckpoint {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       CheckpointStreamId = fx.Coordinator.LocalServiceId,
       OriginServiceId = fx.Coordinator.LocalServiceId,
       OriginServiceName = "consumer-svc",
@@ -240,7 +240,7 @@ public class IntegrityCheckpointReceptorTests {
     fx.Coordinator.Counts = _ => [];
 
     var checkpoint = new IntegrityCheckpoint {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       CheckpointStreamId = fx.OriginId,
       OriginServiceId = fx.OriginId,
       OriginServiceName = "origin-svc",
@@ -617,7 +617,7 @@ public class IntegrityCheckpointReceptorTests {
       FromCommitSequence = from,
       ToCommitSequence = to,
       Buckets = buckets,
-      RuleFingerprint = withRules ? IntegrityPairGuard.Fallback.Stamp(null) : null,
+      RuleFingerprint = withRules ? RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)) : null,
     };
   }
 

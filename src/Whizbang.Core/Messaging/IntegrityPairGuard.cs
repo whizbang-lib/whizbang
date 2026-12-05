@@ -31,7 +31,13 @@ public enum IntegrityPairSide {
 /// <param name="Alerted">True once the halt passed <see cref="IntegrityPairGuardOptions.HaltedAlertAfter"/> and was alerted.</param>
 /// <docs>resilience/stream-integrity#the-pair-guard</docs>
 public sealed record IntegrityPairState(
-  string Peer, IntegrityPairSide Side, RulePairVerdict Verdict, DateTimeOffset? HaltedSince, bool Alerted);
+  string Peer, IntegrityPairSide Side, RulePairVerdict Verdict, DateTimeOffset? HaltedSince, bool Alerted) {
+  /// <summary>#2615 RED: not recorded yet.</summary>
+  public DateTimeOffset? LastSeen { get; init; }
+
+  /// <summary>#2615 RED: not recorded yet.</summary>
+  public RuleVersionSupport? PeerSupport { get; init; }
+}
 
 /// <summary>
 /// One pair's halt as the store keeps it (#2377): who and which end, why, both sides' rule versions and fingerprints,
@@ -55,7 +61,10 @@ public sealed record IntegrityPairHaltRecord(
   string Peer, IntegrityPairSide Side, RulePairHaltReason Reason, IReadOnlyList<string> DifferingTypes,
   int LocalSemanticsVersion, int LocalEligibilitySqlVersion, string LocalFingerprint,
   int? PeerSemanticsVersion, int? PeerEligibilitySqlVersion, string? PeerFingerprint,
-  DateTimeOffset HaltedAt, DateTimeOffset? AlertedAt);
+  DateTimeOffset HaltedAt, DateTimeOffset? AlertedAt) {
+  /// <summary>#2615 RED: not recorded yet.</summary>
+  public RuleVersionSupport? PeerSupport { get; init; }
+}
 
 /// <summary>
 /// The pair guard (#2362): integrity runs for a service pair only while both apply the same eligibility rules to the
@@ -168,6 +177,22 @@ public sealed partial class IntegrityPairGuard {
   /// <param name="eventTypes">The types the message is about; null for every type this service knows.</param>
   /// <returns>The fingerprint to stamp.</returns>
   public RuleFingerprint Stamp(IEnumerable<string>? eventTypes) => RuleFingerprint.From(_rules.RulesFor(eventTypes));
+
+  /// <summary>#2615 RED: the stamp of every message, whoever it goes to.</summary>
+  /// <param name="peer">The peer.</param>
+  /// <param name="side">The side.</param>
+  /// <param name="eventTypes">The types.</param>
+  /// <returns>The fingerprint.</returns>
+  public RuleFingerprint StampFor(string peer, IntegrityPairSide side, IEnumerable<string>? eventTypes) {
+    ArgumentNullException.ThrowIfNull(peer);
+    _ = side;
+    return Stamp(eventTypes);
+  }
+
+  /// <summary>#2615 RED: the stamp of every message, whoever it goes to.</summary>
+  /// <param name="eventTypes">The types.</param>
+  /// <returns>The fingerprint.</returns>
+  public RuleFingerprint StampBroadcast(IEnumerable<string>? eventTypes) => Stamp(eventTypes);
 
   /// <summary>The pairs seen so far, as last seen.</summary>
   public IReadOnlyList<IntegrityPairState> Pairs => [.. _pairs.Values];
@@ -352,6 +377,7 @@ public sealed partial class IntegrityPairGuard {
     RulePairHaltReason.SemanticsVersion => "semantics_version",
     RulePairHaltReason.EligibilitySqlVersion => "eligibility_sql_version",
     RulePairHaltReason.TypeRules => "type_rules",
+    RulePairHaltReason.NoSharedVersion => "no_shared_version",
     _ => "none",
   };
 

@@ -132,7 +132,7 @@ public sealed partial class IntegrityCheckpointWorker(
       Buckets = buckets,
       OwnedDomains = [.. ownedDomains.Select(OwnedNamespaceMatcher.NormalizeDomain).Distinct(StringComparer.OrdinalIgnoreCase)],
       // #2362: the origin's rules for the counted types; a consumer whose rules differ verifies nothing from it.
-      RuleFingerprint = IntegrityPairGuard.Resolve(scope.ServiceProvider).Stamp(buckets.Select(b => b.EventType)),
+      RuleFingerprint = IntegrityPairGuard.Resolve(scope.ServiceProvider).StampBroadcast(buckets.Select(b => b.EventType)),
     };
 
     // ROUTING: the checkpoint rides the ORIGIN'S OWN event topics — the topics its consumers

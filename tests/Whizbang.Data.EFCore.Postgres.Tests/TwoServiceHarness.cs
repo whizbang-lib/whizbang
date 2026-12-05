@@ -318,7 +318,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// fingerprint (#2362), with none.</summary>
   public async Task AuditAsync(TwoServiceAudit audit, bool stampRules, params string[] eventTypes) {
     var ask = new RequestIntegrityManifest {
-      RuleFingerprint = stampRules ? ConsumerGuard.Stamp(eventTypes) : null,
+      RuleFingerprint = stampRules ? _wire(ConsumerGuard.StampFor(ORIGIN_NAME, IntegrityPairSide.Consumer, eventTypes)) : null,
       RequesterService = CONSUMER_NAME,
       Topic = CONSUMER_TOPIC,
       EventTypes = eventTypes,
@@ -440,6 +440,30 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// none.</summary>
   public bool OriginPredatesRuleFingerprint { get; set; }
 
+  /// <summary>
+  /// #2615: the origin runs a release before negotiation (give it rules that support one version): it sends no range or
+  /// forms, and compares only the version a message is stamped under, so the messages of the pair carry neither.
+  /// </summary>
+  public bool OriginPredatesNegotiation { get; set; }
+
+  /// <summary>#2615: the consumer runs a release before negotiation, as <see cref="OriginPredatesNegotiation"/>.</summary>
+  public bool ConsumerPredatesNegotiation { get; set; }
+
+  /// <summary>
+  /// A fingerprint as the wire between the two carries it: a side on a release before negotiation neither writes the range
+  /// and forms nor reads them, so with either such side they are gone.
+  /// </summary>
+  private RuleFingerprint? _wire(RuleFingerprint? fingerprint) =>
+    fingerprint is not null && (OriginPredatesNegotiation || ConsumerPredatesNegotiation)
+      ? fingerprint with {
+        MinSemanticsVersion = null,
+        MaxSemanticsVersion = null,
+        MinEligibilitySqlVersion = null,
+        MaxEligibilitySqlVersion = null,
+        Forms = [],
+      }
+      : fingerprint;
+
   /// <summary>The manifest asks the consumer has sent so far.</summary>
   public int ManifestAsks() =>
     _consumerTransport.Published.Count(p => p.EnvelopeType?.Contains("RequestIntegrityManifest", StringComparison.Ordinal) == true);
@@ -447,7 +471,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <summary>An operator's redelivery request for whole streams.</summary>
   public async Task OperatorRedeliverAsync(IReadOnlyList<Guid> streams, string[] types) {
     await _originRedeliveryReceptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = ConsumerGuard.Stamp(types),
+      RuleFingerprint = _wire(ConsumerGuard.StampFor(ORIGIN_NAME, IntegrityPairSide.Consumer, types)),
       RequesterService = CONSUMER_NAME,
       Topic = CONSUMER_TOPIC,
       StreamIds = streams,
@@ -471,16 +495,20 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
           await _consumerWindowAnswerReceptor.HandleAsync(_payload<BackfillWindowAnswer>(envelope));
         } else if (envelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true) {
           var manifest = _payload<IntegrityManifest>(envelope);
-          await _consumerManifestReceptor.HandleAsync(OriginPredatesRuleFingerprint ? manifest with { RuleFingerprint = null } : manifest);
+          await _consumerManifestReceptor.HandleAsync(OriginPredatesRuleFingerprint
+            ? manifest with { RuleFingerprint = null }
+            : manifest with { RuleFingerprint = _wire(manifest.RuleFingerprint) });
         }
       }
       while (_processedConsumer < _consumerTransport.Published.Count) {
         var (envelope, _, envelopeType) = _consumerTransport.Published[_processedConsumer++];
         progressed = true;
         if (envelopeType?.Contains("RequestIntegrityManifest", StringComparison.Ordinal) == true) {
-          await _originRequestReceptor.HandleAsync(_payload<RequestIntegrityManifest>(envelope));
+          var request = _payload<RequestIntegrityManifest>(envelope);
+          await _originRequestReceptor.HandleAsync(request with { RuleFingerprint = _wire(request.RuleFingerprint) });
         } else if (envelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true) {
-          await _originRedeliveryReceptor.HandleAsync(_payload<RequestRedeliveryCommand>(envelope));
+          var command = _payload<RequestRedeliveryCommand>(envelope);
+          await _originRedeliveryReceptor.HandleAsync(command with { RuleFingerprint = _wire(command.RuleFingerprint) });
         } else if (envelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true) {
           await _originPositionsReceptor.HandleAsync(_payload<RequestOriginPositions>(envelope));
         }

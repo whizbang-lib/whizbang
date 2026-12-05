@@ -915,7 +915,7 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     /// <summary>One audit cycle of the given kind, pumped until both sides are quiet.</summary>
     public async Task AuditAsync(IntegrityMechanism mechanism) {
       var ask = new RequestIntegrityManifest {
-        RuleFingerprint = ConsumerGuard.Stamp(_auditedTypes),
+        RuleFingerprint = ConsumerGuard.StampFor(ORIGIN_NAME, IntegrityPairSide.Consumer, _auditedTypes),
         RequesterService = CONSUMER_NAME,
         Topic = CONSUMER_TOPIC,
         EventTypes = _auditedTypes,
@@ -968,7 +968,7 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     /// <summary>An operator's redelivery request for whole streams.</summary>
     public async Task OperatorRedeliverAsync(IReadOnlyList<Guid> streams, string[] types) {
       await _originRedeliveryReceptor.HandleAsync(new RequestRedeliveryCommand {
-        RuleFingerprint = ConsumerGuard.Stamp(types),
+        RuleFingerprint = ConsumerGuard.StampFor(ORIGIN_NAME, IntegrityPairSide.Consumer, types),
         RequesterService = CONSUMER_NAME,
         Topic = CONSUMER_TOPIC,
         StreamIds = streams,
@@ -1408,15 +1408,17 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
       }
     }
 
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) {
+    public RuleVersionSupport Supported => RuleVersionSupport.Current;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
       var covered = new Dictionary<string, string>(StringComparer.Ordinal);
       foreach (var name in (eventTypes ?? [DURABLE, SUPERSEDING, EPHEMERAL, LATER_EPHEMERAL, FILLER, AT_MOST_ONCE, RETIRED]).Select(RuleTypeName.Of)) {
         covered[name] = new TypeRules(name) {
           Ephemeral = _declaredEphemeral.Contains(name) ? EPHEMERAL_MODE : null,
           Retired = RetiredOptions.IsRetired(name),
-        }.Hash();
+        }.Hash(semanticsVersion);
       }
-      return new RuleSet(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION, covered);
+      return new RuleSet(semanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION, covered);
     }
   }
 

@@ -425,6 +425,44 @@ public class IntegrityExclusionSqlTests : EFCoreTestBase {
 
   // ── scenario and helpers ──
 
+  /// <summary>
+  /// #2615 (class B in <c>rule-versions.txt</c>): eligibility SQL 2 changes only what a receiver leaves out of its own
+  /// comparison. The two versions' texts, run over one store, disagree on exactly the received events an operator
+  /// excluded, never on this service's own events, so an origin answers the same under both and a pair negotiated down to
+  /// SQL 1 reuses every stored digest. This fails the day a service's own event can carry the exclusion flag.
+  /// </summary>
+  [Test]
+  public async Task TheTwoEligibilityRuleVersions_DisagreeOnlyOnExcludedReceivedEvents_NeverOnOwnEventsAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var own = await _storeAsync(conn, origin: null, TrackedGuid.New().Value, seq: null);
+    var excluded = await _storeAsync(conn, origin, TrackedGuid.New().Value, seq: 5);
+    var keptReceived = await _storeAsync(conn, origin, TrackedGuid.New().Value, seq: 6);
+    var outcomes = await _excludeAsync(conn, [own, excluded]);
+    await Assert.That(outcomes[own]).IsEqualTo("own_event").Because("precondition: an own event cannot be flagged");
+    await Assert.That(outcomes[excluded]).IsEqualTo("marked");
+
+    var differing = new List<Guid>();
+    foreach (var (v1, v2) in new[] {
+        (Whizbang.Rules.EligibilitySql.DIGEST_ELIGIBLE_V1, Whizbang.Rules.EligibilitySql.DIGEST_ELIGIBLE),
+        (Whizbang.Rules.EligibilitySql.INTEGRITY_COUNTED_V1, Whizbang.Rules.EligibilitySql.INTEGRITY_COUNTED) }) {
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = $"SELECT e.event_id FROM wh_event_store e WHERE ({_rule(v1)}) IS DISTINCT FROM ({_rule(v2)}) ORDER BY e.event_id";
+      await using var reader = await cmd.ExecuteReaderAsync();
+      while (await reader.ReadAsync()) {
+        differing.Add(reader.GetGuid(0));
+      }
+    }
+
+    await Assert.That(differing).IsEquivalentTo([excluded, excluded])
+      .Because("both rules (digest and counted) disagree on the excluded received event and on nothing else");
+    await Assert.That(differing).DoesNotContain(own);
+    await Assert.That(differing).DoesNotContain(keptReceived);
+  }
+
+  private static string _rule(string text) =>
+    text.Replace("__DIGEST_EXEMPT_TYPES__", Whizbang.Rules.EligibilitySql.DIGEST_EXEMPT_TYPES, StringComparison.Ordinal);
+
   private static List<Guid> _list(params Guid[] ids) => [.. ids];
 
   /// <summary>An origin's stream with a kept and a positioned event in a sealed epoch, two held events (one its origin

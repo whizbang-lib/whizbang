@@ -29,14 +29,17 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
   private sealed class Rules(params TypeRules[] types) : IRuleFingerprintSource {
     public Dictionary<string, TypeRules> Types { get; } = types.ToDictionary(t => t.TypeName, StringComparer.Ordinal);
 
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) {
+    /// <summary>#2615: the versions this service supports; a test narrows them to play a service on an older release.</summary>
+    public RuleVersionSupport Supported { get; set; } = RuleVersionSupport.Current;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
       var covered = new Dictionary<string, string>(StringComparer.Ordinal);
       foreach (var name in eventTypes?.Select(RuleTypeName.Of) ?? Types.Keys) {
         if (Types.TryGetValue(name, out var rules)) {
-          covered[name] = rules.Hash();
+          covered[name] = rules.Hash(semanticsVersion);
         }
       }
-      return new RuleSet(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION, covered);
+      return new RuleSet(semanticsVersion, Supported.EligibilitySql.Max, covered);
     }
   }
 

@@ -128,4 +128,25 @@ public class CatalogRuleFingerprintSourceTests {
 
     await Assert.That(rules[_placed]).IsEqualTo(new TypeRules(_placed));
   }
+
+  /// <summary>#2615: the source supports this release's versions and hashes each in that version's form.</summary>
+  [Test]
+  public async Task For_AnOlderSemanticsVersion_HashesInThatVersionsForm_AndRejectsAnUnsupportedOneAsync() {
+    var source = new CatalogRuleFingerprintSource(new Catalog(_event(typeof(Placed))),
+      Options.Create(new StreamLifecycleOptions()), _noneRetired);
+
+    var v2 = source.RulesFor(null, 2);
+    var again = source.RulesFor([_placed], 2);
+
+    await Assert.That(source.Supported).IsEqualTo(RuleVersionSupport.Current);
+    await Assert.That(v2.SemanticsVersion).IsEqualTo(2);
+    await Assert.That(v2.EligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
+    await Assert.That(v2.TypeHashes[_placed]).IsEqualTo(new TypeRules(_placed).Hash(2));
+    await Assert.That(again.TypeHashes[_placed]).IsEqualTo(v2.TypeHashes[_placed]).Because("a form is computed once and reused");
+    await Assert.That(source.RulesFor(null).TypeHashes[_placed]).IsEqualTo(new TypeRules(_placed).Hash())
+      .Because("without a version the source reads its newest");
+    await Assert.That(() => source.RulesFor(null, RuleSemantics.MIN_VERSION - 1)).Throws<ArgumentOutOfRangeException>();
+    await Assert.That(() => source.RulesFor(null, RuleSemantics.VERSION + 1)).Throws<ArgumentOutOfRangeException>();
+    await Assert.That(() => RuleFingerprintSourceExtensions.RulesFor(null!, null)).Throws<ArgumentNullException>();
+  }
 }

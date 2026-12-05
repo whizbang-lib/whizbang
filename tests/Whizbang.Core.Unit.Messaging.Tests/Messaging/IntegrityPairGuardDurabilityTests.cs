@@ -27,8 +27,10 @@ public class IntegrityPairGuardDurabilityTests {
   private static readonly DateTimeOffset _t0 = new(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
 
   private sealed class Rules(string hash) : IRuleFingerprintSource {
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) =>
-      new(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION,
+    public RuleVersionSupport Supported => RuleVersionSupport.Current;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) =>
+      new(semanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION,
         new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED] = hash });
   }
 
@@ -184,12 +186,15 @@ public class IntegrityPairGuardDurabilityTests {
     await Assert.That(store.Records).IsEqualTo(1).Because("written when the state changes, not on every message");
     await Assert.That(halt.Reason).IsEqualTo(RulePairHaltReason.TypeRules);
     await Assert.That(halt.DifferingTypes).IsEquivalentTo([SHARED]);
-    await Assert.That(halt.LocalFingerprint).IsEqualTo(guard.Stamp([SHARED]).Fingerprint);
+    await Assert.That(halt.LocalFingerprint).IsEqualTo(guard.StampFor("peer", IntegrityPairSide.Origin, [SHARED]).Fingerprint);
     await Assert.That(halt.LocalSemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
     await Assert.That(halt.LocalEligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
     await Assert.That(halt.PeerFingerprint).IsEqualTo(peer.Fingerprint);
     await Assert.That(halt.PeerSemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
     await Assert.That(halt.PeerEligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
+    await Assert.That(halt.PeerSupport).IsEqualTo(RuleVersionSupport.Exactly(
+      new RuleVersion(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION)))
+      .Because("#2615: a peer that advertised no range supports exactly the version it stamped");
     await Assert.That(halt.HaltedAt).IsEqualTo(_t0);
   }
 
