@@ -120,9 +120,13 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   public async Task OnceTheIndexesAreBuilt_TheWalkAndItsProbesReadTheStreamOrderIndexesAsync() {
     await using var s = await _scenarioAsync();
     await s.QueueAsync(s.Stream, [.. Enumerable.Range(1, 300).Select(v => (long)v)]);
-    await using (var scope = _services().CreateAsyncScope()) {
-      await new FrameworkIndexBuildMaintenanceStep(typeof(WorkCoordinationDbContext)).RunAsync(scope.ServiceProvider, CancellationToken.None);
-    }
+    // A queue of other streams beside it, so the planner prices the table as a queue and not as a page it may scan whole.
+    await s.ExecAsync("""
+      INSERT INTO wh_perspective_events
+        (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, priority, stream_version)
+      SELECT gen_random_uuid(), gen_random_uuid(), 'claim_order_background', gen_random_uuid(), 0, 1, 0, NOW(), 150, 1
+      FROM generate_series(1, 20000)
+      """);
     await s.ExecAsync("VACUUM (ANALYZE) wh_perspective_events");
 
     var plans = await s.ClaimPlansAsync(maxRows: 50);
@@ -130,12 +134,30 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     var claim = plans.Single(p => p.Contains("Update on wh_perspective_events", StringComparison.Ordinal));
     await Assert.That(claim).Contains("Index Scan using idx_perspective_stream_order on wh_perspective_events pe")
       .Because("the walk reads the stream in its version order from the index, never the whole stream sorted");
-    await Assert.That(claim).Contains("idx_perspective_stream_probe")
+    await Assert.That(claim).Contains("on idx_perspective_stream_probe").Or.Contains("using idx_perspective_stream_probe")
       .Because("each ordering probe reads the perspective's rows before one as a range of the index");
     await Assert.That(claim).Contains("Index Only Scan using idx_perspective_event_urgency_versioned")
       .Because("the window reads each row's version from the index it walks");
-    await Assert.That(claim).DoesNotContain("idx_perspective_stream_pending");
-    await Assert.That(claim).DoesNotContain("idx_perspective_event_order");
+    await Assert.That(claim).DoesNotContain("using idx_perspective_stream_pending").And.DoesNotContain("on idx_perspective_stream_pending")
+      .Because("the plan, not the query text, which names the earlier index in its comments");
+    await Assert.That(claim).DoesNotContain("using idx_perspective_event_order").And.DoesNotContain("on idx_perspective_event_order");
+  }
+
+  [Test]
+  public async Task BeforeTheIndexesAreBuilt_TheClaimKeepsItsEarlierShape_ReadingWhatItLeasesAsync() {
+    await using var s = await _scenarioAsync(indexesBuilt: false);
+    var rows = await s.QueueAsync(s.Stream, 1, 2, 3);
+
+    var claimed = await s.ClaimAsync(maxRows: 1);
+    var plans = await s.ClaimPlansAsync(maxRows: 1);
+
+    await Assert.That(claimed).IsEquivalentTo([rows[3]])
+      .Because("between the migration and the build of its indexes the claim runs its earlier query unchanged, which "
+        + "takes the stream by id; the stream-order query without its indexes would read every stream it selects whole");
+    var claim = plans.Single(p => p.Contains("Update on wh_perspective_events", StringComparison.Ordinal));
+    await Assert.That(claim).Contains("Index Scan using idx_perspective_stream_pending")
+      .Or.Contains("Bitmap Index Scan on idx_perspective_stream_pending")
+      .Because("the earlier query walks the stream by the index it was written for");
   }
 
   private ServiceProvider _services() {
@@ -146,9 +168,14 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
 
   // ===== Helpers =====
 
-  private async Task<Scenario> _scenarioAsync() {
+  /// <summary>A scenario on the queue as a running service has it: the indexes built after the migrations are built.</summary>
+  private async Task<Scenario> _scenarioAsync(bool indexesBuilt = true) {
     var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    if (indexesBuilt) {
+      await using var scope = _services().CreateAsyncScope();
+      await new FrameworkIndexBuildMaintenanceStep(typeof(WorkCoordinationDbContext)).RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
     return new Scenario(conn);
   }
 

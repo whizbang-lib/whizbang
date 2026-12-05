@@ -80,6 +80,11 @@ public partial class StreamOrderNeverByIdGuardTests {
     ("_emit_event_store_chain_for_inbox", "o.event_id > se.event_id",
       "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
       + "#2800), the replay places the event by id among all of its origin's events"),
+    ("claim_orphaned_perspective_events", "ORDER BY pe.event_id LIMIT COALESCE(",
+      "923 (#2800): 566's query, kept unchanged only until the stream-order indexes are built after the migrations; the "
+      + "stream-order query without them would read every selected stream whole (PerspectiveClaimStreamOrderSqlTests)"),
+    ("claim_orphaned_perspective_events", "earlier.event_id < pe.event_id",
+      "the same transitional query's ordering probes"),
   ];
 
   [Test]
