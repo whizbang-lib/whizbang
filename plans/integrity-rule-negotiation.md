@@ -1,6 +1,7 @@
 # Integrity rule-version negotiation (#2615): design note
 
-Status: PHASE 1, design for owner review. Nothing implemented.
+Status: DECIDED (owner, 2026-12-04): every recommendation accepted, N1 (a), N2 (a), N3 (b), N4 (a), N5 as stated,
+N6 (a), N7 (a). Implementation in progress on feat/integrity-rule-negotiation-2615 (migration 906).
 Decision already made (owner, 2026-11-30): option 3, negotiate per pair. The request carries the rule version, and both
 sides compare under the highest version they share. Standing rule: integrity rule versions stay backward compatible
 forever; dropping one needs the owner's explicit per-version approval; tests lock each supported older version.
@@ -295,3 +296,16 @@ guard section and an "upgrading services separately" section, with the design ch
   the test project, with JSON fixtures serialized from the real types at that tag; (b) reference the published
   `Whizbang.Rules` 0.4521.0 package under an extern alias in one compatibility test project (runs the real old code,
   but brings a second version of our own package into the build). **Recommend (a).**
+
+## Owner answers (2026-12-04)
+
+- **N1.** Floor semantics 2..3 and eligibility SQL 1..2; releases without a fingerprint keep halting.
+- **N2.** Downgrade classes A to D are a standing rule, kept in a ledger with a guard test; a class D step needs the
+  owner's approval.
+- **N3.** (b) A checkpoint is stamped at the lowest version negotiated with any consumer recently, the floor until one
+  is seen.
+- **N4.** (a) The per-peer version is kept in memory only.
+- **N5.** No shared version is `paused` (Warning, then the alert); a missing fingerprint stays `halted`.
+- **N6.** (a) Seals do not record the version.
+- **N7.** (a) The v0.4521.0 compare code and wire shape are frozen in the tests, with fixtures built from the real types
+  at that tag.
