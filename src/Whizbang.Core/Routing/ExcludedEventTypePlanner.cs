@@ -23,6 +23,8 @@ internal static partial class ExcludedEventTypePlanner {
   /// <param name="runtimeEventTypes">Events consumed through receptors registered at startup.</param>
   /// <param name="messageCatalog">The application's message types, or null when none is known.</param>
   /// <param name="logger">Receives the warnings and the effective exclusions.</param>
+  /// <param name="hookedTagAttributes">The tag attributes this host has hooks for (#2835): a type carrying one is
+  /// consumed here, wherever the tag was declared. Null for none.</param>
   /// <returns>Topic to ordered, distinct excluded subjects.</returns>
   /// <exception cref="InvalidOperationException">Thrown when an excluded type is one this service consumes.</exception>
   /// <remarks>
@@ -35,7 +37,9 @@ internal static partial class ExcludedEventTypePlanner {
       IConsumerRegistry consumers,
       IEnumerable<Type> runtimeEventTypes,
       IMessageTypeCatalog? messageCatalog,
-      ILogger logger) {
+      ILogger logger,
+      IReadOnlySet<Type>? hookedTagAttributes = null) {
+    _ = hookedTagAttributes;
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(eventTopics);
     ArgumentNullException.ThrowIfNull(consumers);

@@ -26,6 +26,7 @@ internal static class TransportConsumerOptionsBinder {
   internal const string BATCH_SECTION = "Batch";
   internal const string SUBSCRIPTION_RESILIENCE_SECTION = "SubscriptionResilience";
   internal const string CONSUMER_SECTION = "Consumer";
+  internal const string BROKER_FILTERING_SECTION = "BrokerFiltering";
   internal const string ADDITIONAL_DESTINATIONS_KEY = "AdditionalDestinations";
 
 #pragma warning disable IL2026 // intercepted: the binder source generator compiles these calls to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
@@ -47,6 +48,11 @@ internal static class TransportConsumerOptionsBinder {
     foreach (var section in Sections(services, SUBSCRIPTION_RESILIENCE_SECTION)) {
       section.Bind(options);
     }
+    return options;
+  }
+
+  internal static BrokerFilteringOptions Bind(IServiceProvider services, BrokerFilteringOptions options) {
+    _ = services;
     return options;
   }
 #pragma warning restore IL2026

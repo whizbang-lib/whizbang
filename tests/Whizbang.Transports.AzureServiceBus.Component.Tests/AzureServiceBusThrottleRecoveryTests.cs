@@ -228,6 +228,25 @@ public class AzureServiceBusThrottleRecoveryTests {
       .Because("a change of filter is converged, not skipped as already provisioned");
   }
 
+  [Test]
+  public async Task Subscribe_SameEntityWithADifferentBrokerFilteringMode_ConvergesAgainAsync(CancellationToken cancellationToken) {
+    var admin = new RecordingProvisioningAdminClient();
+    var client = new RaisableServiceBusClient();
+    await using var transport = _transport(client, admin, sessions: false);
+    var first = await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask,
+      _destination(metadata: (TransportSubscriptionBuilder.BrokerFilteringModeMetadataKey, "\"Exclude\"")),
+      new TransportBatchOptions(), cancellationToken);
+    first.Dispose();
+    var adminCallsBefore = admin.ManagementOpCount;
+
+    using var second = await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask,
+      _destination(metadata: (TransportSubscriptionBuilder.BrokerFilteringModeMetadataKey, "\"ReceiveEverything\"")),
+      new TransportBatchOptions(), cancellationToken);
+
+    await Assert.That(admin.ManagementOpCount).IsGreaterThan(adminCallsBefore)
+      .Because("the broker filtering mode is part of what a subscription converges on (#2835), so a change of mode is not skipped as already provisioned");
+  }
+
   // ========================================
   // Helpers
   // ========================================

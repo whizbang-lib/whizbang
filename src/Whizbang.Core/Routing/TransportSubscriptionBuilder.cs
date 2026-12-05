@@ -110,6 +110,40 @@ public sealed class TransportSubscriptionBuilder {
   private const string EXCLUDED_EVENT_SUBJECTS_METADATA_KEY = "ExcludedEventSubjects";
 
   /// <summary>
+  /// The metadata key every event destination carries (#2835): the <see cref="BrokerFilteringMode"/> its subscription
+  /// is converged on, as a string. <see cref="BrokerFilteringMode.ReceiveEverything"/> when the mode is configured or
+  /// when the exclusions cannot be applied at the broker; the excluded subjects are then empty.
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#broker-filtering</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/BrokerFilteringTests.cs:BuildEventDestinations_ExclusionApplies_KeepsTheSubjectsAndCarriesExcludeAsync</tests>
+  public static string BrokerFilteringModeMetadataKey => BROKER_FILTERING_MODE_METADATA_KEY;
+
+  /// <summary>Backing constant for <see cref="BrokerFilteringModeMetadataKey"/>.</summary>
+  private const string BROKER_FILTERING_MODE_METADATA_KEY = "BrokerFilteringMode";
+
+  /// <summary>
+  /// Broker filtering for the event destinations (#2835). Null behaves as the defaults: <see cref="BrokerFilteringMode.Exclude"/>,
+  /// falling back rather than failing startup.
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#broker-filtering</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/BrokerFilteringTests.cs:BuildEventDestinations_ReceiveEverything_CarriesNoSubjectsAsync</tests>
+  public BrokerFilteringOptions? BrokerFiltering { get; init; }
+
+  /// <summary>
+  /// What the transport can exclude at the broker (#2835). Null when the transport registered none: the exclusions are
+  /// then handed to the transport as they are.
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#broker-filtering</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/BrokerFilteringTests.cs:BuildEventDestinations_FilterTooLong_FallsBackToReceiveEverythingAsync</tests>
+  public IBrokerExclusionSupport? ExclusionSupport { get; init; }
+
+  /// <summary>Receives the subscriptions whose exclusions are not applied (#2835); null records nothing.</summary>
+  internal BrokerFilteringStatus? FilteringStatus { get; init; }
+
+  /// <summary>The tag attributes this host has hooks for: a type carrying one is consumed here (#2835).</summary>
+  internal IReadOnlySet<Type> HookedTagAttributes { get; init; } = new HashSet<Type>();
+
+  /// <summary>
   /// Builds all transport destinations for subscription.
   /// Includes inbox (command) and event namespace subscriptions.
   /// </summary>

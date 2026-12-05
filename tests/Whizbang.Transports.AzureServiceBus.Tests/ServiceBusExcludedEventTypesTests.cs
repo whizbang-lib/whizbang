@@ -208,6 +208,55 @@ public class ServiceBusExcludedEventTypesTests {
   }
 
   [Test]
+  public async Task Apply_Excluded_ExpressionOverTheBrokerLimit_ReplacesAStalerExclusionWithMatchAllAsync() {
+    // An earlier, shorter list left a NOT IN rule. Leaving it in place (#2835) kept excluding the old list while the log
+    // said nothing was excluded: the subscription converges on delivering everything instead, with no partial rule.
+    var admin = new StatefulRuleAdminClient(_rule(RULE, new SqlRuleFilter(_expression)));
+    var logger = new RecordingLogger();
+    var many = Enumerable.Range(0, 60).Select(i => $"myapp.orders.events.someveryverboseeventname{i:D3}").ToArray();
+
+    var converged = await _applyAsync(admin, many, logger);
+
+    await Assert.That(converged).IsTrue();
+    await Assert.That(admin.Writes).IsEquivalentTo([$"update {RULE}"]);
+    await Assert.That(admin.Rules.Single().Filter).IsTypeOf<TrueRuleFilter>();
+    await Assert.That(admin.NeverWithoutARule).IsTrue();
+    await Assert.That(logger.Has(LogLevel.Error, "1024")).IsTrue();
+  }
+
+  [Test]
+  public async Task Apply_NothingExcluded_SubscriptionHasNoRuleAtAll_RestoresDefaultAsync() {
+    // A subscription with no rule delivers nothing. Receiving everything means a match-all rule is there.
+    var admin = new StatefulRuleAdminClient();
+
+    var converged = await _applyAsync(admin, []);
+
+    await Assert.That(converged).IsTrue();
+    await Assert.That(admin.Writes).IsEquivalentTo(["create $Default"]);
+    await Assert.That(admin.Rules.Single().Filter).IsTypeOf<TrueRuleFilter>();
+  }
+
+  [Test]
+  public async Task Apply_NothingExcluded_DefaultRestoredByAnotherInstanceFirst_IsToleratedAsync() {
+    var admin = new StatefulRuleAdminClient { CreateConflictRule = _default() };
+
+    var converged = await _applyAsync(admin, []);
+
+    await Assert.That(converged).IsTrue();
+    await Assert.That(admin.RuleNames).IsEquivalentTo(["$Default"]);
+  }
+
+  [Test]
+  public async Task Apply_NothingExcluded_OnlyForeignRules_TouchesNothingAsync() {
+    // Rules this code does not manage decide what the subscription delivers; adding a match-all rule would widen it.
+    var admin = new StatefulRuleAdminClient(_rule("SomeoneElses", new SqlRuleFilter("sys.Label = 'x'")));
+
+    await _applyAsync(admin, []);
+
+    await Assert.That(admin.Writes).IsEmpty();
+  }
+
+  [Test]
   public async Task Apply_Excluded_CreateFails_LogsAWarningAndKeepsDefaultAsync() {
     var admin = new StatefulRuleAdminClient(_default()) { CreateException = new RequestFailedException(500, "boom") };
     var logger = new RecordingLogger();
