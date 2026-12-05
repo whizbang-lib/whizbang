@@ -22,17 +22,17 @@ public partial class MessageJsonContextGeneratorTests {
   private static partial System.Text.RegularExpressions.Regex _createPropertyNameRegex();
   [System.Text.RegularExpressions.GeneratedRegex(@"CreateProperty<[^>]+>\(\s*options,\s*""Value""")]
   private static partial System.Text.RegularExpressions.Regex _createPropertyValueRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Address\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal static JsonTypeInfo<[^>]+> Create_TestApp_Address\(")]
   private static partial System.Text.RegularExpressions.Regex _createAddressFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Person\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal static JsonTypeInfo<[^>]+> Create_TestApp_Person\(")]
   private static partial System.Text.RegularExpressions.Regex _createPersonFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_TreeNode\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal static JsonTypeInfo<[^>]+> Create_TestApp_TreeNode\(")]
   private static partial System.Text.RegularExpressions.Regex _createTreeNodeFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Employee\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal static JsonTypeInfo<[^>]+> Create_TestApp_Employee\(")]
   private static partial System.Text.RegularExpressions.Regex _createEmployeeFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Department\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal static JsonTypeInfo<[^>]+> Create_TestApp_Department\(")]
   private static partial System.Text.RegularExpressions.Regex _createDepartmentFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_TemplateCreatedEvent\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal static JsonTypeInfo<[^>]+> Create_TestApp_TemplateCreatedEvent\(")]
   private static partial System.Text.RegularExpressions.Regex _createTemplateCreatedEventFactoryRegex();
 
 
@@ -132,7 +132,7 @@ public record ProductBatchComposite(string BatchId) : ICompositeEvent {
     // dispatch that has nothing to dispatch TO. Verified: the looser assertion passed against the
     // unfixed generator, i.e. it was vacuous.
     await Assert.That(code)
-      .Contains("private JsonTypeInfo<MessageEnvelope<global::MyApp.Events.ProductBatchComposite>>?")
+      .Contains("private JsonTypeInfo<global::Whizbang.Core.Observability.MessageEnvelope<global::MyApp.Events.ProductBatchComposite>>?")
       .Because("the lazy envelope FIELD must be emitted for composites; without it the resolver "
              + "returns null for an envelope the type-check table already advertises, and the "
              + "receiver can never bind a composite off the wire");
@@ -220,9 +220,8 @@ public record CreateOrder(string OrderId) : ICommand;
     var code = GeneratorTestHelper.GetGeneratedSource(result, "MessageJsonContext.g.cs");
     await Assert.That(code).IsNotNull();
 
-    // Should generate specific factory method for MessageEnvelope<CreateOrder>
-    // Uses unique identifier from fully qualified name: MyApp.Commands.CreateOrder -> MyApp_Commands_CreateOrder
-    await Assert.That(code).Contains("CreateMessageEnvelope_MyApp_Commands_CreateOrder");
+    // MessageEnvelope<CreateOrder> is built by the one generic envelope factory (#2840)
+    await Assert.That(code).Contains("return context.CreateMessageEnvelope<global::MyApp.Commands.CreateOrder>(options);");
     await Assert.That(code).Contains("MessageEnvelope<global::MyApp.Commands.CreateOrder>");
   }
 
@@ -890,9 +889,9 @@ namespace MyApp.Events {
     await Assert.That(code).Contains("Create_MyApp_Commands_StartCommand");
     await Assert.That(code).Contains("Create_MyApp_Events_StartCommand");
 
-    // Should have unique MessageEnvelope factory method names
-    await Assert.That(code).Contains("CreateMessageEnvelope_MyApp_Commands_StartCommand");
-    await Assert.That(code).Contains("CreateMessageEnvelope_MyApp_Events_StartCommand");
+    // Each envelope is built by the generic envelope factory over its own fully qualified type (#2840)
+    await Assert.That(code).Contains("CreateMessageEnvelope<global::MyApp.Commands.StartCommand>(options)");
+    await Assert.That(code).Contains("CreateMessageEnvelope<global::MyApp.Events.StartCommand>(options)");
   }
 
   // ==================== Recursive Nested Type Discovery Tests (100% branch coverage) ====================
@@ -1178,7 +1177,7 @@ public record SharedItem {
 
     // Check that SharedItem factory method exists (deduplication ensures one factory per type)
     // Use exact method signature to avoid false positives from CreateList_TestApp_SharedItem
-    await Assert.That(code).Contains("JsonTypeInfo<global::TestApp.SharedItem> Create_TestApp_SharedItem(JsonSerializerOptions options)");
+    await Assert.That(code).Contains("JsonTypeInfo<global::TestApp.SharedItem> Create_TestApp_SharedItem(MessageJsonContext context, JsonSerializerOptions options)");
 
     // Count factory method DEFINITIONS (not calls) - signature pattern is unique
     var factorySignatureCount = code.Split("JsonTypeInfo<global::TestApp.SharedItem> Create_TestApp_SharedItem").Length - 1;
@@ -3672,7 +3671,7 @@ public class ChatSession : IPerspectiveFor<ChatSession.ChatSessionModel, ChatSes
     await Assert.That(code).Contains("Create_TestApp_ChatSession_ChatSessionModel");
 
     // Count factory method definitions — must be exactly 1 (not duplicated)
-    var factoryCount = code!.Split("Create_TestApp_ChatSession_ChatSessionModel(JsonSerializerOptions options)").Length - 1;
+    var factoryCount = code!.Split("Create_TestApp_ChatSession_ChatSessionModel(MessageJsonContext context, JsonSerializerOptions options)").Length - 1;
     await Assert.That(factoryCount).IsEqualTo(1)
       .Because("perspective model should not be registered twice via both the nested type path and the perspective class extraction path");
   }
@@ -6037,21 +6036,22 @@ public record BulkImported(IReadOnlyList<IMessage> Items) : ICompositeEvent {
     var contextCode = GeneratorTestHelper.GetGeneratedSource(result, "MessageJsonContext.g.cs");
     await Assert.That(contextCode).IsNotNull();
 
-    // The factory exists...
-    await Assert.That(contextCode).Contains("CreateMessageEnvelope_MyApp_Events_BulkImported(JsonSerializerOptions options)");
+    // The generic envelope factory exists (#2840)...
+    await Assert.That(contextCode).Contains("CreateMessageEnvelope<TMessage>(JsonSerializerOptions options)");
+    await Assert.That(contextCode).Contains("return context.CreateMessageEnvelope<global::MyApp.Events.BulkImported>(options);");
     // ...AND GetTypeInfoInternal dispatches to it — without this, the RegisterTypeName mapping
     // resolves to null and the receive side can never bind the composite envelope.
-    await Assert.That(contextCode).Contains("if (type == typeof(MessageEnvelope<global::MyApp.Events.BulkImported>))")
+    await Assert.That(contextCode).Contains("if (type == typeof(global::Whizbang.Core.Observability.MessageEnvelope<global::MyApp.Events.BulkImported>))")
       .Because("a name-registered envelope type must be dispatchable by the same resolver");
     // The factory must carry the two conversion-preserved envelope fields: the wire (serialized
     // through the attribute-honoring MessageEnvelope<JsonElement> shape) emits "tgt" and "sto",
     // and a typed receive that drops them un-directs the envelope and re-fires triggers on
     // state-only backfill.
-    await Assert.That(contextCode).Contains("((MessageEnvelope<global::MyApp.Events.BulkImported>)obj).StateOnly = value")
+    await Assert.That(contextCode).Contains("((global::Whizbang.Core.Observability.MessageEnvelope<TMessage>)obj).StateOnly = value")
       .Because("Phase S: state-only must survive the typed receive");
-    await Assert.That(contextCode).Contains("((MessageEnvelope<global::MyApp.Events.BulkImported>)obj).Target = value")
+    await Assert.That(contextCode).Contains("((global::Whizbang.Core.Observability.MessageEnvelope<TMessage>)obj).Target = value")
       .Because("directed delivery must survive the typed receive");
-    await Assert.That(contextCode).Contains("((MessageEnvelope<global::MyApp.Events.BulkImported>)obj).Priority = value")
+    await Assert.That(contextCode).Contains("((global::Whizbang.Core.Observability.MessageEnvelope<TMessage>)obj).Priority = value")
       .Because("priority step 1: the number must survive the typed receive, or every typed envelope arrives undeclared");
     await Assert.That(contextCode).Contains("\"pri\"")
       .Because("the wire name is pri, the same the attribute-honoring MessageEnvelope<JsonElement> shape writes");
