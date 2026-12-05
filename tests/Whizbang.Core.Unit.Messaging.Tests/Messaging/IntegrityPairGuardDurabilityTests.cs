@@ -373,4 +373,25 @@ public class IntegrityPairGuardDurabilityTests {
     await Assert.That(guard.Pairs.Single(p => p.Peer == PEER).HaltedSince).IsNull()
       .Because("taking up the kept halt must not undo a resumption that happened meanwhile");
   }
+
+  /// <summary>
+  /// #2615 (owner decision N3): a halt loaded from the store was not seen by this process, so it never decides the version
+  /// a checkpoint is stamped under; with no consumer seen since the start, a checkpoint is stamped at the floor.
+  /// </summary>
+  [Test]
+  public async Task AHaltLoadedFromTheStore_DoesNotCountAsAConsumerSeen_ForTheCheckpointsVersionAsync() {
+    var store = new HaltStore();
+    store.Open[("consumer-svc", IntegrityPairSide.Origin)] = new IntegrityPairHaltRecord("consumer-svc", IntegrityPairSide.Origin,
+      RulePairHaltReason.TypeRules, [SHARED], RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION, "fp",
+      RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION, "peer-fp", _t0, null);
+    var (guard, _) = _process(new FakeTimeProvider(_t0), TimeSpan.FromHours(2));
+
+    _ = await guard.AdmitAsync(store, PEER, IntegrityPairSide.Consumer, _matching());
+    var stamp = guard.StampBroadcast([SHARED]);
+
+    await Assert.That(guard.Pairs.Single(p => p.Peer == "consumer-svc").LastSeen).IsNull()
+      .Because("precondition: the loaded halt is known, and was not seen by this process");
+    await Assert.That(stamp.SemanticsVersion).IsEqualTo(RuleSemantics.MIN_VERSION);
+    await Assert.That(stamp.EligibilitySqlVersion).IsEqualTo(RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION);
+  }
 }

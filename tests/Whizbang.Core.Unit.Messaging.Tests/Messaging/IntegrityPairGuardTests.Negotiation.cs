@@ -219,4 +219,34 @@ public partial class IntegrityPairGuardTests {
 
     await Assert.That((stamp.SemanticsVersion, stamp.EligibilitySqlVersion)).IsEqualTo((2, 1));
   }
+
+  /// <summary>A peer that upgrades past this pair's semantics version moves the pair up.</summary>
+  [Test]
+  public async Task Admit_APeerThatUpgradesItsSemantics_MovesThePairUpAsync() {
+    var (guard, _, _, services) = _guard(new VersionedRules(_shared));
+    await using var owned = services;
+    using var changes = new Recorder<long>(services.GetRequiredService<IMeterFactory>(),
+      "whizbang.stream_integrity.pair_rules_version_changes");
+
+    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(2, 1));
+    var upgraded = guard.Admit(PEER, IntegrityPairSide.Consumer, _newPeer());
+
+    await Assert.That(upgraded.Negotiated).IsEqualTo(RuleVersionSupport.Current.Max);
+    await Assert.That(changes.GetMeasurementSnapshot().Select(m => (string)m.Tags["direction"]!)).IsEquivalentTo(["down", "up"]);
+  }
+
+  /// <summary>
+  /// #2615 (owner decision N5): sharing no version is a pause, and so are the version reasons halts kept before #2615
+  /// recorded; the other reasons are halts.
+  /// </summary>
+  [Test]
+  [Arguments(RulePairHaltReason.None, false)]
+  [Arguments(RulePairHaltReason.NoFingerprint, false)]
+  [Arguments(RulePairHaltReason.SemanticsVersion, true)]
+  [Arguments(RulePairHaltReason.EligibilitySqlVersion, true)]
+  [Arguments(RulePairHaltReason.TypeRules, false)]
+  [Arguments(RulePairHaltReason.NoSharedVersion, true)]
+  public async Task IsRulesVersionPause_IsTrueForEveryVersionReason_AndNoOtherAsync(RulePairHaltReason reason, bool pause) {
+    await Assert.That(IntegrityPairGuard.IsRulesVersionPause(reason)).IsEqualTo(pause);
+  }
 }
