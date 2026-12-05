@@ -315,7 +315,7 @@ BEGIN
         v_msg.msg_id,
         COALESCE((SELECT i.message_type FROM __SCHEMA__.wh_inbox i WHERE i.message_id = v_msg.msg_id), 'a message already handled'),
         v_seen_fingerprint, v_msg.message_type, v_msg.derivation_fingerprint);
-      PERFORM __SCHEMA__._wh_report_derived_id_collision('inbox', v_msg.msg_id, v_collision);
+      PERFORM __SCHEMA__._wh_report_derived_id_collision(__CATEGORY_INBOX__, v_msg.msg_id, v_collision);
       PERFORM __SCHEMA__._wh_dead_letter_refused_collision('wh_inbox', v_msg.element, v_collision, p_instance_id);
       CONTINUE;
     END IF;

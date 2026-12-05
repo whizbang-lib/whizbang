@@ -1121,7 +1121,7 @@ BEGIN
       IF v_stored_fingerprint IS NOT NULL AND v_stored_fingerprint <> v_msg.derivation_fingerprint THEN
         v_collision := __SCHEMA__._wh_derived_id_collision_text(
           v_msg.msg_id, v_stored_type, v_stored_fingerprint, v_msg.message_type, v_msg.derivation_fingerprint);
-        PERFORM __SCHEMA__._wh_report_derived_id_collision('outbox', v_msg.msg_id, v_collision);
+        PERFORM __SCHEMA__._wh_report_derived_id_collision(__CATEGORY_OUTBOX__, v_msg.msg_id, v_collision);
         IF v_msg.raise_on_mixed_stream THEN
           RAISE EXCEPTION USING
             ERRCODE = 'WHD01',

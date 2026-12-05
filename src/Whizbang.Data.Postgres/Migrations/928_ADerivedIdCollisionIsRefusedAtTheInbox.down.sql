@@ -7,6 +7,8 @@
 -- Objects: wh_message_deduplication, _wh_refuse_inbox_derived_id_collisions, store_inbox_messages, _emit_event_store_chain_for_inbox
 
 -- store_inbox_messages: 913's definition, restored verbatim.
+-- <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOriginVersionSqlTests.cs:Store_RecordsTheOriginVersion_AndNoneFromAnOlderProducerAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.store_inbox_messages(
   p_messages JSONB,
   p_instance_id UUID,

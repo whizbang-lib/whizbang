@@ -553,6 +553,8 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- store_outbox_messages: 840's definition, restored verbatim.
+-- <docs>fundamentals/event-store/optimistic-concurrency</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.store_outbox_messages(
   p_messages JSONB,
   p_instance_id UUID,
