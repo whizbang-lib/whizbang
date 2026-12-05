@@ -492,7 +492,7 @@ public class ConsumerDirectoryWorkerTests {
 
     public bool IsEnabled(LogLevel logLevel) => true;
 
-    public void Log<TState>(LogLevel logLevel, EventId eventId1, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId1, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
       if (eventId1.Id == eventId) {
         Logged.TrySetResult(exception);
       }
