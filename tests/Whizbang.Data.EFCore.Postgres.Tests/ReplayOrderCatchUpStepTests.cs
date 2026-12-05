@@ -78,6 +78,33 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task AnOriginsEventsPublishedBeforeTheirStamp_AreJudgedByTheirOriginStreamVersion_AsTheReplayPlacesThemAsync() {
+    // Merging #2810 with #2800: the replay places an event received without a commit sequence by its origin stream
+    // version, so the catch-up must too. Each stream's ids sort against its versions (the later id at version 1).
+    await using var conn = await _openAsync();
+    var inVersionOrder = (Guid)TrackedGuid.New();
+    var outOfVersionOrder = (Guid)TrackedGuid.New();
+    var (early, late) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+    await _seedReceivedAsync(conn, inVersionOrder, 1, late, originVersion: 1);
+    await _seedReceivedAsync(conn, inVersionOrder, 2, early, originVersion: 2);
+    await _seedCursorAsync(conn, inVersionOrder, ORDERS, early);
+    var (early2, late2) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+    await _seedReceivedAsync(conn, outOfVersionOrder, 1, late2, originVersion: 2);
+    await _seedReceivedAsync(conn, outOfVersionOrder, 2, early2, originVersion: 1);
+    await _seedCursorAsync(conn, outOfVersionOrder, ORDERS, early2);
+    await using var declare = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Declare });
+
+    var result = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(declare, CancellationToken.None);
+
+    await Assert.That((result.Walked, result.OutOfOrder, result.Declared)).IsEqualTo((2, 1, 1));
+    await Assert.That((await _cursorAsync(conn, inVersionOrder, ORDERS)).Status & REWIND_REQUIRED).IsEqualTo(0)
+      .Because("stored in its origin's version order, the stream is in the replay's order whatever its ids");
+    var (status, trigger) = await _cursorAsync(conn, outOfVersionOrder, ORDERS);
+    await Assert.That(status & REWIND_REQUIRED).IsEqualTo(REWIND_REQUIRED);
+    await Assert.That(trigger).IsEqualTo(late2).Because("the origin wrote version 1 second; the replay folds it first");
+  }
+
+  [Test]
   public async Task Declare_AfterADryRun_RewalksAndDeclaresARewindAtTheEarliestOutOfPlaceEventAsync() {
     await using var conn = await _openAsync();
     var (outOfOrder, firstApplied) = await _seedArrivedOutOfOrderAsync(conn, ORDERS);
@@ -342,6 +369,23 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     cmd.Parameters.AddWithValue("seq", (object?)originSequence ?? DBNull.Value);
     await cmd.ExecuteNonQueryAsync();
     return id;
+  }
+
+  private static async Task _seedReceivedAsync(NpgsqlConnection conn, Guid streamId, int version, Guid id, long originVersion) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at,
+                                  commit_sequence, flags, origin_service_id, origin_commit_sequence, origin_stream_version)
+      VALUES (@id, @sid, @sid, 'Order', @v, @type, NULL, NOW(), nextval('wh_commit_seq'), 0, @origin, NULL, @over);
+      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}'::jsonb, '{}'::jsonb);
+      """;
+    cmd.Parameters.AddWithValue("id", id);
+    cmd.Parameters.AddWithValue("sid", streamId);
+    cmd.Parameters.AddWithValue("v", version);
+    cmd.Parameters.AddWithValue("type", EVENT_TYPE);
+    cmd.Parameters.AddWithValue("origin", _origin);
+    cmd.Parameters.AddWithValue("over", originVersion);
+    await cmd.ExecuteNonQueryAsync();
   }
 
   private static async Task _seedCursorAsync(NpgsqlConnection conn, Guid streamId, string perspective, Guid last) {
