@@ -65,6 +65,8 @@ public partial class StreamOrderNeverByIdGuardTests {
     "complete_perspective_cursor_work", "wh_received_stream_order_window", "wh_resequence_stream",
     // 578 (#2551): whether stored perspective work is behind its cursor is stream order too.
     "store_perspective_events",
+    // 923 (#2800): the claim walks a stream's queued work in its order and holds an event behind an earlier one.
+    "claim_orphaned_perspective_events",
   };
 
   /// <summary>
