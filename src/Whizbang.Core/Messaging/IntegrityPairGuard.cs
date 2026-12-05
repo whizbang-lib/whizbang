@@ -32,10 +32,14 @@ public enum IntegrityPairSide {
 /// <docs>resilience/stream-integrity#the-pair-guard</docs>
 public sealed record IntegrityPairState(
   string Peer, IntegrityPairSide Side, RulePairVerdict Verdict, DateTimeOffset? HaltedSince, bool Alerted) {
-  /// <summary>#2615 RED: not recorded yet.</summary>
+  /// <summary>
+  /// #2615: when the peer's last message was admitted, or null for a halt loaded from the store and not seen since. A
+  /// checkpoint is stamped at the oldest version negotiated with a consumer seen within
+  /// <see cref="IntegrityPairGuardOptions.BroadcastVersionLookback"/>.
+  /// </summary>
   public DateTimeOffset? LastSeen { get; init; }
 
-  /// <summary>#2615 RED: not recorded yet.</summary>
+  /// <summary>#2615: the versions the peer advertised in its last message, or null when it carried no rules.</summary>
   public RuleVersionSupport? PeerSupport { get; init; }
 }
 
@@ -62,7 +66,8 @@ public sealed record IntegrityPairHaltRecord(
   int LocalSemanticsVersion, int LocalEligibilitySqlVersion, string LocalFingerprint,
   int? PeerSemanticsVersion, int? PeerEligibilitySqlVersion, string? PeerFingerprint,
   DateTimeOffset HaltedAt, DateTimeOffset? AlertedAt) {
-  /// <summary>#2615 RED: not recorded yet.</summary>
+  /// <summary>#2615: the versions the peer supports, as its message said (exactly its stamped version from a release
+  /// before #2615); null when it sent no fingerprint.</summary>
   public RuleVersionSupport? PeerSupport { get; init; }
 }
 
@@ -102,13 +107,14 @@ public sealed partial class IntegrityPairGuard {
   public const string STATE_PAUSED = "paused";
 
   /// <summary>
-  /// Whether a halt reason is a rules-version pause (#2588): the two services run different rules versions (rule semantics
-  /// or the SQL eligibility rule), which is expected while service types upgrade separately.
+  /// Whether a halt reason is a rules-version pause (#2588): the two services share no rules version, so one of them
+  /// must upgrade (#2615, owner decision N5). The reasons recorded before #2615, a different semantics or SQL version,
+  /// read as pauses too.
   /// </summary>
   /// <param name="reason">The reason.</param>
   /// <returns>True for a rules-version difference.</returns>
   public static bool IsRulesVersionPause(RulePairHaltReason reason) =>
-    reason is RulePairHaltReason.SemanticsVersion or RulePairHaltReason.EligibilitySqlVersion;
+    reason is RulePairHaltReason.SemanticsVersion or RulePairHaltReason.EligibilitySqlVersion or RulePairHaltReason.NoSharedVersion;
 
   private readonly ConcurrentDictionary<(string Peer, IntegrityPairSide Side), IntegrityPairState> _pairs = new();
   private readonly IRuleFingerprintSource _rules;
@@ -119,6 +125,7 @@ public sealed partial class IntegrityPairGuard {
   private readonly Counter<long>? _alerts;
   private readonly Counter<long>? _pauses;
   private readonly Counter<long>? _pauseAlerts;
+  private readonly Counter<long>? _versionChanges;
   private readonly Lock _hydrateLock = new();
   private bool _hydrated;
   private Task? _hydrating;
@@ -151,6 +158,11 @@ public sealed partial class IntegrityPairGuard {
         description: "1 for each service pair in its current state (agreed | halted | paused), by peer and side");
       _ = meter.CreateObservableGauge("whizbang.stream_integrity.pair_halted_seconds", _haltedSecondsMeasurements, unit: "s",
         description: "How long each halted service pair has been halted, by peer and side");
+      // #2615: the version each pair compares under, and every change of it.
+      _versionChanges = meter.CreateCounter<long>("whizbang.stream_integrity.pair_rules_version_changes",
+        description: "Changes of the rules version a service pair compares under; tagged by side and direction (down | up)");
+      _ = meter.CreateObservableGauge("whizbang.stream_integrity.pair_rules_version", _versionMeasurements,
+        description: "The rules version each service pair compares under, by peer, side and axis (semantics | eligibility_sql)");
       _ = meter.CreateObservableGauge("whizbang.stream_integrity.rule_fingerprint_info",
         () => new Measurement<long>(1, new KeyValuePair<string, object?>("fingerprint", ServiceFingerprint)),
         description: "Info gauge: this service's rule fingerprint over every event type it knows");
@@ -173,26 +185,54 @@ public sealed partial class IntegrityPairGuard {
   /// <summary>This service's rule fingerprint over every event type it knows.</summary>
   public string ServiceFingerprint => _rules.RulesFor(null).Fingerprint();
 
-  /// <summary>This service's rules for <paramref name="eventTypes"/>, as a message carries them.</summary>
+  /// <summary>
+  /// This service's rules for <paramref name="eventTypes"/>, as a message to one peer carries them (#2615): stamped under
+  /// the version last negotiated with that peer, or this service's newest before any, with the versions this service
+  /// supports and its hashes in every other supported form. A peer on a release before #2615 reads the stamped version
+  /// only, so a message to it matches once its version is known.
+  /// </summary>
+  /// <param name="peer">The service the message goes to.</param>
+  /// <param name="side">Which end of the pair this service is.</param>
   /// <param name="eventTypes">The types the message is about; null for every type this service knows.</param>
   /// <returns>The fingerprint to stamp.</returns>
-  public RuleFingerprint Stamp(IEnumerable<string>? eventTypes) => RuleFingerprint.From(_rules.RulesFor(eventTypes));
-
-  /// <summary>#2615 RED: the stamp of every message, whoever it goes to.</summary>
-  /// <param name="peer">The peer.</param>
-  /// <param name="side">The side.</param>
-  /// <param name="eventTypes">The types.</param>
-  /// <returns>The fingerprint.</returns>
   public RuleFingerprint StampFor(string peer, IntegrityPairSide side, IEnumerable<string>? eventTypes) {
     ArgumentNullException.ThrowIfNull(peer);
-    _ = side;
-    return Stamp(eventTypes);
+    var version = _pairs.TryGetValue((peer, side), out var pair) && pair.Verdict.Negotiated is { } negotiated
+      ? negotiated
+      : _rules.Supported.Max;
+    return _stamp(version, eventTypes);
   }
 
-  /// <summary>#2615 RED: the stamp of every message, whoever it goes to.</summary>
-  /// <param name="eventTypes">The types.</param>
-  /// <returns>The fingerprint.</returns>
-  public RuleFingerprint StampBroadcast(IEnumerable<string>? eventTypes) => Stamp(eventTypes);
+  /// <summary>
+  /// This service's rules for <paramref name="eventTypes"/>, as a message every consumer reads carries them (an
+  /// integrity checkpoint, #2615 owner decision N3): stamped under the oldest version negotiated with a consumer seen
+  /// within <see cref="IntegrityPairGuardOptions.BroadcastVersionLookback"/>, axis by axis, or this service's floor
+  /// before any. A consumer on a release before #2615 reads the stamped version only; every later one negotiates from
+  /// the range and forms.
+  /// </summary>
+  /// <param name="eventTypes">The types the message is about; null for every type this service knows.</param>
+  /// <returns>The fingerprint to stamp.</returns>
+  public RuleFingerprint StampBroadcast(IEnumerable<string>? eventTypes) {
+    var since = _time.GetUtcNow() - _options.BroadcastVersionLookback;
+    var versions = _pairs.Values
+      .Where(p => p.Side == IntegrityPairSide.Origin && p.LastSeen >= since && p.Verdict.Negotiated is not null)
+      .Select(p => p.Verdict.Negotiated!.Value)
+      .ToList();
+    var version = versions.Count == 0
+      ? _rules.Supported.Min
+      : new RuleVersion(versions.Min(v => v.Semantics), versions.Min(v => v.EligibilitySql));
+    return _stamp(version, eventTypes);
+  }
+
+  private RuleFingerprint _stamp(RuleVersion version, IEnumerable<string>? eventTypes) {
+    var types = eventTypes?.ToList();
+    var supported = _rules.Supported;
+    var primary = _rules.RulesFor(types, version.Semantics);
+    var others = Enumerable.Range(supported.Semantics.Min, supported.Semantics.Max - supported.Semantics.Min + 1)
+      .Where(v => v != version.Semantics)
+      .Select(v => _rules.RulesFor(types, v));
+    return RuleFingerprint.From(new RuleSet(version.Semantics, version.EligibilitySql, primary.TypeHashes), supported, others);
+  }
 
   /// <summary>The pairs seen so far, as last seen.</summary>
   public IReadOnlyList<IntegrityPairState> Pairs => [.. _pairs.Values];
@@ -242,14 +282,19 @@ public sealed partial class IntegrityPairGuard {
   private RulePairVerdict _admit(string peer, IntegrityPairSide side, RuleFingerprint? peerRules, out PairChange change) {
     ArgumentNullException.ThrowIfNull(peer);
     change = default;
-    var theirs = peerRules?.ToRuleSet();
-    var mine = _rules.RulesFor(theirs?.TypeHashes.Keys ?? []);
-    var verdict = mine.CompareWith(theirs);
+    // #2615: negotiate the highest version both support, then compare the shared types in that version's form.
+    var stamp = peerRules?.ToStamp();
+    var theirTypes = stamp?.Primary.TypeHashes.Keys.ToList() ?? [];
+    var supported = _rules.Supported;
+    var verdict = RuleNegotiation.Negotiate(supported, version => _rules.RulesFor(theirTypes, version), stamp);
+    var mine = _rules.RulesFor(theirTypes, supported.Semantics.Max);
+    var peerSupport = stamp?.EffectiveSupport;
     var now = _time.GetUtcNow();
     var key = (peer, side);
     var previous = _pairs.TryGetValue(key, out var known) ? known : null;
+    _noteVersionChange(peer, side, previous?.Verdict.Negotiated ?? supported.Max, verdict.Negotiated, peerSupport);
     if (verdict.IsAgreed) {
-      _pairs[key] = new IntegrityPairState(peer, side, verdict, null, false);
+      _pairs[key] = new IntegrityPairState(peer, side, verdict, null, false) { LastSeen = now, PeerSupport = peerSupport };
       if (previous?.HaltedSince is { } since) {
         var resumedAfter = now - since;
         LogPairResumed(_logger, peer, side, resumedAfter);
@@ -267,20 +312,7 @@ public sealed partial class IntegrityPairGuard {
     IntegrityPairHaltRecord? halted = null;
     var paused = IsRulesVersionPause(verdict.Reason);
     if (!sameHalt) {
-      var localFingerprint = mine.Fingerprint();
-      if (paused) {
-        // #2588: two services on different rules versions; expected until both upgrade, so a Warning, not an Error.
-        _pauses?.Add(1, new KeyValuePair<string, object?>("side", sideTag));
-        LogPairPaused(_logger, peer, side, reason, mine.SemanticsVersion, mine.EligibilitySqlVersion,
-          theirs!.SemanticsVersion, theirs.EligibilitySqlVersion);
-      } else {
-        _halts?.Add(1, new KeyValuePair<string, object?>("reason", reason), new KeyValuePair<string, object?>("side", sideTag));
-        LogPairHalted(_logger, peer, side, reason, mine.SemanticsVersion, mine.EligibilitySqlVersion, localFingerprint,
-          theirs?.SemanticsVersion, theirs?.EligibilitySqlVersion, peerRules?.Fingerprint, string.Join(", ", verdict.DifferingTypes));
-      }
-      halted = new IntegrityPairHaltRecord(peer, side, verdict.Reason, verdict.DifferingTypes,
-        mine.SemanticsVersion, mine.EligibilitySqlVersion, localFingerprint,
-        theirs?.SemanticsVersion, theirs?.EligibilitySqlVersion, peerRules?.Fingerprint, haltedSince, null);
+      halted = _reportHalt(peer, side, verdict, mine, stamp, peerRules?.Fingerprint, haltedSince);
     }
     var haltedFor = now - haltedSince;
     (string, IntegrityPairSide, DateTimeOffset)? alertedNow = null;
@@ -295,9 +327,53 @@ public sealed partial class IntegrityPairGuard {
         LogPairHaltAlert(_logger, peer, side, reason, haltedFor, _options.HaltedAlertAfter);
       }
     }
-    _pairs[key] = new IntegrityPairState(peer, side, verdict, haltedSince, alerted);
+    _pairs[key] = new IntegrityPairState(peer, side, verdict, haltedSince, alerted) { LastSeen = now, PeerSupport = peerSupport };
     change = new PairChange(halted, alertedNow, null);
     return verdict;
+  }
+
+  // A new halt, or one for another reason: a pause (no shared version) is a Warning, any other halt an Error; both
+  // counted, and the halt as the store keeps it.
+  private IntegrityPairHaltRecord _reportHalt(string peer, IntegrityPairSide side, RulePairVerdict verdict, RuleSet mine,
+      RuleStamp? stamp, string? peerFingerprint, DateTimeOffset haltedSince) {
+    var reason = ReasonTag(verdict.Reason);
+    var sideTag = _sideTag(side);
+    var localFingerprint = mine.Fingerprint();
+    var theirs = stamp?.Primary;
+    var peerSupport = stamp?.EffectiveSupport;
+    if (IsRulesVersionPause(verdict.Reason)) {
+      // #2588, #2615: two services that share no rules version; expected until one upgrades, so a Warning, not an Error.
+      _pauses?.Add(1, new KeyValuePair<string, object?>("side", sideTag));
+      var supported = _rules.Supported;
+      LogPairPaused(_logger, peer, side, reason, supported, peerSupport!,
+        peerSupport!.Semantics.Max < supported.Semantics.Min || peerSupport.EligibilitySql.Max < supported.EligibilitySql.Min
+          ? "the peer must upgrade"
+          : "this service must upgrade");
+    } else {
+      _halts?.Add(1, new KeyValuePair<string, object?>("reason", reason), new KeyValuePair<string, object?>("side", sideTag));
+      LogPairHalted(_logger, peer, side, reason, mine.SemanticsVersion, mine.EligibilitySqlVersion, localFingerprint,
+        theirs?.SemanticsVersion, theirs?.EligibilitySqlVersion, peerFingerprint, string.Join(", ", verdict.DifferingTypes));
+    }
+    return new IntegrityPairHaltRecord(peer, side, verdict.Reason, verdict.DifferingTypes,
+      mine.SemanticsVersion, mine.EligibilitySqlVersion, localFingerprint,
+      theirs?.SemanticsVersion, theirs?.EligibilitySqlVersion, peerFingerprint, haltedSince, null) {
+      PeerSupport = peerSupport,
+    };
+  }
+
+  // #2615: a pair's negotiated version changed (or a first contact is below this service's newest): one Information line
+  // and one count per change, never per message. A pair with no shared version has nothing to compare under, and is
+  // reported by its pause instead.
+  private void _noteVersionChange(
+      string peer, IntegrityPairSide side, RuleVersion before, RuleVersion? after, RuleVersionSupport? peerSupport) {
+    if (after is not { } now || now == before) {
+      return;
+    }
+    var down = now.Semantics < before.Semantics
+      || (now.Semantics == before.Semantics && now.EligibilitySql < before.EligibilitySql);
+    _versionChanges?.Add(1, new KeyValuePair<string, object?>("side", _sideTag(side)),
+      new KeyValuePair<string, object?>("direction", down ? "down" : "up"));
+    LogPairVersionChanged(_logger, peer, side, now.Semantics, now.EligibilitySql, _rules.Supported, peerSupport!);
   }
 
   // #2377: loads the open halts the store kept, once per process, before the first verdict. What this process already
@@ -396,6 +472,16 @@ public sealed partial class IntegrityPairGuard {
     return IsRulesVersionPause(pair.Verdict.Reason) ? STATE_PAUSED : STATE_HALTED;
   }
 
+  private IEnumerable<Measurement<long>> _versionMeasurements() =>
+    _pairs.Values.Where(p => p.Verdict.Negotiated is not null).SelectMany(p => new[] {
+      new Measurement<long>(p.Verdict.Negotiated!.Value.Semantics,
+        new KeyValuePair<string, object?>("peer", p.Peer), new KeyValuePair<string, object?>("side", _sideTag(p.Side)),
+        new KeyValuePair<string, object?>("axis", "semantics")),
+      new Measurement<long>(p.Verdict.Negotiated.Value.EligibilitySql,
+        new KeyValuePair<string, object?>("peer", p.Peer), new KeyValuePair<string, object?>("side", _sideTag(p.Side)),
+        new KeyValuePair<string, object?>("axis", "eligibility_sql")),
+    });
+
   private IEnumerable<Measurement<double>> _haltedSecondsMeasurements() {
     var now = _time.GetUtcNow();
     return _pairs.Values.Where(p => p.HaltedSince is not null).Select(p => new Measurement<double>(
@@ -426,13 +512,18 @@ public sealed partial class IntegrityPairGuard {
   static partial void LogPairResumed(ILogger logger, string peer, IntegrityPairSide side, TimeSpan haltedFor);
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
-    Message = "Integrity paused for the pair with '{Peer}' (this service is the {Side}): the two services run different "
-            + "rules versions ({Reason}). This service runs rule semantics {LocalSemantics}, eligibility SQL {LocalSql}; the "
-            + "peer runs {PeerSemantics}, {PeerSql}. Expected while the two services upgrade separately: nothing is compared, "
-            + "repaired or redelivered for the pair until both run the same rules version, and it resumes on its own")]
-  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "LoggerMessage source-generated method: the parameters are the structured log template's placeholders, both sides' versions as separate structured fields.")]
+    Message = "Integrity paused for the pair with '{Peer}' (this service is the {Side}): the two services share no rules "
+            + "version ({Reason}). This service supports {LocalSupport}; the peer supports {PeerSupport}, so {WhoUpgrades}. "
+            + "Nothing is compared, repaired or redelivered for the pair until they share a version, and it resumes on its own")]
   static partial void LogPairPaused(ILogger logger, string peer, IntegrityPairSide side, string reason,
-    int localSemantics, int localSql, int peerSemantics, int peerSql);
+    RuleVersionSupport localSupport, RuleVersionSupport peerSupport, string whoUpgrades);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Information,
+    Message = "Integrity for the pair with '{Peer}' (this service is the {Side}) now compares under rule semantics "
+            + "{Semantics}, eligibility SQL {Sql}: the highest version both support. This service supports {LocalSupport}; "
+            + "the peer supports {PeerSupport}")]
+  static partial void LogPairVersionChanged(ILogger logger, string peer, IntegrityPairSide side, int semantics, int sql,
+    RuleVersionSupport localSupport, RuleVersionSupport peerSupport);
 
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "Integrity for the pair with '{Peer}' (this service is the {Side}) is still paused after {PausedFor}, past "

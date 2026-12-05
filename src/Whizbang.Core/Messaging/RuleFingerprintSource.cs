@@ -91,9 +91,13 @@ public sealed class CatalogRuleFingerprintSource : IRuleFingerprintSource {
   /// <inheritdoc />
   /// <exception cref="ArgumentOutOfRangeException">The version is not one this release supports.</exception>
   public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
+    if (!Supported.Semantics.Contains(semanticsVersion)) {
+      throw new ArgumentOutOfRangeException(nameof(semanticsVersion), semanticsVersion,
+        $"This release compares under rule semantics {Supported.Semantics} only.");
+    }
     // Each form's hashes are computed once, on first use of that version.
-    var known = _hashes.GetOrAdd(semanticsVersion, _ => _rules.Value
-      .ToDictionary(r => r.Key, r => r.Value.Hash(), StringComparer.Ordinal));
+    var known = _hashes.GetOrAdd(semanticsVersion, version => _rules.Value
+      .ToDictionary(r => r.Key, r => r.Value.Hash(version), StringComparer.Ordinal));
     var covered = new Dictionary<string, string>(StringComparer.Ordinal);
     foreach (var name in eventTypes ?? known.Keys) {
       var bare = RuleTypeName.Of(name);
@@ -101,7 +105,7 @@ public sealed class CatalogRuleFingerprintSource : IRuleFingerprintSource {
         covered[bare] = hash;
       }
     }
-    return new RuleSet(RuleSemantics.VERSION, Supported.EligibilitySql.Max, covered);  // #2615 RED
+    return new RuleSet(semanticsVersion, Supported.EligibilitySql.Max, covered);
   }
 
   /// <summary>Every event type's rules, by its name without the assembly.</summary>

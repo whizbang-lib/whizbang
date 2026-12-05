@@ -75,10 +75,19 @@ public sealed record RuleFingerprint {
   /// <param name="otherForms">The same types' rules in each other semantics form; each names every type of <paramref name="primary"/>.</param>
   /// <returns>The fingerprint the message carries.</returns>
   public static RuleFingerprint From(RuleSet primary, RuleVersionSupport supported, IEnumerable<RuleSet> otherForms) {
-    // #2615 RED: the range and forms are not written yet.
-    _ = supported;
-    _ = otherForms;
-    return From(primary);
+    ArgumentNullException.ThrowIfNull(supported);
+    ArgumentNullException.ThrowIfNull(otherForms);
+    var wire = From(primary);
+    return wire with {
+      MinSemanticsVersion = supported.Semantics.Min,
+      MaxSemanticsVersion = supported.Semantics.Max,
+      MinEligibilitySqlVersion = supported.EligibilitySql.Min,
+      MaxEligibilitySqlVersion = supported.EligibilitySql.Max,
+      Forms = [.. otherForms.Select(form => new RuleHashForm {
+        SemanticsVersion = form.SemanticsVersion,
+        Hashes = [.. wire.Types.Select(t => form.TypeHashes[t.Type])],
+      })],
+    };
   }
 
   /// <summary>
@@ -88,8 +97,20 @@ public sealed record RuleFingerprint {
   /// </summary>
   /// <returns>The stamp.</returns>
   public RuleStamp ToStamp() {
-    // #2615 RED: the range and forms are not read yet.
-    return new RuleStamp(ToRuleSet(), null, null);
+    RuleVersionSupport? supported = null;
+    if (MinSemanticsVersion is int semMin && MaxSemanticsVersion is int semMax && semMin >= 1 && semMax >= semMin
+        && MinEligibilitySqlVersion is int sqlMin && MaxEligibilitySqlVersion is int sqlMax && sqlMin >= 1 && sqlMax >= sqlMin) {
+      supported = new RuleVersionSupport(new RuleVersionRange(semMin, semMax), new RuleVersionRange(sqlMin, sqlMax));
+    }
+    var forms = new Dictionary<int, IReadOnlyDictionary<string, string>>();
+    foreach (var form in Forms.Where(f => f.Hashes.Count == Types.Count)) {
+      var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+      for (var i = 0; i < Types.Count; i++) {
+        hashes[Types[i].Type] = form.Hashes[i];
+      }
+      forms[form.SemanticsVersion] = hashes;
+    }
+    return new RuleStamp(ToRuleSet(), supported, forms);
   }
 
   /// <summary>The rule set the message carried, for the comparison.</summary>
