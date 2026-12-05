@@ -53,35 +53,42 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_resolve_unknown(
 ) RETURNS TABLE (event_id UUID, excluded BOOLEAN) AS $$
 #variable_conflict use_column
 DECLARE
-  v_copies UUID[];
+  v_resolved UUID[];
+  v_has_copy BOOLEAN[];
+  v_copies   UUID[];
 BEGIN
-  CREATE TEMP TABLE IF NOT EXISTS _wh_unknown_resolution (event_id UUID PRIMARY KEY, has_copy BOOLEAN) ON COMMIT DROP;
-  TRUNCATE _wh_unknown_resolution;
-
+  -- Arrays, not a temporary table: a pooled connection is reset before each use, so a temporary table would be created
+  -- again on almost every call (PerCallFunctionsCreateNoTemporaryTableTests).
   WITH counted AS (
     UPDATE __SCHEMA__.wh_origin_position_unknown u
     SET answers = u.answers + 1
     WHERE u.event_id = ANY(COALESCE(p_unknown_ids, ARRAY[]::UUID[])) AND u.origin_service_id = p_origin
     RETURNING u.event_id, u.answers
+  ),
+  judged AS (
+    SELECT c.event_id,
+           EXISTS (
+             SELECT 1
+             FROM __SCHEMA__.wh_event_store es
+             JOIN __SCHEMA__.wh_event_body eb ON eb.event_id = es.event_id
+             JOIN __SCHEMA__.wh_event_store cp ON cp.stream_id = es.stream_id
+             JOIN __SCHEMA__.wh_event_body cb ON cb.event_id = cp.event_id
+             WHERE es.event_id = c.event_id
+               AND cp.event_id <> es.event_id
+               AND cp.origin_service_id = p_origin
+               AND cp.origin_commit_sequence IS NOT NULL
+               AND cp.event_type = es.event_type
+               AND cb.event_data = eb.event_data) AS has_copy
+    FROM counted c
+    WHERE c.answers >= GREATEST(p_bound, 1)
   )
-  INSERT INTO _wh_unknown_resolution (event_id, has_copy)
-  SELECT c.event_id,
-         EXISTS (
-           SELECT 1
-           FROM __SCHEMA__.wh_event_store es
-           JOIN __SCHEMA__.wh_event_body eb ON eb.event_id = es.event_id
-           JOIN __SCHEMA__.wh_event_store cp ON cp.stream_id = es.stream_id
-           JOIN __SCHEMA__.wh_event_body cb ON cb.event_id = cp.event_id
-           WHERE es.event_id = c.event_id
-             AND cp.event_id <> es.event_id
-             AND cp.origin_service_id = p_origin
-             AND cp.origin_commit_sequence IS NOT NULL
-             AND cp.event_type = es.event_type
-             AND cb.event_data = eb.event_data)
-  FROM counted c
-  WHERE c.answers >= GREATEST(p_bound, 1);
+  SELECT array_agg(j.event_id ORDER BY j.event_id), array_agg(j.has_copy ORDER BY j.event_id)
+    INTO v_resolved, v_has_copy
+  FROM judged j;
 
-  SELECT array_agg(r.event_id ORDER BY r.event_id) INTO v_copies FROM _wh_unknown_resolution r WHERE r.has_copy;
+  SELECT array_agg(t.event_id ORDER BY t.event_id) INTO v_copies
+  FROM unnest(COALESCE(v_resolved, ARRAY[]::UUID[]), COALESCE(v_has_copy, ARRAY[]::BOOLEAN[])) AS t(event_id, has_copy)
+  WHERE t.has_copy;
   IF v_copies IS NOT NULL THEN
     PERFORM __SCHEMA__.wh_integrity_exclude(
       v_copies,
@@ -90,9 +97,9 @@ BEGIN
   END IF;
 
   RETURN QUERY
-  SELECT r.event_id, r.has_copy AND EXISTS (SELECT 1 FROM __SCHEMA__.wh_integrity_exclusions x WHERE x.event_id = r.event_id)
-  FROM _wh_unknown_resolution r
-  ORDER BY r.event_id;
+  SELECT t.event_id, t.has_copy AND EXISTS (SELECT 1 FROM __SCHEMA__.wh_integrity_exclusions x WHERE x.event_id = t.event_id)
+  FROM unnest(COALESCE(v_resolved, ARRAY[]::UUID[]), COALESCE(v_has_copy, ARRAY[]::BOOLEAN[])) AS t(event_id, has_copy)
+  ORDER BY t.event_id;
 END;
 $$ LANGUAGE plpgsql;
 

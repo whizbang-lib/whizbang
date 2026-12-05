@@ -67,6 +67,8 @@ public partial class PackedVectorExportInventoryTests {
     ["_wh_record_ephemeral_blockers"] = (Use.InProcess, "reads whether a body exists, for ephemeral conversion"),
     ["wh_archive_stream"] = (Use.StorageCopy, "moves an archived stream's bodies to wh_event_archive in the stored form"),
     ["wh_truncate_stream_prefix"] = (Use.StorageCopy, "moves a truncated prefix's bodies to wh_event_archive in the stored form"),
+    ["wh_origin_position_resolve_unknown"] = (Use.InProcess,
+      "#2818: compares an event the origin answered unknown with its stream's positioned copies, in the database"),
     ["wh_trace_metadata"] = (Use.Export, "the trace store hands the payload to consumer code as a JsonElement"),
   };
 
