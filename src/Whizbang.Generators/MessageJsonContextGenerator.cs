@@ -1105,7 +1105,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
 
     // MessageEnvelope<T> for actual message types (commands/events/composites), not nested types.
     // Composites MUST be included. They implement IMessage rather than IEvent, so an IsCommand||IsEvent
-    // filter silently drops them — no lazy envelope field is emitted, while the metadata class dispatchers (_appendMetadataClassDispatcher)
+    // filter silently drops them: no lazy envelope field is emitted, while the metadata class dispatchers (_appendMetadataClassDispatcher)
     // below still dispatches for them, so the resolver returns null and the receive side can never bind
     // that envelope type. A composite arriving on the wire then fails typed binding permanently, which
     // surfaces at the broker as repeated delivery attempts against missing JsonTypeInfo rather than as
@@ -2272,7 +2272,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine(hopsProperty);
     sb.AppendLine();
 
-    // Properties 3+4: Target ("tgt") + StateOnly ("sto") — the two envelope fields the
+    // Properties 3+4: Target ("tgt") + StateOnly ("sto"): the two envelope fields the
     // conversion layer deliberately preserves (directed delivery + Phase S state-only). The
     // wire (serialized via the attribute-honoring MessageEnvelope<JsonElement> shape) carries
     // both; a typed receive factory that drops them un-directs the envelope and re-fires
@@ -2300,7 +2300,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine(stateOnlyProperty);
     sb.AppendLine();
 
-    // Property 5: Priority ("pri") — priority step 1. The number the producer declared rides the typed
+    // Property 5: Priority ("pri"): priority step 1. The number the producer declared rides the typed
     // receive like Target and StateOnly; a factory that drops it hands every typed envelope to the consumer
     // undeclared. Omitted when zero, the same as the attribute-honoring MessageEnvelope<JsonElement> shape.
     var priorityProperty = propertyCreationSnippet
