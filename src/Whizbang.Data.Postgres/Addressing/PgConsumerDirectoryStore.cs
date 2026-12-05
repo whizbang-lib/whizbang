@@ -115,7 +115,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
     cmd.Parameters.Add(_textArray("addressed_topics", advertisement.AddressedTopics));
     cmd.Parameters.Add(new NpgsqlParameter("applied", NpgsqlDbType.Jsonb) { Value = _appliedJson(advertisement.Applied) });
     cmd.Parameters.AddWithValue("complete", advertisement.Complete);
-    return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    return ScalarResult.IsTrue(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
   }
 
   /// <inheritdoc />
@@ -139,7 +139,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var cmd = new NpgsqlCommand("SELECT wh_retire_consumer_directory_entry(@service_name)", conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
-    return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    return ScalarResult.IsTrue(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
   }
 
   /// <inheritdoc />

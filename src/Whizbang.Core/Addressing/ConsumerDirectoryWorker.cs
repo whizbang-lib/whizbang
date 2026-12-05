@@ -108,6 +108,10 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
   /// passes counts against the interval.</summary>
   public event Action? Waiting;
 
+  /// <summary>Raised when a change woke the worker and its debounce is armed: from here, time that passes counts against
+  /// the debounce.</summary>
+  public event Action? Debouncing;
+
   /// <summary>Raised when a cycle fails; the next interval tries again.</summary>
   public event Action<Exception>? CycleFailed;
 
@@ -122,7 +126,8 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
     using var wakes = new WakeSet(_time, stoppingToken);
     var changed = wakes.Add(_change);
     try {
-      while (!stoppingToken.IsCancellationRequested) {
+      // Every way out is a stop: canceled while entering the permit or cycling, a stopped wake, a canceled debounce.
+      while (true) {
         bool force;
         lock (_gate) {
           _change.Consume();
@@ -268,7 +273,9 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
   /// <summary>Waits out the change debounce. False when stopping.</summary>
   private async Task<bool> _debounceAsync(CancellationToken stoppingToken) {
     try {
-      await Task.Delay(_options.ChangeDebounce, _time, stoppingToken).ConfigureAwait(false);
+      var debounce = Task.Delay(_options.ChangeDebounce, _time, stoppingToken);
+      Debouncing?.Invoke();
+      await debounce.ConfigureAwait(false);
       return true;
     } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       return false;
