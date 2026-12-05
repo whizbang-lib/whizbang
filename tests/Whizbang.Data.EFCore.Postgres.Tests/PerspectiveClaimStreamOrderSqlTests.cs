@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -158,6 +159,59 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     await Assert.That(claim).Contains("Index Scan using idx_perspective_stream_pending")
       .Or.Contains("Bitmap Index Scan on idx_perspective_stream_pending")
       .Because("the earlier query walks the stream by the index it was written for");
+  }
+
+  [Test]
+  public async Task ASecondClaimOnTheSameSession_DoesNotReadTheCatalogAgainAsync() {
+    await using var s = await _scenarioAsync();
+    await s.QueueAsync(s.Stream, 1, 2, 3);
+    _ = await s.ClaimAsync(maxRows: 1);
+
+    var plans = await s.ClaimPlansAsync(maxRows: 1);
+
+    await Assert.That(plans.Where(p => p.Contains("pg_index", StringComparison.Ordinal)).ToList()).IsEmpty()
+      .Because("once a session has seen both indexes valid it keeps that fact: a valid index stays valid until a "
+        + "migration changes it, and the claim is a hot path that must not read the catalog on every call");
+    await Assert.That(plans.Any(p => p.Contains("Update on wh_perspective_events", StringComparison.Ordinal))).IsTrue()
+      .Because("precondition: the second claim ran");
+  }
+
+  [Test]
+  public async Task AnIndexDroppedAfterTheSessionSawItValid_TheClaimFallsBack_AndDoesNotFail_LockInAsync() {
+    await using var s = await _scenarioAsync();
+    await s.QueueAsync(s.Stream, 1);
+    _ = await s.ClaimAsync(maxRows: 1);
+    await s.ExecAsync("DROP INDEX idx_perspective_stream_probe");
+    var other = (Guid)TrackedGuid.New();
+    var rows = await s.QueueAsync(other, 1, 2, 3);
+
+    var claimed = await s.ClaimAsync(maxRows: 1);
+
+    await Assert.That(claimed).IsEquivalentTo([rows[3]])
+      .Because("without its probe index the claim keeps its earlier query (which takes the stream by id) instead of "
+        + "running the stream-order one on an index that is not there");
+  }
+
+  [Test]
+  public async Task AnIndexRebuiltUnderItsName_IsCheckedAgain_AndUsedOnceValid_LockInAsync() {
+    await using var s = await _scenarioAsync();
+    await s.QueueAsync(s.Stream, 1);
+    _ = await s.ClaimAsync(maxRows: 1);
+    await s.ExecAsync("DROP INDEX idx_perspective_stream_probe");
+    await using (var build = new NpgsqlConnection(ConnectionString)) {
+      await build.OpenAsync();
+      await ConcurrentIndexBuild.EnsureAsync(build, "public",
+        ConcurrentIndexBuild.FrameworkIndexes.Single(i => i.Name == "idx_perspective_stream_probe"), 120);
+    }
+    var other = (Guid)TrackedGuid.New();
+    var rows = await s.QueueAsync(other, 1, 2, 3);
+
+    var plans = await s.ClaimPlansAsync(maxRows: 1);
+    var claimed = await s.ClaimAsync(maxRows: 1);
+
+    await Assert.That(plans.Any(p => p.Contains("pg_index", StringComparison.Ordinal))).IsTrue()
+      .Because("the rebuilt index is another index under the same name, so the session checks it before trusting it");
+    await Assert.That(claimed).IsEquivalentTo([rows[1]]).Because("once it is valid the claim takes the stream in version order");
   }
 
   private ServiceProvider _services() {
