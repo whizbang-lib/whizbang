@@ -38,7 +38,9 @@ public class RuntimeRegistrationEnumerationTests {
     await using var provider = _provider();
     var registry = provider.GetRequiredService<IReceptorRegistry>();
     var changes = 0;
-    void onChanged() => changes += 1;
+    void onChanged() {
+      changes++;
+    }
     registry.RuntimeRegistrationsChanged += onChanged;
 
     await Assert.That(registry.GetRuntimeMessageTypes()).IsEmpty();
@@ -62,7 +64,9 @@ public class RuntimeRegistrationEnumerationTests {
   public async Task ARegistryWithoutRuntimeRegistrations_ListsNone_AndNeverChangesAsync() {
     IReceptorRegistry registry = NullReceptorRegistry.Instance;
     var changes = 0;
-    void onChanged() => changes += 1;
+    void onChanged() {
+      changes++;
+    }
 
     registry.RuntimeRegistrationsChanged += onChanged;
     registry.RuntimeRegistrationsChanged -= onChanged;
@@ -76,7 +80,9 @@ public class RuntimeRegistrationEnumerationTests {
     var home = new Whizbang.Core.Unit.Dispatcher.Tests.Generated.GeneratedReceptorRegistry();
     var composite = new CompositeReceptorRegistry([home, NullReceptorRegistry.Instance]);
     var changes = 0;
-    void onChanged() => changes += 1;
+    void onChanged() {
+      changes++;
+    }
 
     composite.RuntimeRegistrationsChanged += onChanged;
     composite.Register(new RuntimeReceptor(), LifecycleStage.PostInboxInline);

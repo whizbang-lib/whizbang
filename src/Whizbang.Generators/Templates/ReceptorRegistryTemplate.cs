@@ -246,6 +246,22 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
     return false;
   }
 
+  /// <summary>
+  /// The message types runtime receptors are registered for, at any stage (#2847): the list form of
+  /// HasAnyRuntimeReceptors, so the consumer directory advertises them. A type stays listed once registered, as it
+  /// stays answered by HasAnyRuntimeReceptors.
+  /// </summary>
+  public global::System.Collections.Generic.IReadOnlyCollection<Type> GetRuntimeMessageTypes() {
+    var types = new global::System.Collections.Generic.HashSet<Type>();
+    foreach (var key in _runtimeRegistrations.Keys) {
+      types.Add(key.MessageType);
+    }
+    return types;
+  }
+
+  /// <summary>Raised after a runtime receptor is registered or unregistered (#2847).</summary>
+  public event Action? RuntimeRegistrationsChanged;
+
   // A stable, unique id for a runtime receptor:
   //  - the receptor's CLR name (namespace + nested chain) rather than its simple name, so two receptor
   //    types that share a class name in different namespaces do not share an id;
@@ -270,6 +286,7 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
         }
       }
     );
+    RuntimeRegistrationsChanged?.Invoke();
   }
 
   private bool _removeRuntime(Type messageType, LifecycleStage stage, object receptor) {
@@ -279,6 +296,7 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
         var index = list.FindIndex(x => ReferenceEquals(x.Instance, receptor));
         if (index >= 0) {
           list.RemoveAt(index);
+          RuntimeRegistrationsChanged?.Invoke();
           return true;
         }
       }
