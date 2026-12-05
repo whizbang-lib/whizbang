@@ -200,6 +200,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
     Guid? resumeAfter = null;
     var answeredWindowed = false;
     var windowCapped = false;
+    var shortened = false;
     var nothingSettledAbove = false;
     IReadOnlyList<Guid>? answeredStreams = null;
 
@@ -217,6 +218,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
       // the honest fallback is the legacy full answer below (correct, just unbounded) — never a
       // fabricated watermark the engine cannot stand behind.
       var (until, capEnd) = AuditWindowCap.Clamp(message.SinceSequence, message.UntilSequence, options.MaxAuditWindowSequences);
+      // #2813: a walk past a shortened window hints its width, so the first fold is about what one chunk holds.
+      var hintedEnd = _hintedEnd(message, until);
+      until = hintedEnd ?? until;
       // #2815: a stream-level ask that names its streams is answered for those alone, in one page, when this engine can.
       var byStream = message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 } named
         ? await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(
@@ -250,15 +254,16 @@ public sealed partial class IntegrityManifestRequestReceptor(
         // #2813: a window seals only from an answer that arrives whole, in one chunk; shorten it until it fits one.
         var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, message.SinceSequence, windowed, settle,
           cancellationToken).ConfigureAwait(false);
-        windowCapped = !ReferenceEquals(fitted, windowed);
+        shortened = !ReferenceEquals(fitted, windowed);
         windowed = fitted;
       }
       if (windowed is not null) {
         digests = windowed.Digests;
         computedThrough = windowed.ComputedThrough;
         // #2107: the answer stopped at the cap, not at the settled head: more settled history follows. #2813: or was
-        // shortened to fit one chunk, with the same meaning.
-        windowCapped |= capEnd is long cap && windowed.ComputedThrough == cap;
+        // shortened, to fit one chunk or at the width the ask hinted, with the same meaning.
+        shortened |= windowed.ComputedThrough == hintedEnd;
+        windowCapped = shortened || (capEnd is long cap && windowed.ComputedThrough == cap);
         resumeAfter = windowed.ResumeAfterStreamId;
         recomputed = true;   // windowed answers are compute-class by construction
         answeredWindowed = true;
@@ -357,6 +362,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
             ? message.ResumeAfterStreamId ?? Guid.Empty
             : null,
           RequestedStreamIds = answeredStreams,
+          Shortened = shortened,
+          AuditPositionsWalked = message.AuditPositionsWalked,
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -494,6 +501,20 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.ConsumerSeal.cs</tests>
   private static long? _sealTheConsumerHolds(RequestIntegrityManifest message) =>
     message.ConsumerSealedThrough ?? (message.WindowNumber <= 1 ? message.SinceSequence : null);
+
+  /// <summary>
+  /// #2813: the end of the first fold of a type-level ask that hints its width
+  /// (<see cref="RequestIntegrityManifest.WindowWidthHint"/>): the hinted width from the window's start, when that is
+  /// short of the end the cap already set; null otherwise, and for a hint that is not positive or would pass the largest
+  /// sequence.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WalkBudget.cs</tests>
+  private static long? _hintedEnd(RequestIntegrityManifest message, long until) =>
+    message.Level == ManifestLevel.Types && message.WindowWidthHint is long hint and > 0
+      && message.SinceSequence <= long.MaxValue - hint && message.SinceSequence + hint < until
+      ? message.SinceSequence + hint
+      : null;
 
   /// <summary>
   /// #2813: a type-level window whose answer would take more than one chunk, shortened by halves from its start until
@@ -1450,11 +1471,19 @@ public sealed partial class IntegrityManifestReceptor(
       return;
     }
     var window = Math.Max(1, message.WindowNumber);   // 0: the audit's first window, from an asker that never numbered it
-    if (window >= options.MaxAuditWindowsPerAudit) {
+    // #2813: the walk counts the positions it covered when the origin echoes them, so a type-rich origin's short windows
+    // spend no more of the budget than the history they cover; from an origin that does not, it counts windows.
+    var width = through - (message.SinceSequence ?? 0);
+    long? walked = message.AuditPositionsWalked is long before ? before + width : null;
+    var spent = walked is long positions
+      ? positions >= (long)options.MaxAuditWindowsPerAudit * options.MaxAuditWindowSequences
+      : window >= options.MaxAuditWindowsPerAudit;
+    if (spent) {
       LogAuditWindowBudgetSpent(logger, message.OriginServiceName, window, through);
       return;
     }
-    await _continueAfterCappedWindowAsync(services, options, message, through, window + 1, cancellationToken).ConfigureAwait(false);
+    await _continueAfterCappedWindowAsync(services, options, message,
+      new TypeWindowAsk(through, null, window + 1, message.Shortened ? 2 * width : null, walked), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -1892,20 +1921,27 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   /// <summary>
-  /// #2107: asks the origin for window <paramref name="window"/> of this audit, from where the capped one stopped, so the
-  /// rest of the settled history is compared in bounded slices now rather than one slice per audit interval. Directed or
-  /// not at all, as every integrity request: without the origin's address the next scheduled audit continues from the
-  /// seal.
+  /// #2107: asks the origin for the next window of this audit (<paramref name="next"/>), from where the capped one
+  /// stopped, so the rest of the settled history is compared in bounded slices now rather than one slice per audit
+  /// interval. Directed or not at all, as every integrity request: without the origin's address the next scheduled audit
+  /// continues from the seal.
   /// </summary>
   private async Task _continueAfterCappedWindowAsync(
-      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, long through, int window,
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeWindowAsk next,
       CancellationToken cancellationToken) {
-    if (!await _askTypeWindowAsync(services, options, message, through, until: null, window, cancellationToken).ConfigureAwait(false)) {
-      LogCappedWindowNotContinued(logger, message.OriginServiceName, through);
+    if (!await _askTypeWindowAsync(services, options, message, next, cancellationToken).ConfigureAwait(false)) {
+      LogCappedWindowNotContinued(logger, message.OriginServiceName, next.Since);
       return;
     }
-    LogCappedWindowContinued(logger, message.OriginServiceName, through, window);
+    LogCappedWindowContinued(logger, message.OriginServiceName, next.Since, next.Window);
   }
+
+  /// <summary>
+  /// One type-level window a walk asks for: from <paramref name="Since"/> (to <paramref name="Until"/> when bounded),
+  /// numbered <paramref name="Window"/>, with (#2813) the width hint after a shortened window and the positions the walk
+  /// covered so far (null when unknown).
+  /// </summary>
+  private sealed record TypeWindowAsk(long Since, long? Until, int Window, long? WidthHint, long? PositionsWalked);
 
   /// <summary>
   /// #2668: the seal advances up to, never past, the lowest discrepancy repair gave up on. A window that starts at the
@@ -1930,20 +1966,20 @@ public sealed partial class IntegrityManifestReceptor(
       return;
     }
     // The answer must not walk on: the window that did not match already continues the walk from where it stopped.
-    if (await _askTypeWindowAsync(services, options, message, seal, gap, options.MaxAuditWindowsPerAudit, cancellationToken)
-          .ConfigureAwait(false)) {
+    if (await _askTypeWindowAsync(services, options, message,
+          new TypeWindowAsk(seal, gap, options.MaxAuditWindowsPerAudit, null, null), cancellationToken).ConfigureAwait(false)) {
       LogAskedBelowGap(logger, message.OriginServiceName, seal, gap);
     }
   }
 
   /// <summary>
-  /// The type-level ask the scheduled audit makes, over the whole consumed surface, from <paramref name="since"/> (to
-  /// <paramref name="until"/> when bounded), numbered <paramref name="window"/>. Directed or not at all: false, and
+  /// The type-level ask the scheduled audit makes, over the whole consumed surface, for the window <paramref name="ask"/>
+  /// names. Directed or not at all: false, and
   /// nothing sent, without the origin's request address or this service's own transport, serializer, identity or topic.
   /// </summary>
   private static async Task<bool> _askTypeWindowAsync(
-      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, long since, long? until,
-      int window, CancellationToken cancellationToken) {
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeWindowAsk ask,
+      CancellationToken cancellationToken) {
     var transport = services.GetService<ITransport>();
     var serializer = services.GetService<IEnvelopeSerializer>();
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
@@ -1973,9 +2009,11 @@ public sealed partial class IntegrityManifestReceptor(
         EventNamespaces = absorbed.Count > 0 ? absorbed : null,
         Level = ManifestLevel.Types,
         Windowed = true,
-        SinceSequence = since,
-        UntilSequence = until,
-        WindowNumber = window,
+        SinceSequence = ask.Since,
+        UntilSequence = ask.Until,
+        WindowNumber = ask.Window,
+        WindowWidthHint = ask.WidthHint,
+        AuditPositionsWalked = ask.PositionsWalked,
         ConsumerSealedThrough = sealedThrough,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
@@ -2205,7 +2243,8 @@ public sealed partial class IntegrityManifestReceptor(
 
   [LoggerMessage(EventId = 83, Level = LogLevel.Information,
     Message = "Integrity audit vs origin '{OriginServiceName}': walked {Windows} window(s) this audit, through sequence " +
-              "{Through}, the most MaxAuditWindowsPerAudit allows; the next audit continues from the seal")]
+              "{Through}, which spends its budget (MaxAuditWindowsPerAudit windows of MaxAuditWindowSequences positions); " +
+              "the next audit continues from the seal")]
   static partial void LogAuditWindowBudgetSpent(ILogger logger, string originServiceName, int windows, long through);
 
   [LoggerMessage(EventId = 61, Level = LogLevel.Information,
