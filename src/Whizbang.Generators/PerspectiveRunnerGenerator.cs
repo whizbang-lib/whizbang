@@ -198,6 +198,9 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // #2246: the write mode a perspective declares with [PerspectiveWriteMode], or -1 to take the service's.
     var writeMode = _resolveWriteMode(classSymbol);
 
+    // #2788: the order guarantee a perspective declares with [PerspectiveOrderGuarantee], or -1 to take the service's.
+    var orderGuarantee = ResolveOrderGuarantee(classSymbol);
+
     // Find StreamId property on model
     var streamKeyPropertyName = _findModelStreamIdProperty(modelType);
     if (streamKeyPropertyName is null) {
@@ -293,7 +296,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
             UnconditionalPurgeEventTypes: unconditionalPurges.Length > 0 ? unconditionalPurges : null,
             IsOverwriteOnly: isOverwriteOnly,
             OverwriteDecisiveEventTypes: overwriteDecisive,
-            WriteMode: writeMode),
+            WriteMode: writeMode,
+            OrderGuarantee: orderGuarantee),
         Warning: null
     );
   }
@@ -399,6 +403,20 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
       .Where(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "PerspectiveWriteModeAttribute" or "PerspectiveWriteMode")
       // The attribute's one argument is the mode; an attribute that binds no argument (code that does not compile)
       // declares nothing, and the class takes the service's mode.
+      .Select(static a => a.ConstructorArguments)
+      .Where(static arguments => arguments.Length == 1)
+      .Select(static arguments => arguments[0].Value)
+      .OfType<int>()
+      .DefaultIfEmpty(-1)
+      .First();
+
+  /// <summary>
+  /// Reads [PerspectiveOrderGuarantee] on the perspective class (#2788): the declared guarantee's value, or -1 when the
+  /// class declares none (it then takes the service's).
+  /// </summary>
+  internal static int ResolveOrderGuarantee(INamedTypeSymbol classSymbol) =>
+    classSymbol.GetAttributes()
+      .Where(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "PerspectiveOrderGuaranteeAttribute" or "PerspectiveOrderGuarantee")
       .Select(static a => a.ConstructorArguments)
       .Where(static arguments => arguments.Length == 1)
       .Select(static arguments => arguments[0].Value)
@@ -622,6 +640,13 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerWriteMode() =>\n"
         + "      global::Whizbang.Core.Perspectives.PerspectiveWriteModes.Register(_archivedStreamRowsName, "
         + (perspective.WriteMode >= 0 ? $"(global::Whizbang.Core.Perspectives.PerspectiveWriteMode){perspective.WriteMode});" : "null);"));
+    // #2788: every generated runner registers its perspective's model and declared order guarantee (null to take the
+    // service's), turnkey like the write mode, so the host can refuse a strict perspective a collective is applied to.
+    result = TemplateUtilities.ReplaceRegion(result, "ORDER_GUARANTEE_REGISTRATION",
+        "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerOrderGuarantee() =>\n"
+        + "      global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantees.Register(_archivedStreamRowsName, "
+        + $"typeof({modelTypeName}), "
+        + (perspective.OrderGuarantee >= 0 ? $"(global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantee){perspective.OrderGuarantee});" : "null);"));
     // Stream groups register turnkey like the TTL and the cap: one [ModuleInitializer] per
     // membership, decoded from the compact spec, so the maintenance cascade can compute the
     // eviction closure without reflection.

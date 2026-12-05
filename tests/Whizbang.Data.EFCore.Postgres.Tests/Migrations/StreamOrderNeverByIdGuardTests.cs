@@ -65,6 +65,8 @@ public partial class StreamOrderNeverByIdGuardTests {
     "complete_perspective_cursor_work", "wh_received_stream_order_window", "wh_resequence_stream",
     // 578 (#2551): whether stored perspective work is behind its cursor is stream order too.
     "store_perspective_events",
+    // 923 (#2800): the claim walks a stream's queued work in its order and holds an event behind an earlier one.
+    "claim_orphaned_perspective_events",
   };
 
   /// <summary>
@@ -73,14 +75,16 @@ public partial class StreamOrderNeverByIdGuardTests {
   /// </summary>
   private static readonly (string Function, string Text, string Reason)[] _allowed = [
     ("_emit_event_store_chain_for_inbox", "p.message_id > k.message_id",
-      "the replay's rule for an event that carries no origin position (#2379): it goes before the first of its "
-      + "origin's positioned events whose id sorts after its own; nothing positional exists for it"),
+      "the replay's rule for an event that carries no origin position (#2379), after its origin stream version (#2800): "
+      + "it goes before the first of its origin's positioned events it precedes, by id only when either carries no version"),
     ("_emit_event_store_chain_for_inbox", "o.event_id > se.event_id",
-      "the same fallback for the straggler: when either event carries no origin position, the replay places it by id "
-      + "among all of its origin's events, so it is compared with every applied event of the origin (#2788)"),
-    ("store_perspective_events", "ORDER BY pe.stream_id, pe.event_id",
-      "the emptiness probe (161): it asks whether the stream has any pending row, ordered by the index key so the index "
-      + "serves it; it takes one row, and orders nothing that is applied or dispatched"),
+      "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
+      + "#2800), the replay places the event by id among all of its origin's events"),
+    ("claim_orphaned_perspective_events", "ORDER BY pe.event_id LIMIT COALESCE(",
+      "923 (#2800): 566's query, kept unchanged only until the stream-order indexes are built after the migrations; the "
+      + "stream-order query without them would read every selected stream whole (PerspectiveClaimStreamOrderSqlTests)"),
+    ("claim_orphaned_perspective_events", "earlier.event_id < pe.event_id",
+      "the same transitional query's ordering probes"),
   ];
 
   [Test]
@@ -105,6 +109,34 @@ public partial class StreamOrderNeverByIdGuardTests {
         + string.Join(" | ", offenders));
     await Assert.That(staleAllowances).IsEmpty()
       .Because("these allowances match nothing any more; remove them: " + string.Join(" | ", staleAllowances));
+  }
+
+  /// <summary>
+  /// #2800, #2801: every id comparison the list allows is the last resort of a positional comparison: the CASE it sits in
+  /// first compares the origin's commit sequences or stream versions, so an id decides only where neither side carries a
+  /// position. An allowed fallback moved out of its CASE, or written without the positions before it, fails here.
+  /// </summary>
+  [Test]
+  public async Task EveryAllowedIdFallback_ComesAfterAPositionalComparison_InItsOwnCaseAsync() {
+    var guarded = _guardedFunctions(_migrations(_migrationsDirectory()));
+
+    var unguarded = new List<string>();
+    foreach (var (function, text, _) in _allowed.Where(a => a.Text.Contains('>', StringComparison.Ordinal))) {
+      var body = guarded[function];
+      var at = body.IndexOf(text, StringComparison.Ordinal);
+      var caseStart = body.LastIndexOf("CASE", at, StringComparison.OrdinalIgnoreCase);
+      // The version is compared in the CASE itself; the commit sequence in it or in the statement just before it.
+      var inCase = caseStart < 0 ? "" : body[caseStart..at];
+      var statement = body[Math.Max(0, at - 600)..at];
+      if (!(inCase.Contains("_ver", StringComparison.OrdinalIgnoreCase)
+          && statement.Contains("_seq", StringComparison.OrdinalIgnoreCase))) {
+        unguarded.Add($"{function}: {text}");
+      }
+    }
+
+    await Assert.That(unguarded).IsEmpty()
+      .Because("an id may decide only after the commit sequence and the origin stream version could not: "
+        + string.Join(" | ", unguarded));
   }
 
   [Test]

@@ -414,6 +414,58 @@ public class FanoutChildRefileSqlTests : EFCoreTestBase {
     await Assert.That(refused!.MessageText).Contains("target streams");
   }
 
+  /// <summary>
+  /// #2801: events refiled onto one stream keep their positions' order, never their ids'. Unstamped local children keep
+  /// the order they held on the composite's stream (its versions); received children published before their stamp keep
+  /// their origin's order (its stream versions). Every id here sorts against the expected order.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task Refile_OntoOneStream_KeepsThePositionsOrder_WhateverTheIdsAsync(bool received) {
+    var composite = Guid.NewGuid();
+    var target = Guid.NewGuid();
+    var origin = Guid.NewGuid();
+    var minted = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    var ids = new[] { Guid.CreateVersion7(minted), Guid.CreateVersion7(minted.AddMinutes(1)), Guid.CreateVersion7(minted.AddMinutes(2)) };
+    // Stored on the composite's stream at versions 1..3 with ids descending; received ones carry origin versions
+    // that run the other way from the stored versions.
+    var (first, second, third) = received ? (ids[2], ids[1], ids[0]) : (ids[0], ids[1], ids[2]);
+    await using var conn = await _openAsync();
+    var stored = new[] { (third, 1, 3L), (second, 2, 2L), (first, 3, 1L) };
+    foreach (var (id, version, originVersion) in stored) {
+      await using var insert = new NpgsqlCommand("""
+        INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at,
+                                    origin_service_id, origin_stream_version)
+        VALUES ($1, $2, $2, 'T', 'Whizbang.Tests.RefileOrderEvent', $3, NOW(), $4, $5)
+        """, conn);
+      insert.Parameters.AddWithValue(id);
+      insert.Parameters.AddWithValue(composite);
+      insert.Parameters.AddWithValue(version);
+      insert.Parameters.Add(new NpgsqlParameter { Value = received ? origin : DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
+      insert.Parameters.Add(new NpgsqlParameter { Value = received ? originVersion : DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bigint });
+      await insert.ExecuteNonQueryAsync();
+    }
+    await using (var call = new NpgsqlCommand("SELECT count(*) FROM wh_refile_events($1, $2)", conn)) {
+      call.Parameters.Add(new NpgsqlParameter { Value = new[] { first, second, third }, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+      call.Parameters.Add(new NpgsqlParameter { Value = new[] { target, target, target }, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+      await call.ExecuteScalarAsync();
+    }
+
+    var order = new List<Guid>();
+    await using (var read = new NpgsqlCommand("SELECT event_id FROM wh_event_store WHERE stream_id = $1 ORDER BY version", conn)) {
+      read.Parameters.AddWithValue(target);
+      await using var reader = await read.ExecuteReaderAsync();
+      while (await reader.ReadAsync()) {
+        order.Add(reader.GetGuid(0));
+      }
+    }
+
+    Guid[] expected = received ? [first, second, third] : [third, second, first];
+    await Assert.That(order).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because(received ? "the origin's stream versions" : "the composite stream's versions");
+  }
+
   [Test]
   public async Task Request_WithoutWhoOrWhyOrAPositiveBatch_IsRefusedAsync() {
     await Assert.That(() => (_request() with { RequestedBy = " " }).Validate()).Throws<ArgumentException>();

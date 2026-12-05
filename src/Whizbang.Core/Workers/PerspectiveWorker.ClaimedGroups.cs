@@ -90,6 +90,7 @@ public partial class PerspectiveWorker {
     await using (group.ConfigureAwait(false)) {
       try {
         _markAffinityPhase(group.StreamId, group.PerspectiveName, APPLY_PHASE);
+        using var fence = PerspectiveCursorFences.Enter(_claimedFenceOf(group));
         var (result, processingMode, rewindLockSkipped) = await _executePerspectiveRunnerAsync(
           group.Work, group.Runner!, group.Checkpoint, group.StreamContext, group.EnablePerspectiveSpans, ct).ConfigureAwait(false);
         if (rewindLockSkipped) {
@@ -142,6 +143,11 @@ public partial class PerspectiveWorker {
           scope, groupWorkCoordinator, group.ReceptorInvoker, streamId, perspectiveName,
           batch.BatchActivity, batch.EffectiveParent, ct, prefetched).ConfigureAwait(false);
       if (runner is null) {
+        return null;
+      }
+      if (checkpoint?.HeldByRebuild == true) {
+        // #2788: a rebuild holds the cursor and is rewriting the stream; its rows are left for the next claim.
+        LogPairHeldByRebuild(_logger, perspectiveName, streamId);
         return null;
       }
       group.Checkpoint = checkpoint;
@@ -278,6 +284,12 @@ public partial class PerspectiveWorker {
   private async Task _failClaimedGroupAsync(ClaimedGroup group, Exception ex, CancellationToken ct) {
     var streamId = group.StreamId;
     var perspectiveName = group.PerspectiveName;
+    if (ex is PerspectiveCursorMovedException) {
+      // #2788: the cursor moved on since the group read it; nothing was written, and the next claim reads it again and
+      // takes the rewind it now asks for. No failure is counted toward the dead-letter bound.
+      LogPairLeftForMovedCursor(_logger, perspectiveName, streamId);
+      return;
+    }
     var leasedRows = group.Work.Select(w => w.WorkId).Where(id => id != Guid.Empty).Distinct().ToList();
     var storedForm = await _tryRecordStoredFormFailureAsync(ex, streamId, perspectiveName, leasedRows, ct).ConfigureAwait(false);
     if (storedForm is null) {
@@ -396,6 +408,8 @@ public partial class PerspectiveWorker {
   /// runs the per-pair normal path here.
   /// </summary>
   private async Task<bool> _beginClaimedApplyAsync(ClaimedBatchContext batch, ClaimedGroup group, CancellationToken ct) {
+    // #2788: a strict group's writes here carry the generation its cursor was read at.
+    using var fence = PerspectiveCursorFences.Enter(_claimedFenceOf(group));
     var checkpoint = group.Checkpoint;
     var cursorStatus = checkpoint?.Status ?? PerspectiveProcessingStatus.None;
     // A status that asks for a rewind comes only with a cursor.
@@ -424,9 +438,20 @@ public partial class PerspectiveWorker {
       return false;
     }
     group.BatchPair = new PerspectiveApplyBatch.Pair(
-      group.StreamId, group.PerspectiveName, group.Runner, group.StreamContext.LastProcessedEventId, events);
+      group.StreamId, group.PerspectiveName, group.Runner, group.StreamContext.LastProcessedEventId, events) {
+      CursorFence = _claimedFenceOf(group),
+    };
     return true;
   }
+
+  /// <summary>
+  /// #2788: the cursor fence a claimed group's row writes carry: the generation its cursor was read at (0 with none), when
+  /// its perspective never shows a stale order; none otherwise.
+  /// </summary>
+  private PerspectiveCursorFence? _claimedFenceOf(ClaimedGroup group) =>
+    PerspectiveOrderGuarantees.NeverShowsStaleOrder(group.PerspectiveName, _options.OrderGuarantee)
+      ? new PerspectiveCursorFence(group.StreamId, group.PerspectiveName, group.Checkpoint?.Generation ?? 0)
+      : null;
 
   /// <summary>
   /// Reads the cursors of a claimed batch's set-based pairs with one statement, and their streams' events after them with

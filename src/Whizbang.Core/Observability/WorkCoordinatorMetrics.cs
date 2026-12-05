@@ -162,6 +162,14 @@ public sealed class WorkCoordinatorMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AFencedWrite_IsCountedByKind_AndLoggedAsync</tests>
   public PassiveCounter<long> FencedWrites { get; }
 
+  /// <summary>Tag on <see cref="DerivedIdCollisions"/>: the store that refused the message.</summary>
+  public const string STORE_TAG = "store";
+
+  /// <summary>
+  /// Messages refused because their derived id is already stored for a different emission (#2832).
+  /// </summary>
+  public PassiveCounter<long> DerivedIdCollisions { get; }
+
   /// <summary>
   /// Claims that claimed nothing because no valid partition map was published (#2554): in map mode an instance claims
   /// only through the published map, and waits while there is none. Every such claim is counted; the warning is written
@@ -294,6 +302,8 @@ public sealed class WorkCoordinatorMetrics {
 
     FencedWrites = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.fenced_writes",
       description: "Writes that landed nowhere because the partition's ownership moved on since the work was claimed; tagged by kind");
+    DerivedIdCollisions = meter.CreatePassiveCounter<long>("whizbang.derived_ids.collisions",
+      description: "Messages refused because their derived id is already stored for a different emission; tagged by store");
     PartitionMapUnavailableClaims = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.partition_map_unavailable",
       description: "Claims that claimed nothing because no valid partition map was published (ownership by map)");
     QueueStatisticsRefreshSkips = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.queue_statistics.refresh_skipped",

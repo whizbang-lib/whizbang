@@ -161,7 +161,9 @@ internal static class CoordinatorCatalogSql {
       // #2366: the frontier a completed replay read through, from the live cursor (a parked one resumes without it).
       + "lc.replayed_through_commit_sequence, "
       // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
-      + "COALESCE(lc.generation, 0) AS generation "
+      + "COALESCE(lc.generation, 0) AS generation, "
+      // #2788: whether a rebuild of a strict perspective holds the cursor now (906).
+      + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
       + $"FROM {prefix}wh_perspective_resume_cursors(@p_stream_ids, NULL) c "
       + $"LEFT JOIN {prefix}wh_event_store e ON e.event_id = c.last_event_id "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -178,7 +180,8 @@ internal static class CoordinatorCatalogSql {
         LastCommitSequence = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
         ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
         // The select coalesces a missing live cursor to generation 0, so the column is never null.
-        Generation = reader.GetInt64(7)
+        Generation = reader.GetInt64(7),
+        HeldByRebuild = reader.GetBoolean(8)
       });
     }
     return results;
@@ -202,6 +205,24 @@ internal static class CoordinatorCatalogSql {
         await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(3)));
     }
     return results;
+  }
+
+  /// <summary>
+  /// Carries at most <paramref name="maxCursors"/> rewind flags no queued work carries (<c>wh_carry_flagged_rewinds</c>,
+  /// migration 916, #2811): each flagged cursor with no pending row has its trigger queued, or its flag cleared when nothing
+  /// at or after the trigger can be replayed.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:CarryFlaggedRewindsAsync_AFlagWithNoQueuedWork_QueuesItsTriggerAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AFlagWithNoQueuedWork_IsCarried_ByQueueingItsTriggerAsync</tests>
+  internal static async Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+      DbCommand cmd, string prefix, int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT carried, cleared FROM {prefix}wh_carry_flagged_rewinds(@max_cursors, @retry_after)";
+    cmd.Parameters.Add(new NpgsqlParameter("max_cursors", NpgsqlDbType.Integer) { Value = maxCursors });
+    cmd.Parameters.Add(new NpgsqlParameter("retry_after", NpgsqlDbType.Interval) { Value = retryAfter });
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    // The function returns exactly one row.
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new FlaggedRewindCarry(reader.GetInt32(0), reader.GetInt32(1));
   }
 
   /// <summary>The service id in <c>wh_service_config</c>, or <see cref="Guid.Empty"/> when there is none.</summary>

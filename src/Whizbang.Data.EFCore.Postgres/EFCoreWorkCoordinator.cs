@@ -82,6 +82,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_TYPES = "p_types";
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
+  private const string P_UNTIL = "p_until";
   private const string P_STREAMS = "p_streams";
   private const string P_FROM = "p_from";
   private const string P_TO = "p_to";
@@ -577,8 +578,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
     CompleteOutboxPublishedAsync(ids, epochs: null, debugMode, cancellationToken);
 
   /// <inheritdoc />
+  public Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) =>
+    CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition: null, debugMode, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<int> CompleteOutboxPublishedAsync(
-    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) {
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
+    CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(ids);
     if (ids.Count == 0) {
       return 0;
@@ -588,18 +595,23 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var schema = _resolveSchema(typeof(OutboxRecord));
     // 570 (#2556): complete_outbox_published keeps its two parameters; the fenced mark is its own function, which fences
     // the ids and hands the rest to it.
-    var functionName = BuildSchemaQualifiedName(schema, "wh_complete_outbox_published_fenced");
+    // 909 (#2825): the fenced completion that also records the events sent without their position.
+    var functionName = BuildSchemaQualifiedName(schema, "wh_complete_outbox_published_as_sent");
 
     var idArray = AsArray(ids);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
     await using var cmd = conn.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs)";
+    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position)";
     cmd.Parameters.Add(new NpgsqlParameter(P_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idArray });
     cmd.Parameters.Add(new NpgsqlParameter("p_debug_mode", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = debugMode });
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
     cmd.Parameters.Add(EpochsParameter("p_epochs", TenureFill.Epochs(_tenures, ids, epochs)));
+    // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
+    cmd.Parameters.Add(new NpgsqlParameter("p_sent_without_position", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = AsArray(sentWithoutPosition ?? []),
+    });
     object? result;
     using (Whizbang.Data.Postgres.CoordinatorOwnershipNotices.WatchFencedWrites(conn, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {
       result = await cmd.ExecuteScalarAsync(cancellationToken);
@@ -1092,7 +1104,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     try {
       return await _withCoordinatorCommandAsync<IntegrityLedgerTally?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT opened, closed FROM {schema}.wh_integrity_ledger_tally_since(@p_since)";
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", since));
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, since));
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);   // one row, always
         return new IntegrityLedgerTally(reader.GetInt64(0), reader.GetInt64(1));
@@ -1762,7 +1774,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_type_lanes_through")}(@p_origin_service_id,@p_through)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
         return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
       }, cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
@@ -1791,8 +1803,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = eventTypes.ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)since ?? DBNull.Value });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)through ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)since ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)through ?? DBNull.Value });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_present_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
           Value = presentStreams.ToArray()
         });
@@ -1805,6 +1817,65 @@ public class EFCoreWorkCoordinator<TDbContext>(
       _log.LogWarning(ex,
         "Integrity ledger wh_integrity_heal_absent_buckets failed for origin {OriginServiceId}; its rows stay until the next re-check.",
         originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_prove_recheck_window</c> (migration 907). Null on any failure (logged): nothing
+  /// is healed or moved, and the next re-check asks again.</remarks>
+  public async Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+      IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(proof);
+    try {
+      return await _withCoordinatorCommandAsync<IntegrityRecheckWindowOutcome?>(async (cmd, schema) => {
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+        cmd.CommandText = "SELECT healed, age_seconds, was_open FROM " +
+          $"{BuildSchemaQualifiedName(schema, "wh_integrity_prove_recheck_window")}(@p_origin_service_id,@p_since,@p_through," +
+          "@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_unnamed_types,@p_page_after,@p_page_through,@p_present_streams,@p_only_streams)";
+#pragma warning restore S2077
+        _bindDivergenceKeyArrays((Npgsql.NpgsqlCommand)cmd, proof.OriginServiceId, proof.Matched);
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Since });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Through });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_unnamed_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = proof.UnnamedTypes.ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_page_after", NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)proof.PageAfterStreamId ?? DBNull.Value
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_page_through", NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)proof.PageThroughStreamId ?? DBNull.Value
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_present_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = proof.PresentStreams.ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_only_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)proof.OnlyStreams?.ToArray() ?? DBNull.Value
+        });
+        var ages = new List<double>();
+        var advanced = 0;
+        var closed = 0;
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+          while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+            if (!reader.GetBoolean(0)) {
+              advanced++;
+              continue;
+            }
+            ages.Add(reader.GetDouble(1));
+            closed += reader.GetBoolean(2) ? 1 : 0;
+          }
+        }
+        _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
+        return new IntegrityRecheckWindowOutcome(ages, advanced);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next re-check asks again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_prove_recheck_window failed for origin {OriginServiceId}; its rows stay as they are until the next re-check.",
+        proof.OriginServiceId);
 #pragma warning restore CA1848
       return null;
     }
@@ -3741,7 +3812,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)sinceSequence ?? DBNull.Value
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)untilSequence ?? DBNull.Value
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
@@ -3918,7 +3989,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
 
       var results = new List<StreamDigest>();
@@ -3943,6 +4014,50 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_compute_stream_digests_window_streams</c> (migration 924) after the same clamp at the
+  /// settled head as <see cref="ComputeStreamDigestsWindowedAsync"/>.</remarks>
+  public async Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    var through = await _clampWindowEndAsync(null, untilSequence, settleWindow, cancellationToken).ConfigureAwait(false);
+    if (through is null || through <= sinceSequence) {
+      return new WindowedDigestResult { Digests = [], ComputedThrough = sinceSequence };
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT tenant, event_type, stream_id, digest_lo, digest_hi, event_count, id_lo, id_hi " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_compute_stream_digests_window_streams")}" +
+        "(@p_origin, @p_types, @p_since, @p_until, @p_streams, NOW(), @p_settle)";
+#pragma warning restore S2077
+      AddDigestFilterParams(cmd, null, eventTypes);
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      var rows = new List<StreamDigest>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var tenant = reader.GetString(0);
+        rows.Add(new StreamDigest {
+          TenantScope = tenant.Length == 0 ? null : tenant,
+          EventType = reader.GetString(1),
+          StreamId = reader.GetGuid(2),
+          DigestLo = reader.GetInt64(3),
+          DigestHi = reader.GetInt64(4),
+          EventCount = reader.GetInt32(5),
+          UpdatedAt = null,
+          IdLo = reader.GetInt64(6),
+          IdHi = reader.GetInt64(7),
+        });
+      }
+      return (WindowedDigestResult?)new WindowedDigestResult { Digests = rows, ComputedThrough = through.Value };
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   public async Task<WindowedDigestResult?> ComputeStreamDigestsWindowedAsync(
     Guid? originServiceId, IReadOnlyList<string>? eventTypes,
     long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
@@ -3960,7 +4075,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = WindowedStreamDigestSql(schema);
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = (object?)resumeAfterStreamId ?? DBNull.Value
       });
@@ -4430,6 +4545,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     conn.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = Whizbang.Data.Postgres.QueueStatisticsRefreshNotices.Watch(conn, _metrics, _logger);
+    // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
+    using var collisions = Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(conn, _metrics, _logger);
     try {
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
@@ -4806,7 +4923,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var columns = $"""
       es.event_id, es.stream_id, es.version::bigint AS version, es.commit_sequence,
              es.event_type, {schema}.wh_event_body_wire_form(es.event_type, eb.event_data)::text AS event_data,
-             eb.metadata::text AS metadata, es.scope::text AS scope, COALESCE(es.flags, 0) AS flags
+             eb.metadata::text AS metadata, es.scope::text AS scope, COALESCE(es.flags, 0) AS flags,
+             es.derivation_fingerprint
       """;
     var filters = $"""
       (@p_tenant IS NULL OR es.scope->>'t' = @p_tenant)
@@ -4833,7 +4951,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         throw new ArgumentException("A commit-sequence selection names its event types.", nameof(request));
       }
       sql = $"""
-        SELECT w.event_id, w.stream_id, w.version, w.commit_sequence, w.event_type, w.event_data, w.metadata, w.scope, w.flags
+        SELECT w.event_id, w.stream_id, w.version, w.commit_sequence, w.event_type, w.event_data, w.metadata, w.scope, w.flags,
+               w.derivation_fingerprint
         FROM (SELECT DISTINCT {normalize}(t) AS name FROM unnest(@p_types::text[]) AS t) AS types
         CROSS JOIN LATERAL (
           SELECT {columns}
@@ -4912,7 +5031,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         // Both queries inner-join wh_event_body, whose metadata is NOT NULL.
         Metadata = reader.GetString(6),
         Scope = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-        Flags = reader.GetInt32(8)
+        Flags = reader.GetInt32(8),
+        // #2832: the stored derivation fingerprint, carried to the receiver beside the id.
+        DerivationFingerprint = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetInt32(9),
       });
     }
     return results;
@@ -6013,10 +6134,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     await PostgresDeadlockRetry.ExecuteAsync(async () => {
       var now = DateTime.UtcNow;
-      await _dbContext.Database.ExecuteSqlRawAsync(
-        sql,
-        [json, now, partitionCount],
-        cancellationToken);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(
+          (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), _metrics, _logger)) {
+        await _dbContext.Database.ExecuteSqlRawAsync(
+          sql,
+          [json, now, partitionCount],
+          cancellationToken);
+      }
       // #720: ring the doorbells the store queued, after its commit. Under an ambient transaction the
       // rows are not visible yet and the next hot call rings them.
       if (_dbContext.Database.CurrentTransaction is null) {
@@ -6070,6 +6195,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.AddWithValue("now", DateTime.UtcNow);
       cmd.Parameters.AddWithValue(nameof(partitionCount), partitionCount);
       cmd.Parameters.AddWithValue("observedIds", observedIds);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(scope.Connection, _metrics, _logger))
       await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
         // Skip the store's own rowset, then read the observation projection.
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) { /* discard */ }
@@ -6112,7 +6239,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
     // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
-    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    await Whizbang.Data.Postgres.DerivedIdCollisionRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       var now = DateTime.UtcNow;
       // The store reports which rows it skipped because the same message id already existed. With
       // deterministic emission identity (EmissionIdentity) a skipped row is the republish a retry would
@@ -6128,15 +6255,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_partition_count", NpgsqlTypes.NpgsqlDbType.Integer) { Value = partitionCount });
       // The reader is closed before the ring so the ring can use the same connection.
-      await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken)) {
-        await _reportDeduplicatedOutboxRowsAsync(reader, messages, cancellationToken);
+      // #2832: every derived-id collision the store refuses is counted from its notice; a refused message is never a
+      // deduplicated republish.
+      using (var collisions = Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(connectionScope.Connection, _metrics, _logger)) {
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await _reportDeduplicatedOutboxRowsAsync(reader, messages, collisions, cancellationToken);
       }
       // #720: ring after the store. Inside an ambient transaction the queued rows commit with it and
       // the ring below finds nothing yet; the next hot call on this connection rings them.
       if (cmd.Transaction is null) {
         await DoorbellRinger.RingAsync(connectionScope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
       }
-    }, logger: _logger, cancellationToken: cancellationToken)))));
+    }, logger: _logger, cancellationToken: cancellationToken))))));
   }
 
   /// <inheritdoc />
@@ -6222,12 +6352,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>The store echoes exactly the ids it was given, so an unknown id here is a schema bug worth a loud failure.</remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreOutboxEmissionDedupTests.cs</tests>
   private async Task _reportDeduplicatedOutboxRowsAsync(
-      System.Data.Common.DbDataReader reader, OutboxMessage[] messages, CancellationToken cancellationToken) {
+      System.Data.Common.DbDataReader reader, OutboxMessage[] messages,
+      Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope collisions, CancellationToken cancellationToken) {
     while (await reader.ReadAsync(cancellationToken)) {
       if (reader.GetBoolean(1)) {
         continue;
       }
       var skippedId = reader.GetGuid(0);
+      // #2832: the store refused this one as another emission's id; it is counted as a collision, not a retry.
+      if (collisions.GetRefusedIds().Contains(skippedId)) {
+        continue;
+      }
       var messageType = messages.First(m => m.MessageId == skippedId).MessageType;
       _metrics?.OutboxEmissionDeduplicated.Add(1, new KeyValuePair<string, object?>("message_type", messageType));
       _logOutboxEmissionDeduplicated(_logger, skippedId, messageType);
@@ -6592,7 +6727,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
             // #2366: the frontier a completed replay read through, from the live cursor.
             + "lc.replayed_through_commit_sequence, "
             // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
-            + "COALESCE(lc.generation, 0) AS generation "
+            + "COALESCE(lc.generation, 0) AS generation, "
+            // #2788: whether a rebuild of a strict perspective holds the cursor now (906).
+            + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
             + $"FROM {resumeCursors}(ARRAY[{{0}}]::uuid[], {{1}}) c "
             + $"LEFT JOIN {eventStoreTable} e ON e.event_id = c.last_event_id "
             + $"LEFT JOIN {cursorsTable} lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -6615,7 +6752,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       RewindTriggerEventId = result.RewindTriggerEventId,
       LastCommitSequence = result.LastCommitSequence,
       ReplayedThroughCommitSequence = result.ReplayedThroughCommitSequence,
-      Generation = result.Generation
+      Generation = result.Generation,
+      HeldByRebuild = result.HeldByRebuild
     };
   }
 
@@ -6795,6 +6933,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
     return await CoordinatorCatalogSql.CursorsRequiringRewindAsync(cmd, PgIdentifier.QualifyPrefix(schema), cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  public async Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+      int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.CarryFlaggedRewindsAsync(cmd, PgIdentifier.QualifyPrefix(schema), maxCursors, retryAfter, cancellationToken)
+      .ConfigureAwait(false);
   }
 
   /// <summary>
@@ -7119,6 +7269,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         // 851 (#1627): an order-critical event's published predecessor, appended after the position.
         PredecessorCommitSequence = await _valueOrNullAsync(reader, 18, reader.GetInt64, cancellationToken),
         PredecessorEventType = await _stringOrNullAsync(reader, 19, cancellationToken),
+        // 912 (#2800): the version the event's origin appended it at, appended after the predecessor.
+        OriginStreamVersion = await _valueOrNullAsync(reader, 20, reader.GetInt64, cancellationToken),
       };
 
   private static async Task<string?> _stringOrNullAsync(
@@ -7659,6 +7811,10 @@ internal class CursorQueryResult {
   /// <summary>#2788: the live cursor's generation; 0 for a parked cursor (the select coalesces it, so it is never null).</summary>
   [Column("generation")]
   public long Generation { get; set; }
+
+  /// <summary>#2788: whether a rebuild of a strict perspective holds the cursor now.</summary>
+  [Column("held_by_rebuild")]
+  public bool HeldByRebuild { get; set; }
 
   [Column("stream_id")]
   public Guid StreamId { get; set; }

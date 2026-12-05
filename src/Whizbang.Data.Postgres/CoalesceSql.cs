@@ -76,7 +76,8 @@ internal static class CoalesceSql {
     cmd.CommandText = $@"
       SELECT o.message_id, o.stream_id, o.destination, o.message_type, o.envelope_type,
              o.event_data::text, o.metadata::text, o.is_event, o.scheduled_for, o.priority,
-             CASE WHEN es.origin_service_id IS NULL THEN es.commit_sequence END
+             CASE WHEN es.origin_service_id IS NULL THEN es.commit_sequence END,
+             CASE WHEN es.origin_service_id IS NULL THEN es.version::bigint END
       FROM {prefix}wh_outbox o
       LEFT JOIN {prefix}wh_event_store es ON o.is_event AND es.event_id = o.message_id
       WHERE o.coalesce_group = @p_group AND o.processed_at IS NULL{callerMayClaim}
@@ -121,11 +122,16 @@ internal static class CoalesceSql {
           : await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken).ConfigureAwait(false),
         Priority = reader.GetInt32(9),
         CoalesceGroup = group,
-        SourceCommitSequence = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(10),
+        SourceCommitSequence = await _int64OrNullAsync(reader, 10, cancellationToken).ConfigureAwait(false),
+        // #2800: and its stream version here, the version a direct delivery carries, stamped or not.
+        SourceStreamVersion = await _int64OrNullAsync(reader, 11, cancellationToken).ConfigureAwait(false),
       });
     }
     return results;
   }
+
+  private static async Task<long?> _int64OrNullAsync(DbDataReader reader, int ordinal, CancellationToken cancellationToken) =>
+    await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(ordinal);
 
   /// <summary>
   /// Stores the composite rows and completes the folded singles inside the caller's transaction, so a single is either

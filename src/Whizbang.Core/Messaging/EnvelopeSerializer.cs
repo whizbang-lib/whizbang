@@ -89,6 +89,12 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       // #1627: an order-critical event's predecessor survives the conversion, or the receiver never waits for it.
       PredecessorCommitSequence = envelope.PredecessorCommitSequence,
       PredecessorType = envelope.PredecessorType,
+      // #2800: the event's place in its origin's stream survives the conversion.
+      SourceStreamVersion = envelope.SourceStreamVersion,
+      // #2832: what the id was derived from: the envelope's own (a received envelope stored again), else the derivation
+      // the dispatcher recorded for this payload under this id. Every stored and sent envelope is made here or in the
+      // dispatcher's runtime-typed serialization, so no dispatch path has to remember it.
+      DerivationFingerprint = envelope.DerivationFingerprint ?? DerivationFingerprints.Of(payload, envelope.MessageId.Value),
     };
 
     return new SerializedEnvelope(

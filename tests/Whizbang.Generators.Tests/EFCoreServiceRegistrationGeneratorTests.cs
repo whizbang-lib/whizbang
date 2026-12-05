@@ -1189,6 +1189,35 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     await Assert.That(sourceText).Contains("EnsureWhizbangDatabaseInitializedAsync");
   }
 
+  /// <summary>
+  /// A context the host does not register is skipped before the <c>-init</c> connection is read, as the path without
+  /// one skips it: every context of a loaded assembly registers an initializer, and the host initializes its own.
+  /// </summary>
+  [Test]
+  public async Task Generator_InitializationCallback_SkipsAContextTheHostDoesNotRegister_BeforeTheInitConnectionAsync() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+    var sourceText = result.GeneratedSources.First(s => s.HintName.Contains("EFCoreModelRegistration")).SourceText.ToString();
+
+    var check = sourceText.IndexOf("!isService.IsService(typeof(global::TestApp.TestDbContext))", StringComparison.Ordinal);
+    await Assert.That(check).IsGreaterThan(-1);
+    await Assert.That(check).IsLessThan(sourceText.IndexOf("if (initConnStr != null)", StringComparison.Ordinal))
+      .Because("an unregistered context must be skipped before its -init connection builds a context for it");
+  }
+
   #endregion
 
   #region No Generators Diagnostic Tests

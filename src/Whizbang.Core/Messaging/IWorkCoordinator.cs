@@ -488,6 +488,30 @@ public interface IWorkCoordinator {
     => CompleteOutboxPublishedAsync(ids, debugMode, cancellationToken);
 
   /// <summary>
+  /// Marks outbox rows complete after a successful publish, as the epoch overload does, and records on each event in
+  /// <paramref name="sentWithoutPosition"/> that it was published without its commit sequence (#2825). The commit-order
+  /// stamper marks an event "published with its sequence" when its outbox row is still waiting, but the drain read the
+  /// sequence when it fetched the row; a stamp landing in between would otherwise leave the mark on an event no consumer
+  /// received a position for. Recorded even for an id the completion does not mark (fenced, or completed earlier): the
+  /// message left all the same. A store that keeps no such record completes the rows alone.
+  /// </summary>
+  /// <param name="ids">Outbox message ids whose transport publish succeeded.</param>
+  /// <param name="epochs">The epoch each id was claimed under, by position; null (or a null entry) names none.</param>
+  /// <param name="sentWithoutPosition">The published events whose envelope carried no commit sequence; null or empty names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Number of rows actually affected.</returns>
+  /// <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs</tests>
+  Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids,
+    IReadOnlyList<long?>? epochs,
+    IReadOnlyList<Guid>? sentWithoutPosition,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompleteOutboxPublishedAsync(ids, epochs, debugMode, cancellationToken);
+
+  /// <summary>
   /// Advances perspective cursors and deletes processed perspective_event rows in one round-trip.
   /// Coalesced flush from the C# PerspectiveCompletionFlushWorker.
   /// Phase B of work-pump decomposition.
@@ -1087,6 +1111,25 @@ public interface IWorkCoordinator {
   /// <docs>fundamentals/perspectives/rewind#startup-scan</docs>
   Task<IReadOnlyList<RewindCursorInfo>> GetCursorsRequiringRewindAsync(
     CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<RewindCursorInfo>>([]);
+
+  /// <summary>
+  /// Queues the work that carries a rewind flag no queued work carries (#2811). A rewind runs from a drain pair, and a pair
+  /// forms only from a queued row, so a cursor flagged RewindRequired on a settled stream (an operator's or a maintenance
+  /// declaration) was never rewound. For at most <paramref name="maxCursors"/> flagged cursors with no pending row, not
+  /// carried within <paramref name="retryAfter"/>, the rewind is declared again from the cursor's own trigger the way
+  /// every writer declares one: the trigger floored to an event that can be replayed, the snapshots from it dropped, the
+  /// replay frontier cleared and the trigger queued. A flag with nothing replayable is cleared. Cursors another
+  /// transaction holds are skipped, so two instances never carry the same one.
+  /// </summary>
+  /// <param name="maxCursors">The most cursors one call carries; zero or less carries none.</param>
+  /// <param name="retryAfter">How long a carried flag waits before it is carried again, should its row go without a rewind.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many flags were carried and how many were cleared.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:CarryFlaggedRewindsAsync_DefaultImplementation_CarriesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
+  Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+    int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) => Task.FromResult(default(FlaggedRewindCarry));
 
   /// <summary>
   /// Reclassifies a formerly-Sourced event type to Ephemeral across its stored history: stamps
@@ -3496,6 +3539,27 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #2815: the origin's answer to a re-check that names its streams: the digests of exactly <paramref name="streamIds"/>
+  /// on this service's own lane over the window <c>[sinceSequence, untilSequence)</c>, clamped at the settled head as
+  /// <see cref="ComputeStreamDigestsWindowedAsync"/> clamps it, folded by the same rule, unpaged (the asker bounds the
+  /// streams it names). A stream with nothing in the window has no row. Null when this engine cannot fold a window by
+  /// stream; the origin then answers every stream of the types, paged.
+  /// </summary>
+  /// <param name="eventTypes">The types asked for; null = all.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled head.</param>
+  /// <param name="streamIds">The streams to fold.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The window's digests of those streams and the watermark, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
   /// The CHUNK-BOUNDED local fold for stream-level manifest COMPARISON: digests for exactly
   /// <paramref name="streamIds"/> on the origin's received lane, optionally limited to the
   /// half-open window <c>[sinceSequence, untilSequence)</c> (both null = full history). The local
@@ -3658,6 +3722,27 @@ public interface IWorkCoordinator {
   Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
     Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<bool>?>(null);
+
+  /// <summary>
+  /// #2815: what a stream-level re-check answer proves of the per-stream ledger rows of its origin, given that it covered
+  /// only [<see cref="IntegrityRecheckWindowProof.Since"/>, <see cref="IntegrityRecheckWindowProof.Through"/>). A row is
+  /// proven over that slice when its bucket matched there, or (on a page whose stream bounds the answer stated) when it
+  /// is a deficit row, or a row of a stream this service holds nothing of, of an asked type whose stream lies inside the
+  /// page and that the page did not name. Of the rows whose window starts inside the slice, a proven row whose window
+  /// ends inside it is forgotten as healed, and one whose window runs past the slice's end has its window start moved to
+  /// that end: the next re-check asks only what is left, so a row wider than the origin's audit window cap is walked to
+  /// its end over successive re-checks instead of being asked for its first slice forever. Default null (no ledger):
+  /// nothing is proven, and the caller heals as it did before.
+  /// </summary>
+  /// <param name="proof">The answer's slice, the matched buckets and the page's bounds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The forgotten rows' ages and the number of rows moved on, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityProveRecheckWindowAsync_WithoutProviderSupport_ProvesNothingAsync</tests>
+  Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+    IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityRecheckWindowOutcome?>(null);
 
   /// <summary>
   /// #2723: re-arms each type-lane row (the empty stream) of <paramref name="typeKeys"/> that repair gave up on (marked
@@ -4597,6 +4682,13 @@ public sealed record MaintenanceResult(string TaskName, long RowsAffected, doubl
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupAndMaintenanceTests.cs:Startup_RewindScanBlockingMode_StartsConsumersAndHoldsOnlyTheBarrierAsync</tests>
 public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? LastEventId, Guid? RewindTriggerEventId);
 
+/// <summary>What one carry of rewind flags no queued work carries did (#2811).</summary>
+/// <param name="Carried">Flags whose trigger (or its floor) was queued.</param>
+/// <param name="Cleared">Flags cleared because nothing at or after the trigger can be replayed.</param>
+/// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
+public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
+
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.
 /// Returned by <see cref="IWorkCoordinator.GetOrphanedLifecycleEventsAsync"/> for replay.
@@ -4769,6 +4861,13 @@ public sealed record ArchivedEvent(
 
   /// <summary>The event's commit sequence in its origin service, for a received event.</summary>
   public long? OriginCommitSequence { get; init; }
+
+  /// <summary>
+  /// #2800: the version the event's origin appended it at in its stream, for a received event; null for a local one, an
+  /// event archived before the archive kept it, or one received from an origin that sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  public long? OriginStreamVersion { get; init; }
 }
 
 /// <summary>
@@ -4874,6 +4973,14 @@ public record PerspectiveCursorInfo {
   /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
   public long? Generation { get; init; }
+
+  /// <summary>
+  /// Whether a rebuild of a strict perspective holds the cursor now (#2788, <see cref="Perspectives.IPerspectiveRebuildHolds"/>):
+  /// the rebuild is rewriting the stream's row, and a worker leaves the stream until the hold is released or lapses.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderRebuildHoldSqlTests.cs</tests>
+  public bool HeldByRebuild { get; init; }
 }
 
 /// <summary>
@@ -5189,6 +5296,18 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   public long? SourceCommitSequence { get; init; }
 
   /// <summary>
+  /// #2800: the version this service's store appended the message at in its stream, read by the coalesce fetch beside
+  /// <see cref="SourceCommitSequence"/>: the version a direct delivery of the message carries (<c>sver</c>), present
+  /// whether or not the stamper has reached it. Null when the message is not stored as an event here, when it was
+  /// forwarded from another origin, and on every message not read back by that fetch.
+  /// </summary>
+  /// <remarks>Never written: storing a message ignores it.</remarks>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoalesceFoldCoordinatorSqlTests.cs:FetchPendingCoalesce_ReadsEachSinglesStreamVersionAsync</tests>
+  [JsonIgnore]
+  public long? SourceStreamVersion { get; init; }
+
+  /// <summary>
   /// Set on a collective with an ordering key (#1003): the type it is named by when it becomes a predecessor
   /// (<see cref="CollectivePredecessorLink.TypeFor"/>). The store links it to the collective stored before it on its
   /// key, writing that one's id and type into its payload, and makes it the key's head, in the storing transaction.
@@ -5348,6 +5467,16 @@ public record InboxMessage : Whizbang.Core.Priority.IPrioritized {
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   public long SourceCommitSequence { get; init; }
+
+  /// <summary>
+  /// #2800: the version the origin appended the event at in its stream, copied from the envelope's
+  /// <see cref="MessageEnvelope{T}.SourceStreamVersion"/>; null from an older producer or for a message that is not an
+  /// event. Persisted into <c>wh_inbox.source_stream_version</c>; it places an event received without a commit sequence
+  /// among its origin's events.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderOriginVersionTests.cs</tests>
+  public long? SourceStreamVersion { get; init; }
 
   /// <summary>
   /// #1627: for a received order-critical event whose producer named its stream's previous published event, of a type
@@ -6211,6 +6340,16 @@ public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
   public string? PredecessorEventType { get; init; }
+
+  /// <summary>
+  /// #2800: the version the event's origin appended it at in its stream, read from the event-store row the fetch joins:
+  /// this store's version for an event written here, the stored origin version for a received event forwarded from here.
+  /// Present whether or not the event is stamped, so the drain puts a position on the wire for an event it publishes
+  /// before its stamp. Null for a command, or a forwarded event whose origin sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxOriginVersionSqlTests.cs:Fetch_AnEventWrittenHere_ReturnsItsStreamVersion_StampedOrNotAsync</tests>
+  public long? OriginStreamVersion { get; init; }
 
   /// <summary>
   /// Slice 1 of release/v0.648.0-alpha.1 — the row's existing <c>wh_outbox.error</c>

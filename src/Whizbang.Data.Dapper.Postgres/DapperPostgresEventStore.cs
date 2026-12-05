@@ -220,7 +220,7 @@ public partial class DapperPostgresEventStore(
       eb.event_data::text AS EventData,
       eb.metadata::text AS Metadata,
       es.scope::text AS Scope,
-      es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence
+      es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
     FROM wh_event_store es
     LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
     WHERE es.stream_id = @StreamId AND es.version >= @FromSequence
@@ -240,7 +240,7 @@ public partial class DapperPostgresEventStore(
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.EdgeCaseTests.cs:GetEventsBetweenPolymorphicAsync_BetweenEventsTheStreamDoesNotHold_SelectsByTheirIdsAsync</tests>
   protected override string GetEventsBetweenSql() => @"
     SELECT es.event_id AS EventId, es.event_type AS EventType, eb.event_data::text AS EventData, eb.metadata::text AS Metadata, es.scope::text AS Scope,
-           es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence
+           es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
     FROM wh_event_store es
     LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
     WHERE es.stream_id = @StreamId
@@ -453,8 +453,10 @@ public partial class DapperPostgresEventStore(
   }
 
   /// <summary>
-  /// Returns the appropriate SQL for reading events by event ID, with or without a starting event ID filter.
+  /// Returns the appropriate SQL for reading events by event ID, with or without a starting event ID filter: in stream
+  /// order (version), after the starting event's version when the stream holds it and after its id otherwise (#2801).
   /// </summary>
+  /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync</tests>
   private static string _getReadByEventIdSql(Guid? fromEventId) {
     if (fromEventId == null) {
       return @"SELECT es.event_id AS EventId,
@@ -462,11 +464,11 @@ public partial class DapperPostgresEventStore(
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
           FROM wh_event_store es
           LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
           WHERE es.stream_id = @StreamId
-          ORDER BY es.event_id";
+          ORDER BY es.version, es.event_id";
     }
 
     return @"SELECT es.event_id AS EventId,
@@ -474,11 +476,14 @@ public partial class DapperPostgresEventStore(
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
           FROM wh_event_store es
           LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
-          WHERE es.stream_id = @StreamId AND es.event_id > @FromEventId
-          ORDER BY es.event_id";
+          WHERE es.stream_id = @StreamId
+            AND COALESCE(
+              es.version > (SELECT a.version FROM wh_event_store a WHERE a.stream_id = @StreamId AND a.event_id = @FromEventId),
+              es.event_id > @FromEventId)
+          ORDER BY es.version, es.event_id";
   }
 
   /// <summary>
@@ -517,7 +522,7 @@ public partial class DapperPostgresEventStore(
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence,
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion,
                  CASE
                    WHEN es.version = 0 THEN TRUE
                    WHEN es.version = 1 THEN NOT EXISTS (
@@ -538,6 +543,7 @@ public partial class DapperPostgresEventStore(
       EventId = row.EventId,
       OriginServiceId = row.OriginServiceId,
       OriginCommitSequence = row.OriginCommitSequence,
+      OriginStreamVersion = row.OriginStreamVersion,
     };
 
     var envelope = _adapter.FromJsonb<TMessage>(jsonb);
@@ -646,6 +652,7 @@ public partial class DapperPostgresEventStore(
       EventId = row.EventId,
       OriginServiceId = row.OriginServiceId,
       OriginCommitSequence = row.OriginCommitSequence,
+      OriginStreamVersion = row.OriginStreamVersion,
     };
   }
 
@@ -681,6 +688,7 @@ public partial class DapperPostgresEventStore(
       // #2509: the event's origin, when the read selected it, as the EF Core store's replay read carries it.
       SourceServiceId = jsonb.OriginServiceId ?? Guid.Empty,
       SourceCommitSequence = jsonb.OriginCommitSequence ?? 0,
+      SourceStreamVersion = jsonb.OriginStreamVersion,   // #2800
     };
   }
 

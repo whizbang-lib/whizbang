@@ -186,6 +186,8 @@ public class InMemoryEventStore : IEventStore {
           // stream to local-commit order.
           SourceServiceId = envelope.SourceServiceId,
           SourceCommitSequence = envelope.SourceCommitSequence,
+          // #2800: and the version its origin appended it at, which places an event received before its stamp.
+          SourceStreamVersion = envelope.SourceStreamVersion,
           LocalStreamVersion = version,
           // The stream's first appended event, whatever the read starts after (#1878).
           IsFirstInLocalStream = isFirst,

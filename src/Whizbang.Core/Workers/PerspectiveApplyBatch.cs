@@ -49,6 +49,9 @@ internal static partial class PerspectiveApplyBatch {
     /// <summary>The exception the pair's apply ended with, which the caller treats as the per-pair path treats a thrown apply.</summary>
     public Exception? Failure { get; internal set; }
 
+    /// <summary>#2788: the cursor fence the pair's row writes carry, when its perspective never shows a stale order.</summary>
+    public PerspectiveCursorFence? CursorFence { get; init; }
+
     internal PreparedPerspectiveApply? Prepared { get; set; }
     internal PerspectiveWriteOutcome? Outcome { get; set; }
 
@@ -159,6 +162,7 @@ internal static partial class PerspectiveApplyBatch {
 
     await Parallel.ForEachAsync(pairs, parallel, async (pair, ct) => {
       try {
+        using var fence = PerspectiveCursorFences.Enter(pair.CursorFence);
         pair.Prepared = await pair.Runner.PrepareAsync(
           pair.StreamId, pair.PerspectiveName, pair.LastProcessedEventId, pair.Events, batchState, ct).ConfigureAwait(false);
       } catch (Exception ex) when (ex is not OperationCanceledException) {
@@ -180,6 +184,8 @@ internal static partial class PerspectiveApplyBatch {
         return;
       }
       try {
+        // A pair handed back to run per pair writes inside its completion, so its fence is in scope there too.
+        using var fence = PerspectiveCursorFences.Enter(pair.CursorFence);
         pair.Result = await pair.Runner.CompleteAsync(pair.Prepared!, pair.Outcome, ct).ConfigureAwait(false);
       } catch (Exception ex) when (ex is not OperationCanceledException) {
         pair.Failure = ex;

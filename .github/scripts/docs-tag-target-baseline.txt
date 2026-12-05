@@ -19,7 +19,6 @@ apis/mutations/command-endpoints#rest-route | no page
 attributes/must-exist | no page
 components/transports/azure-service-bus#sqlfilter-syntax | no page
 components/workers/work-coordinator | no page
-contributors/testing/test-infrastructure#process-runner | no page
 core-concepts/cascade-context#initiating-context | no page
 core-concepts/cascade-context#message-context-new | no page
 core-concepts/dispatcher#deferred-event-channel | no page

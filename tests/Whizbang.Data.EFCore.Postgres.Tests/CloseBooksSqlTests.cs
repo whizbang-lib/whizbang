@@ -272,6 +272,29 @@ public class CloseBooksSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task CloseBooks_OfAStreamWhoseRestoredAppendsWait_ReportsAwaitingReplay_AndChangesNothingAsync() {
+    var ledger = await _ledgerAsync(deposits: 2);
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
+      await conn.OpenAsync();
+      await using var request = new NpgsqlCommand(
+        "INSERT INTO wh_archive_restore_requests (stream_id, state, requested_at, updated_at) VALUES (@s, 'Restoring', @at, @at)", conn);
+      request.Parameters.AddWithValue("s", ledger);
+      request.Parameters.AddWithValue("at", _t0);
+      _ = await request.ExecuteNonQueryAsync();
+    }
+
+    var result = await _closer().CloseBooksAsync(ledger, new BooksProbeClosed { LedgerId = ledger }, new BooksProbeOpened());
+
+    await Assert.That(result.Status).IsEqualTo(BookCloseStatus.AwaitingReplay)
+      .Because("the stream waits for the appends it was restored for, and a seal would refuse them (#2808)");
+    await Assert.That(result.SuccessorStreamId).IsNull();
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_event_store WHERE stream_id = @s", ledger)).IsEqualTo(2L)
+      .Because("no closing summary was appended");
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_stream_lifecycle WHERE stream_id = @s AND sealed_at IS NOT NULL", ledger))
+      .IsEqualTo(0L).Because("the stream stays open, and a later cycle closes its books");
+  }
+
+  [Test]
   public async Task CloseBooks_ThroughTheCloser_AStreamWhoseLedgerEmptiedMeanwhile_HasNothingToCloseAsync() {
     var emptied = await _ledgerAsync(deposits: 1);
     // Between the closer's read and the close, every event leaves the ledger (flag 8, ephemeral), as a reap of a

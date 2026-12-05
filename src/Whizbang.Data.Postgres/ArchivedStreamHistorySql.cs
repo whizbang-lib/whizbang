@@ -46,11 +46,24 @@ internal static class ArchivedStreamHistorySql {
       -1)
     """;
 
+  /// <summary>
+  /// #2801: a hot event before <paramref name="before"/>'s place in the stream: at a lower version than that event's when
+  /// the stream holds it, never by id (ids derived inside one cascade sort by a hash). An event the stream does not hold
+  /// has no place in it, and is compared by id as it always was.
+  /// </summary>
+  /// <param name="prefix">The schema prefix.</param>
+  /// <param name="stream">The stream's column or parameter.</param>
+  /// <param name="before">The event's column or parameter.</param>
+  /// <returns>The predicate over <c>e</c>.</returns>
+  private static string _before(string prefix, string stream, string before) =>
+    $"COALESCE(e.version < (SELECT a.version FROM {prefix}wh_event_store a WHERE a.stream_id = {stream} AND a.event_id = {before}), "
+    + $"e.event_id < {before})";
+
   /// <summary>Whether the stream holds a hot event ordered before <c>@BeforeEventId</c>, or has archived history.</summary>
   /// <param name="prefix">The schema prefix (<see cref="PgIdentifier.QualifyPrefix"/>), empty for the search path.</param>
   /// <returns>The statement; one <c>boolean</c> column.</returns>
   internal static string HasEventsBefore(string prefix) => $"""
-    SELECT EXISTS (SELECT 1 FROM {prefix}wh_event_store e WHERE e.stream_id = @StreamId AND e.event_id < @BeforeEventId)
+    SELECT EXISTS (SELECT 1 FROM {prefix}wh_event_store e WHERE e.stream_id = @StreamId AND {_before(prefix, "@StreamId", "@BeforeEventId")})
         OR EXISTS ({_archivedHistory(prefix)})
     """;
 
@@ -61,7 +74,7 @@ internal static class ArchivedStreamHistorySql {
   /// <param name="prefix">The schema prefix (<see cref="PgIdentifier.QualifyPrefix"/>), empty for the search path.</param>
   /// <returns>The statement; one nullable <c>text</c> column.</returns>
   internal static string EventTypesBefore(string prefix) => $"""
-    (SELECT DISTINCT e.event_type FROM {prefix}wh_event_store e WHERE e.stream_id = @StreamId AND e.event_id < @BeforeEventId)
+    (SELECT DISTINCT e.event_type FROM {prefix}wh_event_store e WHERE e.stream_id = @StreamId AND {_before(prefix, "@StreamId", "@BeforeEventId")})
     UNION ALL
     (SELECT NULL::text FROM ({_archivedHistory(prefix)}) archived)
     """;
@@ -77,7 +90,7 @@ internal static class ArchivedStreamHistorySql {
     SELECT p.stream_id, t.event_type
     FROM unnest(@StreamIds, @BeforeEventIds) AS p(stream_id, before_id)
     CROSS JOIN LATERAL (
-      SELECT DISTINCT e.event_type FROM {prefix}wh_event_store e WHERE e.stream_id = p.stream_id AND e.event_id < p.before_id
+      SELECT DISTINCT e.event_type FROM {prefix}wh_event_store e WHERE e.stream_id = p.stream_id AND {_before(prefix, "p.stream_id", "p.before_id")}
     ) t
     UNION ALL
     SELECT l.stream_id, NULL::text FROM {prefix}wh_stream_lifecycle l

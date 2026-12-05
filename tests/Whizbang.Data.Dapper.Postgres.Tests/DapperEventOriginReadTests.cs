@@ -58,6 +58,32 @@ public class DapperEventOriginReadTests : PostgresTestBase {
     }
   }
 
+  /// <summary>#2800: and the version the origin appended each received event at; none for a local event.</summary>
+  [Test]
+  public async Task EveryReader_CarriesEachEventsOriginVersion_OntoItsEnvelopeAsync() {
+    var store = _eventStore();
+    var stream = (Guid)TrackedGuid.New();
+    var origin = (Guid)TrackedGuid.New();
+    var envelopes = new[] { _envelope(stream), _envelope(stream) };
+    foreach (var envelope in envelopes) {
+      await store.AppendAsync(stream, envelope);
+    }
+    var ids = envelopes.Select(e => e.MessageId.Value).ToArray();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    _ = await conn.ExecuteAsync(
+      "UPDATE wh_event_store SET origin_service_id = @origin, origin_stream_version = 9 WHERE event_id = @id",
+      new { origin, id = ids[0] });
+
+    var reads = await _readEverywayAsync(store, stream, static e => $"{e.MessageId.Value}|{e.SourceStreamVersion}");
+
+    string[] expected = [$"{ids[0]}|9", $"{ids[1]}|"];
+    foreach (var (reader, read) in reads) {
+      await Assert.That(read).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Any)
+        .Because($"{reader} carries each row's origin stream version onto its envelope");
+    }
+  }
+
   [Test]
   public async Task Replay_OfAReceivedStreamReadOnDapper_FoldsInItsOriginsOrderAsync() {
     var store = _eventStore();
@@ -102,8 +128,11 @@ public class DapperEventOriginReadTests : PostgresTestBase {
   private static string _describe(IMessageEnvelope envelope) =>
     $"{envelope.MessageId.Value}|{envelope.SourceServiceId}|{envelope.SourceCommitSequence}";
 
+  private static Task<Dictionary<string, List<string>>> _readEverywayAsync(DapperPostgresEventStore store, Guid stream) =>
+    _readEverywayAsync(store, stream, _describe);
+
   private static async Task<Dictionary<string, List<string>>> _readEverywayAsync(
-      DapperPostgresEventStore store, Guid stream) {
+      DapperPostgresEventStore store, Guid stream, Func<IMessageEnvelope, string> describe) {
     Type[] types = [typeof(DapperMixedStreamProbeNoted)];
     var reads = new Dictionary<string, List<string>> {
       ["ReadAsync(fromSequence)"] = [],
@@ -111,16 +140,16 @@ public class DapperEventOriginReadTests : PostgresTestBase {
       ["ReadPolymorphicAsync"] = [],
     };
     await foreach (var e in store.ReadAsync<DapperMixedStreamProbeNoted>(stream, fromSequence: 0)) {
-      reads["ReadAsync(fromSequence)"].Add(_describe(e));
+      reads["ReadAsync(fromSequence)"].Add(describe(e));
     }
     await foreach (var e in store.ReadAsync<DapperMixedStreamProbeNoted>(stream, fromEventId: null)) {
-      reads["ReadAsync(fromEventId)"].Add(_describe(e));
+      reads["ReadAsync(fromEventId)"].Add(describe(e));
     }
     await foreach (var e in store.ReadPolymorphicAsync(stream, null, types)) {
-      reads["ReadPolymorphicAsync"].Add(_describe(e));
+      reads["ReadPolymorphicAsync"].Add(describe(e));
     }
-    reads["GetEventsBetweenAsync"] = [.. (await store.GetEventsBetweenAsync<DapperMixedStreamProbeNoted>(stream, null, Guid.Empty)).Select(e => _describe(e))];
-    reads["GetEventsBetweenPolymorphicAsync"] = [.. (await store.GetEventsBetweenPolymorphicAsync(stream, null, Guid.Empty, types)).Select(_describe)];
+    reads["GetEventsBetweenAsync"] = [.. (await store.GetEventsBetweenAsync<DapperMixedStreamProbeNoted>(stream, null, Guid.Empty)).Select(e => describe(e))];
+    reads["GetEventsBetweenPolymorphicAsync"] = [.. (await store.GetEventsBetweenPolymorphicAsync(stream, null, Guid.Empty, types)).Select(describe)];
     return reads;
   }
 

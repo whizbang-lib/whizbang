@@ -172,14 +172,11 @@ public class DapperSqliteEventStore(
       },
       cancellationToken: cancellationToken);
 
-    foreach (var row in rows) {
-      var envelopeType = typeof(MessageEnvelope<TMessage>);
-      var typeInfo = JsonOptions.GetTypeInfo(envelopeType);
-      // If fromEventId specified, filter in C# (SQLite doesn't support UUID comparison)
-      if (JsonSerializer.Deserialize(row.Envelope, typeInfo) is MessageEnvelope<TMessage> envelope &&
-          (fromEventId == null || envelope.MessageId.Value.CompareTo(fromEventId.Value) > 0)) {
-        yield return envelope;
-      }
+    var typeInfo = JsonOptions.GetTypeInfo(typeof(MessageEnvelope<TMessage>));
+    var envelopes = rows.Select(row => JsonSerializer.Deserialize(row.Envelope, typeInfo)).OfType<MessageEnvelope<TMessage>>().ToList();
+    // #2801: after the starting event's place in the stream (the order the rows were written), never after its id.
+    foreach (var envelope in AfterInStream(envelopes, static e => e.MessageId.Value, fromEventId)) {
+      yield return envelope;
     }
   }
 
@@ -212,11 +209,12 @@ public class DapperSqliteEventStore(
       },
       cancellationToken: cancellationToken);
 
-    // Deserialize all rows first to avoid yield in try-catch
+    // Deserialize all rows first to avoid yield in try-catch. #2801: the rows after the starting event's place in the
+    // stream, never after its id.
     var results = new List<MessageEnvelope<IEvent>>();
 
-    foreach (var row in rows) {
-      var envelope = _tryDeserializeRow(row.Envelope, fromEventId, eventTypes);
+    foreach (var row in AfterInStream([.. rows], _idOf, fromEventId)) {
+      var envelope = _tryDeserializeRow(row.Envelope, eventTypes);
       if (envelope != null) {
         results.Add(envelope);
       }
@@ -231,19 +229,40 @@ public class DapperSqliteEventStore(
   /// Attempts to deserialize a row's envelope JSON into a polymorphic MessageEnvelope&lt;IEvent&gt;.
   /// Returns null if the row should be skipped (filtered by fromEventId or no matching type).
   /// </summary>
-  private MessageEnvelope<IEvent>? _tryDeserializeRow(string envelopeJson, Guid? fromEventId, IReadOnlyList<Type> eventTypes) {
+  private MessageEnvelope<IEvent>? _tryDeserializeRow(string envelopeJson, IReadOnlyList<Type> eventTypes) {
     using var doc = JsonDocument.Parse(envelopeJson);
     var root = doc.RootElement;
 
-    if (!_tryExtractMessageId(root, out var messageIdProp, out var messageIdGuid)) {
-      return null;
-    }
-
-    if (_shouldSkipByEventId(fromEventId, messageIdGuid)) {
+    if (!_tryExtractMessageId(root, out var messageIdProp, out _)) {
       return null;
     }
 
     return _tryMatchEventType(root, eventTypes, messageIdProp);
+  }
+
+  /// <summary>A row's event id, or <see cref="Guid.Empty"/> when its envelope names none.</summary>
+  private static Guid _idOf(EnvelopeRow row) {
+    using var doc = JsonDocument.Parse(row.Envelope);
+    return _tryExtractMessageId(doc.RootElement, out _, out var id) ? id : Guid.Empty;
+  }
+
+  /// <summary>
+  /// The items after <paramref name="fromEventId"/>'s place among them, in the order given (the order the stream was
+  /// written in), never after its id (#2801): an id is identity, and ids derived inside one cascade sort by a hash. An
+  /// anchor they do not hold has no place among them, so for one the items after its id are kept, the order it always had.
+  /// </summary>
+  /// <typeparam name="T">A row or an envelope.</typeparam>
+  /// <param name="items">The stream's items in stream order.</param>
+  /// <param name="idOf">An item's event id.</param>
+  /// <param name="fromEventId">The anchor; null reads them all.</param>
+  /// <returns>The items after the anchor.</returns>
+  /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync</tests>
+  internal static IEnumerable<T> AfterInStream<T>(IReadOnlyList<T> items, Func<T, Guid> idOf, Guid? fromEventId) {
+    if (fromEventId is not { } from) {
+      return items;
+    }
+    var at = items.Select(idOf).ToList().IndexOf(from);
+    return at >= 0 ? items.Skip(at + 1) : items.Where(item => idOf(item).CompareTo(from) > 0);
   }
 
   /// <summary>
@@ -258,12 +277,6 @@ public class DapperSqliteEventStore(
     messageIdGuid = messageIdProp.GetProperty("Value").GetGuid();
     return true;
   }
-
-  /// <summary>
-  /// Returns true if this row should be skipped based on the fromEventId filter.
-  /// </summary>
-  private static bool _shouldSkipByEventId(Guid? fromEventId, Guid messageIdGuid) =>
-    fromEventId != null && messageIdGuid.CompareTo(fromEventId.Value) <= 0;
 
   /// <summary>
   /// Iterates event types and returns the first successful deserialization as a polymorphic envelope.

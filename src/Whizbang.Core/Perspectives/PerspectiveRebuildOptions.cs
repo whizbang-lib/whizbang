@@ -17,4 +17,13 @@ public class PerspectiveRebuildOptions {
   /// </summary>
   /// <docs>fundamentals/perspectives/rebuild#batched-reads</docs>
   public int StreamReadBatchSize { get; set; } = 100;
+
+  /// <summary>
+  /// How long a rebuild in place of a strict perspective (<see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/>)
+  /// holds each batch of streams it rewrites (#2788, <see cref="IPerspectiveRebuildHolds"/>). The hold is released when
+  /// the batch's cursors are written; this bounds how long a worker waits on a rebuild that stopped. A batch that takes
+  /// longer loses its hold, and its streams fail rather than write over a worker that resumed. Default 2 minutes.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  public TimeSpan StrictHoldTimeout { get; set; } = TimeSpan.FromMinutes(2);
 }

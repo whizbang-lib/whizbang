@@ -174,6 +174,8 @@ internal static class ReceivedInboxMessageBuilder {
       MessageType = messageTypeName,
       SourceServiceId = envelope.SourceServiceId,
       SourceCommitSequence = envelope.SourceCommitSequence,
+      // #2800: the version the origin appended the event at, which places an event that arrived before its stamp.
+      SourceStreamVersion = envelope.SourceStreamVersion,
       PredecessorCommitSequence = waitMilliseconds is null ? null : jsonEnvelope.PredecessorCommitSequence,
       PredecessorWaitMilliseconds = waitMilliseconds,
       Priority = priority,

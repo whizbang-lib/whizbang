@@ -1,0 +1,185 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Data.Postgres;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
+
+/// <summary>
+/// A function redefined by more than one migration ends with a definition that carries every redefinition's change. Each
+/// migration replaces a function whole, and migrations apply in number order, so when two branches each copy a function
+/// from the same earlier definition and change it, the higher-numbered copy wins and the other branch's change is gone
+/// with no error anywhere (two bundles hit this: the claim functions in #2555/#2558, and the integrity and sequencing
+/// bundle, where the derived-id refusal's copies of the event store chain would have dropped the stream version queued
+/// perspective work carries).
+/// </summary>
+/// <remarks>
+/// <para>
+/// Reading the files cannot say which definition "wins" by intent, but it can say which definition each one was copied
+/// from: the earlier one it is most similar to. A change on the final definition's own line of descent was seen by every
+/// later author, who may undo it on purpose. A change on any other line was never seen, and must be in the final
+/// definition (see <see cref="FunctionRedefinitionLineage"/> for how a change is matched).
+/// </para>
+/// <para>
+/// The rule applies from <see cref="FIRST_GUARDED_MIGRATION"/>: the definitions before it are history, some of it changed
+/// on purpose by a migration copied from an older definition. From it on, a redefinition copies the function's current
+/// last word, which is also the only way a deliberate removal passes.
+/// </para>
+/// </remarks>
+/// <docs>operations/infrastructure/migrations#a-redefinition-copies-the-last-word</docs>
+[Category("Migrations")]
+[Category("Shard3")]
+public class RedefinedFunctionsCarryEveryBranchTests {
+  /// <summary>The first migration the rule applies to: the first after the history it found already in place.</summary>
+  public const int FIRST_GUARDED_MIGRATION = 905;
+
+  private const string BASE = """
+    CREATE OR REPLACE FUNCTION __SCHEMA__.fn(p_id UUID) RETURNS VOID AS $$
+    BEGIN
+      INSERT INTO t (id, a) VALUES (p_id, 1);
+      UPDATE t SET b = 2 WHERE id = p_id;
+    END;
+    $$ LANGUAGE plpgsql;
+    """;
+
+  // Branch one adds a statement; branch two adds a column. Both copy BASE.
+  private const string BRANCH_ONE = """
+    CREATE OR REPLACE FUNCTION __SCHEMA__.fn(p_id UUID) RETURNS VOID AS $$
+    BEGIN
+      INSERT INTO t (id, a) VALUES (p_id, 1);
+      UPDATE t SET b = 2 WHERE id = p_id;
+      PERFORM __SCHEMA__.branch_one_audit(p_id);
+    END;
+    $$ LANGUAGE plpgsql;
+    """;
+
+  private const string BRANCH_TWO = """
+    CREATE OR REPLACE FUNCTION __SCHEMA__.fn(p_id UUID) RETURNS VOID AS $$
+    BEGIN
+      INSERT INTO t (id, a, branch_two_version) VALUES (p_id, 1, 7);
+      UPDATE t SET b = 2 WHERE id = p_id;
+    END;
+    $$ LANGUAGE plpgsql;
+    """;
+
+  private const string BOTH = """
+    CREATE OR REPLACE FUNCTION __SCHEMA__.fn(p_id UUID) RETURNS VOID AS $$
+    BEGIN
+      -- merged: both branches' changes
+      INSERT INTO t (id, a, branch_two_version) VALUES (p_id, 1, 7);
+      UPDATE t SET b = 2 WHERE id = p_id;
+      PERFORM __SCHEMA__.branch_one_audit(p_id);
+    END;
+    $$ LANGUAGE plpgsql;
+    """;
+
+  private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>
+    FunctionRedefinitionLineage.LostChanges(migrations, 900);
+
+  [Test]
+  public async Task TwoBranchesCopyingTheSameDefinition_TheLaterDropsTheEarliersChange_IsReportedAsync() {
+    var lost = _lost(("100_Base", BASE), ("901_BranchOne", BRANCH_ONE), ("902_BranchTwo", BRANCH_TWO));
+
+    await Assert.That(lost.Count).IsEqualTo(1);
+    await Assert.That(lost[0].Function).IsEqualTo("fn");
+    await Assert.That(lost[0].Migration).IsEqualTo("901_BranchOne");
+    await Assert.That(lost[0].FinalMigration).IsEqualTo("902_BranchTwo");
+    await Assert.That(lost[0].Fragment).Contains("branch_one_audit");
+    await Assert.That(lost[0].ToString()).Contains("does not descend from it");
+  }
+
+  [Test]
+  public async Task AChangeToALineTheOtherBranchAlsoRewrote_IsReportedByTheTokensItGainedAsync() {
+    // Branch two's rewrite of the insert loses to a copy of BASE that only adds branch one's statement.
+    var lost = _lost(("100_Base", BASE), ("901_BranchTwo", BRANCH_TWO), ("902_BranchOne", BRANCH_ONE));
+
+    // The rewrite gained two runs of tokens: the column and its value. Each is a lost change.
+    await Assert.That(lost.Select(l => l.Fragment)).IsEquivalentTo(["branch_two_version", "7"]);
+    await Assert.That(lost.Select(l => l.Migration).Distinct()).IsEquivalentTo(["901_BranchTwo"]);
+  }
+
+  [Test]
+  public async Task AMergedRedefinitionCarryingBothChanges_LosesNothingAsync() {
+    var lost = _lost(("100_Base", BASE), ("901_BranchOne", BRANCH_ONE), ("902_BranchTwo", BRANCH_TWO), ("903_Both", BOTH));
+
+    await Assert.That(lost).IsEmpty();
+  }
+
+  [Test]
+  public async Task AChangeUndoneByADescendant_IsDeliberate_AndNotReportedAsync() {
+    // 902 copies 901 (its author saw the statement) and takes it out again.
+    var lost = _lost(("100_Base", BASE), ("901_BranchOne", BRANCH_ONE), ("902_Undo", BASE));
+
+    await Assert.That(lost).IsEmpty();
+  }
+
+  [Test]
+  public async Task ARemovalTheFinalDefinitionStillHas_IsReportedAsync() {
+    const string removesUpdate = """
+      CREATE OR REPLACE FUNCTION __SCHEMA__.fn(p_id UUID) RETURNS VOID AS $$
+      BEGIN
+        INSERT INTO t (id, a) VALUES (p_id, 1);
+      END;
+      $$ LANGUAGE plpgsql;
+      """;
+    var lost = _lost(("100_Base", BASE), ("901_RemovesUpdate", removesUpdate), ("902_BranchOne", BRANCH_ONE));
+
+    await Assert.That(lost.Count).IsEqualTo(1);
+    await Assert.That(lost[0].Fragment).StartsWith("removed:");
+  }
+
+  [Test]
+  public async Task AFunctionNewInTheGuardedRange_ComparesItsRedefinitionsWithEachOtherAsync() {
+    // No definition below the floor: 902 and 903 both copy 901, and 903 drops 902's statement.
+    var lost = _lost(("901_New", BASE), ("902_BranchOne", BRANCH_ONE), ("903_BranchTwo", BRANCH_TWO));
+
+    await Assert.That(lost.Count).IsEqualTo(1);
+    await Assert.That(lost[0].Migration).IsEqualTo("902_BranchOne");
+  }
+
+  [Test]
+  public async Task OneRedefinitionInTheGuardedRange_HasNothingToLoseAsync() {
+    var lost = _lost(("100_Base", BASE), ("800_BranchOne", BRANCH_ONE), ("901_BranchTwo", BRANCH_TWO));
+
+    await Assert.That(lost).IsEmpty().Because("800 is history below the floor; only 901 redefines in the guarded range");
+  }
+
+  [Test]
+  public async Task CommentsWhitespaceAndDynamicTemplates_AreNotChangesAsync() {
+    const string dynamicTemplate = """
+      DO $do$ BEGIN EXECUTE format('CREATE OR REPLACE FUNCTION %I.fn(p_id UUID) RETURNS VOID AS $f$ BEGIN END; $f$ LANGUAGE plpgsql', 'x'); END $do$;
+      """;
+    var definitions = FunctionRedefinitionLineage.DefinitionsByFunction([("901_Dynamic", dynamicTemplate)]);
+    await Assert.That(definitions.ContainsKey("fn")).IsFalse();
+
+    // The merge carries branch one's statement rewrapped over two lines and under a comment: still carried.
+    var rewrapped = BOTH.Replace("PERFORM __SCHEMA__.branch_one_audit(p_id);",
+      "-- a note about it\n  PERFORM __SCHEMA__.branch_one_audit(\n      p_id);", StringComparison.Ordinal);
+    var lost = _lost(("100_Base", BASE), ("901_BranchOne", BRANCH_ONE), ("902_BranchTwo", BRANCH_TWO), ("903_Both", rewrapped));
+    await Assert.That(lost).IsEmpty();
+  }
+
+  [Test]
+  public async Task WithinOneFile_TheLastDefinitionCountsAsync() {
+    var definitions = FunctionRedefinitionLineage.DefinitionsByFunction([("901_Twice", BASE + "\n" + BRANCH_ONE)]);
+
+    await Assert.That(definitions["fn"].Count).IsEqualTo(1);
+    await Assert.That(string.Join(' ', definitions["fn"][0].Lines)).Contains("branch_one_audit");
+  }
+
+  // ── the rule, over the migrations this library ships ──────────────────────
+
+  [Test]
+  public async Task EveryFunctionRedefinedMoreThanOnce_FinalDefinitionCarriesEveryRedefinitionsChangeAsync() {
+    var migrations = new PostgresMigrationProvider().GetMigrations().Select(m => (m.Name, m.Sql)).ToList();
+
+    var lost = FunctionRedefinitionLineage.LostChanges(migrations, FIRST_GUARDED_MIGRATION);
+
+    await Assert.That(lost).IsEmpty()
+      .Because("a redefinition copies the function's last word, carrying every earlier migration's change; these were dropped:\n"
+               + string.Join('\n', lost));
+  }
+}

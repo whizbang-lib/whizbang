@@ -32,6 +32,24 @@ internal sealed record ArchiveChunkLine(
   [property: JsonPropertyName("origin_commit_sequence")] long? OriginCommitSequence,
   [property: JsonPropertyName("insert_order")] long? InsertOrder) {
 
+  /// <summary>
+  /// #2800: the version the event's origin appended it at. Absent from a line an older release wrote, which reads as
+  /// null; an older reader skips it. Left out when null, so a line without one encodes to the bytes, and the object to the
+  /// name, an older release wrote for it.
+  /// </summary>
+  [JsonPropertyName("origin_stream_version")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public long? OriginStreamVersion { get; init; }
+
+  /// <summary>
+  /// #2832: the fingerprint of the inputs the event's id was derived from, so a restored event is compared like a hot
+  /// one. Absent from a line an older release wrote, and from one whose id was minted, which read as null; left out when
+  /// null, so such a line encodes to the bytes an older release wrote.
+  /// </summary>
+  [JsonPropertyName("derivation_fingerprint")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public int? DerivationFingerprint { get; init; }
+
   /// <summary>The event as <see cref="IArchiveStore.ReadAsync"/> returns it.</summary>
   public ArchivedEvent ToArchivedEvent() =>
     new(EventId, StreamId, Version, EventType, EventData, Metadata) {
@@ -43,6 +61,7 @@ internal sealed record ArchiveChunkLine(
       CommitSequence = CommitSequence,
       OriginServiceId = OriginServiceId,
       OriginCommitSequence = OriginCommitSequence,
+      OriginStreamVersion = OriginStreamVersion,
     };
 }
 

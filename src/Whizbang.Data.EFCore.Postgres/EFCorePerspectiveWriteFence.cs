@@ -34,6 +34,39 @@ internal static partial class EFCorePerspectiveWriteFence {
         PgIdentifier.QualifyPrefix(EFCoreWorkCoordinator<DbContext>.ResolveSchema(context.Model, typeof(OutboxRecord), logger: null)), tenures)
       : null;
 
+  /// <summary>#2788: the framework schema as a statement prefix, for the cursor fence's functions.</summary>
+  internal static string PrefixOf(DbContext context) =>
+    PgIdentifier.QualifyPrefix(EFCoreWorkCoordinator<DbContext>.ResolveSchema(context.Model, typeof(OutboxRecord), logger: null));
+
+  /// <summary>
+  /// #2788: holds the row's cursor at the generation in scope (<see cref="PerspectiveCursorFences.For"/>), in the context's
+  /// transaction, for the write path that cannot carry it in its own statement (the change-tracker write); nothing for a
+  /// row with no fence in scope.
+  /// </summary>
+  /// <exception cref="PerspectiveCursorMovedException">The cursor moved on.</exception>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "The schema prefix cannot be a bind parameter, so it is interpolated; it is built by PgIdentifier, which doubles any embedded quote. Every value is a bound parameter.")]
+  internal static async Task HoldCursorAsync(DbContext context, Guid streamId, CancellationToken cancellationToken) {
+    if (PerspectiveCursorFences.For(streamId) is not { } fence) {
+      return;
+    }
+    var connection = (NpgsqlConnection)context.Database.GetDbConnection();
+    await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      await using var cmd = connection.CreateCommand();
+      cmd.Transaction = (NpgsqlTransaction)context.Database.CurrentTransaction!.GetDbTransaction();
+      cmd.CommandText = "SELECT " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(PrefixOf(context), "@s", "@n", "@g", "@h");
+      cmd.Parameters.Add(new NpgsqlParameter("s", streamId));
+      cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.PerspectiveParameter("n", fence));
+      cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.GenerationParameter("g", fence));
+      cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.HolderParameter("h", fence));
+      _ = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    } catch (PostgresException ex) when (Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.IsMoved(ex)) {
+      throw new PerspectiveCursorMovedException(streamId, fence.PerspectiveName, ex);
+    } finally {
+      await context.Database.CloseConnectionAsync().ConfigureAwait(false);
+    }
+  }
+
   /// <summary>Whether a write of <paramref name="streamId"/> on <paramref name="context"/> is fenced: its stream has work in flight.</summary>
   internal static bool Holds(DbContext context, Guid streamId) => Of(context)?.TenureOf(streamId) is not null;
 

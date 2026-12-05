@@ -113,6 +113,8 @@ public static class MessageEnvelopeExtensions {
       Version = jsonEnvelope.Version,
       SourceServiceId = jsonEnvelope.SourceServiceId,   // the producer's origin survives reconstruction (#1029)
       SourceCommitSequence = jsonEnvelope.SourceCommitSequence,
+      SourceStreamVersion = jsonEnvelope.SourceStreamVersion,   // #2800
+      DerivationFingerprint = jsonEnvelope.DerivationFingerprint,   // #2832
       CausedByServiceId = jsonEnvelope.CausedByServiceId,
       CausedByCommitSequence = jsonEnvelope.CausedByCommitSequence,
     };
@@ -158,6 +160,8 @@ public static class MessageEnvelopeExtensions {
       Version = jsonEnvelope.Version,
       SourceServiceId = jsonEnvelope.SourceServiceId,   // the producer's origin survives reconstruction (#1029)
       SourceCommitSequence = jsonEnvelope.SourceCommitSequence,
+      SourceStreamVersion = jsonEnvelope.SourceStreamVersion,   // #2800
+      DerivationFingerprint = jsonEnvelope.DerivationFingerprint,   // #2832
       CausedByServiceId = jsonEnvelope.CausedByServiceId,
       CausedByCommitSequence = jsonEnvelope.CausedByCommitSequence,
     };

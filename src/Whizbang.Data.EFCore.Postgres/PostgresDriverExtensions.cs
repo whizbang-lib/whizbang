@@ -119,6 +119,11 @@ public static class PostgresDriverExtensions {
                 (Microsoft.EntityFrameworkCore.DbContext)sp.GetRequiredService(dbContextType),
                 sp.GetService<ILogger<EFCorePostgresPerspectiveCheckpointCompleter>>()));
 
+        // TURNKEY: Register IPerspectiveRebuildHolds (#2788), so a rebuild in place of a perspective that never shows a
+        // stale order holds the streams it rewrites. Over the core's null default, which refuses such a rebuild.
+        selector.Services.TryAddScopedOverNullDefault<IPerspectiveRebuildHolds>(sp =>
+            new EFCorePerspectiveRebuildHolds((Microsoft.EntityFrameworkCore.DbContext)sp.GetRequiredService(dbContextType)));
+
         // TURNKEY: Register IPerspectiveWriteSink, the write seam of set-based perspective writes (#2246): a batch's
         // prepared rows are written with one statement per table and shape over the consumer's DbContext. TryAdd,
         // so a service's own sink still wins.
@@ -471,6 +476,12 @@ public static class PostgresDriverExtensions {
         // runs any more (#2601): not registered here and named by no association row. Opt out under
         // Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:Enabled.
         // <docs>fundamentals/perspectives/rewind#perspectives-no-longer-registered</docs>
+        // #2811: the maintenance step that queues the work carrying a rewind flag no queued work carries.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.FlaggedRewindCarryStep>(
+          global::Whizbang.Core.Workers.FlaggedRewindCarryStep.FromServices));
+        // #2810, Transitional: remove before 1.0. The one-time replay-order catch-up (declares by default, capped per pass).
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReplayOrderCatchUpStep>(
+          ReplayOrderCatchUpStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, UnregisteredPerspectiveCleanupStep>(
           UnregisteredPerspectiveCleanupStep.FromServices));
         // TURNKEY: the maintenance step that re-attributes stored events recorded under an origin that does not own their
@@ -638,11 +649,16 @@ public static class PostgresDriverExtensions {
             sp.GetService<WorkCoordinatorGate>()));
         // The partition count every arrival is stored with: ClaimWorkerOptions is its one source, and a recovered
         // outbox or perspective row re-enters its store with it (#1722).
-        selector.Services.TryAddScoped<IDeadLetterRecoveryService>(sp =>
-          new EFCoreDeadLetterRecoveryService<Microsoft.EntityFrameworkCore.DbContext>(
+        selector.Services.TryAddScoped<IDeadLetterRecoveryService>(sp => {
+          var recovery = new EFCoreDeadLetterRecoveryService<Microsoft.EntityFrameworkCore.DbContext>(
             (Microsoft.EntityFrameworkCore.DbContext)sp.GetRequiredService(dbContextType),
             sp.GetService<WorkCoordinatorGate>(),
-            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount));
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount);
+          // #2832: a recovery refused again as a derived-id collision is counted and logged like any other refusal.
+          recovery.ReportCollisionsTo(sp.GetService<WorkCoordinatorMetrics>(),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope>>());
+          return recovery;
+        });
 
         // TURNKEY: DbContext-backed fallback so the LISTEN/NOTIFY listener + commit-order
         // stamper + app-signal channel use the same connection string EF Core already has,

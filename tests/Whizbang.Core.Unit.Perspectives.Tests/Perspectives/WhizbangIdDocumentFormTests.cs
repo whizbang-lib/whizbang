@@ -195,6 +195,11 @@ public class WhizbangIdDocumentFormTests {
   }
 
   /// <summary>The bytes this thread allocates reading the form <paramref name="reads"/> times, after one warm read.</summary>
+  /// <remarks>
+  /// Compiled fully optimized once, at entry: a tiered loop of this length is replaced on the stack mid-loop, and that
+  /// compilation runs on this thread, where any type it loads is counted against the read it interrupts.
+  /// </remarks>
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
   private static long _allocatedReading(int reads) {
     var open = WhizbangIdDocumentForm.WritesUuidString;
     var before = GC.GetAllocatedBytesForCurrentThread();

@@ -218,6 +218,95 @@ public class DispatchSurfaceDerivedIdentityComponentTests {
       .Because($"{row}: three items are three messages, each at its own position in the handling");
   }
 
+  /// <summary>
+  /// The probes that write an outbox copy, one test case each: the event paths. A command of this harness is handled by its
+  /// own domain and stored nowhere, so the command paths are proved by the cascaded and sent command tests below, with a
+  /// command another service owns.
+  /// </summary>
+  public static IEnumerable<Func<Row>> OutboxRows() => _rows
+    .Where(static row => row.WithOutbox && (row.Signature.StartsWith("Publish", StringComparison.Ordinal)
+      || row.Scenario.StartsWith("an event", StringComparison.Ordinal)))
+    .Select(static row => (Func<Row>)(() => row));
+
+  [Test]
+  [MethodDataSource(nameof(OutboxRows))]
+  public async Task InsideAHandling_EveryStoredCopyCarriesItsDerivationFingerprint_AndARedeliveryTheSameAsync(Row row) {
+    var source = (Guid)TrackedGuid.New();
+
+    var firstRun = await _storedCopiesAsync(row, _handling(source));
+    var redelivery = await _storedCopiesAsync(row, _handling(source));
+
+    foreach (var (id, fingerprint) in firstRun) {
+      await Assert.That(fingerprint.HasValue).IsTrue()
+        .Because($"{row}: copy {id} has a derived id, so its store must be able to tell a retry from a collision (#2832)");
+    }
+    await Assert.That(redelivery).IsEquivalentTo(firstRun, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because($"{row}: a redelivery derives from the same inputs, so its copies must read as the same emissions");
+  }
+
+  [Test]
+  [MethodDataSource(nameof(OutboxRows))]
+  public async Task OutsideAHandling_NoStoredCopyCarriesAFingerprintAsync(Row row) {
+    var copies = await _storedCopiesAsync(row, handling: null);
+
+    await Assert.That(copies.Where(static c => c.Fingerprint is not null).ToList()).IsEmpty()
+      .Because($"{row}: a minted id was derived from nothing; its store deduplicates it as before");
+  }
+
+  [Test]
+  public async Task CascadeMessageAsync_AnEventInAHandling_CarriesTheFingerprintOfItsEmissionAsync() {
+    var dispatcher = _build(withOutbox: true, out var outbox, out var serviceName);
+    var source = (Guid)TrackedGuid.New();
+
+    await dispatcher.CascadeMessageAsync(new DsEvent((Guid)TrackedGuid.New()), _handling(source), DispatchModes.Outbox);
+
+    var stored = outbox!.QueuedOf(typeof(DsEvent)).Single();
+    var id = EmissionIdentity.Derive(source, serviceName, HANDLER, TypeNameFormatter.Format(typeof(DsEvent)), 0, out var fingerprint);
+    await Assert.That(stored.MessageId).IsEqualTo(id);
+    await Assert.That(stored.Envelope.DerivationFingerprint).IsEqualTo(fingerprint);
+  }
+
+  [Test]
+  public async Task OutboxRows_ProbeEveryEventPathOfTheSurfaceAsync() {
+    var probed = OutboxRows().Select(static row => row().ToString()).ToList();
+
+    // Three single publishes, four batch publishes, the send of an event and the cascade of an event. A probe row added
+    // for a path that stores an event raises this count; a selection that silently shrinks lowers it.
+    await Assert.That(probed.Count).IsEqualTo(9)
+      .Because("the fingerprint lock must cover every publish row and every row that stores an event, or it proves nothing");
+  }
+
+  [Test]
+  public async Task CascadeMessageAsync_ACommandForAnotherServiceInAHandling_CarriesTheFingerprintOfItsSendAsync() {
+    var dispatcher = _build(withOutbox: true, out var outbox, out var serviceName);
+    var source = (Guid)TrackedGuid.New();
+
+    await dispatcher.CascadeMessageAsync(new DsCascadedCommand((Guid)TrackedGuid.New()), _handling(source), DispatchModes.Outbox);
+
+    var stored = outbox!.QueuedOf(typeof(DsCascadedCommand)).Single();
+    var id = SentMessageIdentity.Derive(source, serviceName, HANDLER, TypeNameFormatter.Format(typeof(DsCascadedCommand)), 0, out var fingerprint);
+    await Assert.That(stored.MessageId).IsEqualTo(id);
+    await Assert.That(stored.Envelope.DerivationFingerprint).IsEqualTo(fingerprint)
+      .Because("a command sent to another service is deduplicated by its inbox; a collision there must be told from a redelivery");
+  }
+
+  [Test]
+  public async Task SendAsync_ACommandForAnotherServiceInAHandling_CarriesTheFingerprintOfItsSend_AndOutsideNoneAsync() {
+    var dispatcher = _build(withOutbox: true, out var outbox, out var serviceName);
+    var source = (Guid)TrackedGuid.New();
+
+    using (ReceptorHandling.Enter(_handling(source))) {
+      await dispatcher.SendAsync(new DsCascadedCommand((Guid)TrackedGuid.New()));
+    }
+    await dispatcher.SendAsync(new DsCascadedCommand((Guid)TrackedGuid.New()));
+
+    var stored = outbox!.QueuedOf(typeof(DsCascadedCommand));
+    SentMessageIdentity.Derive(source, serviceName, HANDLER, TypeNameFormatter.Format(typeof(DsCascadedCommand)), 0, out var fingerprint);
+    await Assert.That(stored.Count).IsEqualTo(2);
+    await Assert.That(stored[0].Envelope.DerivationFingerprint).IsEqualTo(fingerprint);
+    await Assert.That(stored[1].Envelope.DerivationFingerprint).IsNull().Because("outside a handling the id is minted");
+  }
+
   [Test]
   public async Task CascadeMessageAsync_ACommandWithASourceEnvelope_StoresItsCopyUnderAnIdDerivedFromThatSourceAsync() {
     var dispatcher = _build(withOutbox: true, out var outbox, out var serviceName);
@@ -252,6 +341,22 @@ public class DispatchSurfaceDerivedIdentityComponentTests {
       ids.AddRange(DerivedSurfaceProbe.Seen(key));
     }
     return ids;
+  }
+
+  private static async Task<List<(Guid Id, int? Fingerprint)>> _storedCopiesAsync(Row row, IMessageEnvelope? handling) {
+    var dispatcher = _build(withOutbox: true, out var outbox);
+    Guid[] keys = [(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()];
+    if (handling is null) {
+      await row.Call(dispatcher, keys);
+    } else {
+      using (ReceptorHandling.Enter(handling)) {
+        await row.Call(dispatcher, keys);
+      }
+    }
+    var copies = outbox!.QueuedOf(typeof(DsCommand)).Concat(outbox.QueuedOf(typeof(DsEvent)))
+      .Select(static m => (m.MessageId, m.Envelope.DerivationFingerprint)).ToList();
+    await Assert.That(copies).IsNotEmpty().Because($"{row} must store a copy to inspect, or the test proves nothing");
+    return copies;
   }
 
   private static IDispatcher _build(bool withOutbox, out PolicyRecordingOutbox? outbox) => _build(withOutbox, out outbox, out _);

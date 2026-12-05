@@ -106,6 +106,22 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   long SourceCommitSequence => 0;
 
   /// <summary>
+  /// #2800: the version the origin's store appended this event at in its stream; null by default (an older producer,
+  /// or a message that is not an event).
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  [JsonPropertyName("sver")]
+  long? SourceStreamVersion => null;
+
+  /// <summary>
+  /// #2832: a fingerprint of the inputs this message's id was derived from; null by default (a minted id, or an older
+  /// producer).
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  [JsonPropertyName("dfp")]
+  int? DerivationFingerprint => null;
+
+  /// <summary>
   /// Slice 26 — optional causality reference (forensic only, not enforced).
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>

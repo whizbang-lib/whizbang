@@ -68,7 +68,9 @@ internal static class OrphanedLifecycleEventsSql {
           FROM {cursorsTable} pc
           JOIN expected x ON x.event_type = e.event_type AND x.perspective_name = pc.perspective_name
           WHERE pc.stream_id = e.stream_id
-            AND pc.last_event_id >= e.event_id
+            -- #2801: the cursor has passed the event when its own event is at or after the event's place in the stream
+            -- (its version), never by comparing ids. One primary-key probe of the cursor's event.
+            AND (SELECT ce.version FROM {eventStoreTable} ce WHERE ce.event_id = pc.last_event_id) >= e.version
         ) = ec.cnt
       ORDER BY e.created_at
       LIMIT {cap}";

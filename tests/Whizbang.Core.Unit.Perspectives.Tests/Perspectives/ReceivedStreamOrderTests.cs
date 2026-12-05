@@ -109,6 +109,42 @@ public class ReceivedStreamOrderTests {
     await _assertStoredOrderAsync(stream, 1, 2, 3);
   }
 
+  /// <summary>
+  /// #2800: a cascade received before its origin stamped it, stored in its origin's version order with ids that sort by a
+  /// hash. The re-sequence keeps it; by id it would store the stream backward and undo the receive.
+  /// </summary>
+  [Test]
+  public async Task Resequence_UnpositionedEventsStoredInTheirOriginVersionOrder_MovesNothingAsync() {
+    StoredStreamEvent[] stream = [
+      _from(_originA, 9, version: 1) with { OriginStreamVersion = 1 },
+      _from(_originA, 2, version: 2) with { OriginStreamVersion = 2 },
+      _from(_originA, 5, version: 3) with { OriginStreamVersion = 3 }];
+
+    await Assert.That(ReceivedStreamOrder.Resequence(stream)).IsEmpty();
+  }
+
+  [Test]
+  public async Task Resequence_UnpositionedEventsStoredAgainstTheirOriginVersions_AreStoredInThemAsync() {
+    StoredStreamEvent[] stream = [
+      _from(_originA, 1, version: 1) with { OriginStreamVersion = 3 },
+      _from(_originA, 9, version: 2) with { OriginStreamVersion = 1 },
+      _from(_originA, 5, version: 3) with { OriginStreamVersion = 2 }];
+
+    await _assertStoredOrderAsync(stream, 9, 5, 1);
+  }
+
+  /// <summary>#2800: a fill that gives an event the position its version already placed it at changes nothing.</summary>
+  [Test]
+  public async Task FillChangesTheOrder_AFillWhereTheVersionPlacedTheEvent_ChangesNothing_WhateverItsIdAsync() {
+    StoredStreamEvent[] stream = [
+      _from(_originA, 9, version: 1, sequence: 10) with { OriginStreamVersion = 1 },
+      _from(_originA, 1, version: 2) with { OriginStreamVersion = 2 },
+      _from(_originA, 5, version: 3, sequence: 30) with { OriginStreamVersion = 3 }];
+
+    await Assert.That(ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(1)] = 20 })).IsFalse()
+      .Because("the version already placed it between the two; by id it would have gone first");
+  }
+
   [Test]
   public async Task Resequence_ANullStream_IsRefusedAsync() {
     await Assert.That(() => ReceivedStreamOrder.Resequence(null!)).Throws<ArgumentNullException>();

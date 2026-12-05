@@ -79,6 +79,22 @@ public interface IIdentityPreservingComposite : ICompositeEvent {
   IReadOnlyList<long?>? InnerCommitSequences => null;
 
   /// <summary>
+  /// #2800: original origin stream versions, parallel to <see cref="InnerEventIds"/> (same order and count when non-null;
+  /// a null entry is an event with no version). Null list = not carried: the children then carry no version, and their
+  /// commit sequence or id places them as before.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  IReadOnlyList<long?>? InnerStreamVersions => null;
+
+  /// <summary>
+  /// #2832: each child's derivation fingerprint, parallel to <see cref="InnerEventIds"/> (same order and count when
+  /// non-null; a null entry is an event whose id was minted). Null list = not carried: the children then carry none, and
+  /// a receiver deduplicates them as before.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  IReadOnlyList<int?>? InnerDerivationFingerprints => null;
+
+  /// <summary>
   /// The window of origin commit sequences the bundle answers (#2143), echoed from the request; null when the origin did
   /// not say (an origin that predates the field), in which case a bundle that changed nothing marks its buckets as before.
   /// </summary>
@@ -127,6 +143,14 @@ public sealed class RedeliveryComposite
 
   /// <summary>Original origin commit sequences, parallel to <see cref="InnerEventIds"/> (null = not carried).</summary>
   public List<long?>? InnerCommitSequences { get; init; }
+
+  /// <summary>
+  /// #2832: each child's derivation fingerprint as the origin stored it, parallel to <see cref="InnerEventIds"/>, so a
+  /// repaired event is told apart from another emission under its id. Null from an origin that predates the field.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs:PublishAnswer_EachChildCarriesTheDerivationFingerprintItsOriginStoredAsync</tests>
+  public List<int?>? InnerDerivationFingerprints { get; init; }
 
   /// <summary>
   /// The stream the origin stored each child on, parallel to <see cref="InnerPayloads"/> (#1798). Null on a bundle
@@ -221,6 +245,8 @@ public sealed class RedeliveryComposite
   Guid IIdentityPreservingComposite.OriginServiceId => OriginServiceId;
 
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerCommitSequences => InnerCommitSequences;
+
+  IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
 
   RedeliveryAnswerWindow? IIdentityPreservingComposite.AnsweredWindow =>
     AnswersWindow

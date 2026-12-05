@@ -64,11 +64,17 @@ public enum ConcurrentIndexOutcome {
 /// <docs>operations/infrastructure/migrations#indexes-built-after-the-migrations</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ConcurrentIndexBuildTests.cs</tests>
 public static partial class ConcurrentIndexBuild {
+  // The predicate of the indexes over work rows still to be done.
+  private const string PENDING_ROWS = "processed_at IS NULL";
+
   /// <summary>
   /// The framework indexes built this way: the paced backfill's read of one type in commit order (#2092), the
   /// paced repair drain's count of the answers it is waiting for (#2184), and the claim's held-lanes walk over the inbox,
-  /// rebuilt to cover chain_emitted_at in place of 167's index (#2345), and the inbox leases by expiry in place of 162's
-  /// priority-led index, so the claim reads only the leases that ran out (#2345). The first one's predicate also names
+  /// rebuilt to cover chain_emitted_at in place of 167's index (#2345), the inbox leases by expiry in place of 162's
+  /// priority-led index, so the claim reads only the leases that ran out (#2345), and the perspective claim's three
+  /// indexes rebuilt with each queued row's stream version (#2800): the per-stream walk in the stream's version order in
+  /// place of 161's index by id, the ordering probe per perspective in that order in place of 009's (which duplicated the
+  /// unique key), and the window covering the version in place of 157's. The first one's predicate also names
   /// <c>event_type IS NOT NULL</c>, which every row satisfies (the column is NOT NULL) but only a query filtering on the
   /// type implies, so the planner never offers it to a commit-sequence probe that names no type.
   /// </summary>
@@ -77,6 +83,8 @@ public static partial class ConcurrentIndexBuild {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimWorkPlanShapeTests.HeldInbox.cs:ClaimWork_ReofferingHeldInbox_WalksTheCoveringIndex_IndexOnlyAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ConcurrentIndexBuildTests.Replaces.cs:TheHeldLanesIndex_IsRebuiltCovering_AndTheInboxStateKeepsItsIndexCountAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimWorkPlanShapeTests.ExpiredLeases.cs:ClaimWork_RenewingExpiredLeases_ReadsThemThroughTheLeaseOrderIndexAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ConcurrentIndexBuildTests.PerspectiveStreamOrder.cs:ThePerspectiveClaimsIndexes_AreRebuiltWithTheStreamVersion_AndTheQueueKeepsItsIndexCountAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimStreamOrderSqlTests.cs:OnceTheIndexesAreBuilt_TheWalkAndItsProbesReadTheStreamOrderIndexesAsync</tests>
   public static IReadOnlyList<ConcurrentIndexDefinition> FrameworkIndexes { get; } = [
     new ConcurrentIndexDefinition(
       "wh_event_store",
@@ -96,7 +104,7 @@ public static partial class ConcurrentIndexBuild {
       "(instance_id, (CASE WHEN priority <= 99 THEN 0 WHEN priority <= 199 THEN 1 WHEN priority <= 399 THEN 2 ELSE 3 END), "
         + "is_event, ((attempts = 0)), stream_id, received_at, message_id) "
         + "INCLUDE (priority, attempts, partition_number, status, lease_expiry, chain_emitted_at)",
-      "processed_at IS NULL",
+      PENDING_ROWS,
       "Pending inbox rows by holder, priority bucket, kind, class, stream and arrival (#2345): claim_work's held-lanes walk reads every column it tests from here, chain_emitted_at included, so each probe is index-only and a held row it passes over costs no heap page. Replaces idx_inbox_state_held_lanes (167). Built concurrently after the migrations.",
       Replaces: "idx_inbox_state_held_lanes"),
     new ConcurrentIndexDefinition(
@@ -106,6 +114,27 @@ public static partial class ConcurrentIndexBuild {
       "processed_at IS NULL AND instance_id IS NOT NULL",
       "Leased pending inbox rows by lease expiry (#2345): the claim reaches only the leases that ran out, in the order it takes them, for the owner's renewal of its own, acquisition's two expired lanes and the expired guard. Replaces idx_inbox_state_expired (162), whose leading priority key made each of those reads walk every held row of the band. Built concurrently after the migrations.",
       Replaces: "idx_inbox_state_expired"),
+    new ConcurrentIndexDefinition(
+      "wh_perspective_events",
+      "idx_perspective_stream_order",
+      "(stream_id, (COALESCE(stream_version, -1)), event_id)",
+      PENDING_ROWS,
+      "Pending perspective work by stream in the stream's order (#2800): the claim walks a stream by (stream version, id), a row an older instance queued without a version first (versions start at 0). Every read by stream that used idx_perspective_stream_pending (161) is served from here. Replaces it. Built concurrently after the migrations.",
+      Replaces: "idx_perspective_stream_pending"),
+    new ConcurrentIndexDefinition(
+      "wh_perspective_events",
+      "idx_perspective_stream_probe",
+      "(stream_id, perspective_name, (COALESCE(stream_version, -1)), event_id)",
+      PENDING_ROWS,
+      "One perspective's pending work on a stream in the stream's order (#2800): the claim's ordering probe reads the rows of the perspective before one, by (stream version, id), as one range. Replaces idx_perspective_event_order (009), which duplicated the unique key uq_perspective_event, so every read that used it is served by that key. Built concurrently after the migrations.",
+      Replaces: "idx_perspective_event_order"),
+    new ConcurrentIndexDefinition(
+      "wh_perspective_events",
+      "idx_perspective_event_urgency_versioned",
+      "(priority, event_id) INCLUDE (event_work_id, stream_id, perspective_name, instance_id, lease_expiry, scheduled_for, partition_number, stream_version)",
+      PENDING_ROWS,
+      "Pending perspective work by urgency (157), covering each row's stream version (#2800): the claim's window reads the version its ordering probe compares without a heap fetch, so the window stays index-only. Replaces idx_perspective_event_urgency. Built concurrently after the migrations.",
+      Replaces: "idx_perspective_event_urgency"),
   ];
 
   /// <summary>Ensures <paramref name="index"/> exists in <paramref name="schema"/> and is valid, building it concurrently.</summary>

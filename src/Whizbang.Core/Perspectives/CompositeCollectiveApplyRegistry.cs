@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Whizbang.Core.Perspectives;
 
@@ -58,6 +59,9 @@ public static class CollectiveApplyRegistryServiceCollectionExtensions {
   public static IServiceCollection AddCollectiveApplyRegistryContribution<TRegistry>(this IServiceCollection services)
       where TRegistry : class, ICollectiveApplyRegistry {
     ArgumentNullException.ThrowIfNull(services);
+    // #2788: a host with a collective handler refuses at startup a strict perspective whose model it is applied to.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, StrictPerspectiveCollectiveValidator>(
+      static sp => new StrictPerspectiveCollectiveValidator(sp)));
     return services.AddContribution<ICollectiveApplyRegistry, TRegistry>(
       CONTRIBUTION_KEY,
       static registries => new CompositeCollectiveApplyRegistry(registries),

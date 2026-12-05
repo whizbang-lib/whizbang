@@ -76,6 +76,8 @@ public static class OperationalTableRegistry {
     _rolling("wh_archive_restore_requests", OperationalCategory.Queues,
       "Restored requests are removed after the Queues retention; Pending, Restoring and Failed are work and back-pressure, and stay",
       sweptHere: true),
+    _state("wh_archived_carried_candidates",
+      "archived events: received events read from a stream's objects, removed once the stream's last object is read or with its object's manifest row (#2727)"),
     _state("wh_archived_event_positions", "archived events: one row per event archived to an object store, removed with its object's manifest row (#2701)"),
     _state("wh_bootstrap_closure", "configuration: the migration bootstrap marker"),
     _rolling("wh_collective_apply_progress", OperationalCategory.Deliveries, "own retention: collective_apply_progress_retention_days (7)"),
@@ -198,6 +200,8 @@ public static class OperationalTableRegistry {
     _state("wh_read_contracts", "configuration: one row per read model, its read contract view, its store and its deprecated alias (#2773)"),
     _rolling("wh_receptor_handled", OperationalCategory.Deliveries, "own retention: StreamIntegrity:RepairReceptorLookback (7 days), daily partitions"),
     _state("wh_receptor_handled_coverage", "one row: where the handled ledger starts"),
+    // Transitional (#2810): remove before 1.0, with migration 917.
+    _state("wh_replay_order_catch_up", "one row: the replay-order catch-up walk's progress (#2810, transitional)"),
     _rolling("wh_request_response", OperationalCategory.Queues,
       "own expiry: RequestResponseExpiryStep removes records past expires_at every maintenance cycle (#2359)"),
     _state("wh_role_assignments", "roles"),

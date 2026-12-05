@@ -60,7 +60,7 @@ public class StreamDispositionStepTests {
     // #1740: the end-of-life policies.
     public IReadOnlyList<StreamPolicyCandidate> Candidates { get; init; } = [];
     public List<(IReadOnlyList<StreamEndOfLifePolicy> Policies, DateTimeOffset Now, int Limit)> CandidateQueries { get; } = [];
-    public StreamDispositionReadiness CandidateReadiness { get; init; } = StreamDispositionReadiness.Ready;
+    public StreamDispositionReadiness CandidateReadiness { get; set; } = StreamDispositionReadiness.Ready;
     public List<IReadOnlyList<Guid>> ReadinessQueries { get; } = [];
     public bool SealSucceeds { get; init; } = true;
     public List<(Guid Stream, long LastVersion, string Reason, DateTimeOffset Now)> Seals { get; } = [];
@@ -804,8 +804,45 @@ public class StreamDispositionStepTests {
     await Assert.That(h.Log).DoesNotContain("before")
       .Because("closing the books destroys nothing: the predecessor is sealed whole, and its own disposition runs the gates and the hook later");
     await Assert.That(truncator!.Calls).IsEmpty().Because("a version cap whose action closes the books closes them instead of cutting the prefix");
-    await Assert.That(h.Ledger.ReadinessQueries.SelectMany(q => q)).DoesNotContain(_stream);
+    await Assert.That(h.Ledger.ReadinessQueries).Count().IsEqualTo(1)
+      .Because("#2808: the stream is asked in the one readiness read the cycle makes, for whether it waits for a replay");
     await Assert.That(h.Ledger.Moved).IsEmpty();
+  }
+
+  [Test]
+  public async Task CloseBooks_WhileTheStreamAwaitsItsReplay_DoesNotAskTheHandler_DefersIt_AndAsksItOnceTheWaitClearsAsync() {
+    var handler = new ClosingHandler();
+    var closer = new Closer();
+    var h = _harness(lifecycle: _policies(StreamLifecycleAction.CloseBooks), due: [], candidates: [_candidate()],
+      candidateReadiness: StreamDispositionReadiness.AwaitingReplay, closingHandler: handler, closer: closer);
+
+    await h.RunAsync();
+    var askedWhileWaiting = handler.Asked.Count;
+    var deferredWhileWaiting = h.Ledger.Moved.ToList();
+    h.Ledger.CandidateReadiness = StreamDispositionReadiness.Ready;
+    await h.RunAsync();
+
+    await Assert.That(askedWhileWaiting).IsEqualTo(0)
+      .Because("the handler is application code; asking it for books the closer would refuse is cost and side effects for nothing (#2808)");
+    await Assert.That(deferredWhileWaiting).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))])
+      .Because("the stream is offered again after the backoff, not asked every cycle");
+    await Assert.That(h.Logger.Entries.Count(e => e.Message.Contains(nameof(StreamDispositionReadiness.AwaitingReplay), StringComparison.Ordinal)))
+      .IsEqualTo(1);
+    await Assert.That(handler.Asked).Count().IsEqualTo(1).Because("once nothing waits, the books close as before");
+    await Assert.That(closer.Calls).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task CloseBooks_OfAStreamAPerspectiveOwesOrAHoldCovers_StillClosesThem_SinceClosingDestroysNothingAsync() {
+    var handler = new ClosingHandler();
+    var closer = new Closer();
+    var h = _harness(lifecycle: _policies(StreamLifecycleAction.CloseBooks), due: [], candidates: [_candidate()],
+      candidateReadiness: StreamDispositionReadiness.Blocked, closingHandler: handler, closer: closer);
+
+    await h.RunAsync();
+
+    await Assert.That(closer.Calls).Count().IsEqualTo(1)
+      .Because("only the replay wait stops a close: the destruction gates guard the predecessor's own later disposition");
   }
 
   [Test]

@@ -22,11 +22,17 @@ namespace Whizbang.Core.Messaging;
 /// <strong>Layout:</strong> the shared derived layout (see <see cref="DerivedIdentity"/>): the source message
 /// id's first 80 bits (its millisecond and monotonic counter), then the emission's ordinal, then SHA-256 over the
 /// UTF-8 canonical string <c>whizbang.emission.v2\n{source}\n{service}\n{handler}\n{emittedType}\n{ordinal}</c>.
-/// Derived ids therefore sort in the order of the handlings they came from, and a handling's emissions sort in
-/// the order it produced them, which is the order events on one stream are versioned and applied in. RFC 9562 lets
-/// a v7 id fill its non-timestamp bits with implementation-chosen data; deriving them from the handling is what
-/// makes the id repeatable, and the version stays 7 so every consumer that requires time-ordered ids accepts a
-/// derived id exactly like a minted one.
+/// RFC 9562 lets a v7 id fill its non-timestamp bits with implementation-chosen data; deriving them from the handling
+/// is what makes the id repeatable, and the version stays 7 so every consumer that requires a v7 id accepts a derived
+/// id exactly like a minted one, and the store's indexes keep their locality.
+/// </para>
+/// <para>
+/// <strong>An id is identity, never a stream position (#2801).</strong> A derived id keeps its source's first 80 bits
+/// and replaces the source's ordinal with its own, so every level of a cascade shares its root's prefix, and ids derived
+/// by different nested handlings (each counting its ordinals from zero) sort by their hash bits, which are random. Only
+/// one handling's own emissions sort by their ordinal. The order of a stream is its versions: the version each event is
+/// appended at in emission order where it is written, and, where it is received, its origin's commit sequence, then the
+/// version its origin appended it at (#2800); the id is only the last-resort tie-break.
 /// </para>
 /// <para>
 /// The five inputs are the ones that make an emission unique within a fleet: the source message
@@ -53,7 +59,12 @@ public static class EmissionIdentity {
   /// <returns>A UUIDv7-shaped id that is identical for identical inputs.</returns>
   /// <exception cref="ArgumentException">The source message id is empty.</exception>
   /// <exception cref="ArgumentOutOfRangeException">The ordinal is negative.</exception>
-  public static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal) {
+  public static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal) =>
+    Derive(sourceMessageId, serviceName, handlerName, emittedTypeName, ordinal, out _);
+
+  /// <summary>Derives the id <see cref="Derive(Guid, string, string?, string, int)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal,
+      out int fingerprint) {
     if (sourceMessageId == Guid.Empty) {
       throw new ArgumentException("A deterministic emission id needs the source message it was emitted from.", nameof(sourceMessageId));
     }
@@ -69,7 +80,7 @@ public static class EmissionIdentity {
       emittedTypeName, "\n",
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    return DerivedIdentity.FromCanonical(sourceMessageId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(sourceMessageId, ordinal, canonical, out fingerprint);
   }
 }
 

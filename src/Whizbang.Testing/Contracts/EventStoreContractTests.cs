@@ -269,6 +269,43 @@ public abstract class EventStoreContractTests {
     await Assert.That(events).Count().IsGreaterThanOrEqualTo(1);
   }
 
+  /// <summary>
+  /// #2801: a stream is read in the order it was written, and "after an event" is after that event's place in it, never
+  /// after its id. An id is identity: ids derived inside one cascade sort by a hash, so here every id sorts against the
+  /// order the events were appended in.
+  /// </summary>
+  [Test]
+  public async Task ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync() {
+    var eventStore = await CreateEventStoreAsync();
+    var streamId = (Guid)TrackedGuid.New();
+    var ids = Enumerable.Range(0, 3).Select(_ => Guid.CreateVersion7()).OrderDescending().ToArray();
+    var envelopes = ids.Select(id => _withId(_createTestEnvelope(streamId, EVENT_1_PAYLOAD), id)).ToArray();
+    foreach (var envelope in envelopes) {
+      await eventStore.AppendAsync(streamId, envelope);
+    }
+
+    var all = new List<Guid>();
+    await foreach (var evt in eventStore.ReadAsync<TestEvent>(streamId, fromEventId: null)) {
+      all.Add(evt.MessageId.Value);
+    }
+    var afterFirst = new List<Guid>();
+    await foreach (var evt in eventStore.ReadAsync<TestEvent>(streamId, fromEventId: ids[0])) {
+      afterFirst.Add(evt.MessageId.Value);
+    }
+
+    await Assert.That(string.Join(",", all)).IsEqualTo(string.Join(",", ids))
+      .Because("the order the stream was written in; the ids sort the other way");
+    await Assert.That(string.Join(",", afterFirst)).IsEqualTo(string.Join(",", ids[1..]))
+      .Because("after the first event is the two written after it, though both ids sort below its own");
+  }
+
+  private static MessageEnvelope<TestEvent> _withId(MessageEnvelope<TestEvent> envelope, Guid id) => new() {
+    MessageId = MessageId.From(id),
+    Payload = envelope.Payload,
+    Hops = envelope.Hops,
+    DispatchContext = envelope.DispatchContext,
+  };
+
   [Test]
   public async Task ReadAsync_ByEventId_EmptyStream_ShouldReturnEmptyAsync() {
     // Arrange

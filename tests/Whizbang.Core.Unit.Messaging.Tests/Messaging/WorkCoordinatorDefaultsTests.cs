@@ -1357,6 +1357,27 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ComputeStreamDigestsWindowedForStreamsAsync_WithoutProviderSupport_CannotFoldAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var folded = await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(null, 0, 1, [], TimeSpan.Zero);
+
+    await Assert.That(folded).IsNull()
+      .Because("#2815: an engine that cannot fold a window by stream says so, and the origin answers every stream, paged");
+  }
+
+  [Test]
+  public async Task IntegrityProveRecheckWindowAsync_WithoutProviderSupport_ProvesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var outcome = await coordinator.IntegrityProveRecheckWindowAsync(
+      new IntegrityRecheckWindowProof { OriginServiceId = Guid.Empty, Since = 0, Through = 1 });
+
+    await Assert.That(outcome).IsNull()
+      .Because("#2815: an engine with no ledger proves no slice, so the re-check heals as it did before");
+  }
+
+  [Test]
   public async Task IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
     var at = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);

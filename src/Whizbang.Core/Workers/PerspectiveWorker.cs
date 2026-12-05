@@ -1216,12 +1216,51 @@ public partial class PerspectiveWorker(
 
       var rewinds = new StartupRewindSet(rewindCursors);
       PerspectiveStartupScanLog.LogStartupRewindScanStarted(_startupScanLog, rewinds.StreamCount, rewinds.ScanTimeCount);
+      // #2811: a flag no queued work carries is rewound only once its trigger is queued. Carried here, so neither mode waits
+      // a maintenance interval for the flags found at startup, and the Blocking barrier below clears as they are rewound.
+      await _carryStartupRewindsAsync(workCoordinator, rewindCursors.Count, ct);
       // Background mode: the consumer loops pick them up and reads do not wait for them.
       return _rewindOptions.StartupRewindMode == RewindStartupMode.Blocking ? rewinds : null;
     } catch (Exception ex) when (ex is not OperationCanceledException and not ObjectDisposedException) {
       PerspectiveStartupScanLog.LogStartupRewindScanError(_startupScanLog, ex);
       return null;
     }
+  }
+
+  /// <summary>
+  /// #2811: carries the flags the startup scan found, in statements of
+  /// <see cref="PerspectiveRewindOptions.MaxFlaggedRewindsCarriedPerPass"/> cursors and no more statements than it takes to
+  /// carry every cursor found, stopping at a statement that carried less than its bound. A flag already carried by a
+  /// queued row is not carried again (the carry takes only flags with nothing pending). A carry that fails is logged and
+  /// leaves the flags to the maintenance pass; the scan's result stands.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Blocking_TheFlagsTheScanFinds_AreCarried_InStatementsOfTheBound_NoMoreThanTheScanFoundAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Background_TheFlagsTheScanFinds_AreCarried_StoppingAtAStatementShortOfTheBoundAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Startup_ACarryThatThrows_IsLogged_AndTheBarrierStillWaitsOnTheScanTimeCursorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Startup_CarriesNothing_WhenRewindsAreOff_OrTheBoundIsZeroAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.FlaggedWithNoQueuedWork.cs:AFlagOnASettledStream_FoundByABlockingStartup_IsRewound_AndTheBarrierOpensWithItClearedAsync</tests>
+  private async Task _carryStartupRewindsAsync(IWorkCoordinator workCoordinator, int found, CancellationToken ct) {
+    long bound = _rewindOptions.MaxFlaggedRewindsCarriedPerPass;
+    if (!_rewindOptions.Enabled || bound <= 0) {
+      return;
+    }
+    var (carried, cleared) = (0, 0);
+    try {
+      for (long statements = 0; statements * bound < found; statements++) {
+        var carry = await workCoordinator.CarryFlaggedRewindsAsync(
+          (int)bound, _rewindOptions.FlaggedRewindCarryRetryInterval, ct).ConfigureAwait(false);
+        (carried, cleared) = (carried + carry.Carried, cleared + carry.Cleared);
+        if (carry.Carried + carry.Cleared < bound) {
+          break;
+        }
+      }
+    } catch (Exception ex) {
+      // Any failure, a stop included: the barrier wait that follows observes a stop itself, and the maintenance pass
+      // carries what this did not.
+      PerspectiveStartupScanLog.LogStartupRewindCarryFailed(_startupScanLog, ex);
+    }
+    FlaggedRewindCarryStep.Report(_startupScanLog, _metrics, new FlaggedRewindCarry(carried, cleared), "startup scan");
   }
 
   /// <summary>
@@ -2503,6 +2542,8 @@ public partial class PerspectiveWorker(
       cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired) ? cursor.RewindTriggerEventId : null);
     // #2788: the generation the drain compares each fetched row's with.
     cache.SetGeneration(cursor.StreamId, cursor.PerspectiveName, cursor.Generation ?? 0);
+    // #2788: whether a rebuild of a strict perspective is rewriting the stream; the drain leaves a held pair.
+    cache.SetHeldByRebuild(cursor.StreamId, cursor.PerspectiveName, cursor.HeldByRebuild);
   }
 
   /// <summary>
@@ -4213,6 +4254,16 @@ public partial class PerspectiveWorker(
       LogSinkEventsNotAppliedHere(_logger, _instanceProvider.ServiceName, byType.Key, byType.Count(), streamId);
     }
   }
+
+  [LoggerMessage(EventId = 96, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} on stream {StreamId} is being rebuilt, which holds its cursor; its events are left "
+            + "for the next lease, read again once the rebuild releases the stream or its hold lapses")]
+  static partial void LogPairHeldByRebuild(ILogger logger, string perspectiveName, Guid streamId);
+
+  [LoggerMessage(EventId = 97, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} on stream {StreamId} wrote nothing: its cursor moved on since it was read (a rewind "
+            + "or a rebuild was asked for meanwhile). Its events are left for the next lease, which reads the cursor again")]
+  static partial void LogPairLeftForMovedCursor(ILogger logger, string perspectiveName, Guid streamId);
 
   [LoggerMessage(EventId = 95, Level = LogLevel.Warning,
     Message = "Service {ServiceName} neither applies {EventType} as a collective nor fans it out: completed {Count} queued "
@@ -6185,6 +6236,13 @@ internal static partial class PerspectiveStartupScanLog {
   internal static partial void LogStartupRewindScanClean(ILogger logger);
 
   [LoggerMessage(
+    EventId = 96,
+    Level = LogLevel.Warning,
+    Message = "Startup rewind scan could not queue the work that carries the flags it found; the maintenance pass carries them (#2811)"
+  )]
+  internal static partial void LogStartupRewindCarryFailed(ILogger logger, Exception exception);
+
+  [LoggerMessage(
     EventId = 56,
     Level = LogLevel.Warning,
     Message = "Error during startup rewind scan — rewinds will be processed during normal polling"
@@ -6267,6 +6325,14 @@ public class PerspectiveWorkerOptions {
   /// </summary>
   /// <docs>fundamentals/perspectives/rewind#perspectives-no-longer-registered</docs>
   public UnregisteredPerspectiveCleanupOptions UnregisteredPerspectiveCleanup { get; set; } = new();
+
+  /// <summary>
+  /// #2810, TRANSITIONAL (removed before 1.0): the one-time catch-up pass that rewinds read models applied in an order other
+  /// than the replay order. Bound from <c>Whizbang:Workers:Perspective:ReplayOrderCatchUp</c>; declares by default, capped per pass.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
+  // Transitional (#2810): remove before 1.0.
+  public ReplayOrderCatchUpOptions ReplayOrderCatchUp { get; set; } = new();
 
   /// <summary>
   /// Whether a collective that did not get its apply lock counts as a failed apply (#964). Default <c>false</c>.
@@ -6358,6 +6424,17 @@ public class PerspectiveWorkerOptions {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveWriteModesTests.cs:WorkerOptions_DefaultToSetBasedAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderBatchedWriteTests.cs:Rebuild_InPlace_OfAServiceThatWritesPerStream_WritesEachRowOnItsOwnAsync</tests>
   public PerspectiveWriteMode WriteMode { get; set; } = PerspectiveWriteMode.SetBased;
+
+  /// <summary>
+  /// What the service's perspective rows promise about the order their events were folded in when a writer asks for a
+  /// rewind while the worker applies the stream (#2788). <see cref="PerspectiveOrderGuarantee.RepairsAfter"/>, the
+  /// default, lets a row show arrival order until the rewind repairs it, at no extra cost;
+  /// <see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/> fences every row write by the cursor's generation.
+  /// A perspective overrides it with <see cref="PerspectiveOrderGuaranteeAttribute"/>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs:WorkerOptions_DefaultToRepairsAfterAsync</tests>
+  public PerspectiveOrderGuarantee OrderGuarantee { get; set; } = PerspectiveOrderGuarantee.RepairsAfter;
 
   /// <summary>
   /// The bounds of the write-behind model cache (#2247), bound from <c>Whizbang:Workers:Perspective:WriteBehind</c>.

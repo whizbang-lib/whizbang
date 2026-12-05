@@ -22,7 +22,7 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
   private readonly WorkCoordinatorOptions _coordinatorOptions;
   private readonly ILogger<OutboxCompletionFlushWorker> _logger;
   private readonly IPinnedConnectionPool _pinnedPool;
-  private readonly BatchFlusher<Guid> _flusher;
+  private readonly BatchFlusher<OutboxPublished> _flusher;
 
   /// <summary>Creates the worker and its inner <see cref="BatchFlusher{T}"/> so the channel is writable before <see cref="ExecuteAsync"/> is invoked.</summary>
   /// <param name="timeProvider">The clock the inner flusher's coalesce window, retry backoff and drain bound run on; null uses <see cref="TimeProvider.System"/>. The container supplies the host's registered clock.</param>
@@ -43,12 +43,17 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
     _logger = logger;
     _pinnedPool = pinnedPool;
     // Started when the host starts this worker, at Accept commands (#1636): nothing is flushed before then.
-    _flusher = new BatchFlusher<Guid>(_flushBatchAsync, _options.Flusher, _logger, timeProvider, started: false);
+    _flusher = new BatchFlusher<OutboxPublished>(_flushBatchAsync, _options.Flusher, _logger, timeProvider, started: false);
   }
 
   /// <inheritdoc />
   public ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default)
-    => _flusher.EnqueueAsync(outboxMessageId, cancellationToken);
+    => _flusher.EnqueueAsync(new OutboxPublished(outboxMessageId, SentWithoutPosition: false), cancellationToken);
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxCompletionFlushWorkerTests.cs:EnqueuedIds_SentWithoutTheirPosition_ReachTheCoordinatorBesideTheBatchAsync</tests>
+  public ValueTask EnqueueAsync(Guid outboxMessageId, bool sentWithoutPosition, CancellationToken cancellationToken = default)
+    => _flusher.EnqueueAsync(new OutboxPublished(outboxMessageId, sentWithoutPosition), cancellationToken);
 
   /// <inheritdoc />
   /// <docs>fundamentals/work-coordinator/batched-flushers#when-writes-have-landed</docs>
@@ -85,7 +90,7 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
     return _flusher.StoppedSignal;
   }
 
-  private async Task _flushBatchAsync(IReadOnlyList<Guid> ids, CancellationToken ct) {
+  private async Task _flushBatchAsync(IReadOnlyList<OutboxPublished> published, CancellationToken ct) {
     // Killswitch is honored here too: the inner BatchFlusher loop runs independently of
     // ExecuteAsync once started, so the ExecuteAsync short-circuit alone isn't enough to
     // suppress flushes. Drop the batch silently when disabled.
@@ -96,7 +101,11 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
     using var __ctx = PinnedConnectionContext.Push(pin.Connection);
     using var scope = _scopeFactory.CreateScope();
     var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
-    await coordinator.CompleteOutboxPublishedAsync(ids, _coordinatorOptions.DebugMode, ct);
+    // 909 (#2825): the events that left without their commit sequence travel with the batch, so the completion records
+    // what was sent.
+    Guid[] ids = [.. published.Select(p => p.MessageId)];
+    Guid[] sentWithoutPosition = [.. published.Where(p => p.SentWithoutPosition).Select(p => p.MessageId)];
+    await coordinator.CompleteOutboxPublishedAsync(ids, epochs: null, sentWithoutPosition, _coordinatorOptions.DebugMode, ct);
   }
 
   /// <inheritdoc />
@@ -117,11 +126,30 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
   static partial void LogDisabled(ILogger logger);
 }
 
+/// <summary>A published outbox message, and whether it left without its commit sequence (#2825).</summary>
+/// <param name="MessageId">The message.</param>
+/// <param name="SentWithoutPosition">True when the published envelope carried no commit sequence.</param>
+internal readonly record struct OutboxPublished(Guid MessageId, bool SentWithoutPosition);
+
 /// <summary>Channel surface for the OutboxPublishWorker (or test) to enqueue completed ids.</summary>
 /// <docs>fundamentals/work-coordinator/batched-flushers</docs>
 public interface IOutboxCompletionChannel {
   /// <summary>Enqueue an outbox message id whose transport publish succeeded.</summary>
   ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Enqueue an outbox message id whose transport publish succeeded, saying whether the message left without its commit
+  /// sequence (#2825): an event written here that the commit-order stamper had not reached when the drain fetched it. The
+  /// store records what was sent, so an event the stamp reached between that fetch and the completion is not taken for
+  /// one published with its position. A channel that keeps no such record completes the id alone.
+  /// </summary>
+  /// <param name="outboxMessageId">The published message.</param>
+  /// <param name="sentWithoutPosition">True when the published envelope carried no commit sequence.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>A task that completes once the id is queued.</returns>
+  /// <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
+  ValueTask EnqueueAsync(Guid outboxMessageId, bool sentWithoutPosition, CancellationToken cancellationToken = default)
+    => EnqueueAsync(outboxMessageId, cancellationToken);
 }
 
 /// <summary>Configuration for <see cref="OutboxCompletionFlushWorker"/>.</summary>

@@ -29,6 +29,8 @@ public partial class StreamOrderSourceGuardTests {
     "src/Whizbang.Core/Workers", "src/Whizbang.Core/Perspectives", "src/Whizbang.Core/Messaging",
     "src/Whizbang.Data.Postgres", "src/Whizbang.Data.EFCore.Postgres", "src/Whizbang.Data.Dapper.Postgres",
     "src/Whizbang.Data.Dapper.Custom",
+    // #2801: the test store and the archive seam read streams too.
+    "src/Whizbang.Data.Dapper.Sqlite", "src/Whizbang.Core/Archival",
   ];
 
   /// <summary>Exact allowed texts, per file, with why each is the documented fallback and not a stream ordered by id.</summary>
@@ -49,10 +51,30 @@ public partial class StreamOrderSourceGuardTests {
       "collectives of different streams share no stream position; an unstamped one is placed by id (#2449), the replay's fallback"),
     ("CollectiveReplayStart.cs", ": collective.MessageId.Value.CompareTo(after) > 0;",
       "a collective or a start with no commit sequence (unstamped) has no position across streams: the replay's fallback"),
+    // #2801: an id compared or ordered in the SQL a driver sends, and a record's id compared in a LINQ query.
+    ("EFCoreEventStore.cs", "(!anchor.Any() && e.Id.CompareTo(fromEventId) > 0)",
+      "an anchor the stream does not hold has no position in it; compared by id, as InMemoryEventStore does (#2379)"),
+    ("EFCoreEventStore.cs", "(!upTo.Any() && e.Id.CompareTo(upToEventId) <= 0)",
+      "the same: an upper checkpoint the stream does not hold (#2381)"),
+    ("DapperPostgresEventStore.cs", "es.event_id > @FromEventId)",
+      "the COALESCE fallback for a starting event the stream does not hold: after its version when it holds it (#2379, #2801)"),
+    ("DapperPostgresEventStore.cs", "es.event_id > @AfterEventId))",
+      "the same fallback for a lower checkpoint the stream does not hold (#2381)"),
+    ("DapperPostgresEventStore.cs", "es.event_id <= @UpToEventId))",
+      "the same fallback for an upper checkpoint the stream does not hold (#2381)"),
+    ("ArchivedStreamHistorySql.cs", "e.event_id < {before}",
+      "the COALESCE fallback for an event the stream does not hold: before its version when it holds it (#2801)"),
+    ("ArchiveAwareEventStoreDecorator.cs", "archived.Where(e => e.MessageId.Value.CompareTo(upToEventId) <= 0)",
+      "an upper checkpoint neither the archive nor the hot store holds has no position; compared by id (#2381)"),
+    ("PostgresFanoutChildRefiler.cs", "es.event_id > $1",
+      "keyset paging over flagged rows of every stream: a page boundary, never a stream position"),
+    ("PostgresFanoutChildRefiler.cs", "ORDER BY es.event_id LIMIT $2",
+      "the same keyset page's order"),
   ];
 
   // A sort keyed on an id, an id comparison, or the retired helper.
-  [GeneratedRegex(@"\bOrderByMessageId\s*\(|\b(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending|Sort)\s*\([^;]*?\b(?:MessageId|EventId)\b|\b(?:MessageId|EventId)(?:\.Value)?\.CompareTo\s*\(|\bstring\.CompareOrdinal\s*\([^;]*?\b(?:MessageId|EventId)\b")]
+  // #2801: and a record's id compared (e.Id.CompareTo), or an id ordered or compared in SQL a driver sends.
+  [GeneratedRegex(@"\bId\.CompareTo\s*\(|ORDER BY\s+(?:\w+\.)?(?:event_id|message_id)\b|\b(?:event_id|message_id)\s*[<>]=?\s*[@$:{]|\bOrderByMessageId\s*\(|\b(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending|Sort)\s*\([^;]*?\b(?:MessageId|EventId)\b|\b(?:MessageId|EventId)(?:\.Value)?\.CompareTo\s*\(|\bstring\.CompareOrdinal\s*\([^;]*?\b(?:MessageId|EventId)\b")]
   private static partial Regex _idOrder();
 
   [Test]
@@ -93,14 +115,18 @@ public partial class StreamOrderSourceGuardTests {
       "var e = rows.OrderBy(r => r.StreamPosition).ToList();",
       "// rows.OrderByMessageId() is how the old rule read",
       "var f = events.OrderBy(e => e.LocalStreamVersion).ToList();",
+      "  .Where(e => e.StreamId == streamId && e.Id.CompareTo(fromEventId.Value) > 0)",
+      "  WHERE es.stream_id = @StreamId AND es.event_id > @FromEventId ORDER BY es.event_id",
+      "  ORDER BY es.version, es.event_id",
     ];
 
     var flagged = _findings("Probe.cs", probe).Select(f => f.Text.Trim()).ToList();
 
-    await Assert.That(flagged).IsEquivalentTo([probe[0], probe[1], probe[2], probe[3], probe[4]],
+    await Assert.That(flagged).IsEquivalentTo([probe[0], probe[1], probe[2], probe[3], probe[4], probe[8].Trim(), probe[9].Trim()],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("the retired helper, a sort keyed on an id, an id tie-break and an id comparison are each flagged; a sort "
-        + "by stream position or version, and a comment, are not");
+      .Because("the retired helper, a sort keyed on an id, an id tie-break, an id comparison, a record's id compared and "
+        + "SQL ordering or comparing ids are each flagged; a sort by stream position or version, SQL ordered by version "
+        + "with the id after it, and a comment, are not");
   }
 
   private static bool _isAllowed((string File, string Text) finding) =>

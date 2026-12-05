@@ -103,6 +103,15 @@ public record JsonbPersistenceModel {
   public long? OriginCommitSequence { get; init; }
 
   /// <summary>
+  /// The version the origin appended the row's event at (<c>wh_event_store.origin_stream_version</c>), when the read
+  /// selected it; null for a local event or one from an origin that sent none. The rebuilt envelope carries it as its
+  /// <see cref="Observability.MessageEnvelope{TMessage}.SourceStreamVersion"/> (#2800).
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventOriginReadTests.cs:EveryReader_CarriesEachEventsOriginVersion_OntoItsEnvelopeAsync</tests>
+  public long? OriginStreamVersion { get; init; }
+
+  /// <summary>
   /// Event data or model data (3-6 KiB typical).
   /// </summary>
   public string DataJson { get; init; } = string.Empty;

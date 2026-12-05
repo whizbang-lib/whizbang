@@ -551,6 +551,11 @@ public class PerspectiveWorkQueueBacklogCostSqlTests : EFCoreTestBase {
   /// </summary>
   private static async Task _prepareAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
     await HeldHorizon.DisableAutovacuumAsync(conn, _measuredTables, cancellationToken);
+    // #2800: the queue as a running service has it, with the indexes built after the migrations; the claim's stream-order
+    // shape reads through two of them and keeps its earlier shape until they are valid.
+    foreach (var index in Whizbang.Data.Postgres.ConcurrentIndexBuild.FrameworkIndexes) {
+      await Whizbang.Data.Postgres.ConcurrentIndexBuild.EnsureAsync(conn, "public", index, 300, cancellationToken: cancellationToken);
+    }
     await using var register = conn.CreateCommand();
     register.CommandText = """
       INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
