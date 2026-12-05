@@ -463,6 +463,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:Enabled
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter
+Whizbang:StreamIntegrity:PairGuard:BroadcastVersionLookback
 Whizbang:StreamIntegrity:PairGuard:HaltedAlertAfter
 Whizbang:StreamIntegrity:PublishReportEvents
 Whizbang:StreamIntegrity:ReattributionBatchSize
