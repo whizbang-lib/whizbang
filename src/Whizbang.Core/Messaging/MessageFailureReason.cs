@@ -322,6 +322,15 @@ public enum MessageFailureReason {
   StreamVersionConflict = 33,
 
   /// <summary>
+  /// The message's id was derived (from its handling, or its composite) and the store already held that id for a different
+  /// emission: the two derivations' fingerprints differ (#2832). Deduplicating it would have lost it silently, so it was
+  /// refused and kept here for review. A retry of the same emission is never refused.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs</tests>
+  DerivedIdCollision = 34,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>

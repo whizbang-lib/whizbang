@@ -52,7 +52,12 @@ public static class SentMessageIdentity {
   /// <returns>A version 7 id that is identical for identical inputs.</returns>
   /// <exception cref="ArgumentException">The cause id is empty.</exception>
   /// <exception cref="ArgumentOutOfRangeException">The ordinal is negative.</exception>
-  public static Guid Derive(Guid causeId, string serviceName, string? handlerName, string messageTypeName, int ordinal) {
+  public static Guid Derive(Guid causeId, string serviceName, string? handlerName, string messageTypeName, int ordinal) =>
+    Derive(causeId, serviceName, handlerName, messageTypeName, ordinal, out _);
+
+  /// <summary>Derives the id <see cref="Derive(Guid, string, string?, string, int)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid Derive(Guid causeId, string serviceName, string? handlerName, string messageTypeName, int ordinal,
+      out int fingerprint) {
     if (causeId == Guid.Empty) {
       throw new ArgumentException("A message id derived from a handling needs the id of the message being handled.", nameof(causeId));
     }
@@ -67,7 +72,7 @@ public static class SentMessageIdentity {
       handlerName ?? string.Empty, "\n",
       messageTypeName, "\n",
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    return DerivedIdentity.FromCanonical(causeId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(causeId, ordinal, canonical, out fingerprint);
   }
 
   /// <summary>

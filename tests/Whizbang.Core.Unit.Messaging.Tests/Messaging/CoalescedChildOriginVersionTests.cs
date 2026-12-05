@@ -46,6 +46,22 @@ public class CoalescedChildOriginVersionTests {
   }
 
   [Test]
+  public async Task BuildDefaultComposite_CarriesEachSinglesDerivationFingerprintInFoldOrderAsync() {
+    // #2832: a single's stored envelope carries the fingerprint of its derivation; the fold keeps it beside its id.
+    var singles = new[] { _single(4, fingerprint: 21), _single(null, fingerprint: null), _single(6, fingerprint: -3) };
+
+    var composite = (CoalescedEventsComposite)CoalesceShipWorker.BuildDefaultComposite(new CoalesceFoldBatch {
+      Group = "record-digest",
+      Singles = [.. singles],
+      Atomicity = FanoutAtomicity.Independent,
+    });
+
+    await Assert.That(composite.InnerDerivationFingerprints).IsEquivalentTo(new int?[] { 21, null, -3 },
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the list is parallel to the inner ids: a single with a minted id keeps its slot as null");
+  }
+
+  [Test]
   public async Task TryExpand_CoalescedComposite_EachChildCarriesItsOwnSinglesVersionAsync() {
     var composite = _fold(4, null, 6);
 
@@ -126,16 +142,19 @@ public class CoalescedChildOriginVersionTests {
   private static CoalescedEventsComposite _fold(params long?[] versions) =>
     (CoalescedEventsComposite)CoalesceShipWorker.BuildDefaultComposite(new CoalesceFoldBatch {
       Group = "record-digest",
-      Singles = [.. versions.Select(_single)],
+      Singles = [.. versions.Select(v => _single(v))],
       Atomicity = FanoutAtomicity.Independent,
     });
 
-  private static OutboxMessage _single(long? version) {
+  private static OutboxMessage _single(long? version) => _single(version, fingerprint: null);
+
+  private static OutboxMessage _single(long? version, int? fingerprint) {
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.New(),
       Payload = JsonElement.Parse("""{"Name":"single"}"""),
       Hops = [],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      DerivationFingerprint = fingerprint,
     };
     return new OutboxMessage {
       MessageId = envelope.MessageId.Value,

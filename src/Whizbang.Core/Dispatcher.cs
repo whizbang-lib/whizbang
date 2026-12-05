@@ -3419,7 +3419,7 @@ public abstract partial class Dispatcher(
   /// </summary>
   private Guid _generateEventIdAndTrack(object msg, Type messageType, IMessageEnvelope? sourceEnvelope, bool track = true) {
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
-    var eventId = _mintEmissionId(sourceEnvelope, messageType);
+    var eventId = _mintEmissionId(sourceEnvelope, messageType, msg);
     var streamId = _streamIdExtractor?.ExtractStreamId(msg, messageType) ?? Guid.Empty;
 
     // Auto-generate StreamId based on [GenerateStreamId] attribute policy, derived from the event's own id (#2274)
@@ -3452,7 +3452,11 @@ public abstract partial class Dispatcher(
   /// </summary>
   /// <docs>fundamentals/dispatcher/message-cascade#every-dispatch-path-derives</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherEmissionIdentityTests.cs</tests>
-  private Guid _mintEmissionId(IMessageEnvelope? sourceEnvelope, Type emittedType) {
+  /// <remarks>
+  /// A derived id is recorded against <paramref name="message"/> with the fingerprint of its inputs (#2832), so the
+  /// envelope that stores or sends it carries the fingerprint; null for an id that names no message (an emission anchor).
+  /// </remarks>
+  private Guid _mintEmissionId(IMessageEnvelope? sourceEnvelope, Type emittedType, object? message) {
     // With no source envelope, an emission made inside a receptor's handling is that handling's (#2543)
     sourceEnvelope ??= ReceptorHandling.Current;
     if (sourceEnvelope is null) {
@@ -3468,7 +3472,11 @@ public abstract partial class Dispatcher(
       _instanceProvider.ServiceName,
       sourceEnvelope.DispatchContext?.HandlerName,
       TypeNameFormatter.Format(emittedType),
-      ordinal);
+      ordinal,
+      out var fingerprint);
+    if (message is not null) {
+      DerivationFingerprints.Record(message, eventId, fingerprint);
+    }
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
     if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
       CascadeLogger.LogDebug("[CASCADE] Emission id derived from source {SourceMessageId} ordinal {Ordinal}: {EventId}",
@@ -3563,20 +3571,23 @@ public abstract partial class Dispatcher(
       return MessageId.New();
     }
     var messageType = message.GetType();
-    return new MessageId(message is IEvent ? _mintEmissionId(handling, messageType) : _mintSentMessageId(handling, messageType));
+    return new MessageId(message is IEvent ? _mintEmissionId(handling, messageType, message) : _mintSentMessageId(handling, message, messageType));
   }
 
   /// <summary>
   /// The id of a message other than an event created inside <paramref name="handling"/>: derived from the handling at its
   /// next send ordinal (<see cref="SentMessageIdentity"/>), or minted when the handling's envelope carries no message id.
   /// </summary>
-  private Guid _mintSentMessageId(IMessageEnvelope handling, Type messageType) {
+  private Guid _mintSentMessageId(IMessageEnvelope handling, object message, Type messageType) {
     var cause = _emissionAnchor(handling);
     if (cause == Guid.Empty) {
       return ValueObjects.TrackedGuid.New();
     }
-    return SentMessageIdentity.Derive(cause, _instanceProvider.ServiceName, handling.DispatchContext.HandlerName,
-      TypeNameFormatter.Format(messageType), SentMessageIdentity.NextOrdinal(handling));
+    var id = SentMessageIdentity.Derive(cause, _instanceProvider.ServiceName, handling.DispatchContext.HandlerName,
+      TypeNameFormatter.Format(messageType), SentMessageIdentity.NextOrdinal(handling), out var fingerprint);
+    // #2832: the envelope that stores or sends it carries the fingerprint of what the id was derived from.
+    DerivationFingerprints.Record(message, id, fingerprint);
+    return id;
   }
 
   /// <summary>
@@ -4568,7 +4579,7 @@ public abstract partial class Dispatcher(
     // Track event for perspective sync - enables cross-scope sync via singleton tracker
     // CRITICAL: This is the primary path for receptor event cascading via DispatcherEventCascader
     if (message is IEvent) {
-      eventId = presetEventId ?? _mintEmissionId(sourceEnvelope, messageType);
+      eventId = presetEventId ?? _mintEmissionId(sourceEnvelope, messageType, message);
       var streamId = _resolveStreamId(message, messageType, sourceEnvelope, eventId.Value);
       if (_persists(mode)) {
         _trackEventForSync(messageType, eventId.Value, streamId);
@@ -4588,7 +4599,7 @@ public abstract partial class Dispatcher(
     // refused it as a null payload (#1410 follow-up)
     IMessageEnvelope? cascadeEnvelopeFor() =>
       (sourceEnvelope ?? _captureAmbientSourceEnvelope()) is { } cascadeSource
-        ? new CascadeEnvelopeWrapper(cascadeSource) { EmissionAnchor = eventId ?? _mintEmissionId(sourceEnvelope, messageType) }
+        ? new CascadeEnvelopeWrapper(cascadeSource) { EmissionAnchor = eventId ?? _mintEmissionId(sourceEnvelope, messageType, message: null) }
         : null;
     await _carryOutCascadeAsync(message, messageType, mode, cascadeEnvelopeFor, sourceEnvelope, eventId, cancellationToken).ConfigureAwait(false);
 
@@ -4915,7 +4926,7 @@ public abstract partial class Dispatcher(
       }
       var childId = carriedIds is not null
         ? carriedIds[ordinal]
-        : CompositeChildIdentity.ForChild(messageId.Value, ordinal, inner.GetType());
+        : _deriveCompositeChildId(inner, messageId.Value, ordinal);
       // A composite that carries its children's ids hands them in as plain Guids (#2528).
       _guidOrdering.ValidateMessageId(childId, inner.GetType(), "Dispatcher.CompositeFanOut");
       try {
@@ -4930,6 +4941,17 @@ public abstract partial class Dispatcher(
     }
   }
 #pragma warning restore S3776
+
+  /// <summary>
+  /// The id a composite's child is stored under when the composite carries none: derived from the composite, the child's
+  /// position and its type, as every receiver derives it, and recorded with the fingerprint of those inputs (#2832) so the
+  /// local copy carries the fingerprint every receiver's copy does.
+  /// </summary>
+  private static Guid _deriveCompositeChildId(IMessage inner, Guid compositeId, int ordinal) {
+    var childId = CompositeChildIdentity.ForChild(compositeId, ordinal, inner.GetType(), out var fingerprint);
+    DerivationFingerprints.Record(inner, childId, fingerprint);
+    return childId;
+  }
 
   // Hop-first identity/scope resolution now lives in CascadeContext (CascadeContext.ResolveHopFirstIdentity /
   // ResolveHopFirstScope) so every hop builder — here AND in other classes (e.g. SecurityContextEventStoreDecorator)
@@ -5198,7 +5220,9 @@ public abstract partial class Dispatcher(
       MessageId = messageId,
       Payload = payloadJson,
       Hops = [],
-      DispatchContext = dispatchContext
+      DispatchContext = dispatchContext,
+      // #2832: the fingerprint of the inputs the id was derived from, as EnvelopeSerializer stamps it on the typed path.
+      DerivationFingerprint = DerivationFingerprints.Of(eventData, messageId.Value),
     };
   }
 

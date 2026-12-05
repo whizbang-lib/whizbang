@@ -59,7 +59,12 @@ public static class EmissionIdentity {
   /// <returns>A UUIDv7-shaped id that is identical for identical inputs.</returns>
   /// <exception cref="ArgumentException">The source message id is empty.</exception>
   /// <exception cref="ArgumentOutOfRangeException">The ordinal is negative.</exception>
-  public static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal) {
+  public static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal) =>
+    Derive(sourceMessageId, serviceName, handlerName, emittedTypeName, ordinal, out _);
+
+  /// <summary>Derives the id <see cref="Derive(Guid, string, string?, string, int)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid Derive(Guid sourceMessageId, string serviceName, string? handlerName, string emittedTypeName, int ordinal,
+      out int fingerprint) {
     if (sourceMessageId == Guid.Empty) {
       throw new ArgumentException("A deterministic emission id needs the source message it was emitted from.", nameof(sourceMessageId));
     }
@@ -75,7 +80,7 @@ public static class EmissionIdentity {
       emittedTypeName, "\n",
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    return DerivedIdentity.FromCanonical(sourceMessageId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(sourceMessageId, ordinal, canonical, out fingerprint);
   }
 }
 

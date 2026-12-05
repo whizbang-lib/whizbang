@@ -136,7 +136,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
     }
 
     var claimPayload = new BodyClaimEnvelopePayload(claim, context.ContentType, context.EnvelopeType);
-    var claimEnvelope = _buildClaimEnvelope(context.Envelope, claimPayload);
+    var claimEnvelope = BuildClaimEnvelope(context.Envelope, claimPayload);
 #pragma warning disable RS0030 // versioned on purpose: the claim envelope's type, which a receiver resolves the envelope from (#2267)
     var claimEnvelopeType = TypeNameFormatter.AssemblyQualifiedName(claimEnvelope.GetType());
 #pragma warning restore RS0030
@@ -196,7 +196,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
   /// changes. Routing-visible properties (Subject derived from the
   /// original type elsewhere) are unaffected.
   /// </summary>
-  private static MessageEnvelope<BodyClaimEnvelopePayload> _buildClaimEnvelope(
+  internal static MessageEnvelope<BodyClaimEnvelopePayload> BuildClaimEnvelope(
       IMessageEnvelope original,
       BodyClaimEnvelopePayload payload) {
     return new MessageEnvelope<BodyClaimEnvelopePayload> {
@@ -214,6 +214,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
       PredecessorCommitSequence = original.PredecessorCommitSequence,
       PredecessorType = original.PredecessorType,
       SourceStreamVersion = original.SourceStreamVersion,
+      DerivationFingerprint = original.DerivationFingerprint,   // #2832: the claim replaces the body, not the identity
       Priority = original.Priority,   // the claim replaces the body, not the scheduling decision
     };
   }

@@ -123,6 +123,26 @@ public partial class LifecycleExceptionInvariantTests {
   }
 
   [Test]
+  [Arguments("direct")]
+  [Arguments("inner")]
+  public async Task ClassifyHandlerFailure_AWriteRefusedAsADerivedIdCollision_IsADerivedIdCollisionAsync(string shape) {
+    // #2832: the handling's awaited write named an id another emission holds; the row says why it failed.
+    var cause = new DerivedIdCollisionException("Derived id x collided", Guid.NewGuid(), "A", "B", 1, 2);
+    Exception ex = shape == "direct" ? cause : new InvalidOperationException("handler failed", cause);
+
+    await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(ex)).IsEqualTo(MessageFailureReason.DerivedIdCollision);
+  }
+
+  [Test]
+  public async Task RecoveryPolicy_ADerivedIdCollision_IsHeldForReviewNotRetriedAsync() {
+    var policy = new DeadLetterRecoveryOptions().PolicyByReason[MessageFailureReason.DerivedIdCollision];
+
+    await Assert.That(policy.MaxRecoveryAttempts).IsEqualTo(0)
+      .Because("re-driving the refused emission derives the same id and collides with the same stored one (#2832)");
+    await Assert.That(policy.HoldForReviewAfterExhaustion).IsTrue();
+  }
+
+  [Test]
   public async Task ClassifyHandlerFailure_AnythingElse_IsUnknownAsync() {
     await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(new InvalidOperationException("x", new TimeoutException())))
       .IsEqualTo(MessageFailureReason.Unknown);

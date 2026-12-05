@@ -2304,6 +2304,9 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // #2800: the version the origin appended the event at, so an event published before its stamp keeps a position.
     // Omitted when null, so a message that is not an event puts nothing new on the wire.
     ("SourceStreamVersion", "SourceStreamVersion", "sver", "long?", true),
+    // #2832: the fingerprint of the inputs a derived id came from, so a receiver's store can tell a retry from a
+    // collision. Omitted when null, so a message with a minted id puts nothing new on the wire.
+    ("DerivationFingerprint", "DerivationFingerprint", "dfp", "int?", true),
   ];
 
   /// <summary>Appends the init-only envelope fields as read-only properties (indices 6 onward).</summary>

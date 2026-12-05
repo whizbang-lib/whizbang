@@ -649,11 +649,16 @@ public static class PostgresDriverExtensions {
             sp.GetService<WorkCoordinatorGate>()));
         // The partition count every arrival is stored with: ClaimWorkerOptions is its one source, and a recovered
         // outbox or perspective row re-enters its store with it (#1722).
-        selector.Services.TryAddScoped<IDeadLetterRecoveryService>(sp =>
-          new EFCoreDeadLetterRecoveryService<Microsoft.EntityFrameworkCore.DbContext>(
+        selector.Services.TryAddScoped<IDeadLetterRecoveryService>(sp => {
+          var recovery = new EFCoreDeadLetterRecoveryService<Microsoft.EntityFrameworkCore.DbContext>(
             (Microsoft.EntityFrameworkCore.DbContext)sp.GetRequiredService(dbContextType),
             sp.GetService<WorkCoordinatorGate>(),
-            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount));
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount);
+          // #2832: a recovery refused again as a derived-id collision is counted and logged like any other refusal.
+          recovery.ReportCollisionsTo(sp.GetService<WorkCoordinatorMetrics>(),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope>>());
+          return recovery;
+        });
 
         // TURNKEY: DbContext-backed fallback so the LISTEN/NOTIFY listener + commit-order
         // stamper + app-signal channel use the same connection string EF Core already has,

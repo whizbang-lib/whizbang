@@ -90,17 +90,22 @@ public static partial class CoordinatorOwnershipNotices {
     private readonly ILogger? _logger;
     private readonly string _operation;
     private readonly List<(string Kind, long Count)> _fenced = [];
+    // #2832: a write that can fence can also refuse a derived-id collision (a handler commit stores the handling's
+    // outbox and inbox messages); every write watched for fencing is watched for that too, so none is uncounted.
+    private readonly DerivedIdCollisionNotices.RefusalScope _collisions;
 
     internal FencedWriteScope(NpgsqlConnection connection, WorkCoordinatorMetrics? metrics, ILogger? logger, string operation) {
       _connection = connection;
       _metrics = metrics;
       _logger = logger;
       _operation = operation;
+      _collisions = DerivedIdCollisionNotices.Watch(connection, metrics, logger);
       _connection.Notice += _onNotice;
     }
 
     /// <inheritdoc />
     public void Dispose() {
+      _collisions.Dispose();
       _connection.Notice -= _onNotice;
       lock (_fenced) {
         foreach (var (kind, count) in _fenced) {

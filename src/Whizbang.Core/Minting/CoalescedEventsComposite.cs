@@ -77,6 +77,15 @@ public sealed class CoalescedEventsComposite
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs</tests>
   public List<long?>? InnerStreamVersions { get; init; }
 
+  /// <summary>
+  /// #2832: each folded single's derivation fingerprint, parallel to <see cref="InnerPayloads"/>: the fingerprint its
+  /// stored envelope carries, so a child is compared like a direct delivery of its single. A null entry is a single whose
+  /// id was minted. Null on a composite minted by an older build: its children then carry none and dedup as before.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs:BuildDefaultComposite_CarriesEachSinglesDerivationFingerprintInFoldOrderAsync</tests>
+  public List<int?>? InnerDerivationFingerprints { get; init; }
+
   IReadOnlyList<JsonElement> IRawInnerComposite.InnerPayloads => InnerPayloads;
 
   IReadOnlyList<string> IRawInnerComposite.InnerTypeNames => InnerTypeNames;
@@ -86,6 +95,8 @@ public sealed class CoalescedEventsComposite
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerCommitSequences => InnerCommitSequences;
 
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
+
+  IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
 
   IReadOnlyList<Guid>? IRawInnerComposite.InnerStreamIds => InnerStreamIds.Count > 0 ? InnerStreamIds : null;
 }

@@ -849,12 +849,17 @@ public static class ServiceCollectionExtensions {
   /// <docs>operations/dead-letter-queue/recovery</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveRestoreRedriveTests.cs:AddWhizbangPostgres_AnAwaitingRestoreDeadLetter_IsRedrivenThroughTheOutbox_OnceItsRestoreCompletesAsync</tests>
   internal static void _addDeadLetterRecoveryService(IServiceCollection services, string connectionString) =>
-    services.TryAddScoped<IDeadLetterRecoveryService>(sp =>
-      new Whizbang.Data.Postgres.PostgresDeadLetterRecoveryService(
+    services.TryAddScoped<IDeadLetterRecoveryService>(sp => {
+      var recovery = new Whizbang.Data.Postgres.PostgresDeadLetterRecoveryService(
         async ct => await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false),
         ownsConnection: true,
         // This driver's SQL names the framework's objects bare and reaches them through the connection's search path.
         static name => name,
         sp.GetService<WorkCoordinatorGate>(),
-        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount));
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount);
+      // #2832: a recovery refused again as a derived-id collision is counted and logged like any other refusal.
+      recovery.ReportCollisionsTo(sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
+        sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope>>());
+      return recovery;
+    });
 }

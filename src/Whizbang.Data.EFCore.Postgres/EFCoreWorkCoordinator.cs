@@ -4523,6 +4523,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     conn.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = Whizbang.Data.Postgres.QueueStatisticsRefreshNotices.Watch(conn, _metrics, _logger);
+    // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
+    using var collisions = Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(conn, _metrics, _logger);
     try {
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
@@ -4899,7 +4901,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var columns = $"""
       es.event_id, es.stream_id, es.version::bigint AS version, es.commit_sequence,
              es.event_type, {schema}.wh_event_body_wire_form(es.event_type, eb.event_data)::text AS event_data,
-             eb.metadata::text AS metadata, es.scope::text AS scope, COALESCE(es.flags, 0) AS flags
+             eb.metadata::text AS metadata, es.scope::text AS scope, COALESCE(es.flags, 0) AS flags,
+             es.derivation_fingerprint
       """;
     var filters = $"""
       (@p_tenant IS NULL OR es.scope->>'t' = @p_tenant)
@@ -4926,7 +4929,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         throw new ArgumentException("A commit-sequence selection names its event types.", nameof(request));
       }
       sql = $"""
-        SELECT w.event_id, w.stream_id, w.version, w.commit_sequence, w.event_type, w.event_data, w.metadata, w.scope, w.flags
+        SELECT w.event_id, w.stream_id, w.version, w.commit_sequence, w.event_type, w.event_data, w.metadata, w.scope, w.flags,
+               w.derivation_fingerprint
         FROM (SELECT DISTINCT {normalize}(t) AS name FROM unnest(@p_types::text[]) AS t) AS types
         CROSS JOIN LATERAL (
           SELECT {columns}
@@ -5005,7 +5009,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         // Both queries inner-join wh_event_body, whose metadata is NOT NULL.
         Metadata = reader.GetString(6),
         Scope = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-        Flags = reader.GetInt32(8)
+        Flags = reader.GetInt32(8),
+        // #2832: the stored derivation fingerprint, carried to the receiver beside the id.
+        DerivationFingerprint = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetInt32(9),
       });
     }
     return results;
@@ -6106,10 +6112,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     await PostgresDeadlockRetry.ExecuteAsync(async () => {
       var now = DateTime.UtcNow;
-      await _dbContext.Database.ExecuteSqlRawAsync(
-        sql,
-        [json, now, partitionCount],
-        cancellationToken);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(
+          (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), _metrics, _logger)) {
+        await _dbContext.Database.ExecuteSqlRawAsync(
+          sql,
+          [json, now, partitionCount],
+          cancellationToken);
+      }
       // #720: ring the doorbells the store queued, after its commit. Under an ambient transaction the
       // rows are not visible yet and the next hot call rings them.
       if (_dbContext.Database.CurrentTransaction is null) {
@@ -6163,6 +6173,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.AddWithValue("now", DateTime.UtcNow);
       cmd.Parameters.AddWithValue(nameof(partitionCount), partitionCount);
       cmd.Parameters.AddWithValue("observedIds", observedIds);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(scope.Connection, _metrics, _logger))
       await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
         // Skip the store's own rowset, then read the observation projection.
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) { /* discard */ }
@@ -6205,7 +6217,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
     // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
-    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    await Whizbang.Data.Postgres.DerivedIdCollisionRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       var now = DateTime.UtcNow;
       // The store reports which rows it skipped because the same message id already existed. With
       // deterministic emission identity (EmissionIdentity) a skipped row is the republish a retry would
@@ -6221,15 +6233,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_partition_count", NpgsqlTypes.NpgsqlDbType.Integer) { Value = partitionCount });
       // The reader is closed before the ring so the ring can use the same connection.
-      await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken)) {
-        await _reportDeduplicatedOutboxRowsAsync(reader, messages, cancellationToken);
+      // #2832: every derived-id collision the store refuses is counted from its notice; a refused message is never a
+      // deduplicated republish.
+      using (var collisions = Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(connectionScope.Connection, _metrics, _logger)) {
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await _reportDeduplicatedOutboxRowsAsync(reader, messages, collisions, cancellationToken);
       }
       // #720: ring after the store. Inside an ambient transaction the queued rows commit with it and
       // the ring below finds nothing yet; the next hot call on this connection rings them.
       if (cmd.Transaction is null) {
         await DoorbellRinger.RingAsync(connectionScope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
       }
-    }, logger: _logger, cancellationToken: cancellationToken)))));
+    }, logger: _logger, cancellationToken: cancellationToken))))));
   }
 
   /// <inheritdoc />
@@ -6315,12 +6330,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>The store echoes exactly the ids it was given, so an unknown id here is a schema bug worth a loud failure.</remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreOutboxEmissionDedupTests.cs</tests>
   private async Task _reportDeduplicatedOutboxRowsAsync(
-      System.Data.Common.DbDataReader reader, OutboxMessage[] messages, CancellationToken cancellationToken) {
+      System.Data.Common.DbDataReader reader, OutboxMessage[] messages,
+      Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope collisions, CancellationToken cancellationToken) {
     while (await reader.ReadAsync(cancellationToken)) {
       if (reader.GetBoolean(1)) {
         continue;
       }
       var skippedId = reader.GetGuid(0);
+      // #2832: the store refused this one as another emission's id; it is counted as a collision, not a retry.
+      if (collisions.RefusedIds.Contains(skippedId)) {
+        continue;
+      }
       var messageType = messages.First(m => m.MessageId == skippedId).MessageType;
       _metrics?.OutboxEmissionDeduplicated.Add(1, new KeyValuePair<string, object?>("message_type", messageType));
       _logOutboxEmissionDeduplicated(_logger, skippedId, messageType);

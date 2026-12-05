@@ -47,6 +47,15 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
       gate,
       partitions);
 
+  /// <summary>The metrics a refused recovery is counted on; null counts nothing.</summary>
+  internal Whizbang.Core.Observability.WorkCoordinatorMetrics? CollisionMetrics => _recovery.CollisionMetrics;
+
+  /// <summary>Where a recovery that is refused as a derived-id collision again is counted and logged (#2832).</summary>
+  /// <param name="metrics">The coordinator's metrics, when registered.</param>
+  /// <param name="logger">The logger the refusal is written to, when there is one.</param>
+  internal void ReportCollisionsTo(Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics, Microsoft.Extensions.Logging.ILogger? logger) =>
+    _recovery.ReportCollisionsTo(metrics, logger);
+
   /// <inheritdoc />
   public Task<IReadOnlyList<DeadLetterEntry>> FetchDueAsync(int maxCount, CancellationToken ct = default) =>
     _recovery.FetchDueAsync(maxCount, ct);

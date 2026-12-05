@@ -541,6 +541,8 @@ public sealed class RedeliveryPump(
       // inside their original commit-sequence window at the consumer.
       OriginServiceId = originServiceId,
       InnerCommitSequences = [.. chunk.Select(c => c.CommitSequence)],
+      // #2832: and each event's derivation fingerprint as stored, so the receiver tells a repair from a collision.
+      InnerDerivationFingerprints = [.. chunk.Select(c => c.DerivationFingerprint)],
       OperatorRequested = OperatorRequested,
       RequestId = RequestId,
       TraceParent = TraceParent,

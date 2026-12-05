@@ -175,14 +175,17 @@ public partial class DapperWorkCoordinator(
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
       var now = DateTimeOffset.UtcNow;
-      await connection.ExecuteAsync(
-        $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
-        new {
-          messages = json,
-          now,
-          partitionCount
-        },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        await connection.ExecuteAsync(
+          $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
+          new {
+            messages = json,
+            now,
+            partitionCount
+          },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
       // #720: ring the doorbells the store queued, after its commit.
       await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken);
@@ -215,10 +218,13 @@ public partial class DapperWorkCoordinator(
       // The store runs exactly as StoreInboxMessagesAsync runs it — same function, same
       // parameters, result discarded. The observation read is a SECOND statement in the SAME
       // command, so the pair is one round trip and Postgres orders them for us.
-      await connection.ExecuteAsync(
-        $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
-        new { messages = json, now, partitionCount },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        await connection.ExecuteAsync(
+          $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
+          new { messages = json, now, partitionCount },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
       projection = await connection.ExecuteScalarAsync<string>(
         Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
         new { observedIds },
@@ -243,22 +249,25 @@ public partial class DapperWorkCoordinator(
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
     // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
-    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    await Whizbang.Data.Postgres.DerivedIdCollisionRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
       var now = DateTimeOffset.UtcNow;
-      await connection.ExecuteAsync(
-        $"SELECT * FROM {prefix}store_outbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
-        new {
-          messages = json,
-          now,
-          partitionCount
-        },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      // #2832: every derived-id collision the store refuses, raised or dead-lettered, is counted from its notice.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        await connection.ExecuteAsync(
+          $"SELECT * FROM {prefix}store_outbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
+          new {
+            messages = json,
+            now,
+            partitionCount
+          },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
       // #720: ring the doorbells the store queued, after its commit.
       await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
-    }, logger: _logger, cancellationToken: cancellationToken)))));
+    }, logger: _logger, cancellationToken: cancellationToken))))));
   }
 
   /// <inheritdoc />
@@ -1602,6 +1611,8 @@ public partial class DapperWorkCoordinator(
     __scope.Connection.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = QueueStatisticsRefreshNotices.Watch(__scope.Connection, _metrics, _logger);
+    // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
+    using var collisions = DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger);
     IEnumerable<ClaimWorkRow> rows;
     try {
       // Phase C lands the full envelope-deserializing path. For now Dapper backend
