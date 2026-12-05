@@ -6,6 +6,8 @@
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_pair_halt_record_with_range(TEXT, SMALLINT, SMALLINT, TEXT[], INTEGER, INTEGER, TEXT, INTEGER, INTEGER, TEXT, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER);
 
+-- RECLAIM: not required: wh_integrity_pair_halts holds one row per halted service pair (a handful at most) plus
+--          its rolling halt history, so the dropped SMALLINT/INTEGER bytes are negligible.
 ALTER TABLE __SCHEMA__.wh_integrity_pair_halts
   DROP COLUMN IF EXISTS peer_min_semantics_version,
   DROP COLUMN IF EXISTS peer_max_semantics_version,
