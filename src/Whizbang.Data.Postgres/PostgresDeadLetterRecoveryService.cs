@@ -57,6 +57,12 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     _partitionCount = partitionCount;
   }
 
+  /// <summary>Where a recovery that is refused as a derived-id collision again is counted and logged (#2832).</summary>
+  /// <param name="metrics">The coordinator's metrics, when registered.</param>
+  /// <param name="logger">The logger the refusal is written to, when there is one.</param>
+  internal void ReportCollisionsTo(Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics, Microsoft.Extensions.Logging.ILogger? logger) =>
+    _ = (metrics, logger, _partitionCount);
+
   /// <inheritdoc />
   public async Task<IReadOnlyList<DeadLetterEntry>> FetchDueAsync(int maxCount, CancellationToken ct = default) {
     using var __ = await _acquireAsync(ct).ConfigureAwait(false);

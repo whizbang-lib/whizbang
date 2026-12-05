@@ -128,6 +128,24 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Recovery_ARefusedEventRecoveredIntoTheSameCollision_IsCountedAgainAsync() {
+    var (stream, id) = _ids();
+    await _storeAsync(null, [_event(stream, id, FIRST_TYPE, 7)]);
+    await _deleteOutboxAsync(id);
+    await _storeAsync(null, [_event(stream, id, SECOND_TYPE, 8)]);
+    var deadLetterId = await _deadLetterIdAsync(id);
+    using var fixture = _fixture();
+
+    await using var dbContext = CreateDbContext();
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(dbContext);
+    recovery.ReportCollisionsTo(fixture.Metrics, fixture.Logger);
+    _ = await recovery.RecoverAsync(deadLetterId);
+
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("event_store", 1L) })
+      .Because("a refused emission re-entered by recovery collides with the same stored event; that refusal counts too");
+  }
+
+  [Test]
   public async Task ARetry_IsCountedNowhereAsync() {
     var (stream, id) = _ids();
     var (inboxStream, inboxId) = _ids();
@@ -212,6 +230,16 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
       IsEvent = true,
       Metadata = new EnvelopeMetadata { MessageId = envelope.MessageId, Hops = [] },
     };
+  }
+
+  private async Task<Guid> _deadLetterIdAsync(Guid id) {
+    await using var dbContext = CreateDbContext();
+    var conn = (NpgsqlConnection)dbContext.Database.GetDbConnection();
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT dead_letter_id FROM wh_dead_letters WHERE source_id = @id AND failure_reason = 34";
+    cmd.Parameters.AddWithValue(nameof(id), id);
+    return (Guid)(await cmd.ExecuteScalarAsync())!;
   }
 
   private async Task _deleteOutboxAsync(Guid id) => await _executeAsync("DELETE FROM wh_outbox WHERE message_id = @id", id);
