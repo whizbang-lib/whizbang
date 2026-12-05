@@ -40,6 +40,11 @@ projections, broker copies, WAL, replicas and backups.
    Whizbang central service (#1474) moves from 2.0 into 1.0 to host the shared key store. The rest of #1474
    stays 2.0. "Optional" (2026-11-30) still holds: a deployment without the central service either plugs in
    another `ISubjectKeyStore` provider or does not use `[Protected]`; nothing else in Whizbang depends on it.
+6. **Keys never live in the service's own database (owner, 2026-12-05).** A separate-database key provider is
+   an allowed option: keys in a dedicated key database reached over its own connection, usable directly by a
+   deployment without the central service, and the same code serves as one of the central service's backends.
+   It refuses to start when its connection resolves to the database that holds the service's event store or
+   perspectives (same server and database name), so the weak configuration cannot be reached by accident.
 
 ## What exists today (seams G1 plugs into)
 
@@ -128,7 +133,7 @@ S1 tests run against an in-process provider and the central-service provider.
 Attributes (`[DataSubject]`, `[DataSubjectId]`, `[Protected(DataClass, purpose?, Storage?, Indexed?)]`, open
 `DataClass`); analyzers (protected value used as a stream id or key; `[DataSubjectId]` on a protected member;
 protected member on a type with no subject id). `ISubjectKeyStore` (single and selector operations, dry run)
-and the central-service client provider;
+the central-service client provider, and the separate-database provider (with its same-database refusal);
 `IFieldCipher` (AES-GCM, envelope `{dek-id, version, alg, nonce}`); `ISubjectKeyCache` with sliding expiry
 and ref-counted leases; generated converters; write and read lease wiring; `subject_ids` column (migration 931).
 **Locks:** the outbox, the wire and `wh_event_store` hold no plaintext for a protected field; a perspective
@@ -164,8 +169,6 @@ KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised 
 
 ## Open questions (GitHub issues labeled `question` when they block a slice)
 
-- Whether a single-service deployment may skip the central service and keep keys in its own database. It is
-  weaker (keys beside ciphertext, in the same backups) and goes against the all-through-central topology.
 - Subject id pseudonymization in the key store (HMAC pepper, proposal section) stays an opt-in provider toggle.
   Confirm it is not wanted in S1.
 - Hashed indexes reveal equality between rows that share a value within a (class, purpose). Acceptable for the
