@@ -64,6 +64,26 @@ projections, broker copies, WAL, replicas and backups.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
 - Next migration: 931. Diagnostics: next free ids from `diagnostic-ids.txt`.
 
+## Alignment with the event body locator plan (`plans/event-body-locator.md`)
+
+That plan (2026-11-19) reserves a **Shredded** body location ("absent, key destroyed", read back as a marker; a
+perspective that needs the content gets an erasure error naming the event) and records erasure as the one
+origin-decided, propagated cleanup. G1 is reconciled with it as follows:
+
+- **Field-level shredding keeps the body Inline.** Destroying a subject key redacts that key's fields; the
+  body, its other fields and its locator are unchanged. Nothing is rewritten.
+- **Shredded is the whole-body case.** When every protected field of a body is under destroyed keys and the
+  type declares that its body is entirely the subject's (`[DataSubject]` events, or an opt-in), the erasure
+  cascade may move the locator to Shredded and drop the ciphertext. That is an optimization over redaction,
+  never required for erasure: the key destroy alone already erased the data.
+- **Layered bodies:** layers of a protected field are encrypted under the same subject key as their base, so
+  shredding the base's key shreds its layers ("erasure follows pointers"). Shared (content-addressed) bodies
+  are never shared across subjects: protected ciphertext differs per key, so two subjects never collapse.
+- **Transport:** that plan says other services always receive a full event. Under G1 the full event carries
+  ciphertext for protected fields; a receiver decrypts through the central service like any reader.
+- **Integrity:** digests hash identities, not payloads, so redaction and Shredded never change a digest.
+  Erasure is origin-decided and propagated, as both plans state.
+
 ## The hard constraint: converters are synchronous, key fetches are not
 
 System.Text.Json converters cannot await. Every crypto touchpoint therefore runs inside a **key lease**
