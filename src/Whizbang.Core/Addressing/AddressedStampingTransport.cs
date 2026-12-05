@@ -19,7 +19,7 @@ namespace Whizbang.Core.Addressing;
 /// <remarks>
 /// The stamps travel in the destination's metadata (a batch item's own metadata for a batch), which both transports
 /// already turn into Service Bus application properties and RabbitMQ headers, as boolean values. A destination's own
-/// metadata is kept; the stamps are added to a copy.
+/// metadata is kept; the stamps are laid over it in a view (<see cref="StampedMetadata"/>), never copied.
 /// </remarks>
 /// <docs>messaging/addressed-delivery#what-a-publisher-stamps</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/AddressedStampingTransportTests.cs</tests>
@@ -117,17 +117,6 @@ internal sealed class AddressedStampingTransport : ITransport, ITransportWithRec
   }
 
   private static IReadOnlyDictionary<string, JsonElement> _merge(
-      IReadOnlyDictionary<string, JsonElement>? metadata, IReadOnlyDictionary<string, JsonElement> stamps) {
-    if (metadata is null || metadata.Count == 0) {
-      return stamps;
-    }
-    var merged = new Dictionary<string, JsonElement>(metadata.Count + stamps.Count, StringComparer.Ordinal);
-    foreach (var (key, value) in metadata) {
-      merged[key] = value;
-    }
-    foreach (var (key, value) in stamps) {
-      merged[key] = value;
-    }
-    return merged;
-  }
+      IReadOnlyDictionary<string, JsonElement>? metadata, IReadOnlyDictionary<string, JsonElement> stamps) =>
+    metadata is null || metadata.Count == 0 ? stamps : new StampedMetadata(metadata, stamps);
 }
