@@ -127,19 +127,19 @@ public class FlaggedRewindCarrySqlTests : EFCoreTestBase {
       await _seedCursorAsync(conn, stream, PERSPECTIVE, last: events[0], trigger: events[0]);
     }
 
-    var first = await _carryAsync(conn, 2, _anHour, _t0);
-    var second = await _carryAsync(conn, 2, _anHour, _t0);
+    var (firstCarried, _) = await _carryAsync(conn, 2, _anHour, _t0);
+    var (secondCarried, _) = await _carryAsync(conn, 2, _anHour, _t0);
 
-    await Assert.That((first.Carried, second.Carried)).IsEqualTo((2, 1))
+    await Assert.That((firstCarried, secondCarried)).IsEqualTo((2, 1))
       .Because("two in the first pass, and the third in the next: a carried cursor has its row and is not taken again");
 
     // Every carried row went without a rewind (dead-lettered, say): the flags are still set and nothing is queued.
     await _execAsync(conn, "DELETE FROM wh_perspective_events");
-    var tooSoon = await _carryAsync(conn, 10, _anHour, _t0 + TimeSpan.FromMinutes(59));
-    var due = await _carryAsync(conn, 10, _anHour, _t0 + _anHour);
+    var (tooSoon, _) = await _carryAsync(conn, 10, _anHour, _t0 + TimeSpan.FromMinutes(59));
+    var (due, _) = await _carryAsync(conn, 10, _anHour, _t0 + _anHour);
 
-    await Assert.That(tooSoon.Carried).IsEqualTo(0).Because("a flag carried within the retry interval waits");
-    await Assert.That(due.Carried).IsEqualTo(3).Because("once the interval has passed the flag is carried again");
+    await Assert.That(tooSoon).IsEqualTo(0).Because("a flag carried within the retry interval waits");
+    await Assert.That(due).IsEqualTo(3).Because("once the interval has passed the flag is carried again");
   }
 
   [Test]
@@ -302,7 +302,7 @@ public class FlaggedRewindCarrySqlTests : EFCoreTestBase {
   private static async Task<CursorRow> _cursorAsync(NpgsqlConnection conn, Guid streamId, string perspective) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
-      SELECT status, rewind_trigger_event_id, replayed_through_commit_sequence, rewind_carried_at
+      SELECT status, rewind_trigger_event_id, replayed_through_commit_sequence, flag_carried_at
       FROM wh_perspective_cursors WHERE stream_id = @sid AND perspective_name = @p
       """;
     cmd.Parameters.AddWithValue("sid", streamId);

@@ -82,7 +82,7 @@ public class FlaggedRewindCarryStepTests {
 
     var carry = await new FlaggedRewindCarryStep(logger).CarryAsync(services, CancellationToken.None);
 
-    await Assert.That(carry).IsEqualTo(default(FlaggedRewindCarry));
+    await Assert.That(carry).IsEqualTo(default);
     await Assert.That(coordinator.Calls.Count).IsEqualTo(1);
     await Assert.That(logger.Entries).IsEmpty();
   }
@@ -100,7 +100,7 @@ public class FlaggedRewindCarryStepTests {
     var skippedZero = await step.CarryAsync(zeroServices, CancellationToken.None);
     var skippedNone = await step.CarryAsync(noCoordinator, CancellationToken.None);
 
-    await Assert.That((skippedOff, skippedZero, skippedNone)).IsEqualTo((default(FlaggedRewindCarry), default(FlaggedRewindCarry), default(FlaggedRewindCarry)));
+    await Assert.That((skippedOff, skippedZero, skippedNone)).IsEqualTo((default, default, default));
     await Assert.That(off.Calls.Count + zero.Calls.Count).IsEqualTo(0)
       .Because("rewinds turned off carry no flag, and neither does a bound of zero");
   }

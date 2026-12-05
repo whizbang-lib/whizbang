@@ -318,7 +318,7 @@ public class WorkCoordinatorDefaultInterfaceTests {
   public async Task CarryFlaggedRewindsAsync_DefaultImplementation_CarriesNothingAsync() {
     var carry = await _coordinator.CarryFlaggedRewindsAsync(10, TimeSpan.FromHours(1));
 
-    await Assert.That(carry).IsEqualTo(default(FlaggedRewindCarry))
+    await Assert.That(carry).IsEqualTo(default)
       .Because("an engine with no cursor table has no flag to carry");
   }
 

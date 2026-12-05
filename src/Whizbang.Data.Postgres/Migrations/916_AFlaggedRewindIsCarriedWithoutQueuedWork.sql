@@ -14,7 +14,7 @@
 --
 --                idx_perspective_cursors_rewind_required  the flagged cursors, by key: a pass with nothing flagged reads
 --                                 one index page, and the startup scan's read of the flag uses it too
---                wh_perspective_cursors.rewind_carried_at  when a pass last carried the cursor's flag; not indexed
+--                wh_perspective_cursors.flag_carried_at  when a pass last carried the cursor's flag; not indexed
 --                wh_carry_flagged_rewinds  for at most p_max_cursors flagged cursors with no pending row (the collective
 --                                 sink's excepted, and a trigger the store does not hold left as it is), not carried
 --                                 within p_retry_after: the trigger is floored (wh_rewind_reap_floor, 600); a flag with
@@ -44,9 +44,9 @@
 -- Objects: wh_perspective_cursors, idx_perspective_cursors_rewind_required, wh_carry_flagged_rewinds
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
-ALTER TABLE __SCHEMA__.wh_perspective_cursors ADD COLUMN IF NOT EXISTS rewind_carried_at TIMESTAMPTZ;
+ALTER TABLE __SCHEMA__.wh_perspective_cursors ADD COLUMN IF NOT EXISTS flag_carried_at TIMESTAMPTZ;
 
-COMMENT ON COLUMN __SCHEMA__.wh_perspective_cursors.rewind_carried_at IS
+COMMENT ON COLUMN __SCHEMA__.wh_perspective_cursors.flag_carried_at IS
 '916 (#2811): when wh_carry_flagged_rewinds last queued the work that carries this cursor''s rewind flag; a flag carried '
 'within the retry interval is not carried again.';
 
@@ -102,7 +102,7 @@ BEGIN
     WHERE (c.status & 32) = 32  -- RewindRequired flag (1 << 5)
       AND c.rewind_trigger_event_id IS NOT NULL
       AND c.perspective_name <> '__collective__'
-      AND (c.rewind_carried_at IS NULL OR c.rewind_carried_at <= v_now - COALESCE(p_retry_after, INTERVAL '0 seconds'))
+      AND (c.flag_carried_at IS NULL OR c.flag_carried_at <= v_now - COALESCE(p_retry_after, INTERVAL '0 seconds'))
       AND NOT EXISTS (
         SELECT 1 FROM __SCHEMA__.wh_perspective_events pe
         WHERE pe.stream_id = c.stream_id
@@ -144,7 +144,7 @@ BEGIN
     -- it: it keeps a held trigger lower than the one it is given.
     UPDATE __SCHEMA__.wh_perspective_cursors c
     SET rewind_trigger_event_id = r.floor_id,
-        rewind_carried_at = v_now
+        flag_carried_at = v_now
     FROM unnest(v_carry_streams, v_carry_names, v_carry_floors) AS r(sid, pname, floor_id)
     WHERE c.stream_id = r.sid AND c.perspective_name = r.pname;
     GET DIAGNOSTICS v_carried = ROW_COUNT;
