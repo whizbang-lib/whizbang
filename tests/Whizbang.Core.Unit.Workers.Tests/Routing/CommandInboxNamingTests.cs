@@ -34,6 +34,19 @@ public class CommandInboxNamingTests {
   }
 
   [Test]
+  public async Task NormalizeServiceName_IsTheFormTheControlInboxAndTheRecipientPropertyShareAsync() {
+    // #2847 (C9): one normalizer for the control inbox and the addressed-delivery recipient property, so a stamp and a
+    // subscription rule cannot disagree about an awkward name.
+    const string awkward = "  Order Service/v2:EU_1-a.b ";
+    var normalized = CommandInboxNaming.NormalizeServiceName(awkward);
+
+    await Assert.That(normalized).IsEqualTo("order-service-v2-eu_1-a.b");
+    await Assert.That(CommandInboxNaming.ServiceControlTopicFor(awkward))
+      .IsEqualTo(CommandInboxNaming.ServiceControlTopicPrefix + normalized);
+    await Assert.That(() => CommandInboxNaming.NormalizeServiceName(" ")).Throws<ArgumentException>();
+  }
+
+  [Test]
   [Arguments(null)]
   [Arguments("")]
   [Arguments("  ")]
