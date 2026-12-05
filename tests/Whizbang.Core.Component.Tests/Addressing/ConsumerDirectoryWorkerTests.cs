@@ -312,7 +312,7 @@ public class ConsumerDirectoryWorkerTests {
     var signals = new LoopbackSignalBus();
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
     var store = new FailingLoadStore(new InMemoryConsumerDirectoryStore(time));
-    var logger = new SignalingLogger(eventId: 7);
+    var logger = new SignalingLogger(wantedEventId: 7);
     await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Empty, store: store, signals: signals, logger: logger);
     using var waiting = new SemaphoreSlim(0);
     orders.Worker.Waiting += () => waiting.Release();
@@ -485,15 +485,15 @@ public class ConsumerDirectoryWorkerTests {
   }
 
   /// <summary>A logger that completes when an entry of one event id is written, with its exception.</summary>
-  internal sealed class SignalingLogger(int eventId) : ILogger<ConsumerDirectoryWorker> {
+  internal sealed class SignalingLogger(int wantedEventId) : ILogger<ConsumerDirectoryWorker> {
     public TaskCompletionSource<Exception?> Logged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
     public bool IsEnabled(LogLevel logLevel) => true;
 
-    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId1, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
-      if (eventId1.Id == eventId) {
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (eventId.Id == wantedEventId) {
         Logged.TrySetResult(exception);
       }
     }
