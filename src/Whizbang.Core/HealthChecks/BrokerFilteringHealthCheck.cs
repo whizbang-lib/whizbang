@@ -22,7 +22,7 @@ internal sealed class BrokerFilteringHealthCheck(BrokerFilteringStatus status) :
 
   /// <inheritdoc />
   public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default) {
-    var entries = _status.NotApplied
+    var entries = _status.GetNotApplied()
       .OrderBy(e => e.Transport, StringComparer.Ordinal)
       .ThenBy(e => e.Topic, StringComparer.Ordinal)
       .ThenBy(e => e.Subscription, StringComparer.Ordinal)

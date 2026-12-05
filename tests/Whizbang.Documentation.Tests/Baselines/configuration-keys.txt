@@ -577,7 +577,6 @@ Whizbang:Transports:AzureServiceBus:Batch
 Whizbang:Transports:AzureServiceBus:Batch:BatchSize
 Whizbang:Transports:AzureServiceBus:Batch:MaxWaitMs
 Whizbang:Transports:AzureServiceBus:Batch:SlideMs
-Whizbang:Transports:AzureServiceBus:BrokerFiltering
 Whizbang:Transports:AzureServiceBus:BrokerFiltering:FailStartupWhenExclusionCannotApply
 Whizbang:Transports:AzureServiceBus:BrokerFiltering:Mode
 Whizbang:Transports:AzureServiceBus:Consumer
@@ -624,7 +623,6 @@ Whizbang:Transports:RabbitMQ:Batch
 Whizbang:Transports:RabbitMQ:Batch:BatchSize
 Whizbang:Transports:RabbitMQ:Batch:MaxWaitMs
 Whizbang:Transports:RabbitMQ:Batch:SlideMs
-Whizbang:Transports:RabbitMQ:BrokerFiltering
 Whizbang:Transports:RabbitMQ:BrokerFiltering:FailStartupWhenExclusionCannotApply
 Whizbang:Transports:RabbitMQ:BrokerFiltering:Mode
 Whizbang:Transports:RabbitMQ:Consumer

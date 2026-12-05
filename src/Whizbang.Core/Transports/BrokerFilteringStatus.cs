@@ -30,8 +30,9 @@ internal sealed class BrokerFilteringStatus(TransportMetrics? metrics = null) {
   private readonly TransportMetrics? _metrics = metrics;
   private readonly ConcurrentDictionary<(string Transport, string Topic, string Subscription), Entry> _entries = new();
 
-  /// <summary>The subscriptions recorded, in no particular order.</summary>
-  internal IReadOnlyCollection<Entry> NotApplied => [.. _entries.Values];
+  /// <summary>The subscriptions recorded, in no particular order: a snapshot, so a method rather than a property.</summary>
+  /// <returns>A copy of the recorded entries.</returns>
+  internal IReadOnlyCollection<Entry> GetNotApplied() => [.. _entries.Values];
 
   /// <summary>Records a subscription whose exclusions are not applied, replacing an earlier record of it, and counts it.</summary>
   /// <param name="entry">The subscription.</param>

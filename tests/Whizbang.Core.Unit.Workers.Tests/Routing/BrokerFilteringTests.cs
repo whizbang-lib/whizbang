@@ -122,7 +122,7 @@ public class BrokerFilteringTests {
     await Assert.That(_excludedOf(destination)).IsEquivalentTo([EventSubject.For(typeof(NoisyEvent))]);
     await Assert.That(_modeOf(destination)).IsEqualTo("Exclude");
     await Assert.That(support.Checks).IsEqualTo(1);
-    await Assert.That(status.NotApplied).IsEmpty();
+    await Assert.That(status.GetNotApplied()).IsEmpty();
   }
 
   [Test]
@@ -145,7 +145,7 @@ public class BrokerFilteringTests {
       await Assert.That(_excludedOf(destination)).IsEmpty();
     }
     await Assert.That(support.Checks).IsEqualTo(0).Because("a subscription that excludes nothing has nothing to check");
-    await Assert.That(status.NotApplied).IsEmpty();
+    await Assert.That(status.GetNotApplied()).IsEmpty();
   }
 
   [Test]
@@ -161,7 +161,7 @@ public class BrokerFilteringTests {
       .Because("ReceiveEverything converges the subscription on its match-all rule; the receive boundary filters");
     await Assert.That(_modeOf(destination)).IsEqualTo("ReceiveEverything");
     await Assert.That(support.Checks).IsEqualTo(0);
-    await Assert.That(status.NotApplied).IsEmpty().Because("receiving everything was asked for, so nothing fell back");
+    await Assert.That(status.GetNotApplied()).IsEmpty().Because("receiving everything was asked for, so nothing fell back");
   }
 
   [Test]
@@ -177,7 +177,7 @@ public class BrokerFilteringTests {
     await Assert.That(_excludedOf(destination)).IsEmpty()
       .Because("no partial rule: a subscription whose exclusion cannot apply receives everything, explicitly");
     await Assert.That(_modeOf(destination)).IsEqualTo("ReceiveEverything");
-    var entry = status.NotApplied.Single();
+    var entry = status.GetNotApplied().Single();
     await Assert.That(entry.Transport).IsEqualTo("Fake");
     await Assert.That(entry.Topic).IsEqualTo(FIXTURE_TOPIC);
     await Assert.That(entry.Subscription).IsEqualTo($"{SERVICE}~{FIXTURE_TOPIC}");
@@ -201,7 +201,7 @@ public class BrokerFilteringTests {
     await Assert.That(_excludedOf(destination)).IsEmpty()
       .Because("every event on an absorbed namespace is stored, so none of them is excluded at the broker");
     await Assert.That(_modeOf(destination)).IsEqualTo("ReceiveEverything");
-    var entry = status.NotApplied.Single();
+    var entry = status.GetNotApplied().Single();
     await Assert.That(entry.Reason).IsEqualTo(BrokerExclusionNotAppliedReason.AbsorbedNamespace);
     await Assert.That(entry.Transport).IsEqualTo("unknown");
     await Assert.That(entry.Subscription).IsEqualTo(SERVICE);
@@ -216,7 +216,7 @@ public class BrokerFilteringTests {
       new RoutingOptions().AbsorbNamespaces(FIXTURE_TOPIC).ExcludeEventType<NoisyEvent>(),
       support: new FakeSupport(reason: null), status: status));
 
-    await Assert.That(status.NotApplied.Single().Reason).IsEqualTo(BrokerExclusionNotAppliedReason.AbsorbedNamespace);
+    await Assert.That(status.GetNotApplied().Single().Reason).IsEqualTo(BrokerExclusionNotAppliedReason.AbsorbedNamespace);
   }
 
   [Test]
@@ -234,7 +234,7 @@ public class BrokerFilteringTests {
     var destination = _fixture(builder);
 
     await Assert.That(_excludedOf(destination)).IsEmpty();
-    var entry = status.NotApplied.Single();
+    var entry = status.GetNotApplied().Single();
     await Assert.That(entry.Reason).IsEqualTo(BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion);
     await Assert.That(entry.IsDegraded).IsFalse();
     await Assert.That(logger.Has(LogLevel.Information, "TransportHasNoBrokerExclusion")).IsTrue();
@@ -254,7 +254,7 @@ public class BrokerFilteringTests {
 
     await Assert.That(_excludedOf(destination)).IsEmpty();
     await Assert.That(_modeOf(destination)).IsEqualTo("ReceiveEverything");
-    var entry = status.NotApplied.Single();
+    var entry = status.GetNotApplied().Single();
     await Assert.That(entry.IsDegraded).IsFalse()
       .Because("a transport that never filters at the broker is working as designed, and never fails startup");
     await Assert.That(logger.Has(LogLevel.Information, "TransportHasNoBrokerExclusion")).IsTrue();
@@ -275,7 +275,7 @@ public class BrokerFilteringTests {
     await Assert.That(thrown!.Message).Contains(FIXTURE_TOPIC);
     await Assert.That(thrown.Message).Contains("FilterTooLong");
     await Assert.That(thrown.Message).Contains("Whizbang:Transports:Fake:BrokerFiltering:FailStartupWhenExclusionCannotApply");
-    await Assert.That(status.NotApplied.Count).IsEqualTo(1).Because("the failure is still recorded before startup fails");
+    await Assert.That(status.GetNotApplied().Count).IsEqualTo(1).Because("the failure is still recorded before startup fails");
   }
 
   [Test]
@@ -308,8 +308,8 @@ public class BrokerFilteringTests {
     status.RecordNotApplied(new BrokerFilteringStatus.Entry("RabbitMQ", "t2", "s2", BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion, 1));
     status.RecordNotApplied(new BrokerFilteringStatus.Entry("AzureServiceBus", "t3", "s3", BrokerExclusionNotAppliedReason.AbsorbedNamespace, 1));
 
-    await Assert.That(status.NotApplied.Count).IsEqualTo(3).Because("one entry per subscription; a rebuild replaces it");
-    await Assert.That(status.NotApplied.Single(e => e.Topic == "t1").ExcludedCount).IsEqualTo(61);
+    await Assert.That(status.GetNotApplied().Count).IsEqualTo(3).Because("one entry per subscription; a rebuild replaces it");
+    await Assert.That(status.GetNotApplied().Single(e => e.Topic == "t1").ExcludedCount).IsEqualTo(61);
     collector.RecordObservableInstruments();
     var tags = collector.GetMeasurementSnapshot()
       .Where(m => m.Value > 0)
@@ -329,7 +329,7 @@ public class BrokerFilteringTests {
 
     status.RecordNotApplied(new BrokerFilteringStatus.Entry("AzureServiceBus", "t", "s", BrokerExclusionNotAppliedReason.FilterTooLong, 2));
 
-    await Assert.That(status.NotApplied.Count).IsEqualTo(1);
+    await Assert.That(status.GetNotApplied().Count).IsEqualTo(1);
   }
 
   // ========================================
@@ -426,7 +426,9 @@ public class BrokerFilteringTests {
         ["Whizbang:Transports:AzureServiceBus:BrokerFiltering:FailStartupWhenExclusionCannotApply"] = "true",
       },
       routing: r => r.ExcludeEventType<NoisyEvent>());
-    services.AddSingleton<IBrokerExclusionSupport>(new FakeSupport(BrokerExclusionNotAppliedReason.FilterTooLong));
+    // The consumer reads its own transport's section: the support names the transport the section is for.
+    services.AddSingleton<IBrokerExclusionSupport>(
+      new FakeSupport(BrokerExclusionNotAppliedReason.FilterTooLong, "AzureServiceBus"));
     var provider = services.BuildServiceProvider();
 
     var thrown = await Assert.That(() => provider.GetRequiredService<TransportConsumerOptions>())

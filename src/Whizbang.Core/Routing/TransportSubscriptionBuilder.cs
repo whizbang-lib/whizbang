@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -302,10 +303,13 @@ public sealed partial class TransportSubscriptionBuilder {
       return ([], BrokerFilteringMode.ReceiveEverything);
     }
 
-    // An absorbed namespace stores every event on it, so none is excluded at the broker, whatever the transport.
-    var reason = _routingOptions.AbsorbedNamespaces.Contains(topic)
+    // An absorbed namespace stores every event on it, so none is excluded at the broker. A transport that never
+    // excludes at the broker (RabbitMQ) says so on every topic, absorbed or not: it is working as designed there too.
+    var transportReason = ExclusionSupport?.WhyExclusionCannotApply(subjects);
+    var reason = transportReason != BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion
+      && _routingOptions.AbsorbedNamespaces.Contains(topic)
       ? BrokerExclusionNotAppliedReason.AbsorbedNamespace
-      : ExclusionSupport?.WhyExclusionCannotApply(subjects);
+      : transportReason;
     if (reason is not { } notApplied) {
       return (subjects, BrokerFilteringMode.Exclude);
     }
@@ -394,6 +398,8 @@ public static class TransportSubscriptionBuilderExtensions {
     ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
     services.TryAddWhizbangDefaults();
 
+    services.TryAddSingleton<BrokerFilteringOptions>();
+    services.TryAddSingleton(sp => new TransportBrokerFiltering(sp));
     services.AddSingleton(sp => new TransportSubscriptionBuilder(
         sp.GetRequiredService<IOptions<RoutingOptions>>(),
         sp.GetRequiredService<EventSubscriptionDiscovery>(),
@@ -403,7 +409,7 @@ public static class TransportSubscriptionBuilderExtensions {
         sp.GetService<IMessageTypeCatalog>(),
         sp.GetService<ILogger<TransportSubscriptionBuilder>>()) {
       RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
-      BrokerFiltering = sp.GetService<BrokerFilteringOptions>(),
+      BrokerFiltering = sp.GetRequiredService<TransportBrokerFiltering>().For(sp.GetService<IBrokerExclusionSupport>()?.TransportName),
       ExclusionSupport = sp.GetService<IBrokerExclusionSupport>(),
       FilteringStatus = sp.GetService<BrokerFilteringStatus>(),
       HookedTagAttributes = TransportConsumerBuilderExtensions.HookedTagAttributesOf(sp),
@@ -429,31 +435,30 @@ public static class TransportSubscriptionBuilderExtensions {
   internal static void TryAddTopologyManifest(
       IServiceCollection services,
       Func<IServiceProvider, string> serviceNameResolver) {
-    Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
-      .TryAddSingleton(services, sp => {
-        var serviceName = serviceNameResolver(sp);
-        var routingOptions = sp.GetOptionsValue<RoutingOptions>();
-        var inboxStrategy = sp.GetService<IInboxRoutingStrategy>() ?? routingOptions?.InboxStrategy;
-        var outboxStrategy = sp.GetService<IOutboxRoutingStrategy>() ?? routingOptions?.OutboxStrategy;
-        if (routingOptions is null || inboxStrategy is null || outboxStrategy is null) {
-          // No routing configured — an empty manifest keeps manifest provisioning a no-op.
-          return new TopologyManifest(serviceName, [], []);
-        }
+    services.TryAddSingleton(sp => {
+      var serviceName = serviceNameResolver(sp);
+      var routingOptions = sp.GetOptionsValue<RoutingOptions>();
+      var inboxStrategy = sp.GetService<IInboxRoutingStrategy>() ?? routingOptions?.InboxStrategy;
+      var outboxStrategy = sp.GetService<IOutboxRoutingStrategy>() ?? routingOptions?.OutboxStrategy;
+      if (routingOptions is null || inboxStrategy is null || outboxStrategy is null) {
+        // No routing configured — an empty manifest keeps manifest provisioning a no-op.
+        return new TopologyManifest(serviceName, [], []);
+      }
 
-        var registry = sp.GetRequiredService<Messaging.IReceptorRegistryQuery>();
-        var discovery = sp.GetService<EventSubscriptionDiscovery>();
-        var context = new InboxSubscriptionContext(
-            serviceName,
-            routingOptions.OwnedDomains,
-            RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(
-              registry.GetHandledMessages(), sp.GetServices<IRuntimeCommandSubscription>())) {
-          ConsumedEventNamespaces = discovery?.DiscoverEventNamespaces()
-            ?? System.Collections.Frozen.FrozenSet<string>.Empty
-        };
-        var catalog = sp.GetService<IMessageTypeCatalog>()?.GetAll()
-          ?? (IReadOnlyList<MessageTypeCatalogEntry>)[];
+      var registry = sp.GetRequiredService<Messaging.IReceptorRegistryQuery>();
+      var discovery = sp.GetService<EventSubscriptionDiscovery>();
+      var context = new InboxSubscriptionContext(
+          serviceName,
+          routingOptions.OwnedDomains,
+          RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(
+            registry.GetHandledMessages(), sp.GetServices<IRuntimeCommandSubscription>())) {
+        ConsumedEventNamespaces = discovery?.DiscoverEventNamespaces()
+          ?? System.Collections.Frozen.FrozenSet<string>.Empty
+      };
+      var catalog = sp.GetService<IMessageTypeCatalog>()?.GetAll()
+        ?? (IReadOnlyList<MessageTypeCatalogEntry>)[];
 
-        return TopologyManifestBuilder.Build(outboxStrategy, inboxStrategy, context, catalog);
-      });
+      return TopologyManifestBuilder.Build(outboxStrategy, inboxStrategy, context, catalog);
+    });
   }
 }

@@ -428,9 +428,10 @@ public static class TransportConsumerBuilderExtensions {
     if (services.Any(d => d.ServiceType == typeof(BrokerFilteringStatus))) {
       return;
     }
-    TransportConsumerOptionsBinder.AddBound(services, () => new BrokerFilteringOptions(), TransportConsumerOptionsBinder.Bind);
+    // The code values; each transport binds its own copy (TransportBrokerFiltering).
+    services.TryAddSingleton<BrokerFilteringOptions>();
     services.AddSingleton(sp => new BrokerFilteringStatus(sp.GetService<TransportMetrics>()));
-    services.AddSingleton(sp => new TransportBrokerFiltering(sp));
+    services.TryAddSingleton(sp => new TransportBrokerFiltering(sp));
     services.AddHealthChecks()
       .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
         BrokerFilteringHealthCheck.NAME,
@@ -470,6 +471,8 @@ public static class TransportConsumerBuilderExtensions {
     // The inbox strategy resolves from DI (options fallback inside the builder) and the
     // receptor registry feeds the handled-message enumeration into the subscription
     // context (topology arc phase 3).
+    // #2835: the transport's own broker filtering, from its own configuration section.
+    var exclusionSupport = sp.GetService<IBrokerExclusionSupport>();
     var subscriptionBuilder = new TransportSubscriptionBuilder(
         routingOptions,
         discovery,
@@ -484,8 +487,8 @@ public static class TransportConsumerBuilderExtensions {
       RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
       // #2835: what each event subscription converges on at the broker, and a type a tag hook here acts on counts as
       // consumed for the excluded-event-types check.
-      BrokerFiltering = sp.GetService<BrokerFilteringOptions>(),
-      ExclusionSupport = sp.GetService<IBrokerExclusionSupport>(),
+      BrokerFiltering = sp.GetRequiredService<TransportBrokerFiltering>().For(exclusionSupport?.TransportName),
+      ExclusionSupport = exclusionSupport,
       FilteringStatus = sp.GetService<BrokerFilteringStatus>(),
       HookedTagAttributes = HookedTagAttributesOf(sp),
     };

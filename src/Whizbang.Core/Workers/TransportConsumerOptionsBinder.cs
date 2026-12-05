@@ -50,13 +50,6 @@ internal static class TransportConsumerOptionsBinder {
     }
     return options;
   }
-
-  internal static BrokerFilteringOptions Bind(IServiceProvider services, BrokerFilteringOptions options) {
-    foreach (var section in Sections(services, BROKER_FILTERING_SECTION)) {
-      section.Bind(options);
-    }
-    return options;
-  }
 #pragma warning restore IL2026
 
   /// <summary>
@@ -79,6 +72,18 @@ internal static class TransportConsumerOptionsBinder {
     }
     return options;
   }
+
+  /// <summary>
+  /// Binds one transport's <c>BrokerFiltering</c> section over <paramref name="options"/> (#2835). Per transport, unlike
+  /// the consumer's other sections: the key names the transport, so each transport's subscriptions get its own values.
+  /// </summary>
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments
+  internal static BrokerFilteringOptions BindFor(IConfiguration configuration, string transport, BrokerFilteringOptions options) {
+    configuration.GetSection(TransportConfigurationSection.ROOT).GetSection(transport).GetSection(BROKER_FILTERING_SECTION)
+      .Bind(options);
+    return options;
+  }
+#pragma warning restore IL2026
 
   /// <summary>
   /// Registers <typeparamref name="T"/> bound over whatever the host registered before this call:
