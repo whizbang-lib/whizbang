@@ -2022,7 +2022,7 @@ public partial class IntegrityManifestReceptorTests {
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor) _consumer(
       long seal, IReadOnlyList<StreamDigest> local, bool originTopicKnown = true, bool withTracker = true,
       bool withInstanceProvider = true, Whizbang.Core.Routing.RoutingOptions? routing = null,
-      StreamIntegrityOptions? options = null) {
+      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null) {
     var coordinator = new AuditCoordinator {
       Seal = seal,
       WindowedTypeResult = new WindowedDigestResult { Digests = local, ComputedThrough = 1_100 },
@@ -2033,7 +2033,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     }
     var sp = _provider(coordinator, transport, options, tracker: withTracker ? tracker : null, routing: routing,
-      consumers: new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
+      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor);
@@ -3290,6 +3290,14 @@ public partial class IntegrityManifestReceptorTests {
 
     public Task<long> GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
       Task.FromResult(Seal);
+
+    /// <summary>#2816: each consumer seal this origin recorded, in order.</summary>
+    public List<(string Requester, long SealedThrough)> ConsumerSealsRecorded { get; } = [];
+
+    public Task RecordConsumerSealAsync(string requesterService, long sealedThrough, CancellationToken cancellationToken = default) {
+      ConsumerSealsRecorded.Add((requesterService, sealedThrough));
+      return Task.CompletedTask;
+    }
     public long OriginGeneration { get; set; }
     public bool SealGenerationCoherent { get; set; } = true;
 
@@ -3378,6 +3386,16 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(TypeLaneHealAges);
     }
 
+    /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
+    public List<IntegrityRecheckWindowProof> RecheckProofs { get; } = [];
+    public IntegrityRecheckWindowOutcome? RecheckProofOutcome { get; set; }
+
+    public Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+        IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) {
+      RecheckProofs.Add(proof);
+      return Task.FromResult(RecheckProofOutcome);
+    }
+
     /// <summary>#2702: each absent-on-both-sides heal asked for, and the ages it answers (null: unsupported).</summary>
     public List<(Guid Origin, IReadOnlyList<string> Types, long? Since, long? Through, IReadOnlyList<Guid> Present)> AbsentHeals { get; } = [];
     public IReadOnlyList<double>? AbsentHealAges { get; set; } = [];
@@ -3421,8 +3439,13 @@ public partial class IntegrityManifestReceptorTests {
       WindowedSinceSeen = sinceSequence;
       WindowedUntilSeen = untilSequence;
       WindowedTypesSeen = eventTypes;
-      return Task.FromResult(WindowedTypeResult);
+      WindowedTypeUntilsSeen.Add(untilSequence);
+      return Task.FromResult(WindowedTypeFor is { } answer ? answer(sinceSequence, untilSequence) : WindowedTypeResult);
     }
+
+    /// <summary>#2813: when set, the windowed type fold answers per asked window instead of <see cref="WindowedTypeResult"/>.</summary>
+    public Func<long, long?, WindowedDigestResult?>? WindowedTypeFor { get; set; }
+    public List<long?> WindowedTypeUntilsSeen { get; } = [];
 
     public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedAsync(
       Guid? originServiceId, IReadOnlyList<string>? eventTypes,
@@ -3432,6 +3455,17 @@ public partial class IntegrityManifestReceptorTests {
       WindowedUntilSeen = untilSequence;
       WindowedMaxSeen = maxDigests;
       return Task.FromResult(WindowedStreamResult);
+    }
+
+    /// <summary>#2815: the by-stream window fold's answer (null: unsupported, as the default), and what it was asked.</summary>
+    public WindowedDigestResult? ForStreamsResult { get; set; }
+    public List<(long Since, long? Until, IReadOnlyList<Guid> Streams)> ForStreamsAsks { get; } = [];
+
+    public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+        IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      ForStreamsAsks.Add((sinceSequence, untilSequence, streamIds));
+      return Task.FromResult(ForStreamsResult);
     }
 
     public IReadOnlyList<Guid>? ForChunkStreamsSeen;

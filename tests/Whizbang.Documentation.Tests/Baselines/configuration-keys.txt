@@ -463,6 +463,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:BatchSize
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter
 Whizbang:StreamIntegrity:PairGuard:HaltedAlertAfter
 Whizbang:StreamIntegrity:PublishReportEvents

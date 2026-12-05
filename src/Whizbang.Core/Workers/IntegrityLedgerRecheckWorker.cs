@@ -199,6 +199,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
           SinceSequence = group.Key.WindowFrom ?? 0,
           UntilSequence = group.Key.WindowUntil,
           MaxDigests = windowed ? _options.MaxDigestsPerManifest : null,
+          // #2815: the rows' streams, so the origin answers them alone, in one page, however wide the type.
+          StreamIds = _streamsOf(windowed, group),
           Recheck = true,
           RequesterServiceId = requesterServiceId,
           WrittenHereCandidates = candidates,
@@ -225,6 +227,13 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       coordinator, new RecheckAsker(services, transport, serializer, instanceProvider!, requester, replyTopic, now), typeLanes,
       byOrigin, knownGenerations, metrics, cancellationToken).ConfigureAwait(false);
   }
+
+  /// <summary>
+  /// #2815: the streams a windowed re-check names, each once whatever its tenants, so the origin answers them alone in one
+  /// page; null for a whole-history ask, which the origin answers from its recompute.
+  /// </summary>
+  private static List<Guid>? _streamsOf(bool windowed, IEnumerable<IntegrityRepairDrainItem> group) =>
+    windowed ? [.. group.Select(c => c.StreamId).Distinct()] : null;
 
   /// <summary>Where a tick's asks go from: the scope's services, the transport and serializer, and this service's name,
   /// return address and clock.</summary>

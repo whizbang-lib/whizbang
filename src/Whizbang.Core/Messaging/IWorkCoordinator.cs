@@ -3496,6 +3496,27 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #2815: the origin's answer to a re-check that names its streams: the digests of exactly <paramref name="streamIds"/>
+  /// on this service's own lane over the window <c>[sinceSequence, untilSequence)</c>, clamped at the settled head as
+  /// <see cref="ComputeStreamDigestsWindowedAsync"/> clamps it, folded by the same rule, unpaged (the asker bounds the
+  /// streams it names). A stream with nothing in the window has no row. Null when this engine cannot fold a window by
+  /// stream; the origin then answers every stream of the types, paged.
+  /// </summary>
+  /// <param name="eventTypes">The types asked for; null = all.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled head.</param>
+  /// <param name="streamIds">The streams to fold.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The window's digests of those streams and the watermark, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
   /// The CHUNK-BOUNDED local fold for stream-level manifest COMPARISON: digests for exactly
   /// <paramref name="streamIds"/> on the origin's received lane, optionally limited to the
   /// half-open window <c>[sinceSequence, untilSequence)</c> (both null = full history). The local
@@ -3658,6 +3679,27 @@ public interface IWorkCoordinator {
   Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
     Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<bool>?>(null);
+
+  /// <summary>
+  /// #2815: what a stream-level re-check answer proves of the per-stream ledger rows of its origin, given that it covered
+  /// only [<see cref="IntegrityRecheckWindowProof.Since"/>, <see cref="IntegrityRecheckWindowProof.Through"/>). A row is
+  /// proven over that slice when its bucket matched there, or (on a page whose stream bounds the answer stated) when it
+  /// is a deficit row, or a row of a stream this service holds nothing of, of an asked type whose stream lies inside the
+  /// page and that the page did not name. Of the rows whose window starts inside the slice, a proven row whose window
+  /// ends inside it is forgotten as healed, and one whose window runs past the slice's end has its window start moved to
+  /// that end: the next re-check asks only what is left, so a row wider than the origin's audit window cap is walked to
+  /// its end over successive re-checks instead of being asked for its first slice forever. Default null (no ledger):
+  /// nothing is proven, and the caller heals as it did before.
+  /// </summary>
+  /// <param name="proof">The answer's slice, the matched buckets and the page's bounds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The forgotten rows' ages and the number of rows moved on, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityProveRecheckWindowAsync_WithoutProviderSupport_ProvesNothingAsync</tests>
+  Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+    IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityRecheckWindowOutcome?>(null);
 
   /// <summary>
   /// #2723: re-arms each type-lane row (the empty stream) of <paramref name="typeKeys"/> that repair gave up on (marked

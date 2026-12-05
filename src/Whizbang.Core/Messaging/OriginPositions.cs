@@ -118,6 +118,15 @@ public sealed class OriginPositionFillOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public TimeSpan UnknownRecheckAfter { get; set; } = TimeSpan.FromDays(1);
+
+  /// <summary>
+  /// How many times an origin answers an event unknown before the answer is acted on
+  /// (<c>...:OriginPositionFill:UnknownAnswersBeforeResolution</c>, default 3, #2818). An event the origin genuinely never
+  /// stored keeps its window undecided for good, so at this many answers it is resolved: excluded from integrity by rule
+  /// when its stream holds the origin's copy of it, and otherwise reported for an operator's exclusion. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
+  public int UnknownAnswersBeforeResolution { get; set; } = 3;
 }
 
 /// <summary>
