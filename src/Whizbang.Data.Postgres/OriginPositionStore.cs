@@ -82,6 +82,9 @@ public sealed class OriginPositionStore {
   /// <summary>The longest list of event ids one answer covers; the rest of a larger request is asked again on a later lap.</summary>
   public const int MAX_EVENTS_PER_ANSWER = 10_000;
 
+  private const string UNKNOWN = "unknown";
+  private const string UNSTAMPED = "unstamped";
+
   private readonly PostgresArchiveConnection _database;
   private readonly string _prefix;
 
@@ -201,21 +204,43 @@ public sealed class OriginPositionStore {
   /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>One lookup per distinct id looked up.</returns>
-  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) =>
+    PositionsOfAsync(eventIds, archive: null, cancellationToken);
+
+  /// <summary>
+  /// The origin's side: what it can say about each asked event (<c>wh_origin_positions_of</c>). #2863: while
+  /// <paramref name="archive"/> still has objects whose events' positions it has not read back (objects archived before
+  /// the archive kept positions, <see cref="PostgresObjectArchiveStore.HasObjectsAwaitingPositionsAsync"/>), an event found
+  /// nowhere may be in one of them, so it is answered <c>unstamped</c> (not placed yet: the asker asks again on its next
+  /// lap) rather than <c>unknown</c>, which the asker records, counts toward resolving the event and asks only once a day.
+  /// </summary>
+  /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
+  /// <param name="archive">This service's object archive store, or null when it has none.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One lookup per distinct id looked up.</returns>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_AnEventNotFoundIsNotPlacedYet_NotUnknownAsync</tests>
+  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, PostgresObjectArchiveStore? archive,
+      CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
-      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
-    var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
     var lookups = new List<OriginPositionLookup>();
-    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
-        reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-        reader.IsDBNull(5) ? null : reader.GetGuid(5)));
+    await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
+      await using var command = new NpgsqlCommand(
+        $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
+      var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
+          reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
+          reader.IsDBNull(5) ? null : reader.GetGuid(5)));
+      }
     }
-    return lookups;
+    if (archive is null || !lookups.Exists(l => l.State == UNKNOWN)
+        || !await archive.HasObjectsAwaitingPositionsAsync(cancellationToken).ConfigureAwait(false)) {
+      return lookups;
+    }
+    return lookups.ConvertAll(l => l.State == UNKNOWN ? l with { State = UNSTAMPED } : l);
   }
 
   // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a
