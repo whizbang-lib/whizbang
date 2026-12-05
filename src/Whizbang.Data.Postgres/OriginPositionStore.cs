@@ -13,7 +13,20 @@ namespace Whizbang.Data.Postgres;
 /// <param name="EventIds">The events to ask for; empty when every row the batch read was answered unknown before.</param>
 /// <param name="LapEnded">True when the walk reached the end of the origin's held rows and pauses before the next lap.</param>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
-public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid> EventIds, bool LapEnded);
+public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid> EventIds, bool LapEnded) {
+  /// <summary>
+  /// #2862: rows the batch read past without asking because the origin answered them unknown within the recheck interval.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public int PassedUnknown { get; init; }
+
+  /// <summary>
+  /// #2862: rows the batch read past without asking because no integrity digest counts them (an exempt type, an ephemeral
+  /// event, one delivered at most once, or one excluded from integrity): their position decides nothing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public int PassedIneligible { get; init; }
+}
 
 /// <summary>What an origin answered for one asked event (#2544).</summary>
 /// <param name="EventId">The event.</param>
@@ -103,20 +116,45 @@ public sealed class OriginPositionStore {
   /// <returns>The batch, or null when no origin is due.</returns>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs</tests>
-  public async Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, TimeSpan? unknownRecheckAfter, DateTimeOffset now,
-      CancellationToken cancellationToken) {
+  public Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, TimeSpan? unknownRecheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) =>
+    AskAsync(batchSize, batchSize, lapPause, unknownRecheckAfter, now, cancellationToken);
+
+  /// <summary>
+  /// #2862: takes the next batch to ask one origin for, advancing that origin's walk (<c>wh_origin_position_ask</c>). Only
+  /// events an integrity digest counts are asked about, and not those the origin answered unknown less than
+  /// <paramref name="unknownRecheckAfter"/> ago; the batch reads up to <paramref name="maxRead"/> held rows to take
+  /// <paramref name="batchSize"/> it asks about, so rows it does not ask about never spend a request, and its cursor passes
+  /// them.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch asks about.</param>
+  /// <param name="maxRead">The most held rows the batch reads; never fewer than <paramref name="batchSize"/>.</param>
+  /// <param name="lapPause">The pause before a walk that reached the end starts over.</param>
+  /// <param name="unknownRecheckAfter">How long an unknown answer stands before it is asked again; null never asks again.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, with what it passed, or null when no origin is due.</returns>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs</tests>
+  public async Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
+      DateTimeOffset now, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT origin_service_id, event_ids, lap_ended FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4)", connection);
+      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5)",
+      connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(lapPause);
     command.Parameters.AddWithValue(now);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = (object?)unknownRecheckAfter ?? DBNull.Value });
+    command.Parameters.AddWithValue(maxRead);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), reader.GetBoolean(2));
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), reader.GetBoolean(2)) {
+      PassedUnknown = reader.GetInt32(3),
+      PassedIneligible = reader.GetInt32(4),
+    };
   }
 
   /// <summary>

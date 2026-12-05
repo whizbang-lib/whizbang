@@ -104,6 +104,10 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is the backlog of one origin at which a cycle catches up, and a mark below one catches up on every cycle (#2817)");
     _atLeastOne(failures, "OriginPositionFill:CatchUpMaxBatchesPerCycle", options.OriginPositionFill.CatchUpMaxBatchesPerCycle,
       "it bounds the position requests one catching-up cycle sends, and a bound below one sends none (#2817)");
+    _positive(failures, "OriginPositionFill:CatchUpTarget", options.OriginPositionFill.CatchUpTarget,
+      "it is the time a catching-up backlog is sized to drain in, and an empty target cannot size a cycle (#2862)");
+    _atLeastOne(failures, "OriginPositionFill:MaxRowsReadPerBatch", options.OriginPositionFill.MaxRowsReadPerBatch,
+      "it bounds the held rows one position request's batch reads, and a bound below one reads none (#2862)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,

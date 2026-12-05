@@ -131,8 +131,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     if (result.FirstSkippedRewind is { } first) {
       LogRewindsSkipped(logger, result.RewindsSkipped, first.PerspectiveName, first.StreamId, first.TriggerEventId);
     }
+    // #2862: an unknown answer the fill did not record was recorded before: the origin answered it unknown again.
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
-      message.NotYetStamped.Count, result.UnknownRecorded, result.StreamsReordered, result.PerspectivesRewound);
+      message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
+      result.StreamsReordered, result.PerspectivesRewound);
   }
 
   /// <summary>
@@ -182,10 +184,11 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Justification = "A generated structured log message: each value is its own searchable property.")]
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Filled {Filled} of {Answered} origin position(s) answered by '{OriginServiceName}' ({OriginServiceId}); " +
-              "{NotYet} not stamped there yet (asked again next lap), {Unknown} unknown there (not asked again); " +
-              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544)")]
+              "{NotYet} not stamped there yet (asked again next lap), {Unknown} newly unknown there, {Repeated} answered " +
+              "unknown again (each asked again only after the recheck interval); " +
+              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544, #2862)")]
   static partial void LogFilled(ILogger logger, int filled, int answered, string? originServiceName, Guid originServiceId,
-    int notYet, int unknown, int reordered, int rewound);
+    int notYet, int unknown, int repeated, int reordered, int rewound);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Skipped {Count} rewind(s) the filled positions asked for: no event at or after the changed version that the " +
