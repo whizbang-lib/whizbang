@@ -53,6 +53,10 @@ public class MessageJsonContextMethodLimitTests {
     var counts = _methodCountsPerType(_largeSet.Value.Image);
     var largest = counts.MaxBy(static c => c.Value);
     Console.WriteLine($"[#2840] {LARGE_MESSAGE_SET} message types: largest type {largest.Key} has {largest.Value} methods");
+    foreach (var (type, methods) in counts.Where(static c => c.Key.Contains("MessageJsonContext", StringComparison.Ordinal))
+               .OrderByDescending(static c => c.Value).Take(5)) {
+      Console.WriteLine($"[#2840]   {type}: {methods}");
+    }
 
     await Assert.That(largest.Value).IsLessThan(SAFE_METHODS_PER_TYPE)
       .Because($"{largest.Key} has {largest.Value} methods for {LARGE_MESSAGE_SET} message types; a type past "
@@ -113,6 +117,28 @@ public class MessageJsonContextMethodLimitTests {
         .Because($"the envelope field {wireName} is declared once in the shared envelope metadata, however many "
                + "message types the context carries");
     }
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_NamespaceDeclaringItsOwnEnvelopeTypes_StillCompilesTheGenericEnvelopeFactoryAsync() {
+    // The generic envelope factory is emitted into every context, one with no message types too. The generated
+    // namespace sits inside the assembly's, so a type the assembly declares under the same simple name as an envelope
+    // type would capture an unqualified reference to it. The helper compiles assembly TestAssembly, whose context is
+    // generated into TestAssembly.Generated.
+    const string source = """
+      namespace TestAssembly;
+
+      public class MessageEnvelope<TMessage> { }
+      public class MessageHop { }
+      public readonly struct MessageId { }
+      """;
+
+    var errors = GeneratorTestHelper.GetGeneratedCompilationErrors(
+      [new MessageJsonContextGenerator(), new WhizbangIdGenerator()], source);
+
+    await Assert.That(errors).IsEmpty()
+      .Because("the generic envelope factory names Whizbang's envelope, hop and id types fully qualified");
   }
 
   // The wire the generator wrote before #2840, captured from it: the change must not move a byte.
