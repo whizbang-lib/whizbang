@@ -988,9 +988,26 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   /// <remarks>Best-effort: a window stamp that cannot reach the ledger degrades to a coarser
   /// dispatch range later, never a failed comparison now.</remarks>
-  public async Task IntegrityStampRepairWindowsAsync(
+  public Task IntegrityStampRepairWindowsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+      long windowFrom, long windowUntil, CancellationToken cancellationToken = default) =>
+    _stampRepairWindowsAsync(originServiceId, keys, null, windowFrom, windowUntil, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>#2861: the same stamp, with each key's origin digest of the window, which the ledger keeps as the row's
+  /// window digest when the window is the row's whole window (migration 933). Best-effort, as the stamp.</remarks>
+  public Task IntegrityStampRepairWindowDigestsAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
       long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(observations);
+    return _stampRepairWindowsAsync(
+      originServiceId, [.. observations.Select(o => o.Key)], observations, windowFrom, windowUntil, cancellationToken);
+  }
+
+  private async Task _stampRepairWindowsAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+      IReadOnlyList<IntegrityReportObservation>? digests, long windowFrom, long windowUntil,
+      CancellationToken cancellationToken) {
     if (keys.Count == 0) {
       return;
     }
@@ -1004,8 +1021,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
       _bindDivergenceKeyArrays(cmd, originServiceId, keys);
       cmd.Parameters.AddWithValue("p_window_from", windowFrom);
       cmd.Parameters.AddWithValue("p_window_until", windowUntil);
+      // #2861: the origin's digest of the window, per key; null (a caller that does not say) records none.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = (object?)digests?.Select(o => o.OriginLo).ToArray() ?? DBNull.Value
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = (object?)digests?.Select(o => o.OriginHi).ToArray() ?? DBNull.Value
+      });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
-      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until)";
+      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_origin_los,@p_origin_his)";
 #pragma warning restore S2077
       await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
@@ -1406,7 +1430,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // One statement for the comparison's deficits, each row found by its primary key; a row whose missing event is
-      // already the recorded one is not rewritten.
+      // already the recorded one is not rewritten. #2861: the event names what one comparison found missing, so a row
+      // whose window joins several comparisons (a window with no known digest, migration 933) keeps none.
       cmd.CommandText = $"""
         UPDATE {schema}.wh_integrity_ledger l
         SET missing_event_id = m.missing_event_id
@@ -1414,6 +1439,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           AS m(tenant_scope, event_type, stream_id, missing_event_id)
         WHERE l.origin_service_id = @p_origin AND l.tenant_scope = m.tenant_scope
           AND l.event_type = m.event_type AND l.stream_id = m.stream_id
+          AND (l.window_from IS NULL OR l.window_until IS NULL OR l.window_lo IS NOT NULL OR m.missing_event_id IS NULL)
           AND l.missing_event_id IS DISTINCT FROM m.missing_event_id
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });

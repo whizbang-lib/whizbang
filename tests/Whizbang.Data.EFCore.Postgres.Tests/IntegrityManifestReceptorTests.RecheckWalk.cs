@@ -174,16 +174,17 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
-  public async Task Recheck_AnUnwindowedAnswer_OrAnAudit_AsksNoProofAsync() {
+  public async Task Recheck_AnUnwindowedAnswer_AsksNoProofAsync() {
+    // #2861: a windowed audit now asks for its proof too (IntegrityManifestReceptorTests.WindowUnion.cs): a bucket that
+    // matches in one window says nothing of a gap the row holds in another.
     var (coordinator, _, _, receptor, _) = _recheckFixture();
     var stream = TrackedGuid.New().Value;
     coordinator.ReceivedDigests = [_digest(stream, 0x1, 0x1, 1)];
 
     await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 0x1, 0x1, 1)], recomputed: true) with { Recheck = true, ChunkCount = 1 });
-    await receptor.HandleAsync(_recheckSlice(coordinator, [_digest(stream, 0x1, 0x1, 1)], pageAfter: Guid.Empty) with { Recheck = false });
 
     await Assert.That(coordinator.RecheckProofs).IsEmpty()
-      .Because("a whole-history answer covers its rows whole, and an audit's drill-down heals as it always has");
+      .Because("a whole-history answer covers its rows whole");
   }
 
   [Test]

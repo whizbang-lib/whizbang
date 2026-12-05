@@ -124,6 +124,8 @@ $$;
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(UUID, BIGINT, BIGINT, TEXT[], TEXT[], UUID[], TEXT[], UUID, UUID, UUID[], UUID[]) IS
 '907 (#2815): of the origin''s per-stream ledger rows whose window starts inside a re-check answer''s slice, removes as healed the rows the slice proves over their whole window and moves the window start of the rest it proves to the slice''s end; a row is proven by a bucket that matched in the slice, or, inside a page with stated bounds, by not being named when it is a deficit or this service holds nothing of its stream.';
 
+-- RECLAIM: not required: the two columns are 8-byte nullable values set only on rows a comparison stamped after 933,
+--          and the ledger is capped (090), so the dropped bytes are bounded by the cap.
 ALTER TABLE __SCHEMA__.wh_integrity_ledger
   DROP COLUMN IF EXISTS window_lo,
   DROP COLUMN IF EXISTS window_hi;

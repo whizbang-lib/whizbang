@@ -954,9 +954,10 @@ public sealed partial class IntegrityManifestReceptor(
     // #2115: the rows this comparison removed, which a re-check's answer counts (a ledger that cannot say what it removed
     // counts nothing, never a guess).
     var rowsCleared = absentHealed;
-    if (message.Recheck && message.ComputedThrough is not null) {
+    if (message.ComputedThrough is not null) {
       // #2815: a windowed re-check proves its buckets over its slice only; the store heals the rows the slice covers and
-      // moves the rest on, by each row's own window. A store that cannot is left the heals below, as before.
+      // moves the rest on, by each row's own window. A store that cannot is left the heals below, as before. #2861: so
+      // does a windowed audit: a bucket that matches in one window says nothing of a gap the row holds in another.
       var (proven, byStore) = await _proveRecheckWindowAsync(services, coordinator, answered, healedKeys, Compares, cancellationToken)
         .ConfigureAwait(false);
       rowsCleared += proven;
@@ -1035,8 +1036,10 @@ public sealed partial class IntegrityManifestReceptor(
     if (options.RepairDrainEnabled && deficitIndexes.Count > 0) {
       var stampKeys = deficitIndexes.ConvertAll(i => observations[i].Key);
       if (message.ComputedThrough is long stampUntil) {
-        await coordinator.IntegrityStampRepairWindowsAsync(
-          message.OriginServiceId, stampKeys, message.SinceSequence ?? 0, stampUntil, cancellationToken).ConfigureAwait(false);
+        // #2861: with the origin's digest of the window, which the row keeps while the window is this comparison's.
+        await coordinator.IntegrityStampRepairWindowDigestsAsync(
+          message.OriginServiceId, deficitIndexes.ConvertAll(i => observations[i]), message.SinceSequence ?? 0, stampUntil,
+          cancellationToken).ConfigureAwait(false);
       }
       // #2103: the one event each deficit is missing, when the id lanes name it, so the drain asks for that event only.
       await coordinator.IntegrityRecordMissingEventsAsync(
@@ -1858,7 +1861,7 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   [LoggerMessage(Level = LogLevel.Debug,
-    Message = "Re-check of '{OriginServiceName}' proved [{Since}, {Through}): {Healed} row(s) healed, {Advanced} row(s) moved on to the rest of their window (#2815)")]
+    Message = "Windowed comparison of '{OriginServiceName}' proved [{Since}, {Through}): {Healed} row(s) healed, {Advanced} row(s) moved on to the rest of their window (#2815, #2861)")]
   private static partial void LogRecheckWindowProven(ILogger logger, string originServiceName, long since, long through, int healed, int advanced);
 
   /// <summary>
