@@ -39,11 +39,13 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     coordinator.EnqueueStreamEvents([_raw(streamId, eventId, Guid.CreateVersion7(), commitSequence: 150) with { CursorGeneration = 4 }]);
     var eventStore = new DrainEventStore();
     eventStore.EnqueueDeserialized([_envelope(eventId, new DrainDeepEvent("e"))]);
-    var runner = new DrainRunner { CursorMovedOnFirstRuns = 1 };
-    // While the worker applied the stream, the receive chain declared a straggler: the cursor is flagged, generation 5.
-    runner.BeforeCursorMoved = () => coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = _cursor(streamId, generation: 5) with {
-      Status = PerspectiveProcessingStatus.Completed | PerspectiveProcessingStatus.RewindRequired,
-      RewindTriggerEventId = trigger,
+    var runner = new DrainRunner {
+      CursorMovedOnFirstRuns = 1,
+      // While the worker applied the stream, the receive chain declared a straggler: the cursor is flagged, generation 5.
+      BeforeCursorMoved = () => coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = _cursor(streamId, generation: 5) with {
+        Status = PerspectiveProcessingStatus.Completed | PerspectiveProcessingStatus.RewindRequired,
+        RewindTriggerEventId = trigger,
+      },
     };
     var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), configure: opts => {
       opts.DrainLoopMaxIterations = 1;

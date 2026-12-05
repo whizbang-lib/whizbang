@@ -73,10 +73,12 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     coordinator.EnqueueStreamEvents([_raw(streamId, eventId, Guid.CreateVersion7(), commitSequence: 150) with { CursorGeneration = 4 }]);
     var eventStore = new DrainEventStore();
     eventStore.EnqueueDeserialized([_envelope(eventId, new DrainDeepEvent("e"))]);
-    var runner = new DrainRunner { CursorMovedOnFirstRuns = 1 };
-    // While the worker applied the stream, a rebuild took the cursor: generation 5, held.
-    runner.BeforeCursorMoved = () =>
-      coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = _cursor(streamId, generation: 5) with { HeldByRebuild = true };
+    var runner = new DrainRunner {
+      CursorMovedOnFirstRuns = 1,
+      // While the worker applied the stream, a rebuild took the cursor: generation 5, held.
+      BeforeCursorMoved = () =>
+        coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = _cursor(streamId, generation: 5) with { HeldByRebuild = true },
+    };
     var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), configure: opts => {
       opts.DrainLoopMaxIterations = 1;
       opts.OrderGuarantee = PerspectiveOrderGuarantee.NeverShowsStaleOrder;
@@ -152,9 +154,12 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     coordinator.EnqueueStreamEvents([_raw(streamId, eventId, Guid.CreateVersion7(), commitSequence: 150) with { CursorGeneration = 4 }]);
     var eventStore = new DrainEventStore();
     eventStore.EnqueueDeserialized([_envelope(eventId, new DrainDeepEvent("e"))]);
-    var runner = new DrainRunner { CursorMovedOnFirstRuns = 1, BlockUntilCanceled = true };
-    // The stream was purged while the worker applied it: the redo reads no cursor.
-    runner.BeforeCursorMoved = () => coordinator.CursorOverrides.Remove((PERSPECTIVE, streamId));
+    var runner = new DrainRunner {
+      CursorMovedOnFirstRuns = 1,
+      BlockUntilCanceled = true,
+      // The stream was purged while the worker applied it: the redo reads no cursor.
+      BeforeCursorMoved = () => coordinator.CursorOverrides.Remove((PERSPECTIVE, streamId)),
+    };
     using var meterFactory = new TestMeterFactory();
     var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterFactory));
     using var meters = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);

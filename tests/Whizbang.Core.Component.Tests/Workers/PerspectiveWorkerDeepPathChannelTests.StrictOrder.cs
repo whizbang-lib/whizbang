@@ -20,44 +20,44 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
   [Test]
   public async Task Claimed_AStrictGroup_AppliesWithTheFenceOfTheGenerationItRead_ARelaxedOneWithNoneAsync() {
     var (strictStream, relaxedStream) = (Guid.CreateVersion7(), Guid.CreateVersion7());
-    var strict = await _claimedOnceAsync(strictStream, "Deep.StrictClaimed", PerspectiveOrderGuarantee.NeverShowsStaleOrder, held: false);
-    var relaxed = await _claimedOnceAsync(relaxedStream, "Deep.RelaxedClaimed", PerspectiveOrderGuarantee.RepairsAfter, held: false);
+    var (strictRunner, _, _) = await _claimedOnceAsync(strictStream, "Deep.StrictClaimed", PerspectiveOrderGuarantee.NeverShowsStaleOrder, held: false);
+    var (relaxedRunner, _, _) = await _claimedOnceAsync(relaxedStream, "Deep.RelaxedClaimed", PerspectiveOrderGuarantee.RepairsAfter, held: false);
 
-    await Assert.That(strict.Runner.ObservedFences.ToList()).IsEquivalentTo(
+    await Assert.That(strictRunner.ObservedFences.ToList()).IsEquivalentTo(
       [(PerspectiveCursorFence?)new PerspectiveCursorFence(strictStream, "Deep.StrictClaimed", 6)]);
-    await Assert.That(relaxed.Runner.ObservedFences.ToList()).IsEquivalentTo([(PerspectiveCursorFence?)null]);
+    await Assert.That(relaxedRunner.ObservedFences.ToList()).IsEquivalentTo([(PerspectiveCursorFence?)null]);
   }
 
   [Test]
   public async Task Claimed_AStrictGroupWithNoCursorYet_AppliesWithTheFenceOfGenerationZeroAsync() {
     var streamId = Guid.CreateVersion7();
-    var claimed = await _claimedOnceAsync(streamId, "Deep.StrictClaimedNew", PerspectiveOrderGuarantee.NeverShowsStaleOrder,
+    var (claimedRunner, _, _) = await _claimedOnceAsync(streamId, "Deep.StrictClaimedNew", PerspectiveOrderGuarantee.NeverShowsStaleOrder,
       held: false, cursor: false);
 
-    await Assert.That(claimed.Runner.ObservedFences.ToList()).IsEquivalentTo(
+    await Assert.That(claimedRunner.ObservedFences.ToList()).IsEquivalentTo(
       [(PerspectiveCursorFence?)new PerspectiveCursorFence(streamId, "Deep.StrictClaimedNew", 0)]);
   }
 
   [Test]
   public async Task Claimed_AStrictGroupARebuildHolds_IsLeftForTheNextClaim_NotAppliedCompletedOrFailedAsync() {
     var streamId = Guid.CreateVersion7();
-    var claimed = await _claimedOnceAsync(streamId, "Deep.StrictClaimedHeld", PerspectiveOrderGuarantee.NeverShowsStaleOrder, held: true);
+    var (claimedRunner, claimedHarness, claimedWork) = await _claimedOnceAsync(streamId, "Deep.StrictClaimedHeld", PerspectiveOrderGuarantee.NeverShowsStaleOrder, held: true);
 
-    await Assert.That(claimed.Runner.RunCallCount).IsEqualTo(0);
-    await Assert.That(claimed.Harness.FailureCapture.Items).IsEmpty();
-    await Assert.That(claimed.Harness.CompletionCapture.EventWorkIds).DoesNotContain(claimed.Work.WorkId);
+    await Assert.That(claimedRunner.RunCallCount).IsEqualTo(0);
+    await Assert.That(claimedHarness.FailureCapture.Items).IsEmpty();
+    await Assert.That(claimedHarness.CompletionCapture.EventWorkIds).DoesNotContain(claimedWork.WorkId);
   }
 
   [Test]
   public async Task Claimed_AStrictGroupWhoseWriteTheFenceStopped_IsLeftForTheNextClaim_NotFailedAsync() {
     var streamId = Guid.CreateVersion7();
-    var claimed = await _claimedOnceAsync(streamId, "Deep.StrictClaimedMoved", PerspectiveOrderGuarantee.NeverShowsStaleOrder,
+    var (claimedRunner, claimedHarness, claimedWork) = await _claimedOnceAsync(streamId, "Deep.StrictClaimedMoved", PerspectiveOrderGuarantee.NeverShowsStaleOrder,
       held: false, runner: new RecordingRunner { RunCursorMoves = true });
 
-    await Assert.That(claimed.Runner.RunCallCount).IsEqualTo(1);
-    await Assert.That(claimed.Harness.FailureCapture.Items).IsEmpty()
+    await Assert.That(claimedRunner.RunCallCount).IsEqualTo(1);
+    await Assert.That(claimedHarness.FailureCapture.Items).IsEmpty()
       .Because("the next claim reads the cursor again and takes the rewind it now asks for");
-    await Assert.That(claimed.Harness.CompletionCapture.EventWorkIds).DoesNotContain(claimed.Work.WorkId);
+    await Assert.That(claimedHarness.CompletionCapture.EventWorkIds).DoesNotContain(claimedWork.WorkId);
   }
 
   private static async Task<(RecordingRunner Runner, PerspectiveWorkerTestHarness Harness, PerspectiveWork Work)> _claimedOnceAsync(

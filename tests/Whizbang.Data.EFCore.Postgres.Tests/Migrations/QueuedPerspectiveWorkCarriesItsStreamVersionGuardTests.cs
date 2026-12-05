@@ -141,12 +141,12 @@ public partial class QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests {
       .Because("a renumber that also sets the queued rows' stream_version keeps the copy");
   }
 
-  private static List<string> _withoutTheVersion(Dictionary<string, string> functions) =>
-    functions
+  private static List<string> _withoutTheVersion(Dictionary<string, string> functions) => [
+    .. functions
       .Where(f => QueuesWork().Matches(f.Value).Any(m => !NamesTheVersion().IsMatch(m.Groups[1].Value)))
       .Select(f => f.Key)
-      .Order(StringComparer.Ordinal)
-      .ToList();
+      .Order(StringComparer.Ordinal),
+  ];
 
   private static Dictionary<string, string> _latestDefinitions(IEnumerable<(string Name, string Sql)> migrations) =>
     MigrationFunctionBodies.LastWord(migrations.Select(m => (m.Name, LineComment().Replace(m.Sql, ""))))
