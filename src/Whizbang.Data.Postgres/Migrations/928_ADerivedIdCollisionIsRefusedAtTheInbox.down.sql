@@ -1,8 +1,8 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 928_ADerivedIdCollisionIsRefusedAtTheInbox.sql: restores 913's store_inbox_messages and inbox emit
--- chain, which deduplicate a seen id without comparing, drops the 928 helper and
+-- Down migration for 928_ADerivedIdCollisionIsRefusedAtTheInbox.sql: restores 913's store_inbox_messages and 922's inbox
+-- emit chain, which deduplicate a seen id without comparing, drops the 928 helper and
 -- wh_message_deduplication.derivation_fingerprint.
 -- Objects: wh_message_deduplication, _wh_refuse_inbox_derived_id_collisions, store_inbox_messages, _emit_event_store_chain_for_inbox
 
@@ -1187,7 +1187,7 @@ BEGIN
   -- _emit_event_store_chain.
   INSERT INTO __SCHEMA__.wh_perspective_events (
     event_work_id, stream_id, perspective_name, event_id,
-    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority
+    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority, stream_version
   )
   SELECT DISTINCT
     gen_random_uuid(),
@@ -1209,7 +1209,8 @@ BEGIN
          WHEN v_map THEN CASE WHEN __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN p_instance_id END
          ELSE COALESCE(owner.assigned_instance_id, p_instance_id) END,
     CASE WHEN v_map AND NOT __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN NULL ELSE p_lease_expiry END,
-    COALESCE(src.priority, 150)   -- 149: the projection is scheduled with the source row's number
+    COALESCE(src.priority, 150),  -- 149: the projection is scheduled with the source row's number
+    es.version                    -- 922 (#2800): the claim orders and blocks the stream's work by it
   FROM __SCHEMA__.wh_event_store es
   LEFT JOIN __SCHEMA__.wh_inbox src ON src.message_id = es.event_id
   INNER JOIN __SCHEMA__.wh_message_associations ma
@@ -1366,7 +1367,7 @@ BEGIN
     -- Migration 061: collective-event routing (inbox path). See _emit_event_store_chain above.
     INSERT INTO __SCHEMA__.wh_perspective_events (
       event_work_id, stream_id, perspective_name, event_id,
-      partition_number, status, attempts, created_at, instance_id, lease_expiry, priority
+      partition_number, status, attempts, created_at, instance_id, lease_expiry, priority, stream_version
     )
     SELECT DISTINCT
       gen_random_uuid(),
@@ -1383,7 +1384,8 @@ BEGIN
            WHEN v_map THEN CASE WHEN __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN p_instance_id END
            ELSE COALESCE(owner.assigned_instance_id, p_instance_id) END,
       CASE WHEN v_map AND NOT __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN NULL ELSE p_lease_expiry END,
-      COALESCE(src.priority, 150)   -- 149: the projection is scheduled with the source row's number
+      COALESCE(src.priority, 150),  -- 149: the projection is scheduled with the source row's number
+      es.version                    -- 922 (#2800): the claim orders and blocks the stream's work by it
     FROM __SCHEMA__.wh_event_store es
     LEFT JOIN __SCHEMA__.wh_inbox src ON src.message_id = es.event_id
     LEFT JOIN LATERAL (

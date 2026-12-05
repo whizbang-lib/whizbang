@@ -24,7 +24,7 @@
 --                store_outbox_messages     840's definition copied: on a conflict with a pending outbox row only, reads
 --                                 that row's fingerprint by its primary key and compares; after the chain, raises the
 --                                 chain's refusal of an awaited event.
---                _emit_event_store_chain   840's definition copied: writes the fingerprint; when the copy stored fewer
+--                _emit_event_store_chain   922's definition (840's, with the queued rows' stream_version, #2800) copied: writes the fingerprint; when the copy stored fewer
 --                                 events than it was given (a conflict), reads the skipped ones against the store and
 --                                 dead-letters a collision through move_to_dead_letters.
 --                _wh_derived_id_collision_text, _wh_report_derived_id_collision, _wh_dead_letter_refused_collision,
@@ -44,8 +44,9 @@
 --
 --              Number 927: the first of the range reserved for #2832 (927 to 929).
 --
--- Reversal: reversible (the down file restores 840's chain and store, drops the helpers and the column)
--- Dependencies: 840 (_emit_event_store_chain, store_outbox_messages), 241 (move_to_dead_letters)
+-- Reversal: reversible (the down file restores 922's chain and 840's store, drops the helpers and the column)
+-- Dependencies: 922 (_emit_event_store_chain, which writes each queued row's stream_version), 840 (store_outbox_messages),
+--               241 (move_to_dead_letters)
 -- Objects: wh_event_store, _wh_derived_id_collision_text, _wh_report_derived_id_collision, _wh_dead_letter_refused_collision, _wh_refuse_outbox_derived_id_collisions, _emit_event_store_chain, store_outbox_messages
 -- Constants: the double-underscore tokens in this file (for example __ENVELOPE_FIELD_MESSAGE_ID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
@@ -235,7 +236,7 @@ COMMENT ON FUNCTION __SCHEMA__._wh_refuse_outbox_derived_id_collisions(UUID[], U
   'store_outbox_messages to raise to an awaiting caller. Returns the events refused.';
 
 -- ---------------------------------------------------------------------------------------------
--- _emit_event_store_chain: copied from its last word (840), with the 927 delta: the derivation fingerprint is written,
+-- _emit_event_store_chain: copied from its last word (922: 840's, with each queued perspective row's stream_version), with the 927 delta: the derivation fingerprint is written,
 -- and a skipped event is compared. Same signature.
 -- ---------------------------------------------------------------------------------------------
 
@@ -692,7 +693,7 @@ BEGIN
   -- don't pay claim_orphaned-polling-interval latency on first-event-per-stream.
   INSERT INTO __SCHEMA__.wh_perspective_events (
     event_work_id, stream_id, perspective_name, event_id,
-    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority
+    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority, stream_version
   )
   SELECT DISTINCT
     gen_random_uuid(),
@@ -714,7 +715,8 @@ BEGIN
          WHEN v_map THEN CASE WHEN __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN p_instance_id END
          ELSE COALESCE(owner.assigned_instance_id, p_instance_id) END,
     CASE WHEN v_map AND NOT __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN NULL ELSE p_lease_expiry END,
-    COALESCE(src.priority, 150)   -- 149: the projection is scheduled with the source row's number
+    COALESCE(src.priority, 150),  -- 149: the projection is scheduled with the source row's number
+    es.version                    -- 922 (#2800): the claim orders and blocks the stream's work by it
   FROM __SCHEMA__.wh_event_store es
   LEFT JOIN __SCHEMA__.wh_outbox src ON src.message_id = es.event_id
   INNER JOIN __SCHEMA__.wh_message_associations ma
@@ -749,7 +751,7 @@ BEGIN
   -- the association branch above.
   INSERT INTO __SCHEMA__.wh_perspective_events (
     event_work_id, stream_id, perspective_name, event_id,
-    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority
+    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority, stream_version
   )
   SELECT DISTINCT
     gen_random_uuid(),
@@ -766,7 +768,8 @@ BEGIN
          WHEN v_map THEN CASE WHEN __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN p_instance_id END
          ELSE COALESCE(owner.assigned_instance_id, p_instance_id) END,
     CASE WHEN v_map AND NOT __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN NULL ELSE p_lease_expiry END,
-    COALESCE(src.priority, 150)   -- 149: the projection is scheduled with the source row's number
+    COALESCE(src.priority, 150),  -- 149: the projection is scheduled with the source row's number
+    es.version                    -- 922 (#2800): the claim orders and blocks the stream's work by it
   FROM __SCHEMA__.wh_event_store es
   LEFT JOIN __SCHEMA__.wh_outbox src ON src.message_id = es.event_id
   LEFT JOIN LATERAL (

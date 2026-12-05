@@ -13,7 +13,7 @@
 --                                 same fingerprint stays the counted, silent duplicate; a different one is dead-lettered
 --                                 (reason 34, DerivedIdCollision) and the rest of the delivery is stored. Nothing is
 --                                 raised: a delivery is never awaited, and a raise would refuse every neighbor with it.
---                _emit_event_store_chain_for_inbox  913's definition copied. Writes the fingerprint into the event
+--                _emit_event_store_chain_for_inbox  922's definition (913's, with the queued rows' stream_version, #2800) copied. Writes the fingerprint into the event
 --                                 store; a row its stamp finds already stored, beyond those the pass stored, is compared
 --                                 with the stored event, and a collision is dead-lettered and completed in place, as 266's
 --                                 sealed-stream refusal is, so it is never dispatched as if it were stored.
@@ -29,9 +29,10 @@
 --
 --              Number 928: the second of the range reserved for #2832 (927 to 929).
 --
--- Reversal: reversible (the down file restores 913's store_inbox_messages and chain, drops the helper and the column)
+-- Reversal: reversible (the down file restores 913's store_inbox_messages and 922's chain, drops the helper and the column)
 -- Dependencies: 927 (_wh_derived_id_collision_text, _wh_dead_letter_refused_collision, wh_event_store
---               .derivation_fingerprint), 913 (store_inbox_messages, _emit_event_store_chain_for_inbox)
+--               .derivation_fingerprint), 913 (store_inbox_messages), 922 (_emit_event_store_chain_for_inbox, which writes
+--               each queued row's stream_version)
 -- Objects: wh_message_deduplication, _wh_refuse_inbox_derived_id_collisions, store_inbox_messages, _emit_event_store_chain_for_inbox
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
@@ -574,7 +575,8 @@ COMMENT ON FUNCTION __SCHEMA__.store_inbox_messages(JSONB, UUID, TIMESTAMPTZ, TI
 
 
 -- ---------------------------------------------------------------------------------------------
--- _emit_event_store_chain_for_inbox: copied from its last word (913), with the 928 delta: the derivation fingerprint is
+-- _emit_event_store_chain_for_inbox: copied from its last word (922: 913's, with each queued perspective row's
+-- stream_version), with the 928 delta: the derivation fingerprint is
 -- written, and a row whose event was already stored is compared with it. Same signature.
 -- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
@@ -1410,7 +1412,7 @@ BEGIN
   -- _emit_event_store_chain.
   INSERT INTO __SCHEMA__.wh_perspective_events (
     event_work_id, stream_id, perspective_name, event_id,
-    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority
+    partition_number, status, attempts, created_at, instance_id, lease_expiry, priority, stream_version
   )
   SELECT DISTINCT
     gen_random_uuid(),
@@ -1432,7 +1434,8 @@ BEGIN
          WHEN v_map THEN CASE WHEN __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN p_instance_id END
          ELSE COALESCE(owner.assigned_instance_id, p_instance_id) END,
     CASE WHEN v_map AND NOT __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN NULL ELSE p_lease_expiry END,
-    COALESCE(src.priority, 150)   -- 149: the projection is scheduled with the source row's number
+    COALESCE(src.priority, 150),  -- 149: the projection is scheduled with the source row's number
+    es.version                    -- 922 (#2800): the claim orders and blocks the stream's work by it
   FROM __SCHEMA__.wh_event_store es
   LEFT JOIN __SCHEMA__.wh_inbox src ON src.message_id = es.event_id
   INNER JOIN __SCHEMA__.wh_message_associations ma
@@ -1589,7 +1592,7 @@ BEGIN
     -- Migration 061: collective-event routing (inbox path). See _emit_event_store_chain above.
     INSERT INTO __SCHEMA__.wh_perspective_events (
       event_work_id, stream_id, perspective_name, event_id,
-      partition_number, status, attempts, created_at, instance_id, lease_expiry, priority
+      partition_number, status, attempts, created_at, instance_id, lease_expiry, priority, stream_version
     )
     SELECT DISTINCT
       gen_random_uuid(),
@@ -1606,7 +1609,8 @@ BEGIN
            WHEN v_map THEN CASE WHEN __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN p_instance_id END
            ELSE COALESCE(owner.assigned_instance_id, p_instance_id) END,
       CASE WHEN v_map AND NOT __SCHEMA__.wh_i_own(__SCHEMA__.compute_partition(es.stream_id, p_partition_count), p_instance_id) IS NOT NULL THEN NULL ELSE p_lease_expiry END,
-      COALESCE(src.priority, 150)   -- 149: the projection is scheduled with the source row's number
+      COALESCE(src.priority, 150),  -- 149: the projection is scheduled with the source row's number
+      es.version                    -- 922 (#2800): the claim orders and blocks the stream's work by it
     FROM __SCHEMA__.wh_event_store es
     LEFT JOIN __SCHEMA__.wh_inbox src ON src.message_id = es.event_id
     LEFT JOIN LATERAL (
