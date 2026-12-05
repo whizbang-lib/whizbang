@@ -350,7 +350,9 @@ deployed behavior the same (today they differ: section 1).
 | 2. Stamping, dark | Transport decorator stamping recipients, marker and broadcast; settled logic; counters for stamped, broadcast and unsettled | Extra headers only | 3 days |
 | 3. Addressed on Service Bus | Filtering-mode value `Addressed`, rule convergence, bridges, handshake, fleet and intra-service gates, net rule | Opt-in per service | 5 to 6 days |
 | 4. RabbitMQ parity | Headers exchange, bindings, transitions | Opt-in | 2 to 3 days |
-| 5. Docs and the failure matrix | Docs page with every design choice and its test; integration matrix for F1 to F20 | None | 3 days |
+| 5. Failure matrix | Integration matrix for F1 to F20, and the proposal page folded into the released pages | None | 3 days |
+
+Docs ship with every phase, not at the end: each phase's PR has a companion docs-site PR covering what it ships (configuration keys, metrics, behavior), with each design choice linked to the test that locks it. The design as a whole is on the docs site as `proposals/addressed-delivery.md` from the plan's own PR.
 
 About **19 to 22 engineering days**. Phases 1 and 2 can ship first, together, as one dark release: they change no
 delivery, give the owner the "who would receive what" report and the projected credit saving per subscription from real
