@@ -85,9 +85,12 @@ acquired before serialization or deserialization:
 ### S0. Minimal central service hosting the key store (prerequisite)
 Needs its own design plan (`plans/central-service.md`) before code. Questions it must answer:
 - Packaging and hosting: a Whizbang host a deployment runs as its own service.
-- **Two provider seams.** Services reach keys through `ISubjectKeyStore` (default: the central-service
-  client; a third-party store can be plugged in directly instead). The central service in turn keeps keys
-  through its own backend seam: by default its own database (`wh_subjects`, DEKs wrapped by a KEK through
+- **All services call through the central service.** It is the only component that talks to the key
+  backend, so services never hold backend credentials, and authorization, audit and erasure have one place.
+  Services see `ISubjectKeyStore`, implemented by the central-service client; the interface stays open so a
+  non-Whizbang provider remains possible, but that is not the designed topology.
+- **The backend seam is inside the central service.** It keeps keys through its own provider:
+  by default its own database (`wh_subjects`, DEKs wrapped by a KEK through
   `IMessageBodyKeyWrapper`, the KEK in e.g. Azure Key Vault), or keys held in a backend such as Azure Key Vault
   itself. The service API, caching, authorization and audit stay the same whichever backend it uses.
 - Protocol: key fetches are on the drain hot path, so request/response over an authenticated API (HTTP or
@@ -131,17 +134,17 @@ across two services sharing a key store.
 Per-(subject, class, purpose) schedules on the temporal engine, retention sweeps as bulk selector erasures, OTel
 meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hit/miss).
 
-### S5. Third-party key stores (companion packages) and store migration
-Azure Key Vault first, then HashiCorp Vault and AWS KMS. Re-wrap migration between stores, including off and
-onto the central service (key count bounded, data untouched, dual-read cutover).
+### S5. Central-service key backends (companion packages) and backend migration
+Backends behind the central service: Azure Key Vault first, then HashiCorp Vault and AWS KMS. Re-wrap
+migration between backends (key count bounded, data untouched, dual-read cutover); services see no change.
 
 ### S6. Key rotation
 KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
 
 ## Open questions (GitHub issues labeled `question` when they block a slice)
 
-- Whether a single-service deployment may use a key store in its own database (no central service). It is
-  weaker (keys beside ciphertext, in the same backups) and was not part of the 2026-12-05 decisions.
+- Whether a single-service deployment may skip the central service and keep keys in its own database. It is
+  weaker (keys beside ciphertext, in the same backups) and goes against the all-through-central topology.
 - Subject id pseudonymization in the key store (HMAC pepper, proposal section) stays an opt-in provider toggle.
   Confirm it is not wanted in S1.
 - Hashed indexes reveal equality between rows that share a value within a (class, purpose). Acceptable for the
