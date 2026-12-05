@@ -1139,7 +1139,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     ArgumentNullException.ThrowIfNull(halt);
     return _withCoordinatorCommandAsync<IntegrityPairHaltRecord?>(async (cmd, schema) => {
       cmd.CommandText = $"""
-        SELECT halted_at, alerted_at FROM {schema}.wh_integrity_pair_halt_record(
+        SELECT halted_at, alerted_at FROM {schema}.wh_integrity_pair_halt_record_with_range(
           @p_peer, @p_side, @p_reason, @p_types, @p_local_semantics, @p_local_sql, @p_local_fingerprint,
           @p_peer_semantics, @p_peer_sql, @p_peer_fingerprint, @p_at,
           @p_peer_min_semantics, @p_peer_max_semantics, @p_peer_min_sql, @p_peer_max_sql)

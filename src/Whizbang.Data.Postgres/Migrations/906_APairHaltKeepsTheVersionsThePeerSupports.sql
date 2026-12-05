@@ -9,21 +9,22 @@
 --              halts for its versions only when the two share none (a pause: one of them must upgrade). The halt then
 --              says which side must upgrade only if it keeps the range of versions the peer advertised, not only the
 --              one version its message was stamped under. wh_integrity_pair_halts gains four nullable columns, the
---              peer's oldest and newest semantics and eligibility SQL versions, and wh_integrity_pair_halt_record gains
---              an overload that writes them. A peer on a release before #2615 advertises no range and is kept with its
---              stamped version as both bounds; a peer that sent no fingerprint keeps them null.
+--              peer's oldest and newest semantics and eligibility SQL versions, written by a recorder of its own,
+--              wh_integrity_pair_halt_record_with_range: a new name, not a second arity of 535's recorder, so no
+--              unqualified reference is ever ambiguous. A peer on a release before #2615 advertises no range and is
+--              kept with its stamped version as both bounds; a peer that sent no fingerprint keeps them null.
 --
 --              Cost: the same one write when a pair's state changes, never per message; four integers on a table
---              bounded by peers and sides plus its PairHistory retention. Rolling deploys: the 11-argument function is
---              kept unchanged, so an older instance of this service records halts as before (its rows leave the new
+--              bounded by peers and sides plus its PairHistory retention. Rolling deploys: 535's
+--              wh_integrity_pair_halt_record is kept unchanged, so an older instance of this service records halts as before (its rows leave the new
 --              columns null); adding nullable columns rewrites nothing.
 --
 --              Number 906: above develop's 904, leaving 905 to a pull request in flight.
 --
 -- Dependencies: 535 (wh_integrity_pair_halts, wh_integrity_pair_halt_record)
 -- Objects: wh_integrity_pair_halts (peer_min_semantics_version, peer_max_semantics_version,
---          peer_min_eligibility_sql_version, peer_max_eligibility_sql_version), wh_integrity_pair_halt_record (15 arguments)
--- Reversal: reversible (the down file drops the overload and the columns; they hold only what a halt reported)
+--          peer_min_eligibility_sql_version, peer_max_eligibility_sql_version), wh_integrity_pair_halt_record_with_range
+-- Reversal: reversible (the down file drops the recorder and the columns; they hold only what a halt reported)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 ALTER TABLE __SCHEMA__.wh_integrity_pair_halts
@@ -46,7 +47,7 @@ COMMENT ON COLUMN __SCHEMA__.wh_integrity_pair_halts.peer_max_eligibility_sql_ve
 -- <docs>resilience/stream-integrity#rule-version-negotiation</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityPairHaltSqlTests.cs:AHalt_KeepsTheVersionsThePeerSupports_AndIsLoadedWithThemAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityPairHaltSqlTests.cs:AHaltWithNoPeerFingerprint_IsLoadedWithThePeerFieldsEmptyAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_pair_halt_record(
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_pair_halt_record_with_range(
   p_peer                             TEXT,
   p_side                             SMALLINT,
   p_reason                           SMALLINT,
@@ -90,5 +91,5 @@ AS $$
   RETURNING h.halted_at, h.alerted_at;
 $$;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_integrity_pair_halt_record(TEXT, SMALLINT, SMALLINT, TEXT[], INTEGER, INTEGER, TEXT, INTEGER, INTEGER, TEXT, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_pair_halt_record_with_range(TEXT, SMALLINT, SMALLINT, TEXT[], INTEGER, INTEGER, TEXT, INTEGER, INTEGER, TEXT, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER) IS
 'Issue #2615: keeps a pair''s open halt (one per peer and side) with the versions the peer supports, keeping the earliest halted-at.';

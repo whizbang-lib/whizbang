@@ -326,8 +326,9 @@ guard section and an "upgrading services separately" section, with the design ch
   newest) and `StampBroadcast(types)` (checkpoints: the oldest version negotiated with a consumer seen within
   `PairGuard:BroadcastVersionLookback`, default 1 day, else the floor). Every call site names its peer. The pair state
   keeps `LastSeen` and `PeerSupport`; a halt record keeps `PeerSupport`.
-- **Storage**: migration 906 adds the peer's range columns to `wh_integrity_pair_halts` and a 15-argument
-  `wh_integrity_pair_halt_record`; 535's 11-argument recorder stays for rolling deploys. The Dapper driver keeps no
+- **Storage**: migration 906 adds the peer's range columns to `wh_integrity_pair_halts` and a recorder of its own name,
+  `wh_integrity_pair_halt_record_with_range` (a second arity of 535's recorder is refused by the overload guard);
+  535's recorder stays for rolling deploys. The Dapper driver keeps no
   halt history (the interface default), as before #2615.
 - **Metrics and logs**: gauge `whizbang.stream_integrity.pair_rules_version{peer,side,axis}`, counter
   `whizbang.stream_integrity.pair_rules_version_changes{side,direction}`, log event 8 (Information) on a change of
