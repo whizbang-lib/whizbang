@@ -41,7 +41,7 @@ internal static class AddressingTestDoubles {
     var store = new InMemoryConsumerDirectoryStore(time);
     var directory = new ConsumerDirectory(store, Options.Create(options ?? new AddressedDeliveryOptions()), time,
       catalog ?? NullMessageTypeCatalog.Instance, new AddressedDeliveryMetrics(new TestMeterFactory()),
-      NullLogger<ConsumerDirectory>.Instance);
+      NullLogger<ConsumerDirectory>.Instance, Whizbang.Core.Signals.NullSignalBus.Instance);
     return (directory, store, time);
   }
 

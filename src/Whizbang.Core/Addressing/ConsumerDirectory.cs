@@ -158,7 +158,7 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
   public ConsumerDirectory(
       IConsumerDirectoryStore store, IOptions<AddressedDeliveryOptions> options, TimeProvider timeProvider,
       IMessageTypeCatalog catalog, AddressedDeliveryMetrics metrics, ILogger<ConsumerDirectory> logger,
-      Whizbang.Core.Signals.ISignalBus? signals = null) {
+      Whizbang.Core.Signals.ISignalBus signals) {
     ArgumentNullException.ThrowIfNull(store);
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(timeProvider);
@@ -171,7 +171,8 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
     _catalog = catalog;
     _metrics = metrics;
     _logger = logger;
-    _signals = signals ?? Whizbang.Core.Signals.NullSignalBus.Instance;
+    ArgumentNullException.ThrowIfNull(signals);
+    _signals = signals;
     _startedAt = timeProvider.GetUtcNow();
     metrics.Observe(() => (Volatile.Read(ref _snapshot).Entries.Count, State));
   }

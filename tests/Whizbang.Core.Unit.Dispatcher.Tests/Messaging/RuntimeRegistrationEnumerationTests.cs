@@ -53,7 +53,8 @@ public class RuntimeRegistrationEnumerationTests {
     registry.RuntimeRegistrationsChanged -= onChanged;
     registry.Register(new RuntimeReceptor(), LifecycleStage.PostInboxInline);
 
-    await Assert.That(registry.GetRuntimeMessageTypes()).IsEquivalentTo(new[] { typeof(RuntimeOnlyMessage) });
+    Type[] expected = [typeof(RuntimeOnlyMessage)];
+    await Assert.That(registry.GetRuntimeMessageTypes()).IsEquivalentTo(expected);
     await Assert.That(removed).IsTrue();
     await Assert.That(notThere).IsFalse();
     // Two registrations and one removal; a removal of nothing changes nothing, and a detached handler hears nothing.
@@ -89,7 +90,8 @@ public class RuntimeRegistrationEnumerationTests {
     composite.RuntimeRegistrationsChanged -= onChanged;
     home.Register(new RuntimeReceptor(), LifecycleStage.PostInboxInline);
 
-    await Assert.That(composite.GetRuntimeMessageTypes()).IsEquivalentTo(new[] { typeof(RuntimeOnlyMessage) });
+    Type[] expected = [typeof(RuntimeOnlyMessage)];
+    await Assert.That(composite.GetRuntimeMessageTypes()).IsEquivalentTo(expected);
     await Assert.That(changes).IsEqualTo(1);
   }
 }

@@ -81,7 +81,7 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
       ConsumerDirectory directory, IConsumerDirectoryStore store, ITransport transport, IEnvelopeSerializer serializer,
       IServiceInstanceProvider instance, IOptions<AddressedDeliveryOptions> options, Func<KeepSet> keepSet,
       IReceptorRegistry runtimeRegistry, ISignalBus signals, TimeProvider timeProvider, AddressedDeliveryMetrics metrics,
-      ILogger<ConsumerDirectoryWorker> logger) {
+      ILogger<ConsumerDirectoryWorker> logger, Whizbang.Core.RunControl.WhizbangRunPermit runPermit) {
     _directory = directory ?? throw new ArgumentNullException(nameof(directory));
     _store = store ?? throw new ArgumentNullException(nameof(store));
     _transport = transport ?? throw new ArgumentNullException(nameof(transport));
@@ -94,7 +94,12 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
     _time = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
     _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    RunPermit = runPermit ?? throw new ArgumentNullException(nameof(runPermit));
   }
+
+  /// <summary>The instance's run permit: a cycle claims the service's window only inside a hold of it, so a paused,
+  /// stood-down or stopping instance neither claims nor advertises (#2045).</summary>
+  public Whizbang.Core.RunControl.WhizbangRunPermit RunPermit { get; }
 
   /// <summary>Raised after every cycle, with what it did: the signal a monitor or a test waits on.</summary>
   public event Action<ConsumerDirectoryCycle>? Cycled;
@@ -125,6 +130,7 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
           _changePending = false;
         }
         try {
+          using var hold = await RunPermit.EnterAsync(stoppingToken).ConfigureAwait(false);
           _ = await RunOnceAsync(force, stoppingToken).ConfigureAwait(false);
         } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
           break;

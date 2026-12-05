@@ -221,8 +221,7 @@ public class RabbitMQTransportBatchPathTests {
     _ = await transport.PublishBatchAsync([_newItem(RabbitTestWire.NewEnvelope(), perItemMetadata: stamps)],
       new TransportDestination("batch-exchange"));
 
-    foreach (var published in channel.Published) {
-      var headers = published.Properties.Headers!;
+    foreach (var headers in channel.Published.Select(published => published.Properties.Headers!)) {
       await Assert.That(headers["whizbang.addressed"]).IsTypeOf<bool>();
       await Assert.That((bool)headers["whizbang.to.billing"]!).IsTrue();
     }

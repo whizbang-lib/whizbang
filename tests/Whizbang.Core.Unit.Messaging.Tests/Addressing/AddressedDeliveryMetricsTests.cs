@@ -43,7 +43,8 @@ public class AddressedDeliveryMetricsTests {
     var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
     var directory = new ConsumerDirectory(new InMemoryConsumerDirectoryStore(time),
       Microsoft.Extensions.Options.Options.Create(new AddressedDeliveryOptions()), time, NullMessageTypeCatalog.Instance,
-      new AddressedDeliveryMetrics(factory), Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance);
+      new AddressedDeliveryMetrics(factory), Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance,
+      Whizbang.Core.Signals.NullSignalBus.Instance);
     var meter = factory.Created.Single();
     await directory.ReloadAsync(CancellationToken.None);
     var stalled = _read(meter, "whizbang.addressed.directory_settled");

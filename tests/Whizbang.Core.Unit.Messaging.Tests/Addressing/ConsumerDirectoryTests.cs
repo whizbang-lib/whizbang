@@ -86,7 +86,7 @@ public class ConsumerDirectoryTests {
     time.Advance(TimeSpan.FromSeconds(10));
     var restarted = new ConsumerDirectory(store, Microsoft.Extensions.Options.Options.Create(_options), time,
       NullMessageTypeCatalog.Instance, new AddressedDeliveryMetrics(new TestMeterFactory()),
-      Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance);
+      Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance, Whizbang.Core.Signals.NullSignalBus.Instance);
 
     await restarted.ReloadAsync(CancellationToken.None);
     await Assert.That(restarted.State).IsEqualTo(ConsumerDirectoryState.WarmingUp);
@@ -109,7 +109,7 @@ public class ConsumerDirectoryTests {
     _ = await store.RecordAdvertisementAsync(Advertisement("shipping", 1, Wire<AddressedOrderPlaced>()), CancellationToken.None);
     var restarted = new ConsumerDirectory(store, Microsoft.Extensions.Options.Options.Create(_options), time,
       NullMessageTypeCatalog.Instance, new AddressedDeliveryMetrics(new TestMeterFactory()),
-      Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance);
+      Microsoft.Extensions.Logging.Abstractions.NullLogger<ConsumerDirectory>.Instance, Whizbang.Core.Signals.NullSignalBus.Instance);
     await restarted.ReloadAsync(CancellationToken.None);
 
     time.Advance(_options.Freshness);

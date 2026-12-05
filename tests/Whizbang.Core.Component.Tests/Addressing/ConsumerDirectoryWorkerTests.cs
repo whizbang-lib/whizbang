@@ -59,13 +59,13 @@ public class ConsumerDirectoryWorkerTests {
 
   private static Service _build(
       ITransport bus, string name, Func<KeepSet> keepSet, AddressedDeliveryOptions? options = null, IConsumerDirectoryStore? store = null,
-      ISignalBus? signals = null) {
+      ISignalBus? signals = null, WhizbangRunPermit? permit = null) {
     options ??= new AddressedDeliveryOptions { ChangeDebounceSeconds = 0 };
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
     store ??= new InMemoryConsumerDirectoryStore(time);
     var metrics = new AddressedDeliveryMetrics(new MeterFactory());
     var directory = new ConsumerDirectory(store, Options.Create(options), time, NullMessageTypeCatalog.Instance, metrics,
-      NullLogger<ConsumerDirectory>.Instance, signals);
+      NullLogger<ConsumerDirectory>.Instance, signals ?? NullSignalBus.Instance);
     var engine = Engines.Build(service: name);
     var tee = new TeeTransport(bus);
     var transport = new OperatingModeTransportGuard(new AddressedStampingTransport(tee, directory), engine);
@@ -76,7 +76,8 @@ public class ConsumerDirectoryWorkerTests {
       NullLogger<OperatingModeControlTopicWorker>.Instance,
       [new ConsumerDirectoryControlHandler(directory, signals ?? NullSignalBus.Instance)]);
     var worker = new ConsumerDirectoryWorker(directory, store, transport, new EnvelopeSerializer(), instance, Options.Create(options), keepSet,
-      registry, signals ?? NullSignalBus.Instance, time, metrics, NullLogger<ConsumerDirectoryWorker>.Instance);
+      registry, signals ?? NullSignalBus.Instance, time, metrics, NullLogger<ConsumerDirectoryWorker>.Instance,
+      permit ?? new WhizbangRunPermit());
     return new Service {
       Directory = directory,
       Worker = worker,
@@ -232,6 +233,25 @@ public class ConsumerDirectoryWorkerTests {
 
     await Assert.That(failure).IsTypeOf<InvalidOperationException>();
     await Assert.That(retried.Published).IsNotNull();
+  }
+
+  [Test]
+  public async Task HostedLoop_ClaimsOnlyInsideAHoldOfTheRunPermitAsync(CancellationToken cancellationToken) {
+    // #2045: a paused instance neither claims the window nor advertises; it does once the permit reopens.
+    var permit = new WhizbangRunPermit();
+    await permit.ChangeAsync(RunState.Paused, cancellationToken);
+    await using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Create([_probe], []), permit: permit);
+    var cycled = new TaskCompletionSource<ConsumerDirectoryCycle>(TaskCreationOptions.RunContinuationsAsynchronously);
+    orders.Worker.Cycled += cycle => cycled.TrySetResult(cycle);
+
+    await orders.Worker.StartAsync(cancellationToken);
+    var beforeResume = cycled.Task.IsCompleted;
+    await permit.ChangeAsync(RunState.Running, cancellationToken);
+    var cycle = await cycled.Task.WaitAsync(cancellationToken);
+
+    await Assert.That(beforeResume).IsFalse();
+    await Assert.That(cycle.Published).IsNotNull();
+    await Assert.That(orders.Worker.RunPermit).IsSameReferenceAs(permit);
   }
 
   [Test]

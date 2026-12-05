@@ -35,12 +35,12 @@ public class ConsumerDirectoryWorkerCycleTests {
     var store = new InMemoryConsumerDirectoryStore(time);
     var metrics = new AddressedDeliveryMetrics(new TestMeterFactory());
     var directory = new ConsumerDirectory(store, Options.Create(options), time, NullMessageTypeCatalog.Instance, metrics,
-      NullLogger<ConsumerDirectory>.Instance, signals);
+      NullLogger<ConsumerDirectory>.Instance, signals ?? NullSignalBus.Instance);
     var transport = new AddressedStampingTransportTests.RecordingTransport();
     keepSet ??= () => KeepSet.Create([Wire<AddressedOrderPlaced>()], []);
     var worker = new ConsumerDirectoryWorker(directory, store, transport, new EnvelopeSerializer(),
       new ServiceInstanceProvider(_instanceId, "Orders", "host", 1), Options.Create(options), keepSet, new RuntimeRegistry(),
-      signals ?? NullSignalBus.Instance, time, metrics, NullLogger<ConsumerDirectoryWorker>.Instance);
+      signals ?? NullSignalBus.Instance, time, metrics, NullLogger<ConsumerDirectoryWorker>.Instance, new Whizbang.Core.RunControl.WhizbangRunPermit());
     return new Fixture(worker, transport, store, directory, time, keepSet, metrics);
   }
 
@@ -177,17 +177,20 @@ public class ConsumerDirectoryWorkerCycleTests {
     var options = Options.Create(new AddressedDeliveryOptions());
     var registry = new RuntimeRegistry();
     var logger = NullLogger<ConsumerDirectoryWorker>.Instance;
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
     ConsumerDirectoryWorker make(int nulled) => new(
       nulled == 0 ? null! : f.Directory, nulled == 1 ? null! : f.Store, nulled == 2 ? null! : f.Transport,
       nulled == 3 ? null! : serializer, nulled == 4 ? null! : instance, nulled == 5 ? null! : options,
       nulled == 6 ? null! : f.KeepSet, nulled == 7 ? null! : registry, nulled == 8 ? null! : NullSignalBus.Instance,
-      nulled == 9 ? null! : f.Time, nulled == 10 ? null! : f.Metrics, nulled == 11 ? null! : logger);
+      nulled == 9 ? null! : f.Time, nulled == 10 ? null! : f.Metrics, nulled == 11 ? null! : logger, nulled == 12 ? null! : permit);
 
-    for (var i = 0; i < 12; i++) {
+    for (var i = 0; i < 13; i++) {
       var nulled = i;
       await Assert.That(() => make(nulled)).Throws<ArgumentNullException>();
     }
-    await Assert.That(make(-1)).IsNotNull();
+    await Assert.That(make(-1).RunPermit).IsSameReferenceAs(permit);
+    await Assert.That(() => new ConsumerDirectory(f.Store, options, f.Time, NullMessageTypeCatalog.Instance, f.Metrics,
+      NullLogger<ConsumerDirectory>.Instance, null!)).Throws<ArgumentNullException>();
   }
 
   /// <summary>A signal bus that counts what is published and hands subscribers nothing.</summary>

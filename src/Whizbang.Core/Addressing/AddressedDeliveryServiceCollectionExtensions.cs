@@ -43,7 +43,7 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       sp.GetService<IMessageTypeCatalog>() ?? NullMessageTypeCatalog.Instance,
       sp.GetRequiredService<AddressedDeliveryMetrics>(),
       sp.GetService<ILogger<ConsumerDirectory>>() ?? NullLogger<ConsumerDirectory>.Instance,
-      sp.GetService<ISignalBus>()));
+      sp.GetService<ISignalBus>() ?? NullSignalBus.Instance));
     services.TryAddSingleton<IConsumerDirectory>(static sp => sp.GetRequiredService<ConsumerDirectory>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IControlTopicMessageHandler, ConsumerDirectoryControlHandler>(
       static sp => new ConsumerDirectoryControlHandler(sp.GetRequiredService<ConsumerDirectory>(), sp.GetService<ISignalBus>() ?? NullSignalBus.Instance)));
@@ -59,7 +59,9 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       sp.GetService<ISignalBus>() ?? NullSignalBus.Instance,
       _time(sp),
       sp.GetRequiredService<AddressedDeliveryMetrics>(),
-      sp.GetService<ILogger<ConsumerDirectoryWorker>>() ?? NullLogger<ConsumerDirectoryWorker>.Instance));
+      sp.GetService<ILogger<ConsumerDirectoryWorker>>() ?? NullLogger<ConsumerDirectoryWorker>.Instance,
+      // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
+      sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() ?? new Whizbang.Core.RunControl.WhizbangRunPermit()));
     services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<ConsumerDirectoryWorker>());
     return services;
   }
