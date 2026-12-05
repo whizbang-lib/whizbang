@@ -100,7 +100,8 @@ Needs its own design plan (`plans/central-service.md`) before code. Questions it
   every destroy.
 - Availability: what a service does when the central service is unreachable (reads redact or fail? writes of a
   protected event must fail, never fall back to plaintext); caching bounds that window.
-- Presence detection, so the rest of #1474 can later layer on the same host.
+- Presence detection, so the rest of #1474 can later layer on the same host: central management of operating
+  mode, feature flags and configuration (owner, 2026-12-05), each optional over the per-service baseline.
 S1 tests run against an in-process provider and the central-service provider.
 
 ### S1. Protected events, end to end
