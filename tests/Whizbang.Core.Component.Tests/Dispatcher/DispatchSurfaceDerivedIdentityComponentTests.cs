@@ -218,8 +218,15 @@ public class DispatchSurfaceDerivedIdentityComponentTests {
       .Because($"{row}: three items are three messages, each at its own position in the handling");
   }
 
-  /// <summary>The probes that write an outbox copy, one test case each.</summary>
-  public static IEnumerable<Func<Row>> OutboxRows() => _rows.Where(static row => row.WithOutbox).Select(static row => (Func<Row>)(() => row));
+  /// <summary>
+  /// The probes that write an outbox copy, one test case each: the event paths. A command of this harness is handled by its
+  /// own domain and stored nowhere, so the command paths are proved by the cascaded and sent command tests below, with a
+  /// command another service owns.
+  /// </summary>
+  public static IEnumerable<Func<Row>> OutboxRows() => _rows
+    .Where(static row => row.WithOutbox && (row.Signature.StartsWith("Publish", StringComparison.Ordinal)
+      || row.Scenario.StartsWith("an event", StringComparison.Ordinal)))
+    .Select(static row => (Func<Row>)(() => row));
 
   [Test]
   [MethodDataSource(nameof(OutboxRows))]
@@ -257,6 +264,47 @@ public class DispatchSurfaceDerivedIdentityComponentTests {
     var id = EmissionIdentity.Derive(source, serviceName, HANDLER, TypeNameFormatter.Format(typeof(DsEvent)), 0, out var fingerprint);
     await Assert.That(stored.MessageId).IsEqualTo(id);
     await Assert.That(stored.Envelope.DerivationFingerprint).IsEqualTo(fingerprint);
+  }
+
+  [Test]
+  public async Task OutboxRows_ProbeEveryEventPathOfTheSurfaceAsync() {
+    var probed = OutboxRows().Select(static row => row().ToString()).ToList();
+
+    // Three single publishes, four batch publishes, the send of an event and the cascade of an event. A probe row added
+    // for a path that stores an event raises this count; a selection that silently shrinks lowers it.
+    await Assert.That(probed.Count).IsEqualTo(9)
+      .Because("the fingerprint lock must cover every publish row and every row that stores an event, or it proves nothing");
+  }
+
+  [Test]
+  public async Task CascadeMessageAsync_ACommandForAnotherServiceInAHandling_CarriesTheFingerprintOfItsSendAsync() {
+    var dispatcher = _build(withOutbox: true, out var outbox, out var serviceName);
+    var source = (Guid)TrackedGuid.New();
+
+    await dispatcher.CascadeMessageAsync(new DsCascadedCommand((Guid)TrackedGuid.New()), _handling(source), DispatchModes.Outbox);
+
+    var stored = outbox!.QueuedOf(typeof(DsCascadedCommand)).Single();
+    var id = SentMessageIdentity.Derive(source, serviceName, HANDLER, TypeNameFormatter.Format(typeof(DsCascadedCommand)), 0, out var fingerprint);
+    await Assert.That(stored.MessageId).IsEqualTo(id);
+    await Assert.That(stored.Envelope.DerivationFingerprint).IsEqualTo(fingerprint)
+      .Because("a command sent to another service is deduplicated by its inbox; a collision there must be told from a redelivery");
+  }
+
+  [Test]
+  public async Task SendAsync_ACommandForAnotherServiceInAHandling_CarriesTheFingerprintOfItsSend_AndOutsideNoneAsync() {
+    var dispatcher = _build(withOutbox: true, out var outbox, out var serviceName);
+    var source = (Guid)TrackedGuid.New();
+
+    using (ReceptorHandling.Enter(_handling(source))) {
+      await dispatcher.SendAsync(new DsCascadedCommand((Guid)TrackedGuid.New()));
+    }
+    await dispatcher.SendAsync(new DsCascadedCommand((Guid)TrackedGuid.New()));
+
+    var stored = outbox!.QueuedOf(typeof(DsCascadedCommand));
+    SentMessageIdentity.Derive(source, serviceName, HANDLER, TypeNameFormatter.Format(typeof(DsCascadedCommand)), 0, out var fingerprint);
+    await Assert.That(stored.Count).IsEqualTo(2);
+    await Assert.That(stored[0].Envelope.DerivationFingerprint).IsEqualTo(fingerprint);
+    await Assert.That(stored[1].Envelope.DerivationFingerprint).IsNull().Because("outside a handling the id is minted");
   }
 
   [Test]
