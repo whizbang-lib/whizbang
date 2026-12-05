@@ -214,6 +214,33 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     await Assert.That(claimed).IsEquivalentTo([rows[1]]).Because("once it is valid the claim takes the stream in version order");
   }
 
+  [Test]
+  public async Task AnIndexPresentButNotYetValid_KeepsTheEarlierQuery_AndIsNotRemembered_LockInAsync() {
+    await using var s = await _scenarioAsync();
+    // A concurrent build in progress (or interrupted) leaves the index in the catalog but not valid.
+    await s.ExecAsync("""
+      UPDATE pg_index SET indisvalid = FALSE WHERE indexrelid = 'idx_perspective_stream_probe'::regclass
+      """);
+    var rows = await s.QueueAsync(s.Stream, 1, 2, 3);
+
+    var claimed = await s.ClaimAsync(maxRows: 1);
+
+    await Assert.That(claimed).IsEquivalentTo([rows[3]]).Because("an index not yet valid serves no read: the earlier query runs");
+    await Assert.That(await s.ScalarAsync<string?>("SELECT current_setting('whizbang.claim_stream_order_ready', TRUE)") ?? "")
+      .IsEqualTo("").Because("a pair not yet valid is not remembered, so the session sees the build finish");
+
+    await s.ExecAsync("""
+      UPDATE pg_index SET indisvalid = TRUE WHERE indexrelid = 'idx_perspective_stream_probe'::regclass
+      """);
+    // The first stream is done, so the next claim can only take the second one.
+    await s.ExecAsync("UPDATE wh_perspective_events SET processed_at = NOW() WHERE stream_id = @s", ("s", s.Stream));
+    var other = (Guid)TrackedGuid.New();
+    var later = await s.QueueAsync(other, 1, 2, 3);
+
+    await Assert.That(await s.ClaimAsync(maxRows: 1)).IsEquivalentTo([later[1]])
+      .Because("once valid, the next call on the same session takes the stream in version order");
+  }
+
   private ServiceProvider _services() {
     var services = new ServiceCollection();
     services.AddScoped(_ => CreateDbContext());
@@ -306,6 +333,12 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
         await transaction.RollbackAsync();
       }
       return plans;
+    }
+
+    public async Task<T?> ScalarAsync<T>(string sql) {
+      await using var cmd = new NpgsqlCommand(sql, conn);
+      var value = await cmd.ExecuteScalarAsync();
+      return value is DBNull or null ? default : (T)value;
     }
 
     public async Task ExecAsync(string sql, params (string Name, object Value)[] args) {
