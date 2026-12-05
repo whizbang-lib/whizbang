@@ -49,6 +49,8 @@ internal static class AddressingTestDoubles {
   internal sealed class TestMeterFactory : IMeterFactory {
     private readonly List<Meter> _meters = [];
 
+    public IReadOnlyList<Meter> Created => _meters;
+
     public Meter Create(MeterOptions options) {
       var meter = new Meter(options);
       _meters.Add(meter);

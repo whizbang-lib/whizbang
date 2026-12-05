@@ -99,6 +99,10 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
   /// <summary>Raised after every cycle, with what it did: the signal a monitor or a test waits on.</summary>
   public event Action<ConsumerDirectoryCycle>? Cycled;
 
+  /// <summary>Raised when the worker has armed its interval and waits for it or for a change: from here, time that
+  /// passes counts against the interval.</summary>
+  public event Action? Waiting;
+
   /// <summary>Raised when a cycle fails; the next interval tries again.</summary>
   public event Action<Exception>? CycleFailed;
 
@@ -129,7 +133,9 @@ public sealed partial class ConsumerDirectoryWorker : BackgroundService {
           CycleFailed?.Invoke(ex);
         }
         // The next interval, or a change and then its debounce, so a burst of registrations is advertised once.
-        var wake = await wakes.WaitAsync(_options.AdvertiseInterval).ConfigureAwait(false);
+        wakes.StartTimeout(_options.AdvertiseInterval);
+        Waiting?.Invoke();
+        var wake = await wakes.WaitAsync().ConfigureAwait(false);
         if (wake.IsStopped) {
           break;
         }
