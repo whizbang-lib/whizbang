@@ -943,7 +943,7 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
 
     var cycle = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
 
-    await Assert.That(cycle).IsEqualTo(new OriginPositionFillCycle(1, 0, "caught-up"))
+    await Assert.That(cycle).IsEqualTo(new OriginPositionFillCycle(1, 0, "caught-up") { PassedUnknown = 1 })
       .Because("the batch read its row and advanced the walk, but the origin already answered that it cannot place it");
     await Assert.That(transport.Published).IsEmpty();
   }
