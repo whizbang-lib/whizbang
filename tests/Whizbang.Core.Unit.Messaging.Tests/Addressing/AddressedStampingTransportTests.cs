@@ -10,6 +10,7 @@ using Whizbang.Core.Addressing;
 using Whizbang.Core.Observability;
 using Whizbang.Core.OperatingMode;
 using Whizbang.Core.Transports;
+using Whizbang.Core.Workers;
 using static Whizbang.Core.Tests.Addressing.AddressingTestDoubles;
 
 namespace Whizbang.Core.Tests.Addressing;
@@ -59,7 +60,10 @@ public class AddressedStampingTransportTests {
   public async Task Batch_StampsEachItemByItsOwnTypeAsync() {
     var (stamping, inner, _) = await _settledAsync();
     BulkPublishItem item(string type, IReadOnlyDictionary<string, JsonElement>? metadata = null) => new() {
-      Envelope = null!, EnvelopeType = type, MessageId = Guid.Empty, PerItemMetadata = metadata,
+      Envelope = null!,
+      EnvelopeType = type,
+      MessageId = Guid.Empty,
+      PerItemMetadata = metadata,
     };
 
     _ = await stamping.PublishBatchAsync([
@@ -80,7 +84,7 @@ public class AddressedStampingTransportTests {
       MessageId = Whizbang.Core.ValueObjects.MessageId.From((Guid)Whizbang.Core.ValueObjects.TrackedGuid.New()),
       Payload = new AddressedOrderPlaced(Guid.Empty),
       Hops = [],
-      DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox, Source = MessageSource.Outbox },
+      DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox, Source = Whizbang.Core.Messaging.MessageSource.Outbox },
     };
 
     _ = await stamping.SendAsync<AddressedOrderPlaced, string>(envelope, _topic);

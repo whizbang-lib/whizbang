@@ -12,13 +12,13 @@ using Whizbang.Core.Routing;
 namespace Whizbang.Core.Tests.Addressing;
 
 /// <summary>Events the addressing tests publish and consume. The namespace is the topic.</summary>
-public sealed record AddressedOrderPlaced(Guid OrderId) : IEvent;
+public sealed record AddressedOrderPlaced([property: StreamId] Guid OrderId) : IEvent;
 
 /// <summary>A second event in the same namespace.</summary>
-public sealed record AddressedOrderShipped(Guid OrderId) : IEvent;
+public sealed record AddressedOrderShipped([property: StreamId] Guid OrderId) : IEvent;
 
 /// <summary>An event nobody in the addressing tests consumes.</summary>
-public sealed record AddressedOrderAudited(Guid OrderId) : IEvent;
+public sealed record AddressedOrderAudited([property: StreamId] Guid OrderId) : IEvent;
 
 /// <summary>Shared builders for the addressing tests.</summary>
 internal static class AddressingTestDoubles {

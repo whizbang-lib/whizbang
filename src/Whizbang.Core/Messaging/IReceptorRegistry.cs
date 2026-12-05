@@ -142,6 +142,28 @@ public interface IReceptorRegistry {
   bool HasAnyRuntimeReceptors(string messageType) => false;
 
   /// <summary>
+  /// The message types runtime-registered receptors are registered for, at any lifecycle stage: the list form of
+  /// <see cref="HasAnyRuntimeReceptors"/>, so the consumer directory can advertise them (#2847). A type stays listed
+  /// once registered, as it stays answered by <see cref="HasAnyRuntimeReceptors"/>. Default: none.
+  /// </summary>
+  /// <returns>The runtime-registered message types.</returns>
+  /// <docs>messaging/addressed-delivery#runtime-registrations</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Messaging/RuntimeRegistrationEnumerationTests.cs</tests>
+  IReadOnlyCollection<Type> GetRuntimeMessageTypes() => [];
+
+  /// <summary>
+  /// Raised after a runtime receptor is registered or unregistered, so the consumer directory advertises the change
+  /// (#2847). Default: never raised.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#runtime-registrations</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Messaging/RuntimeRegistrationEnumerationTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Bug", "S3237:\"value\" contextual keyword should be used", Justification = "The default implementation never raises the event, so there is nothing to attach the handler to.")]
+  event Action? RuntimeRegistrationsChanged {
+    add { /* a registry without runtime registrations never changes */ }
+    remove { /* nothing was attached */ }
+  }
+
+  /// <summary>
   /// The ids of the receptors compiled into this registry (each <see cref="ReceptorInfo.ReceptorId"/> once).
   /// </summary>
   /// <remarks>

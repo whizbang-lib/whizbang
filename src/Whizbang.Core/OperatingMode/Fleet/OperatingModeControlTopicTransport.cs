@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
@@ -150,6 +151,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   private readonly ILogger _logger;
   private readonly SemaphoreSlim _gate = new(1, 1);
   private readonly IDisposable _obedience;
+  private readonly System.Collections.Frozen.FrozenDictionary<string, IControlTopicMessageHandler> _handlers;
   private ISubscription? _subscription;
 
   /// <summary>Creates the worker.</summary>
@@ -162,7 +164,28 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   /// <param name="logger">The logger.</param>
   public OperatingModeControlTopicWorker(
       ITransport transport, OperatingStateEngine state, IOperatingFleetStore fleet, IEnvelopeSerializer serializer,
-      Func<OperatingModeIdentity> identity, Whizbang.Core.RunControl.WhizbangRunPermit runPermit, ILogger<OperatingModeControlTopicWorker> logger) {
+      Func<OperatingModeIdentity> identity, Whizbang.Core.RunControl.WhizbangRunPermit runPermit, ILogger<OperatingModeControlTopicWorker> logger)
+    : this(transport, state, fleet, serializer, identity, runPermit, logger, []) {
+  }
+
+  /// <summary>Creates the worker with the handlers of other control-topic messages (#2847: the consumer directory's
+  /// advertisements).</summary>
+  /// <param name="transport">The transport.</param>
+  /// <param name="state">The operating state engine.</param>
+  /// <param name="fleet">The fleet-state view.</param>
+  /// <param name="serializer">The envelope serializer.</param>
+  /// <param name="identity">This service's identity.</param>
+  /// <param name="runPermit">The instance's run permit.</param>
+  /// <param name="logger">The logger.</param>
+  /// <param name="handlers">The handlers of the other messages the control topic carries.</param>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A dependency-injection constructor: each parameter is a separate registered service the container supplies.")]
+  public OperatingModeControlTopicWorker(
+      ITransport transport, OperatingStateEngine state, IOperatingFleetStore fleet, IEnvelopeSerializer serializer,
+      Func<OperatingModeIdentity> identity, Whizbang.Core.RunControl.WhizbangRunPermit runPermit, ILogger<OperatingModeControlTopicWorker> logger,
+      IEnumerable<IControlTopicMessageHandler> handlers) {
+    ArgumentNullException.ThrowIfNull(handlers);
+    _handlers = handlers.ToFrozenDictionary(
+      h => EventTypeMatchingHelper.NormalizeTypeName(TypeNameFormatter.Format(h.MessageType)), StringComparer.Ordinal);
     ArgumentNullException.ThrowIfNull(transport);
     ArgumentNullException.ThrowIfNull(state);
     ArgumentNullException.ThrowIfNull(fleet);
@@ -252,6 +275,9 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
         case IOperatingModeEvent operatingModeEvent:
           await _fleet.RecordAsync(operatingModeEvent, cancellationToken).ConfigureAwait(false);
           break;
+        case { } other when _handlerOf(other.GetType()) is { } handler:
+          await handler.HandleAsync(other, cancellationToken).ConfigureAwait(false);
+          break;
         default:
           LogIgnored(_logger, message.EnvelopeType ?? TypeNameFormatter.ForLog(message.Envelope.Payload.GetType()));
           break;
@@ -267,7 +293,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
     if (message.Envelope.Payload is not JsonElement json) {
       return message.Envelope.Payload;
     }
-    if (OperatingModeControlTopic.PayloadTypeOf(message.EnvelopeType) is not { } type) {
+    if ((OperatingModeControlTopic.PayloadTypeOf(message.EnvelopeType) ?? _handledTypeOf(message.EnvelopeType)) is not { } type) {
       return null;
     }
     try {
@@ -283,6 +309,14 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
       return null;
     }
   }
+
+  private IControlTopicMessageHandler? _handlerOf(Type payloadType) =>
+    _handlers.GetValueOrDefault(EventTypeMatchingHelper.NormalizeTypeName(TypeNameFormatter.Format(payloadType)));
+
+  private Type? _handledTypeOf(string? envelopeType) =>
+    string.IsNullOrWhiteSpace(envelopeType)
+      ? null
+      : _handlers.GetValueOrDefault(EventTypeMatchingHelper.NormalizeTypeName(EventTypeMatchingHelper.ExtractInnerPayloadTypeName(envelopeType)))?.MessageType;
 
   private async Task _whenAllowedAsync(string service, CancellationToken cancellationToken) {
     var allowed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

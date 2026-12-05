@@ -6,6 +6,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Addressing;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Offloads;
 using static Whizbang.Core.Tests.Addressing.AddressingTestDoubles;
 
@@ -189,7 +190,9 @@ public class ConsumerDirectoryTests {
       Payload = new AddressedOrderPlaced(Guid.Empty),
       Hops = [],
       DispatchContext = new Whizbang.Core.Observability.MessageDispatchContext {
-        Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox, Source = Whizbang.Core.Observability.MessageSource.Outbox },
+        Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox,
+        Source = Whizbang.Core.Messaging.MessageSource.Outbox
+      },
     });
 
     await Assert.That(claim.Reason).IsEqualTo(AddressedStampReason.UnknownType);
