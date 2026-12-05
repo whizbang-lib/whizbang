@@ -53,6 +53,12 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   private const int EVENTS_PER_STREAM = 10;
   private const int VACUUM_EVERY = 4;
 
+  // Longer than the default test timeout (tests/DefaultTestTimeout.cs) for the tests that seed the event store: they
+  // write its whole history (24,000 events through the emit chain, with vacuums) before they measure, and CI measured
+  // 48 s to 180 s for each across eight merge queue runs. Still shorter than the Postgres suite's 15-minute hang dump
+  // (#2733).
+  private const int SEEDED_STORE_TIMEOUT_MS = 600_000;
+
   // A retention table's history: the table's default retention in days, this many rows a day.
   private const int ROWS_PER_DAY = 1000;
 
@@ -65,10 +71,11 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
-  public async Task TheEventStore_InItsProductionWriteOrder_CorrelatesNearOneAsync() {
+  [Timeout(SEEDED_STORE_TIMEOUT_MS)]
+  public async Task TheEventStore_InItsProductionWriteOrder_CorrelatesNearOneAsync(CancellationToken cancellationToken) {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
-    await _seedEventStoreAsync(conn);
+    await _seedEventStoreAsync(conn, cancellationToken);
 
     var createdAt = await _correlationAsync(conn, "wh_event_store", "created_at");
     var commitSequence = await _correlationAsync(conn, "wh_event_store", "commit_sequence");
@@ -192,10 +199,11 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
-  public async Task TheOrphanedLifecycleQuery_ReadsTheWindowThroughTheBrinIndexAsync() {
+  [Timeout(SEEDED_STORE_TIMEOUT_MS)]
+  public async Task TheOrphanedLifecycleQuery_ReadsTheWindowThroughTheBrinIndexAsync(CancellationToken cancellationToken) {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
-    await _seedEventStoreAsync(conn);
+    await _seedEventStoreAsync(conn, cancellationToken);
 
     var plan = await _orphanedLifecyclePlanAsync(conn);
 
@@ -210,15 +218,16 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
-  public async Task TheOrphanedLifecycleQuery_WithoutTheBrinIndex_ScansTheStoreAsync() {
+  [Timeout(SEEDED_STORE_TIMEOUT_MS)]
+  public async Task TheOrphanedLifecycleQuery_WithoutTheBrinIndex_ScansTheStoreAsync(CancellationToken cancellationToken) {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
-    await _seedEventStoreAsync(conn);
+    await _seedEventStoreAsync(conn, cancellationToken);
 
-    await using var tx = await conn.BeginTransactionAsync();
+    await using var tx = await conn.BeginTransactionAsync(cancellationToken);
     await _executeAsync(conn, $"DROP INDEX IF EXISTS {BRIN_INDEX}");
     var plan = await _orphanedLifecyclePlanAsync(conn);
-    await tx.RollbackAsync();
+    await tx.RollbackAsync(cancellationToken);
 
     await Assert.That(plan).DoesNotContain(BRIN_INDEX, StringComparison.Ordinal);
     await Assert.That(plan).Contains("Seq Scan on wh_event_store", StringComparison.Ordinal)
@@ -239,10 +248,12 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// Writes the store's history through the emit chain, one batch an hour, stamping each batch as the stamper does
   /// and vacuuming every few batches as autovacuum does, then analyzes it.
   /// </summary>
-  private static async Task _seedEventStoreAsync(NpgsqlConnection conn) {
+  private static async Task _seedEventStoreAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
     await _holdAutovacuumOffAsync(conn, "wh_event_store");
     var instanceId = (Guid)TrackedGuid.New();
     for (var batch = 0; batch < BATCHES; batch++) {
+      // A test that times out stops seeding at the next batch rather than writing on after it has failed.
+      cancellationToken.ThrowIfCancellationRequested();
       var at = _start.AddHours(batch);
       await _emitBatchAsync(conn, instanceId, at);
       await _drainStampAsync(conn);

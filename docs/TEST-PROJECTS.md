@@ -238,6 +238,35 @@ standard error. `Run-Tests.ps1 -HangDumpTimeout` sets both, with half the hang d
 the repository root, so the report is written while the hung test still runs; the run prints every report when it
 ends, and the suites upload them with the hang dumps. Without a hang dump the report is off.
 
+### Default test timeout
+
+A test that waits on something that never completes used to hold its whole module: the keyed `[NotInParallel]` tests
+queued behind it never started, and only the hang dump ended the module (#2733). Every test that sets no `[Timeout]`
+of its own now runs under a default of **5 minutes**: `tests/DefaultTestTimeout.cs`, compiled into every test project
+(samples included) by `Directory.Build.props` and `samples/ECommerce/Directory.Build.props`, keyed on
+`WhizbangTestType` like the dumps, sets TUnit's default test timeout before any test is discovered. A hung test fails
+by name (`Test '<name>' timed out after 00:05:00`), its TRX says so, and the module runs on. A `[Timeout]` on a test,
+its class or its assembly still wins. The default bounds the test body; TUnit bounds `Before`/`After` hooks with its
+own hook timeout (5 minutes), and the stall report and the hang dump still cover a hang anywhere else.
+
+The value is measured, not guessed. Across eight merge queue runs (392,114 results, every suite, with coverage on),
+the slowest test without a `[Timeout]` of its own took 180 s (`BrinIndexCandidatesTests`, which writes a
+production-sized history, now carries an explicit 10-minute timeout saying so), and the next slowest 52 s. A test
+that runs at exactly a backstop's length (one at 60 s on every run was waiting out a one-minute poll after a missed
+signal) is a race to fix, not a test to make room for. The default stays below the shortest hang dump timeout any
+suite takes (10 minutes), so it always fires first: the hang dump counts time with no test activity, which cannot
+start before the hung test did.
+
+`WHIZBANG_DEFAULT_TEST_TIMEOUT` overrides it for a run: `45s`, `10m` or `1h`, or `off` for no default while a
+debugger is attached. Any other value is refused, so a misread setting never silently changes how long every test
+may run. A test that legitimately needs longer gets an explicit `[Timeout]` with a comment giving the measured
+duration; it never gets a longer default.
+
+`.github/scripts/tests/DefaultTestTimeout.Tests.ps1` evaluates every project with MSBuild and fails a test project
+that does not compile the file in, fails a default that is not shorter than every suite's hang dump timeout, and runs
+`shapes/TimeoutRunner` under `dotnet test`: a test that never completes, with a test queued behind it on the same
+`[NotInParallel]` key, must fail on the timeout by name while the queued test passes.
+
 ## Crash dumps
 
 A test host process the runtime kills (an internal CLR error, an access violation, an `Environment.FailFast`)
