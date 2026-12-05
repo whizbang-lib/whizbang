@@ -132,7 +132,7 @@ public record ProductBatchComposite(string BatchId) : ICompositeEvent {
     // dispatch that has nothing to dispatch TO. Verified: the looser assertion passed against the
     // unfixed generator, i.e. it was vacuous.
     await Assert.That(code)
-      .Contains("private JsonTypeInfo<MessageEnvelope<global::MyApp.Events.ProductBatchComposite>>?")
+      .Contains("private JsonTypeInfo<global::Whizbang.Core.Observability.MessageEnvelope<global::MyApp.Events.ProductBatchComposite>>?")
       .Because("the lazy envelope FIELD must be emitted for composites; without it the resolver "
              + "returns null for an envelope the type-check table already advertises, and the "
              + "receiver can never bind a composite off the wire");
@@ -221,7 +221,7 @@ public record CreateOrder(string OrderId) : ICommand;
     await Assert.That(code).IsNotNull();
 
     // MessageEnvelope<CreateOrder> is built by the one generic envelope factory (#2840)
-    await Assert.That(code).Contains("return CreateMessageEnvelope<global::MyApp.Commands.CreateOrder>(options);");
+    await Assert.That(code).Contains("return context.CreateMessageEnvelope<global::MyApp.Commands.CreateOrder>(options);");
     await Assert.That(code).Contains("MessageEnvelope<global::MyApp.Commands.CreateOrder>");
   }
 
@@ -6038,10 +6038,10 @@ public record BulkImported(IReadOnlyList<IMessage> Items) : ICompositeEvent {
 
     // The generic envelope factory exists (#2840)...
     await Assert.That(contextCode).Contains("CreateMessageEnvelope<TMessage>(JsonSerializerOptions options)");
-    await Assert.That(contextCode).Contains("return CreateMessageEnvelope<global::MyApp.Events.BulkImported>(options);");
+    await Assert.That(contextCode).Contains("return context.CreateMessageEnvelope<global::MyApp.Events.BulkImported>(options);");
     // ...AND GetTypeInfoInternal dispatches to it — without this, the RegisterTypeName mapping
     // resolves to null and the receive side can never bind the composite envelope.
-    await Assert.That(contextCode).Contains("if (type == typeof(MessageEnvelope<global::MyApp.Events.BulkImported>))")
+    await Assert.That(contextCode).Contains("if (type == typeof(global::Whizbang.Core.Observability.MessageEnvelope<global::MyApp.Events.BulkImported>))")
       .Because("a name-registered envelope type must be dispatchable by the same resolver");
     // The factory must carry the two conversion-preserved envelope fields: the wire (serialized
     // through the attribute-honoring MessageEnvelope<JsonElement> shape) emits "tgt" and "sto",

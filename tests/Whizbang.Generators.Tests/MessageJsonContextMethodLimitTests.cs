@@ -75,9 +75,57 @@ public class MessageJsonContextMethodLimitTests {
 
   [Test]
   [RequiresAssemblyFiles()]
+  public async Task Generator_LargeMessageSet_EveryTypeNestedInTheContextReadsAsACompilerGeneratedHelperOfItAsync() {
+    // A tool that scans IL tells the context's own code from a caller's by walking DeclaringType while the type is
+    // [CompilerGenerated] until it reaches a JsonSerializerContext, as it did through the closure class the old layout
+    // put every lambda in. The metadata classes the context is split into (#2840) must read the same way.
+    var unreachable = new List<string>();
+    foreach (var type in _largeSet.Value.Assembly.GetTypes().Where(static t => t.DeclaringType is not null)) {
+      var outer = type;
+      while (outer.DeclaringType is not null && !_isJsonSerializerContext(outer)) {
+        outer = outer.DeclaringType;
+      }
+      if (!_isJsonSerializerContext(outer)) {
+        continue;
+      }
+      var walked = type;
+      while (!_isJsonSerializerContext(walked)
+             && walked.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false)) {
+        walked = walked.DeclaringType!;
+      }
+      if (!_isJsonSerializerContext(walked)) {
+        unreachable.Add(type.FullName!);
+      }
+    }
+
+    await Assert.That(unreachable).IsEmpty()
+      .Because("every type nested in the generated context is a compiler-generated helper of it; these stop the walk: "
+             + string.Join(", ", unreachable.Take(10)));
+  }
+
+  private static bool _isJsonSerializerContext(Type type) =>
+    typeof(System.Text.Json.Serialization.JsonSerializerContext).IsAssignableFrom(type);
+
+  [Test]
+  [RequiresAssemblyFiles()]
   public async Task Generator_LargeMessageSet_EveryEnvelopeRoundTripsThroughTheGeneratedContextAsync() {
     var probe = _largeSet.Value.Assembly.GetType($"{PROBE_NAMESPACE}.EnvelopeProbe", throwOnError: true)!;
-    var written = (string[])probe.GetMethod("All")!.Invoke(null, null)!;
+    // On a thread with a 1 MB stack, the default on Windows: the resolver once checked every type in one method whose
+    // frame alone overflowed it for this set, which crashed the process instead of serializing.
+    string[] written = [];
+    Exception? failure = null;
+    var thread = new Thread(() => {
+      try {
+        written = (string[])probe.GetMethod("All")!.Invoke(null, null)!;
+      } catch (Exception e) {
+        failure = e;
+      }
+    }, maxStackSize: 1024 * 1024);
+    thread.Start();
+    thread.Join();
+    if (failure is not null) {
+      throw new InvalidOperationException("The envelope probe failed", failure);
+    }
 
     // Every message type, stamped and unstamped: each was written, read back and written again identically.
     await Assert.That(written.Length).IsEqualTo(LARGE_MESSAGE_SET * 2);

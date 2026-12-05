@@ -202,9 +202,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// <summary>The receiver a property's type info is resolved through: the context itself, or the parameter naming it.</summary>
   private const string PLACEHOLDER_CONTEXT = "__CONTEXT__";
 
-  /// <summary>The nested class that holds a type's metadata factories (#2840).</summary>
-  private const string PLACEHOLDER_METADATA_CLASS = "__METADATA_CLASS__";
-
   /// <summary>The parameter a metadata class's static factories receive the context through.</summary>
   private const string METADATA_CLASS_CONTEXT = "context";
   private const string PLACEHOLDER_PARAMETER_NAME = "__PARAMETER_NAME__";
@@ -1051,18 +1048,18 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       var discriminator = message.FullyQualifiedName.Replace(PLACEHOLDER_GLOBAL, "");
 
       if (message.IsEvent) {
-        sb.AppendLine($"    JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IEvent, {message.FullyQualifiedName}>(\"{discriminator}\");");
+        sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IEvent, {message.FullyQualifiedName}>(\"{discriminator}\");");
       }
 
       if (message.IsCommand) {
-        sb.AppendLine($"    JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.ICommand, {message.FullyQualifiedName}>(\"{discriminator}\");");
+        sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.ICommand, {message.FullyQualifiedName}>(\"{discriminator}\");");
       }
 
       // All message types (events, commands, and composite events) are also IMessage. Composites
       // register ONLY here — as IMessage (so MessageEnvelope<ICompositeEvent> round-trips), never as
       // IEvent/ICommand — because they are wire-only and must not be persisted to the event store.
       if (message.IsEvent || message.IsCommand || message.IsComposite) {
-        sb.AppendLine($"    JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IMessage, {message.FullyQualifiedName}>(\"{discriminator}\");");
+        sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IMessage, {message.FullyQualifiedName}>(\"{discriminator}\");");
       }
     }
 
@@ -1108,12 +1105,12 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
 
     // MessageEnvelope<T> for actual message types (commands/events/composites), not nested types.
     // Composites MUST be included. They implement IMessage rather than IEvent, so an IsCommand||IsEvent
-    // filter silently drops them — no lazy envelope field is emitted, while _appendEnvelopeTypeChecks
+    // filter silently drops them — no lazy envelope field is emitted, while the metadata class dispatchers (_appendMetadataClassDispatcher)
     // below still dispatches for them, so the resolver returns null and the receive side can never bind
     // that envelope type. A composite arriving on the wire then fails typed binding permanently, which
     // surfaces at the broker as repeated delivery attempts against missing JsonTypeInfo rather than as
     // anything that looks like a serialization bug. This filter must stay in step with the set covered
-    // by _appendEnvelopeTypeChecks and the RegisterTypeName envelope map.
+    // by _appendMetadataClassDispatcher and the RegisterTypeName envelope map.
     foreach (var type in allTypes.Where(t => t.IsCommand || t.IsEvent || t.IsComposite)) {
       var field = envelopeFieldSnippet
           .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
@@ -1537,11 +1534,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine("  }");
     sb.AppendLine();
 
-    // All discovered types (messages + nested types)
-    _appendDiscoveredTypeChecks(sb, snippets, allTypes);
-
-    // MessageEnvelope<T> ONLY for actual message types (commands/events), not nested types
-    _appendEnvelopeTypeChecks(sb, snippets, allTypes);
+    // All discovered types (messages + nested types) and the envelopes of the messages among them
+    _appendDiscoveredTypeChecks(sb, allTypes);
 
     // Collection and dictionary types discovered in messages
     _appendCollectionTypeChecks(sb, snippets, listTypes, iReadOnlyListTypes, arrayTypes, dictionaryTypes);
@@ -1560,46 +1554,47 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Appends type checks for all discovered types (messages + nested types).
+  /// Appends the dispatch for every discovered type and its envelope: one call per metadata class, whose
+  /// <c>TryCreate</c> holds the type checks for its own types (<see cref="_appendMetadataClassDispatcher"/>). Checks
+  /// written inline for every type made this one method grow with the type count until its stack frame alone
+  /// overflowed a 1 MB thread stack for a large message set (#2840).
   /// </summary>
-  private static void _appendDiscoveredTypeChecks(
-      StringBuilder sb,
-      GetTypeInfoSnippets snippets,
-      ImmutableArray<JsonMessageTypeInfo> allTypes) {
-    sb.AppendLine("  // Discovered types (messages + nested types)");
+  private static void _appendDiscoveredTypeChecks(StringBuilder sb, ImmutableArray<JsonMessageTypeInfo> allTypes) {
+    sb.AppendLine("  // Discovered types (messages + nested types) and their envelopes, dispatched by each metadata class");
     var classes = _metadataClasses(allTypes);
-    for (var index = 0; index < classes.Count; index++) {
-      foreach (var type in classes[index]) {
-        var check = snippets.Message
-            .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
-            .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier)
-            .Replace(PLACEHOLDER_METADATA_CLASS, _metadataClassName(index));
-        sb.AppendLine(check);
-        sb.AppendLine();
-      }
+    if (classes.Count == 0) {
+      return;
     }
+    sb.AppendLine("  JsonTypeInfo? discovered;");
+    for (var index = 0; index < classes.Count; index++) {
+      sb.AppendLine($"  if ((discovered = {_metadataClassName(index)}.TryCreate(type, this, options)) is not null) return discovered;");
+    }
+    sb.AppendLine();
   }
 
   /// <summary>
-  /// Appends MessageEnvelope type checks for actual message types (commands/events).
+  /// Appends a metadata class's <c>TryCreate</c>: the type checks for its own types, and for the envelope of each that
+  /// is a message. The envelope set must stay the SAME set the RegisterTypeName envelope map covers
+  /// (commands/events/composites/serializables): a name-registered envelope whose resolver cannot dispatch it resolves
+  /// to null, and the receive side can never bind that envelope type (a redelivery composite arriving on the wire
+  /// failed typed binding forever). Composites are wire-only but they ARE received and expanded, so their envelope must
+  /// be dispatchable. Every check is an exact type match, so the order across classes changes no answer.
   /// </summary>
-  private static void _appendEnvelopeTypeChecks(
-      StringBuilder sb,
-      GetTypeInfoSnippets snippets,
-      ImmutableArray<JsonMessageTypeInfo> allTypes) {
-    sb.AppendLine("  // MessageEnvelope<T> for discovered message types");
-    // Must cover the SAME set the RegisterTypeName envelope map covers (commands/events/composites/
-    // serializables) — a name-registered envelope whose resolver cannot dispatch it resolves to null,
-    // and the receive side can never bind that envelope type (a redelivery composite arriving on the
-    // wire failed typed binding forever). Composites are wire-only but they ARE received and expanded,
-    // so their envelope must be dispatchable.
-    foreach (var type in allTypes.Where(t => t.IsCommand || t.IsEvent || t.IsComposite || t.IsSerializable)) {
-      var check = snippets.Envelope
+  private static void _appendMetadataClassDispatcher(StringBuilder sb, GetTypeInfoSnippets snippets, List<JsonMessageTypeInfo> types) {
+    sb.AppendLine("internal static JsonTypeInfo? TryCreate(Type type, MessageJsonContext context, JsonSerializerOptions options) {");
+    foreach (var type in types) {
+      sb.AppendLine(snippets.Message
           .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier);
-      sb.AppendLine(check);
-      sb.AppendLine();
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier));
     }
+    foreach (var type in types.Where(static t => t.IsCommand || t.IsEvent || t.IsComposite || t.IsSerializable)) {
+      sb.AppendLine(snippets.Envelope
+          .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier));
+    }
+    sb.AppendLine("  return null;");
+    sb.AppendLine("}");
+    sb.AppendLine();
   }
 
   /// <summary>
@@ -1926,10 +1921,15 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         TEMPLATE_SNIPPET_FILE,
         "STORED_VECTOR_CONVERTER");
 
+    var getTypeInfoSnippets = _loadGetTypeInfoSnippets(assembly);
     var classes = _metadataClasses(messages);
     for (var index = 0; index < classes.Count; index++) {
       sb.AppendLine("/// <summary>Metadata factories for a share of the context's types, so no one type holds them all (#2840).</summary>");
+      // Compiler-generated, as the closure class that held these lambdas before was: a tool that walks DeclaringType
+      // while the type is [CompilerGenerated] reaches the context, so the context's own code is never read as a caller.
+      sb.AppendLine("[global::System.Runtime.CompilerServices.CompilerGenerated]");
       sb.AppendLine($"private static class {_metadataClassName(index)} {{");
+      _appendMetadataClassDispatcher(sb, getTypeInfoSnippets, classes[index]);
       foreach (var message in classes[index]) {
         var constructionMembers = _constructionMembers(message);
 

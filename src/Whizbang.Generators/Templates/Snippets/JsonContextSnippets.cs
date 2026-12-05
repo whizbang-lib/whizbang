@@ -23,7 +23,7 @@ internal class JsonContextSnippets {
   #endregion
 
   #region LAZY_FIELD_MESSAGE_ENVELOPE
-  private JsonTypeInfo<MessageEnvelope<__FULLY_QUALIFIED_NAME__>>? _MessageEnvelope___UNIQUE_IDENTIFIER__;
+  private JsonTypeInfo<global::Whizbang.Core.Observability.MessageEnvelope<__FULLY_QUALIFIED_NAME__>>? _MessageEnvelope___UNIQUE_IDENTIFIER__;
   #endregion
 
   #region GET_TYPE_INFO_VALUE_OBJECT
@@ -32,13 +32,13 @@ if (type == typeof(global::Whizbang.Core.ValueObjects.__TYPE_NAME__)) return Cre
 
   #region GET_TYPE_INFO_MESSAGE
 if (type == typeof(__FULLY_QUALIFIED_NAME__)) {
-  return __METADATA_CLASS__.Create___UNIQUE_IDENTIFIER__(this, options);
+  return Create___UNIQUE_IDENTIFIER__(context, options);
 }
   #endregion
 
   #region GET_TYPE_INFO_MESSAGE_ENVELOPE
-if (type == typeof(MessageEnvelope<__FULLY_QUALIFIED_NAME__>)) {
-  return CreateMessageEnvelope<__FULLY_QUALIFIED_NAME__>(options);
+if (type == typeof(global::Whizbang.Core.Observability.MessageEnvelope<__FULLY_QUALIFIED_NAME__>)) {
+  return context.CreateMessageEnvelope<__FULLY_QUALIFIED_NAME__>(options);
 }
   #endregion
 

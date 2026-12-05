@@ -534,12 +534,24 @@ fields pushed it to 66,830. A 5,000-type synthetic set had 160,023.
 3. **Spread what must be per type across nested classes of bounded size.** Each type's factories go into a
    `MessageTypeMetadataN` nested static class that takes types until a method budget (`METADATA_CLASS_METHOD_BUDGET`)
    is reached, so each class and its `<>c` stay small however many types the assembly carries.
+4. **Dispatch per class, not in one method.** Each metadata class has a `TryCreate(type, context, options)` holding the
+   type checks for its own types and their envelopes; `GetTypeInfoInternal` calls one per class. Checks written inline
+   for every type made that one method's stack frame overflow a 1 MB thread stack (the Windows default) for 5,000 types.
+5. **Mark every generated nested class `[CompilerGenerated]`.** Tools that scan IL tell a context's own code from a
+   caller's by walking `DeclaringType` while the type is `[CompilerGenerated]` until they reach the
+   `JsonSerializerContext`, as they did through the closure class; a plain nested class stops the walk.
+6. **Name every framework type fully qualified.** The context is generated inside the consumer's namespace, so a
+   consumer type with a framework type's simple name captures an unqualified reference (#2843). The generated context
+   imports no framework namespace, so an unqualified name does not compile.
 
 ### Enforcement
 
 `MessageJsonContextMethodLimitTests` compiles 5,000 synthetic message types, counts the `MethodDefinition` rows of
 every `TypeDefinition` with `System.Reflection.Metadata`, and fails if any type reaches half the limit; it also pins
-the generated methods one message type costs, so a per-message envelope accessor fails it. A generator that emits
+the generated methods one message type costs, so a per-message envelope accessor fails it. It also round-trips every envelope
+on a 1 MB-stack thread and checks every nested type reads as a compiler-generated helper of the context.
+`MessageJsonContextQualifiedNameTests` walks the semantic model of the whole generated output and fails on any framework
+type named without qualification, and compiles messages beside look-alike framework types. A generator that emits
 per-type members into one class needs the same kind of test.
 
 ---
