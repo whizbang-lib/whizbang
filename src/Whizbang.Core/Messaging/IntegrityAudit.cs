@@ -175,6 +175,25 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
   public IReadOnlyList<Guid>? StreamIds { get; init; }
+
+  /// <summary>
+  /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
+  /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
+  /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
+  /// not fit one chunk, and never folds past its cap. Null asks for the cap; an origin that predates the field ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? WindowWidthHint { get; init; }
+
+  /// <summary>
+  /// #2813: how many positions the earlier windows of this audit's walk covered (0 on its first window), echoed on the
+  /// answer (<see cref="IntegrityManifest.AuditPositionsWalked"/>). The walk stops once it has covered
+  /// <see cref="StreamIntegrityOptions.MaxAuditWindowsPerAudit"/> times <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>
+  /// positions, however many windows that took, so a type-rich origin's shortened windows do not slow its consumers'
+  /// catch-up. Null from an asker that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? AuditPositionsWalked { get; init; }
 }
 
 /// <summary>
@@ -335,6 +354,21 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
   public IReadOnlyList<Guid>? RequestedStreamIds { get; init; }
+
+  /// <summary>
+  /// #2813: true when the origin answered less than its window cap because the answer would not fit one chunk, or it
+  /// folded only the width the ask hinted (<see cref="RequestIntegrityManifest.WindowWidthHint"/>). The next window of the
+  /// walk then hints twice this one's width. False otherwise, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public bool Shortened { get; init; }
+
+  /// <summary>
+  /// #2813: the echo of the ask's <see cref="RequestIntegrityManifest.AuditPositionsWalked"/>. Null when the ask carried
+  /// none, and from an origin that predates the field; the walk then counts its windows instead.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? AuditPositionsWalked { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

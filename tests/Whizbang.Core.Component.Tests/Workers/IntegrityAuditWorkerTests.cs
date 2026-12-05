@@ -398,6 +398,8 @@ public class IntegrityAuditWorkerTests {
 
     await Assert.That(_deserializeRequest(transport.Published.Single().Envelope).ConsumerSealedThrough).IsEqualTo(123L)
       .Because("the origin records the seal this service holds, whatever window the ask starts at");
+    await Assert.That(_deserializeRequest(transport.Published.Single().Envelope).AuditPositionsWalked).IsEqualTo(0L)
+      .Because("#2813: the walk counts the positions it covers from its first window, so the origin echoes them back");
   }
 
   [Test]
