@@ -22,8 +22,8 @@
 -- Dependencies: 662 (wh_compute_stream_digests_window, the eligibility rule version 2), 461 (_wh_slot_id,
 --               _wh_is_slot_anchor), 336 (_wh_digest_lane)
 -- Objects: wh_compute_stream_digests_window_streams
--- Constants: the double-underscore tokens in this file (for example __DIGEST_ELIGIBLE_V2__) are substituted at apply
---            time (README rule 12).
+-- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
+--            rule 12).
 
 SELECT __SCHEMA__.drop_all_overloads('wh_compute_stream_digests_window_streams');
 
