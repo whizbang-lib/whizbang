@@ -78,9 +78,6 @@ public partial class StreamOrderNeverByIdGuardTests {
     ("_emit_event_store_chain_for_inbox", "o.event_id > se.event_id",
       "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
       + "#2800), the replay places the event by id among all of its origin's events"),
-    ("store_perspective_events", "ORDER BY pe.stream_id, pe.event_id",
-      "the emptiness probe (161): it asks whether the stream has any pending row, ordered by the index key so the index "
-      + "serves it; it takes one row, and orders nothing that is applied or dispatched"),
   ];
 
   [Test]
