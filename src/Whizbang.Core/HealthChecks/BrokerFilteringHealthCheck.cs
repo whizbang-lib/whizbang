@@ -22,7 +22,26 @@ internal sealed class BrokerFilteringHealthCheck(BrokerFilteringStatus status) :
 
   /// <inheritdoc />
   public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default) {
-    _ = _status;
-    return Task.FromResult(HealthCheckResult.Healthy());
+    var entries = _status.NotApplied
+      .OrderBy(e => e.Transport, StringComparer.Ordinal)
+      .ThenBy(e => e.Topic, StringComparer.Ordinal)
+      .ThenBy(e => e.Subscription, StringComparer.Ordinal)
+      .ToList();
+    var data = entries.ToDictionary(
+      e => $"{e.Transport}:{e.Topic}/{e.Subscription}",
+      e => (object)$"{e.Reason}: {e.ExcludedCount} excluded event type(s) delivered and discarded at the receive boundary");
+
+    var degraded = entries.Where(e => e.IsDegraded).ToList();
+    if (degraded.Count > 0) {
+      return Task.FromResult(HealthCheckResult.Degraded(
+        "Excluded event types are not applied at the broker, so these subscriptions receive every event on their topic: "
+        + string.Join("; ", degraded.Select(e => $"{e.Topic}/{e.Subscription} ({e.Reason})")),
+        data: data));
+    }
+    return Task.FromResult(entries.Count == 0
+      ? HealthCheckResult.Healthy("Excluded event types are applied at the broker where configured")
+      : HealthCheckResult.Healthy(
+        "The transport has no broker-side exclusion: excluded event types are delivered and discarded at the receive boundary",
+        data));
   }
 }

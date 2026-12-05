@@ -20,8 +20,14 @@ internal sealed class ServiceBusBrokerExclusionSupport : IBrokerExclusionSupport
   public string TransportName => TRANSPORT_NAME;
 
   /// <inheritdoc />
-  public string SubscriptionNameFor(string subscriberName, string topic) => subscriberName;
+  public string SubscriptionNameFor(string subscriberName, string topic) =>
+    ServiceBusSubscriptionNameHelper.GenerateSubscriptionName(subscriberName, topic);
 
   /// <inheritdoc />
-  public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) => null;
+  public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) =>
+    excludedSubjects.Count > 0
+    && ServiceBusEntityProvisioning.BuildExcludedEventTypesExpression(excludedSubjects).Length
+      > ServiceBusEntityProvisioning.MAX_SQL_FILTER_LENGTH
+      ? BrokerExclusionNotAppliedReason.FilterTooLong
+      : null;
 }

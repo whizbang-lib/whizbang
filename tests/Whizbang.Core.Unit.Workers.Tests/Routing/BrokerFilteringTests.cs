@@ -85,7 +85,7 @@ public class BrokerFilteringTests {
 
     await Assert.That(_excludedOf(destination)).IsEquivalentTo([EventSubject.For(typeof(NoisyEvent))]);
     await Assert.That(_modeOf(destination)).IsEqualTo("Exclude");
-    await Assert.That(support.Asked).IsEquivalentTo([FIXTURE_TOPIC]);
+    await Assert.That(support.Checks).IsEqualTo(1);
     await Assert.That(status.NotApplied).IsEmpty();
   }
 
@@ -108,7 +108,7 @@ public class BrokerFilteringTests {
       await Assert.That(_modeOf(destination)).IsEqualTo("Exclude");
       await Assert.That(_excludedOf(destination)).IsEmpty();
     }
-    await Assert.That(support.Asked).IsEmpty().Because("a subscription that excludes nothing has nothing to check");
+    await Assert.That(support.Checks).IsEqualTo(0).Because("a subscription that excludes nothing has nothing to check");
     await Assert.That(status.NotApplied).IsEmpty();
   }
 
@@ -124,7 +124,7 @@ public class BrokerFilteringTests {
     await Assert.That(_excludedOf(destination)).IsEmpty()
       .Because("ReceiveEverything converges the subscription on its match-all rule; the receive boundary filters");
     await Assert.That(_modeOf(destination)).IsEqualTo("ReceiveEverything");
-    await Assert.That(support.Asked).IsEmpty();
+    await Assert.That(support.Checks).IsEqualTo(0);
     await Assert.That(status.NotApplied).IsEmpty().Because("receiving everything was asked for, so nothing fell back");
   }
 
@@ -207,6 +207,19 @@ public class BrokerFilteringTests {
     await Assert.That(thrown.Message).Contains("FilterTooLong");
     await Assert.That(thrown.Message).Contains("Whizbang:Transports:Fake:BrokerFiltering:FailStartupWhenExclusionCannotApply");
     await Assert.That(status.NotApplied.Count).IsEqualTo(1).Because("the failure is still recorded before startup fails");
+  }
+
+  [Test]
+  public async Task BuildEventDestinations_FailStartup_AbsorbedTopicWithNoTransportKnown_ThrowsAsync() {
+    // A builder composed without a transport's support or a status record still refuses to start when asked to.
+    var builder = _builder(
+      new RoutingOptions().AbsorbNamespaces(FIXTURE_TOPIC).ExcludeEventType<NoisyEvent>(),
+      filtering: new BrokerFilteringOptions { FailStartupWhenExclusionCannotApply = true });
+
+    var thrown = await Assert.That(() => builder.BuildEventDestinations()).Throws<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).Contains("AbsorbedNamespace");
+    await Assert.That(thrown.Message).Contains("Whizbang:Transports:<transport>:BrokerFiltering:FailStartupWhenExclusionCannotApply");
   }
 
   // ========================================
@@ -308,6 +321,19 @@ public class BrokerFilteringTests {
   }
 
   [Test]
+  public async Task AddTransportConsumer_TheBrokerFilteringCheck_ToleratesAnAbsentStatusAsync() {
+    var registration = _consumerServices().BuildServiceProvider()
+      .GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value.Registrations
+      .Single(r => r.Name == BrokerFilteringHealthCheck.NAME);
+
+    var result = await registration.Factory(new ServiceCollection().BuildServiceProvider())
+      .CheckHealthAsync(new HealthCheckContext { Registration = registration });
+
+    await Assert.That(result.Status).IsEqualTo(HealthStatus.Healthy)
+      .Because("a partly composed host gets a check that reports, not one that throws");
+  }
+
+  [Test]
   public async Task AddTransportConsumer_ExclusionCannotApply_IsVisibleInTheHealthCheckAsync() {
     var services = _consumerServices(routing: r => r.ExcludeEventType<NoisyEvent>());
     services.AddSingleton<IBrokerExclusionSupport>(new FakeSupport(BrokerExclusionNotAppliedReason.FilterTooLong));
@@ -387,18 +413,18 @@ public class BrokerFilteringTests {
       ? mode.GetString()
       : null;
 
-  /// <summary>A transport's exclusion support answering one fixed reason, recording the topics it was asked about.</summary>
+  /// <summary>A transport's exclusion support answering one fixed reason, counting how often it was asked.</summary>
   private sealed class FakeSupport(BrokerExclusionNotAppliedReason? reason) : IBrokerExclusionSupport {
-    public List<string> Asked { get; } = [];
+    public int Checks { get; private set; }
 
     public string TransportName => "Fake";
 
-    public string SubscriptionNameFor(string subscriberName, string topic) {
-      Asked.Add(topic);
-      return $"{subscriberName}~{topic}";
-    }
+    public string SubscriptionNameFor(string subscriberName, string topic) => $"{subscriberName}~{topic}";
 
-    public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) => reason;
+    public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) {
+      Checks++;
+      return reason;
+    }
   }
 
   private sealed class FixedEventNamespaces(IEnumerable<string> namespaces) : IEventNamespaceRegistry {

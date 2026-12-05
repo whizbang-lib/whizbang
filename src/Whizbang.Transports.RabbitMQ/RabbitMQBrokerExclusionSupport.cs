@@ -20,8 +20,10 @@ internal sealed class RabbitMQBrokerExclusionSupport(RabbitMQOptions options) : 
   public string TransportName => RabbitMQOptionsConfigurationBinder.TRANSPORT_SECTION_NAME;
 
   /// <inheritdoc />
-  public string SubscriptionNameFor(string subscriberName, string topic) => _options.DefaultQueueName ?? subscriberName;
+  public string SubscriptionNameFor(string subscriberName, string topic) =>
+    _options.DefaultQueueName ?? $"{subscriberName}-{topic}";
 
   /// <inheritdoc />
-  public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) => null;
+  public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) =>
+    excludedSubjects.Count > 0 ? BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion : null;
 }

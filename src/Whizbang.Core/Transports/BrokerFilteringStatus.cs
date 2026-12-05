@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using Whizbang.Core.Observability;
 
 namespace Whizbang.Core.Transports;
@@ -21,21 +22,34 @@ internal sealed class BrokerFilteringStatus(TransportMetrics? metrics = null) {
   /// <param name="ExcludedCount">How many event types the subscription excludes.</param>
   internal sealed record Entry(
       string Transport, string Topic, string Subscription, BrokerExclusionNotAppliedReason Reason, int ExcludedCount) {
-    /// <summary>True when the fallback is a fault the configuration asked for something else than: every reason but a
-    /// transport that never filters at the broker.</summary>
+    /// <summary>True when the subscription receives everything although the configuration asked to exclude: every
+    /// reason but a transport that never filters at the broker, which is working as designed.</summary>
     public bool IsDegraded => Reason != BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion;
   }
 
   private readonly TransportMetrics? _metrics = metrics;
-  private readonly List<Entry> _recorded = [];
+  private readonly ConcurrentDictionary<(string Transport, string Topic, string Subscription), Entry> _entries = new();
 
   /// <summary>The subscriptions recorded, in no particular order.</summary>
-  internal IReadOnlyCollection<Entry> NotApplied => _recorded;
+  internal IReadOnlyCollection<Entry> NotApplied => [.. _entries.Values];
 
-  /// <summary>Records a subscription whose exclusions are not applied, and counts it.</summary>
+  /// <summary>Records a subscription whose exclusions are not applied, replacing an earlier record of it, and counts it.</summary>
   /// <param name="entry">The subscription.</param>
   internal void RecordNotApplied(Entry entry) {
-    _ = entry;
-    _ = _metrics;
+    _entries[(entry.Transport, entry.Topic, entry.Subscription)] = entry;
+    _metrics?.ExclusionsNotApplied.Add(1,
+      new KeyValuePair<string, object?>("transport", entry.Transport),
+      new KeyValuePair<string, object?>("topic", entry.Topic),
+      new KeyValuePair<string, object?>("subscription", entry.Subscription),
+      new KeyValuePair<string, object?>("reason", TagOf(entry.Reason)));
   }
+
+  /// <summary>The metric tag value of a reason.</summary>
+  /// <param name="reason">The reason.</param>
+  /// <returns>Its snake-case tag value.</returns>
+  internal static string TagOf(BrokerExclusionNotAppliedReason reason) => reason switch {
+    BrokerExclusionNotAppliedReason.FilterTooLong => "filter_too_long",
+    BrokerExclusionNotAppliedReason.AbsorbedNamespace => "absorbed_namespace",
+    _ => "transport_has_no_broker_exclusion",
+  };
 }

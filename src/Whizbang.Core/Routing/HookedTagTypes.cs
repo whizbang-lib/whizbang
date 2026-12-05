@@ -18,8 +18,13 @@ internal static class HookedTagTypes {
   /// <param name="hookedTagAttributes">The tag attribute types this host has hooks for.</param>
   /// <returns>True when this host acts on a tag the type carries.</returns>
   internal static bool IsHookedTagType(string payloadTypeName, IReadOnlySet<Type> hookedTagAttributes) {
-    _ = payloadTypeName;
-    _ = hookedTagAttributes;
-    return false;
+    if (hookedTagAttributes.Count == 0) {
+      return false;
+    }
+    var payload = EventTypeMatchingHelper.ExtractInnerPayloadTypeName(payloadTypeName);
+    var hookedTypes = Tags.MessageTagRegistry.GetAllTags()
+      .Where(tag => hookedTagAttributes.Contains(tag.AttributeType))
+      .Select(tag => tag.MessageType);
+    return EventTypeMatchingHelper.IsEventType(payload, hookedTypes);
   }
 }

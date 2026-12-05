@@ -11,7 +11,7 @@ namespace Whizbang.Core.Workers;
 /// <summary>
 /// Binds the transport consumer's options from the section of each transport the host runs
 /// (<see cref="TransportConfigurationSection"/>): <c>Whizbang:Transports:&lt;transport&gt;:MessageProcessing</c>,
-/// <c>:Batch</c>, <c>:SubscriptionResilience</c> and <c>:Consumer</c>. Applied at resolution time
+/// <c>:Batch</c>, <c>:SubscriptionResilience</c>, <c>:BrokerFiltering</c> and <c>:Consumer</c>. Applied at resolution time
 /// over the values the code set, so configuration overrides per key and an unconfigured key keeps
 /// the code value.
 /// </summary>
@@ -52,7 +52,9 @@ internal static class TransportConsumerOptionsBinder {
   }
 
   internal static BrokerFilteringOptions Bind(IServiceProvider services, BrokerFilteringOptions options) {
-    _ = services;
+    foreach (var section in Sections(services, BROKER_FILTERING_SECTION)) {
+      section.Bind(options);
+    }
     return options;
   }
 #pragma warning restore IL2026

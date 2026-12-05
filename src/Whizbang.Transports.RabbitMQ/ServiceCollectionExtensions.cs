@@ -126,6 +126,8 @@ public static class ServiceCollectionExtensions {
     services.AddSingleton(sp => RabbitMQOptionsConfigurationBinder.Apply(
       codeOptions, sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()));
     TransportConfigurationSection.Register(services, RabbitMQOptionsConfigurationBinder.TRANSPORT_SECTION_NAME);
+    // #2835: RabbitMQ excludes nothing at the broker; the transport consumer reports that for every exclusion.
+    services.TryAddSingleton<IBrokerExclusionSupport>(sp => new RabbitMQBrokerExclusionSupport(sp.GetRequiredService<RabbitMQOptions>()));
 
     // Topology arc phase 8.5 — hand this transport's delivery cap to Core's poison threshold
     // derivation. RabbitMQ supplies no lock-renewal term (no per-delivery lock exists), so that

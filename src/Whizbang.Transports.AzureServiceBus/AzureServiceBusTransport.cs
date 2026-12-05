@@ -2824,7 +2824,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   private static readonly string[] _filterMetadataKeys =
-    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey];
+    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey,
+      TransportSubscriptionBuilder.BrokerFilteringModeMetadataKey];
 
   /// <summary>The filter metadata a subscription converges on, as one comparable string.</summary>
   private static string _filterSignature(TransportDestination destination) {

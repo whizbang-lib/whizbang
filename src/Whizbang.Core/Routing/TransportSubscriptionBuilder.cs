@@ -28,7 +28,7 @@ namespace Whizbang.Core.Routing;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/dispatcher/routing#transport-subscription-builder</docs>
-public sealed class TransportSubscriptionBuilder {
+public sealed partial class TransportSubscriptionBuilder {
   private readonly RoutingOptions _routingOptions;
   private readonly EventSubscriptionDiscovery _discovery;
   private readonly string _serviceName;
@@ -245,13 +245,21 @@ public sealed class TransportSubscriptionBuilder {
     // this service consumes. Each destination carries its subjects, empty when it excludes nothing, so a transport
     // converges a subscription back to delivering everything when a type leaves the list.
     var excluded = ExcludedEventTypePlanner.Plan(
-      _routingOptions, eventNamespaces, _receptorRegistry, _discovery.RuntimeEventTypes, _messageCatalog, _logger);
+      _routingOptions, eventNamespaces, _receptorRegistry, _discovery.RuntimeEventTypes, _messageCatalog, _logger,
+      HookedTagAttributes);
 
+    // #2835: the broker filtering mode decides what each subscription converges on, and an exclusion that cannot be
+    // applied at the broker falls back to receiving everything, visibly, or fails startup when that was asked for.
+    var filtering = BrokerFiltering ?? new BrokerFilteringOptions();
+    var cannotApply = new List<BrokerFilteringStatus.Entry>();
     foreach (var ns in eventNamespaces) {
+      var (subjects, mode) = _brokerFilterFor(ns, excluded[ns], filtering, cannotApply);
+
       // Add SubscriberName for deterministic queue naming (critical for competing consumers)
       var metadata = new Dictionary<string, System.Text.Json.JsonElement> {
         ["SubscriberName"] = JsonElementHelper.FromString(_serviceName),
-        [EXCLUDED_EVENT_SUBJECTS_METADATA_KEY] = JsonElementHelper.FromStringArray(excluded[ns])
+        [EXCLUDED_EVENT_SUBJECTS_METADATA_KEY] = JsonElementHelper.FromStringArray(subjects),
+        [BROKER_FILTERING_MODE_METADATA_KEY] = JsonElementHelper.FromString(mode.ToString()),
       };
 
       destinations.Add(new TransportDestination(
@@ -260,8 +268,77 @@ public sealed class TransportSubscriptionBuilder {
           Metadata: metadata));
     }
 
+    if (cannotApply.Count > 0) {
+      var transport = ExclusionSupport?.TransportName ?? "<transport>";
+      throw new InvalidOperationException(
+        "Excluded event types cannot be applied at the broker for: "
+        + string.Join("; ", cannotApply.Select(e => $"topic '{e.Topic}' (subscription '{e.Subscription}'): {e.Reason}"))
+        + $". Startup fails because {TransportConfigurationSection.ROOT}:{transport}:BrokerFiltering:FailStartupWhenExclusionCannotApply "
+        + "is true. Exclude fewer event types on the topic, stop absorbing its namespace, or set the option to false so "
+        + "the subscription receives every event and the receive boundary discards what nothing here consumes.");
+    }
+
     return destinations;
   }
+
+  /// <summary>The transport name recorded when no transport registered its exclusion support.</summary>
+  private const string UNKNOWN_TRANSPORT = "unknown";
+
+  /// <summary>
+  /// The subjects one event subscription excludes and the mode it converges on (#2835). A subscription whose exclusion
+  /// cannot be applied is recorded and receives everything; one that should fail startup is added to
+  /// <paramref name="cannotApply"/>.
+  /// </summary>
+  private (IReadOnlyList<string> Subjects, BrokerFilteringMode Mode) _brokerFilterFor(
+      string topic,
+      IReadOnlyList<string> subjects,
+      BrokerFilteringOptions filtering,
+      List<BrokerFilteringStatus.Entry> cannotApply) {
+    if (subjects.Count == 0) {
+      return (subjects, filtering.Mode);
+    }
+    if (filtering.Mode == BrokerFilteringMode.ReceiveEverything) {
+      LogReceivingEverything(_logger, topic, subjects.Count);
+      return ([], BrokerFilteringMode.ReceiveEverything);
+    }
+
+    // An absorbed namespace stores every event on it, so none is excluded at the broker, whatever the transport.
+    var reason = _routingOptions.AbsorbedNamespaces.Contains(topic)
+      ? BrokerExclusionNotAppliedReason.AbsorbedNamespace
+      : ExclusionSupport?.WhyExclusionCannotApply(subjects);
+    if (reason is not { } notApplied) {
+      return (subjects, BrokerFilteringMode.Exclude);
+    }
+
+    var entry = new BrokerFilteringStatus.Entry(
+      ExclusionSupport?.TransportName ?? UNKNOWN_TRANSPORT,
+      topic,
+      ExclusionSupport?.SubscriptionNameFor(_serviceName, topic) ?? _serviceName,
+      notApplied,
+      subjects.Count);
+    FilteringStatus?.RecordNotApplied(entry);
+    if (entry.IsDegraded) {
+      LogExclusionNotApplied(_logger, entry.Topic, entry.Subscription, entry.ExcludedCount, notApplied);
+      if (filtering.FailStartupWhenExclusionCannotApply) {
+        cannotApply.Add(entry);
+      }
+    } else {
+      LogTransportHasNoBrokerExclusion(_logger, entry.Topic, entry.Subscription, entry.ExcludedCount, notApplied);
+    }
+    return ([], BrokerFilteringMode.ReceiveEverything);
+  }
+
+  [LoggerMessage(EventId = 1, Level = LogLevel.Information,
+    Message = "Event subscription to topic '{Topic}' receives every event (BrokerFiltering:Mode is ReceiveEverything): its {Count} excluded event type(s) are delivered and discarded at the receive boundary")]
+  private static partial void LogReceivingEverything(ILogger logger, string topic, int count);
+
+  [LoggerMessage(EventId = 2, Level = LogLevel.Warning,
+    Message = "Event subscription {Topic}/{Subscription} excludes {Count} event type(s), but they cannot be applied at the broker ({Reason}): it receives every event on the topic, and the receive boundary discards what nothing here consumes")]
+  private static partial void LogExclusionNotApplied(ILogger logger, string topic, string subscription, int count, BrokerExclusionNotAppliedReason reason);
+
+  [LoggerMessage(EventId = 3, Level = LogLevel.Information,
+    Message = "Event subscription {Topic}/{Subscription} excludes {Count} event type(s); the transport filters nothing at the broker ({Reason}), so they are delivered and discarded at the receive boundary")]
+  private static partial void LogTransportHasNoBrokerExclusion(ILogger logger, string topic, string subscription, int count, BrokerExclusionNotAppliedReason reason);
 
   /// <summary>
   /// Configures TransportConsumerOptions with all discovered destinations.
@@ -326,6 +403,10 @@ public static class TransportSubscriptionBuilderExtensions {
         sp.GetService<IMessageTypeCatalog>(),
         sp.GetService<ILogger<TransportSubscriptionBuilder>>()) {
       RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
+      BrokerFiltering = sp.GetService<BrokerFilteringOptions>(),
+      ExclusionSupport = sp.GetService<IBrokerExclusionSupport>(),
+      FilteringStatus = sp.GetService<BrokerFilteringStatus>(),
+      HookedTagAttributes = TransportConsumerBuilderExtensions.HookedTagAttributesOf(sp),
     });
 
     TryAddTopologyManifest(services, _ => serviceName);
