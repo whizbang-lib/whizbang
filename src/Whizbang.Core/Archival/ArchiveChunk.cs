@@ -41,7 +41,13 @@ internal sealed record ArchiveChunkLine(
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public long? OriginStreamVersion { get; init; }
 
-  /// <summary>#2832: the fingerprint of the inputs the event's id was derived from.</summary>
+  /// <summary>
+  /// #2832: the fingerprint of the inputs the event's id was derived from, so a restored event is compared like a hot
+  /// one. Absent from a line an older release wrote, and from one whose id was minted, which read as null; left out when
+  /// null, so such a line encodes to the bytes an older release wrote.
+  /// </summary>
+  [JsonPropertyName("derivation_fingerprint")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public int? DerivationFingerprint { get; init; }
 
   /// <summary>The event as <see cref="IArchiveStore.ReadAsync"/> returns it.</summary>

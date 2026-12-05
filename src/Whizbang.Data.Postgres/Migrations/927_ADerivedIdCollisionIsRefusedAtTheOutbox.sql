@@ -27,8 +27,10 @@
 --                _emit_event_store_chain   840's definition copied: writes the fingerprint; when the copy stored fewer
 --                                 events than it was given (a conflict), reads the skipped ones against the store and
 --                                 dead-letters a collision through move_to_dead_letters.
---                _wh_derived_id_collision_text, _wh_dead_letter_refused_collision,
---                _wh_refuse_outbox_derived_id_collisions  new helpers, called only on a conflict.
+--                _wh_derived_id_collision_text, _wh_report_derived_id_collision, _wh_dead_letter_refused_collision,
+--                _wh_refuse_outbox_derived_id_collisions  new helpers, called only on a conflict. Every refusal raises
+--                                 one notice (whizbang.derived_id_collision {store} {id}: {wording}) on the caller's
+--                                 connection, which both drivers count on whizbang.derived_ids.collisions.
 --
 --              Cost: nothing on the normal path. The fingerprint is read from the element and the outbox row each call
 --              already holds and written by the inserts that write the rows; the store is read again only after an insert
@@ -44,7 +46,7 @@
 --
 -- Reversal: reversible (the down file restores 840's chain and store, drops the helpers and the column)
 -- Dependencies: 840 (_emit_event_store_chain, store_outbox_messages), 241 (move_to_dead_letters)
--- Objects: wh_event_store, _wh_derived_id_collision_text, _wh_dead_letter_refused_collision, _wh_refuse_outbox_derived_id_collisions, _emit_event_store_chain, store_outbox_messages
+-- Objects: wh_event_store, _wh_derived_id_collision_text, _wh_report_derived_id_collision, _wh_dead_letter_refused_collision, _wh_refuse_outbox_derived_id_collisions, _emit_event_store_chain, store_outbox_messages
 -- Constants: the double-underscore tokens in this file (for example __ENVELOPE_FIELD_MESSAGE_ID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
@@ -73,6 +75,27 @@ $$ LANGUAGE sql IMMUTABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_derived_id_collision_text(UUID, TEXT, INTEGER, TEXT, INTEGER) IS
   '927 (#2832): the wording of a derived-id collision: the id, and each emission''s type and derivation fingerprint.';
+
+-- ---------------------------------------------------------------------------------------------
+-- _wh_report_derived_id_collision: new. Says, in-band on the caller's connection, that a store refused a message, so
+-- the coordinator counts every refusal (raised or dead-lettered) on whizbang.derived_ids.collisions without a statement
+-- or a change to any function's result, as a fenced write is reported (whizbang.fenced).
+-- ---------------------------------------------------------------------------------------------
+-- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionMetricSqlTests.cs</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_report_derived_id_collision(
+  p_store TEXT,          -- outbox | event_store | inbox | inbox_event_store: the store that refused the message
+  p_id UUID,
+  p_text TEXT
+) RETURNS VOID AS $$
+BEGIN
+  RAISE NOTICE USING MESSAGE = format('whizbang.derived_id_collision %s %s: %s', p_store, p_id, p_text);
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_report_derived_id_collision(TEXT, UUID, TEXT) IS
+  '927 (#2832): raises the notice whizbang.derived_id_collision {store} {id}: {wording} on the caller''s connection, '
+  'which the coordinator counts on whizbang.derived_ids.collisions; called once by every refusal.';
 
 -- ---------------------------------------------------------------------------------------------
 -- _wh_dead_letter_refused_collision: new. Keeps a refused message that was never stored (its id is taken) as a dead
@@ -191,6 +214,7 @@ BEGIN
     v_text := __SCHEMA__._wh_derived_id_collision_text(
       v_refusal.message_id, v_refusal.stored_type, v_refusal.stored_fingerprint,
       v_refusal.refused_type, v_refusal.refused_fingerprint);
+    PERFORM __SCHEMA__._wh_report_derived_id_collision('event_store', v_refusal.message_id, v_text);
     -- The refused event is in the outbox under its own row, so it is moved out (never published under the id) and kept.
     PERFORM __SCHEMA__.move_to_dead_letters(
       gen_random_uuid(), 'wh_outbox', v_refusal.message_id, c_failure_reason, v_text, p_instance_id, c_generation);
@@ -1094,6 +1118,7 @@ BEGIN
       IF v_stored_fingerprint IS NOT NULL AND v_stored_fingerprint <> v_msg.derivation_fingerprint THEN
         v_collision := __SCHEMA__._wh_derived_id_collision_text(
           v_msg.msg_id, v_stored_type, v_stored_fingerprint, v_msg.message_type, v_msg.derivation_fingerprint);
+        PERFORM __SCHEMA__._wh_report_derived_id_collision('outbox', v_msg.msg_id, v_collision);
         IF v_msg.raise_on_mixed_stream THEN
           RAISE EXCEPTION USING
             ERRCODE = 'WHD01',

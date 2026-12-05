@@ -3,7 +3,7 @@
 
 -- Down migration for 927_ADerivedIdCollisionIsRefusedAtTheOutbox.sql: restores 840's emit chain and store_outbox_messages,
 -- which deduplicate a taken id without comparing, drops the 927 helpers and wh_event_store.derivation_fingerprint.
--- Objects: wh_event_store, _wh_derived_id_collision_text, _wh_dead_letter_refused_collision, _wh_refuse_outbox_derived_id_collisions, _emit_event_store_chain, store_outbox_messages
+-- Objects: wh_event_store, _wh_derived_id_collision_text, _wh_report_derived_id_collision, _wh_dead_letter_refused_collision, _wh_refuse_outbox_derived_id_collisions, _emit_event_store_chain, store_outbox_messages
 
 -- _emit_event_store_chain: 840's definition, restored verbatim.
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain');
@@ -984,6 +984,7 @@ COMMENT ON FUNCTION __SCHEMA__.store_outbox_messages(JSONB, UUID, TIMESTAMPTZ, T
 
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_refuse_outbox_derived_id_collisions(UUID[], UUID[], UUID);
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_dead_letter_refused_collision(TEXT, JSONB, TEXT, UUID);
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_report_derived_id_collision(TEXT, UUID, TEXT);
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_derived_id_collision_text(UUID, TEXT, INTEGER, TEXT, INTEGER);
 
 -- RECLAIM: the column is a nullable INTEGER set only on events whose id was derived, so a dropped value keeps at most

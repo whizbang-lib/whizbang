@@ -319,6 +319,8 @@ public static partial class CompositeInboxFanout {
     var identitySequences = identityComposite?.InnerCommitSequences;
     // #2800: each child's stream version at the producer, carried beside its sequence.
     var identityVersions = identityComposite?.InnerStreamVersions;
+    // #2832: and the fingerprint each child's id was derived with, so a carried id is compared like a direct delivery.
+    var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     var isRedelivery = composite is RedeliveryComposite;
 
@@ -344,6 +346,12 @@ public static partial class CompositeInboxFanout {
       return new FanoutResult(
         FanoutOutcome.Failed, [],
         $"Identity-preserving composite '{compositeTypeName}' carries {identityVersions.Count} InnerStreamVersions for {payloads.Count} inner events.",
+        compositeTypeName);
+    }
+    if (identityFingerprints is not null && identityFingerprints.Count != payloads.Count) {
+      return new FanoutResult(
+        FanoutOutcome.Failed, [],
+        $"Identity-preserving composite '{compositeTypeName}' carries {identityFingerprints.Count} InnerDerivationFingerprints for {payloads.Count} inner events.",
         compositeTypeName);
     }
     if (payloads.Count > composite.MaxInnerEventsAllowed) {
@@ -393,11 +401,12 @@ public static partial class CompositeInboxFanout {
       }
       // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
       // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key. #2832: a derived
-      // child carries the fingerprint of that derivation; a carried id was derived elsewhere and carries none.
+      // child carries the fingerprint of that derivation; a carried id carries the one its composite carries for it, or none.
       int? childFingerprint = null;
       Guid childId;
       if (identityIds is not null) {
         childId = identityIds[i];
+        childFingerprint = identityFingerprints?[i];
       } else {
         childId = CompositeChildIdentity.ForChild(source.MessageId.Value, i, wireTypeName, out var derivedFingerprint);
         childFingerprint = derivedFingerprint;

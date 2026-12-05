@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics.Metrics;
 using System.Globalization;
 using Npgsql;
 using Whizbang.Core.Messaging;
@@ -11,8 +10,8 @@ namespace Whizbang.Data.Postgres;
 /// <summary>
 /// Turns the store's derived-id collision (SQLSTATE <c>WHD01</c>, raised by <c>store_outbox_messages</c> for an awaited
 /// write whose derived id the outbox or the event store holds for another emission, migration 927) into
-/// <see cref="DerivedIdCollisionException"/>, naming the id and both emissions, and counts it on
-/// <see cref="COLLISIONS_INSTRUMENT_NAME"/> (#2832).
+/// <see cref="DerivedIdCollisionException"/>, naming the id and both emissions (#2832). The refusal is counted from the
+/// notice the store raises with it (<see cref="DerivedIdCollisionNotices"/>), once, whether it was raised or dead-lettered.
 /// </summary>
 /// <remarks>
 /// The store's message is kept as the exception's message, and the fields are read back from it; the message detail is
@@ -26,12 +25,6 @@ internal static class DerivedIdCollisionRefusal {
   /// <summary>The SQLSTATE the outbox store raises for a derived id another emission holds (migration 927).</summary>
   internal const string SQL_STATE = "WHD01";
 
-  /// <summary>The meter the collision counter is on.</summary>
-  internal const string METER_NAME = "Whizbang.DerivedIds";
-
-  /// <summary>The counter of refused collisions an awaiting caller was told about.</summary>
-  internal const string COLLISIONS_INSTRUMENT_NAME = "whizbang.derived_ids.collisions";
-
   private const string ID_MARKER = "Derived id ";
   private const string STORED_MARKER = " is already stored for another emission: stored ";
   private const string FINGERPRINT_MARKER = " (derivation ";
@@ -40,18 +33,8 @@ internal static class DerivedIdCollisionRefusal {
   private const int GUID_LENGTH = 36;
 
   /// <summary>
-  /// The meter the collision counter is on. It lives as long as the process, as <see cref="StrongIdDocumentGate"/>'s does:
-  /// the refusal is raised inside a store call, where no meter factory is at hand.
-  /// </summary>
-  internal static Meter Meter { get; } = new(METER_NAME);
-
-  private static readonly Counter<long> _collisions = Meter.CreateCounter<long>(
-    COLLISIONS_INSTRUMENT_NAME,
-    description: "Writes refused because their derived message id is already stored for a different emission (#2832)");
-
-  /// <summary>
-  /// Runs a store, rethrowing the derived-id collision as <see cref="DerivedIdCollisionException"/> and counting it. Every
-  /// other failure propagates unchanged.
+  /// Runs a store, rethrowing the derived-id collision as <see cref="DerivedIdCollisionException"/>. Every other failure
+  /// propagates unchanged.
   /// </summary>
   /// <param name="store">The store call.</param>
   /// <returns>A task that completes when the store does.</returns>
@@ -60,7 +43,6 @@ internal static class DerivedIdCollisionRefusal {
     try {
       await store().ConfigureAwait(false);
     } catch (PostgresException ex) when (ex.SqlState == SQL_STATE) {
-      _collisions.Add(1);
       throw ToException(ex);
     }
   }

@@ -44,6 +44,7 @@ public class DerivedIdCollisionNoticesTests {
   [Arguments(null)]
   [Arguments("whizbang.fenced")]
   [Arguments("whizbang.derived_id_collision outbox")]
+  [Arguments("whizbang.derived_id_collision outbox 42")]
   [Arguments("whizbang.derived_id_collision outbox not-a-guid-not-a-guid-not-a-guid-xxxx: text")]
   [Arguments("whizbang.derived_id_collision  0199f0a1-0000-7000-8000-000000000001: no store")]
   public async Task TryRead_AnythingElse_IsNotARefusalAsync(string? text) {

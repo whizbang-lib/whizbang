@@ -86,6 +86,10 @@ BEGIN
     RETURN 0;
   END IF;
 
+  -- Each refusal said once on the claiming caller's connection, which counts it (927's notice).
+  PERFORM __SCHEMA__._wh_report_derived_id_collision('inbox_event_store', r.message_id, r.refusal_text)
+  FROM unnest(v_ids, v_texts) AS r(message_id, refusal_text);
+
   -- The dead letter, with the columns move_to_dead_letters records for a wh_inbox source (266's refusal, reason 34).
   INSERT INTO __SCHEMA__.wh_dead_letters (
     dead_letter_id, source_table, source_id, stream_id, message_type, destination, perspective_name,
@@ -310,6 +314,7 @@ BEGIN
         v_msg.msg_id,
         COALESCE((SELECT i.message_type FROM __SCHEMA__.wh_inbox i WHERE i.message_id = v_msg.msg_id), 'a message already handled'),
         v_seen_fingerprint, v_msg.message_type, v_msg.derivation_fingerprint);
+      PERFORM __SCHEMA__._wh_report_derived_id_collision('inbox', v_msg.msg_id, v_collision);
       PERFORM __SCHEMA__._wh_dead_letter_refused_collision('wh_inbox', v_msg.element, v_collision, p_instance_id);
       CONTINUE;
     END IF;
