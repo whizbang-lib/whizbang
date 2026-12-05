@@ -44,10 +44,10 @@ public readonly record struct ReplayOrderCatchUpResult(int Batches, int Walked, 
 /// compares that with <see cref="ReplayEventOrder"/>'s order; the first event whose place differs is the trigger.
 /// </para>
 /// <para>
-/// In <see cref="ReplayOrderCatchUpMode.DryRun"/> (the default) it only counts and logs, per perspective. In
-/// <see cref="ReplayOrderCatchUpMode.Declare"/> it declares each rewind the way every writer does
+/// In <see cref="ReplayOrderCatchUpMode.Declare"/> (the default: it repairs on first deploy) it declares each rewind the way every writer does
 /// (<c>_wh_rewind_perspectives_from</c>), at most <see cref="ReplayOrderCatchUpOptions.MaxRewindsPerPass"/> a pass, stopping
-/// at the cursor that would exceed the cap and resuming there. Changing the mode restarts the walk. Once the walk has read
+/// at the cursor that would exceed the cap and resuming there. In <see cref="ReplayOrderCatchUpMode.DryRun"/> it only
+/// counts and logs, per perspective. Changing the mode restarts the walk. Once the walk has read
 /// every cursor in a mode it does nothing more in that mode. It runs in the maintenance cycle, so it is housekeeping-gated
 /// and runs on the maintainer turn; <c>whizbang.perspective.replay_order_catch_up.remaining</c> says how much is left.
 /// </para>
@@ -306,6 +306,6 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
   [LoggerMessage(EventId = 2, Level = LogLevel.Information,
     Message = "Replay-order catch-up ({Mode}) has walked every cursor: {Walked} walked, {OutOfOrder} out of replay order, "
             + "{Declared} rewinds declared; per perspective {ByPerspective}. A dry run declares nothing: set "
-            + "Whizbang:Workers:Perspective:ReplayOrderCatchUp:Mode to Declare to rewind them (#2810, transitional)")]
+            + "Whizbang:Workers:Perspective:ReplayOrderCatchUp:Mode to Declare (the default) to rewind them (#2810, transitional)")]
   static partial void LogWalkCompleted(ILogger logger, string mode, long walked, long outOfOrder, long declared, string byPerspective);
 }

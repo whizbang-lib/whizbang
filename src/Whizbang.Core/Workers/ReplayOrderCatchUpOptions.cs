@@ -12,10 +12,10 @@ namespace Whizbang.Core.Workers;
 /// <c>Whizbang:Workers:Perspective:ReplayOrderCatchUp</c>.
 /// </summary>
 /// <remarks>
-/// The default is <see cref="ReplayOrderCatchUpMode.DryRun"/>: every environment walks its cursors once and logs, per
-/// perspective, how many it would rewind, writing nothing. Setting <see cref="Mode"/> to
-/// <see cref="ReplayOrderCatchUpMode.Declare"/> walks them again and declares the rewinds, at most
-/// <see cref="MaxRewindsPerPass"/> a maintenance pass.
+/// The default is <see cref="ReplayOrderCatchUpMode.Declare"/>: the first deploy repairs every environment with no
+/// configuration, declaring at most <see cref="MaxRewindsPerPass"/> rewinds a maintenance pass, so a large backlog drains
+/// over several passes. Set <see cref="Mode"/> to <see cref="ReplayOrderCatchUpMode.DryRun"/> to only count and log, per
+/// perspective, what it would rewind, writing nothing; setting it back to Declare walks the cursors again and repairs.
 /// </remarks>
 /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReplayOrderCatchUpStepTests.cs</tests>
@@ -29,8 +29,8 @@ public sealed class ReplayOrderCatchUpOptions {
   /// <summary>The default <see cref="MaxRewindsPerPass"/>.</summary>
   public const int DEFAULT_MAX_REWINDS_PER_PASS = 100;
 
-  /// <summary>What the pass does. Default <see cref="ReplayOrderCatchUpMode.DryRun"/>: count and log, write nothing.</summary>
-  public ReplayOrderCatchUpMode Mode { get; set; } = ReplayOrderCatchUpMode.DryRun;
+  /// <summary>What the pass does. Default <see cref="ReplayOrderCatchUpMode.Declare"/>: repair, capped per pass.</summary>
+  public ReplayOrderCatchUpMode Mode { get; set; } = ReplayOrderCatchUpMode.Declare;
 
   /// <summary>The most cursors one batch reads, with their streams. One batch is one transaction.</summary>
   public int BatchCursors { get; set; } = DEFAULT_BATCH_CURSORS;

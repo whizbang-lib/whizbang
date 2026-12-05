@@ -207,7 +207,7 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
       .GetServices<Whizbang.Core.Workers.IMaintenanceStep>(scope.ServiceProvider)
       .OfType<Whizbang.Data.Postgres.ReplayOrderCatchUpStep>().ToList();
 
-    await Assert.That(steps.Count).IsEqualTo(1).Because("the transitional catch-up runs, as a dry run by default, in every Postgres host");
+    await Assert.That(steps.Count).IsEqualTo(1).Because("the transitional catch-up runs, declaring by default, in every Postgres host");
   }
 
   [Test]
