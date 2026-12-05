@@ -83,6 +83,29 @@ public class DapperDerivedIdCollisionTests : PostgresTestBase {
     await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("inbox", 2L) });
   }
 
+  [Test]
+  public async Task ClaimWorkAsync_TheInboxCopyRefusingACollision_IsCountedOnceAsync() {
+    // The inbox's copy into the event store runs inside the claim; its refusal reaches the claiming caller as a notice.
+    var stream = (Guid)TrackedGuid.New();
+    var id = (Guid)TrackedGuid.New();
+    await _build().StoreOutboxMessagesAsync([_event(stream, id, "Test.Deposited, Test", 7)], partitionCount: 10000);
+    await _build().StoreInboxMessagesAsync([_received(stream, id, "Test.Withdrawn, Test", 8)], partitionCount: 100);
+    var instance = (Guid)TrackedGuid.New();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      // Published: this coordinator's claim hands over perspective streams only, so no outbox or inbox row may be left to it.
+      await connection.ExecuteAsync("DELETE FROM wh_outbox WHERE message_id = @id", new { id });
+      await connection.ExecuteAsync(
+        "INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata) "
+        + "VALUES (@instance, 'test', 'test-host', 1, NOW(), NOW(), '{}'::jsonb)", new { instance });
+    }
+    var metrics = _metrics();
+    using var collisions = new CollisionObserver(metrics);
+
+    _ = await _build(metrics).ClaimWorkAsync(new ClaimWorkRequest(instance, "test", "test-host", 1, MaxStreams: 1000));
+
+    await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("inbox_event_store", 1L) });
+  }
+
   private static WorkCoordinatorMetrics _metrics() => new(new WhizbangMetrics(
     meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
 

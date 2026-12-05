@@ -211,6 +211,23 @@ public class DerivedIdCollisionCategorySqlTests : EFCoreTestBase {
     await Assert.That(selected.Single(e => e.EventId == minted).DerivationFingerprint).IsNull();
   }
 
+  [Test]
+  public async Task ARedeliverySelectionInCommitOrder_ReadsEachEventsStoredFingerprintAsync() {
+    var category = _outbox[0];
+    var (stream, derived) = _ids();
+    await _publishedAsync(category, _event(category, stream, derived, 21));
+    await _executeAsync(
+      "UPDATE wh_event_store SET commit_sequence = (SELECT COALESCE(MAX(commit_sequence), 0) + 1 FROM wh_event_store) WHERE event_id = @id",
+      derived);
+    await using var dbContext = CreateDbContext();
+
+    var selected = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(dbContext, JsonContextRegistry.CreateCombinedOptions())
+      .SelectRedeliveryEventsAsync(new RedeliveryRequest { EventTypes = [TYPE], OrderByCommitSequence = true, MaxEvents = 100000 });
+
+    await Assert.That(selected.Single(e => e.EventId == derived).DerivationFingerprint).IsEqualTo(21)
+      .Because("a whole-type answer is selected in commit order; its bundles must carry the fingerprints too");
+  }
+
   // ---------------------------------------------------------------------------------------------
 
   private static (Guid Stream, Guid Id) _ids() => ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
