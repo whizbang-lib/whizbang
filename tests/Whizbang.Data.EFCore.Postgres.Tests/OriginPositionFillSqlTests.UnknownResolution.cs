@@ -153,4 +153,24 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That(warning).Contains("1").And.Contains("origin-svc").And.Contains("UnknownAnswers");
     await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Information && e.Message.Contains("#2818"))).IsTrue();
   }
+
+  [Test]
+  public async Task AnAnswerOnAHostWithNoOptionsOrName_ResolvesByTheDefaultBound_AndOneWithItsName_PassesItAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var (phantom, stream) = await _phantomAsync(conn, origin);
+    var copy = await _seedAsync(conn, origin, 4_200, minutesAgo: 10, stream: stream, version: 2);
+    await _bodyAsync(conn, copy, """{"amount": 7, "note": "x"}""");
+    await using var databaseOnly = new ServiceCollection().AddSingleton(_connection()).BuildServiceProvider();
+    var bare = new OriginPositionsAnswerReceptor(databaseOnly.GetRequiredService<IServiceScopeFactory>(), new AnswerLogger());
+    await using var named = _services(new StreamIntegrityOptions(), new IntegrityWireTransport(), null, null);
+    var withName = new OriginPositionsAnswerReceptor(named.GetRequiredService<IServiceScopeFactory>(), new AnswerLogger());
+    var answer = new OriginPositionsAnswer { OriginServiceId = origin, Unknown = [phantom] };
+
+    await bare.HandleAsync(answer);
+    await withName.HandleAsync(answer);
+
+    await Assert.That(await _flagsAsync(conn, phantom) & EXCLUDED_FLAG).IsEqualTo(EXCLUDED_FLAG)
+      .Because("with no options registered the default bound of three applies, and a named host excludes as well");
+  }
 }
