@@ -30,6 +30,8 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.LapPause).IsEqualTo(TimeSpan.FromMinutes(30));
     await Assert.That(fill.UnknownRecheckAfter).IsEqualTo(TimeSpan.FromDays(1))
       .Because("an unknown answer is asked once more a day later, so an origin that learns the position later still fills it (#2701)");
+    await Assert.That(fill.UnknownAnswersBeforeResolution).IsEqualTo(3)
+      .Because("an event answered unknown three times is resolved, so its window can decide (#2818)");
   }
 
   [Test]
@@ -40,6 +42,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle"] = "3",
       ["Whizbang:StreamIntegrity:OriginPositionFill:LapPause"] = "00:05:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter"] = "02:00:00",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution"] = "5",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -54,12 +57,13 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.MaxBatchesPerCycle).IsEqualTo(3);
     await Assert.That(fill.LapPause).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(fill.UnknownRecheckAfter).IsEqualTo(TimeSpan.FromHours(2));
+    await Assert.That(fill.UnknownAnswersBeforeResolution).IsEqualTo(5);
   }
 
   [Test]
   public async Task OriginPositionFill_BoundsBelowTheirFloor_FailNamingTheKeyAsync() {
     var options = new StreamIntegrityOptions {
-      OriginPositionFill = { BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero },
+      OriginPositionFill = { BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero, UnknownAnswersBeforeResolution = 0 },
     };
 
     var result = new StreamIntegrityOptionsValidator().Validate(null, options);
@@ -69,6 +73,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:LapPause");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution");
   }
 
   [Test]
