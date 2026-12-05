@@ -474,6 +474,9 @@ public static class PostgresDriverExtensions {
         // #2811: the maintenance step that queues the work carrying a rewind flag no queued work carries.
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.FlaggedRewindCarryStep>(
           global::Whizbang.Core.Workers.FlaggedRewindCarryStep.FromServices));
+        // #2810, Transitional: remove before 1.0. The one-time replay-order catch-up (a dry run by default).
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReplayOrderCatchUpStep>(
+          ReplayOrderCatchUpStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, UnregisteredPerspectiveCleanupStep>(
           UnregisteredPerspectiveCleanupStep.FromServices));
         // TURNKEY: the maintenance step that re-attributes stored events recorded under an origin that does not own their

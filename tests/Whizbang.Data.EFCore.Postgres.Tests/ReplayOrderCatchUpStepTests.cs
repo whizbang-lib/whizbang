@@ -84,15 +84,22 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     var inOrder = await _seedArrivedInOrderAsync(conn, ORDERS);
     await using var dryRun = _services(new ReplayOrderCatchUpOptions());
     await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(dryRun, CancellationToken.None);
-    await using var declare = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Declare });
+    await using var meterServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var measured = new List<(string Name, long Value)>();
+    using var listener = _listen(measured, meterServices.GetRequiredService<IMeterFactory>());
+    var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterServices.GetRequiredService<IMeterFactory>()));
+    await using var declare = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Declare }, metrics);
 
     var result = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(declare, CancellationToken.None);
 
+    listener.RecordObservableInstruments();
+    await Assert.That(measured.Where(m => m.Name == DECLARED_METRIC).Sum(m => m.Value)).IsEqualTo(1L);
+
     await Assert.That((result.Walked, result.OutOfOrder, result.Declared, result.Status)).IsEqualTo((2, 1, 1, "completed"))
       .Because("a new mode walks the cursors again from the start");
-    var cursor = await _cursorAsync(conn, outOfOrder, ORDERS);
-    await Assert.That(cursor.Status & REWIND_REQUIRED).IsEqualTo(REWIND_REQUIRED);
-    await Assert.That(cursor.Trigger).IsEqualTo(firstApplied)
+    var (status, trigger) = await _cursorAsync(conn, outOfOrder, ORDERS);
+    await Assert.That(status & REWIND_REQUIRED).IsEqualTo(REWIND_REQUIRED);
+    await Assert.That(trigger).IsEqualTo(firstApplied)
       .Because("the rewind starts at the first event applied in a place the replay gives another");
     await Assert.That(await _scalarAsync(conn, $"SELECT count(*) FROM wh_perspective_events WHERE stream_id = '{outOfOrder}' AND processed_at IS NULL"))
       .IsEqualTo(1L).Because("the declaration queues its trigger, as every declared rewind does");
@@ -126,20 +133,20 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task TheWalk_SkipsTheCollectiveSink_ACursorWithCompleteMarks_AndOneWithoutAPositionAsync() {
+  public async Task TheWalk_SkipsTheCollectiveSink_ACursorWithCompleteMarks_AndReadsNothingForOneWithoutAPositionAsync() {
     await using var conn = await _openAsync();
     await _seedArrivedOutOfOrderAsync(conn, COLLECTIVE);
     var marked = await _seedArrivedOutOfOrderAsync(conn, ORDERS);
     await _execAsync(conn, $"UPDATE wh_perspective_cursors SET marks_complete = true WHERE stream_id = '{marked.Stream}'");
     var unplaced = await _seedArrivedOutOfOrderAsync(conn, INVOICES);
-    await _execAsync(conn, $"UPDATE wh_perspective_cursors SET last_event_id = gen_random_uuid() WHERE stream_id = '{unplaced.Stream}'");
+    await _execAsync(conn, $"UPDATE wh_perspective_cursors SET last_event_id = NULL WHERE stream_id = '{unplaced.Stream}'");
     await using var services = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Declare });
 
     var result = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(services, CancellationToken.None);
 
     await Assert.That((result.Walked, result.OutOfOrder, result.Declared)).IsEqualTo((1, 0, 0))
       .Because("the sink rewinds by its own path, complete marks mean the history was checked under the current rule, and a "
-        + "cursor whose last event the store does not hold has no position to read up to");
+        + "cursor with no last event has no position to read up to");
   }
 
   [Test]
@@ -158,11 +165,16 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     await _seedEventAsync(conn, above, 2, EVENT_TYPE, 3);
     await _seedEventAsync(conn, above, 3, EVENT_TYPE, 2);
     await _seedCursorAsync(conn, above, ORDERS, first);
+    // Local events, with no origin and no position, keep the places the stream gave them.
+    var local = (Guid)TrackedGuid.New();
+    await _seedEventAsync(conn, local, 1, EVENT_TYPE, null);
+    var lastLocal = await _seedEventAsync(conn, local, 2, EVENT_TYPE, null);
+    await _seedCursorAsync(conn, local, ORDERS, lastLocal);
     await using var services = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Declare });
 
     var result = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(services, CancellationToken.None);
 
-    await Assert.That((result.Walked, result.OutOfOrder)).IsEqualTo((2, 0))
+    await Assert.That((result.Walked, result.OutOfOrder)).IsEqualTo((3, 0))
       .Because("only the events the perspective applied count: its own types, at or below its cursor");
   }
 
@@ -292,7 +304,7 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     return stream;
   }
 
-  private static async Task<Guid> _seedEventAsync(NpgsqlConnection conn, Guid streamId, int version, string type, long originSequence) {
+  private static async Task<Guid> _seedEventAsync(NpgsqlConnection conn, Guid streamId, int version, string type, long? originSequence) {
     var id = (Guid)TrackedGuid.New();
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
@@ -305,8 +317,8 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     cmd.Parameters.AddWithValue("sid", streamId);
     cmd.Parameters.AddWithValue("v", version);
     cmd.Parameters.AddWithValue(nameof(type), type);
-    cmd.Parameters.AddWithValue("origin", _origin);
-    cmd.Parameters.AddWithValue("seq", originSequence);
+    cmd.Parameters.AddWithValue("origin", originSequence is null ? DBNull.Value : (object)_origin);
+    cmd.Parameters.AddWithValue("seq", (object?)originSequence ?? DBNull.Value);
     await cmd.ExecuteNonQueryAsync();
     return id;
   }
