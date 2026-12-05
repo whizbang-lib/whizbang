@@ -55,14 +55,29 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   /// with <see cref="DispatchOptions.ScheduledFor"/> set so the resulting <c>wh_outbox</c> row carries
   /// <c>scheduled_for</c> and is held by the pickup query (mig 040) until the time elapses.
   /// </summary>
+  /// <remarks>A scheduled publish with no ambient context is made as the system for all tenants (#2864).</remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublish_WithNoContext_IsPublishedAsTheSystemForAllTenantsAsync</tests>
   public async Task PublishAsync<TEvent>(TEvent eventData, DateTimeOffset? scheduledFor) where TEvent : IEvent {
     if (scheduledFor is null) {
       await _dispatcher.PublishAsync(eventData).ConfigureAwait(false);
       return;
     }
     var options = new DispatchOptions().WithScheduledFor(scheduledFor.Value);
-    await _dispatcher.PublishAsync(eventData, options).ConfigureAwait(false);
+    await _inAContextAsync(_ => _dispatcher.PublishAsync(eventData, options), CancellationToken.None).ConfigureAwait(false);
   }
+
+  /// <summary>
+  /// Runs a scheduled publish in the caller's context, or as the system for all tenants when the caller has none
+  /// (#2864). A trigger scheduled by background work with no context of its own (the stranded-saga sweep arming a run
+  /// whose tenant it cannot read) was stored with no scope: under a strict security policy every lifecycle stage of the
+  /// flush that stored it failed to establish a context, and its receptor would have fired days later still without one.
+  /// A trigger stored with the system's context carries it through the outbox, a dead letter and its recovery, to the
+  /// receptor. Reads are left in the caller's context; only the emission is given one.
+  /// </summary>
+  private Task<TResult> _inAContextAsync<TResult>(Func<CancellationToken, Task<TResult>> publish, CancellationToken cancellationToken) =>
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentContext is null
+      ? _dispatcher.AsSystem().ForAllTenants().RunAsync(publish, cancellationToken)
+      : publish(cancellationToken);
 
   public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent {
     return _dispatcher.PublishOnceAsync(claimKey, eventData, cancellationToken);
@@ -72,8 +87,10 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   /// <remarks>
   /// Claims in the claim store, then publishes on schedule; a publish that fails gives the claim back, as the
   /// dispatcher's own once-only publish does, so a retry can arm it. With no claim store it publishes on schedule
-  /// without a claim.
+  /// without a claim. With no ambient context the publish is made as the system for all tenants (#2864).
   /// </remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_WithNoContext_IsPublishedAsTheSystemForAllTenantsAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_InTheCallersContext_IsPublishedInItAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_ClaimsThenPublishesOnSchedule_OnceAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_PublishFails_GivesTheClaimBackAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublishOnce_NoClaimStore_PublishesOnScheduleAsync</tests>
@@ -81,7 +98,7 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
       where TEvent : IEvent {
     var options = new DispatchOptions { CancellationToken = cancellationToken }.WithScheduledFor(scheduledFor);
     if (_claims is null) {
-      await _dispatcher.PublishAsync(eventData, options).ConfigureAwait(false);
+      await _inAContextAsync(_ => _dispatcher.PublishAsync(eventData, options), cancellationToken).ConfigureAwait(false);
       return true;
     }
     if (!await _claims.TryClaimAsync(claimKey, Whizbang.Core.ValueObjects.TrackedGuid.New(), cancellationToken).ConfigureAwait(false)) {
@@ -89,7 +106,7 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
     }
     Exception failure;
     try {
-      await _dispatcher.PublishAsync(eventData, options).ConfigureAwait(false);
+      await _inAContextAsync(_ => _dispatcher.PublishAsync(eventData, options), cancellationToken).ConfigureAwait(false);
       return true;
     } catch (Exception ex) {
       failure = ex;
