@@ -38,7 +38,7 @@
   <ItemGroup>
     <!-- #2343: the rules' version and golden file, read by RuleSemanticsGoldenTests. Embedded so the test reads no
          files at run time (a unit test does no I/O, #1264), and a change to either rebuilds it. -->
-    <EmbeddedResource Include="..\..\src\Whizbang.Rules\rules-version.txt;..\..\src\Whizbang.Rules\rule-semantics.golden.txt"
+    <EmbeddedResource Include="..\..\src\Whizbang.Rules\rules-version.txt;..\..\src\Whizbang.Rules\rule-semantics.golden.txt;..\..\src\Whizbang.Rules\rule-versions.txt"
                       LogicalName="WhizbangRules/%(Filename)%(Extension)" />
   </ItemGroup>
   <!-- Test helpers shared between the Whizbang.Core unit test projects (#2392): each file has one home and is
