@@ -3240,6 +3240,15 @@ public partial class IntegrityManifestReceptorTests {
       StampedWindows.Add((originServiceId, keys, windowFrom, windowUntil));
       return Task.CompletedTask;
     }
+
+    public List<IReadOnlyList<IntegrityReportObservation>> StampedDigests { get; } = [];
+
+    public Task IntegrityStampRepairWindowDigestsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+        long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
+      StampedDigests.Add(observations);
+      return IntegrityStampRepairWindowsAsync(originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
+    }
     public IReadOnlyList<StreamDigest> OwnDigests { get; set; } = [];
     public IReadOnlyList<IntegrityDomainClaim> Claims { get; set; } = [];
 

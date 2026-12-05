@@ -2705,6 +2705,28 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #2861: <see cref="IntegrityStampRepairWindowsAsync"/> for the observations a comparison recorded, with each key's
+  /// origin digest of the compared window. A durable ledger keeps, on each row, a window covering every window its bucket
+  /// diverged in, and records the digest when the compared window is the row's whole window, so a gap that has since
+  /// closed can be proven over that window before repair gives up on it. The default stamps the keys alone.
+  /// </summary>
+  /// <param name="originServiceId">The origin the observations belong to.</param>
+  /// <param name="observations">The deficit observations the comparison recorded, with the origin's digest of the window.</param>
+  /// <param name="windowFrom">The compared window's first origin commit sequence (inclusive).</param>
+  /// <param name="windowUntil">The compared window's end (exclusive).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:RecordBundleAnswer_AWindowedRowWhoseGapAlreadyClosed_IsHealedNotMarkedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityStampRepairWindowDigestsAsync_WithoutProviderSupport_StampsTheKeysAsync</tests>
+  Task IntegrityStampRepairWindowDigestsAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+    long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(observations);
+    return IntegrityStampRepairWindowsAsync(
+      originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
+  }
+
+  /// <summary>
   /// Reads what the paced repair drain's admission check needs in one round trip: the drain's
   /// backlog (per-stream deficit rows, every origin, counted up to <paramref name="backlogCap"/> so
   /// the read stays bounded) and, for each of <paramref name="keys"/>, whether the ledger already
