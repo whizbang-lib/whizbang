@@ -88,7 +88,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private const string STAGED_COLUMNS =
     "event_id, stream_id, version, event_type, event_data::text, metadata::text, scope::text, aggregate_id, aggregate_type, " +
-    "created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order";
+    "created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version";
 
   private readonly PostgresArchiveConnection _database;
   private readonly IArchiveObjectStore _objects;
@@ -1001,14 +1001,14 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     await using var command = new NpgsqlCommand(
       $"INSERT INTO {_prefix}wh_event_archive " +
       "(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, flags, " +
-      " commit_sequence, origin_service_id, origin_commit_sequence, insert_order) " +
+      " commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version) " +
       "SELECT u.event_id, u.stream_id, u.version, u.event_type, u.event_data::jsonb, u.metadata::jsonb, u.scope::jsonb, " +
       "       u.aggregate_id, u.aggregate_type, u.created_at, u.flags, u.commit_sequence, u.origin_service_id, " +
-      "       u.origin_commit_sequence, u.insert_order " +
+      "       u.origin_commit_sequence, u.insert_order, u.origin_stream_version " +
       "FROM unnest($1::uuid[], $2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::uuid[], $9::text[], " +
-      "            $10::timestamptz[], $11::int[], $12::bigint[], $13::uuid[], $14::bigint[], $15::bigint[]) " +
+      "            $10::timestamptz[], $11::int[], $12::bigint[], $13::uuid[], $14::bigint[], $15::bigint[], $16::bigint[]) " +
       "AS u(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, " +
-      "     flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order) " +
+      "     flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version) " +
       "ON CONFLICT (event_id) DO NOTHING",
       connection, transaction);
     command.Parameters.AddWithValue(lines.Select(l => l.EventId).ToArray());
@@ -1026,6 +1026,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     command.Parameters.AddWithValue(lines.Select(l => l.OriginServiceId).ToArray());
     command.Parameters.AddWithValue(lines.Select(l => l.OriginCommitSequence).ToArray());
     command.Parameters.AddWithValue(lines.Select(l => l.InsertOrder).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.OriginStreamVersion).ToArray());   // #2800
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
@@ -1062,7 +1063,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       reader.IsDBNull(11) ? null : reader.GetInt64(11),
       reader.IsDBNull(12) ? null : reader.GetGuid(12),
       reader.IsDBNull(13) ? null : reader.GetInt64(13),
-      reader.IsDBNull(14) ? null : reader.GetInt64(14));
+      reader.IsDBNull(14) ? null : reader.GetInt64(14)) {
+      // #2800: the event's origin stream version, carried on the line.
+      OriginStreamVersion = reader.IsDBNull(15) ? null : reader.GetInt64(15),
+    };
 
   private static string? _textOrNull(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 

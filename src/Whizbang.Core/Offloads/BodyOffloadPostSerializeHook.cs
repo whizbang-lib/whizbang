@@ -213,6 +213,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
       // #1627: the claim replaces the body, not the event's place in its stream.
       PredecessorCommitSequence = original.PredecessorCommitSequence,
       PredecessorType = original.PredecessorType,
+      SourceStreamVersion = original.SourceStreamVersion,
       Priority = original.Priority,   // the claim replaces the body, not the scheduling decision
     };
   }

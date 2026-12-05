@@ -237,6 +237,36 @@ public class ArchiveStoreSqlTests : EFCoreTestBase {
     await Assert.That(read[1].OriginCommitSequence).IsNull();
   }
 
+  /// <summary>
+  /// #2800: an archived received event keeps the version its origin appended it at, read back through the archive and
+  /// put back by a restore, so archived and restored history is ordered as the hot read ordered it.
+  /// </summary>
+  [Test]
+  public async Task Write_ThenReadAndRestore_KeepEachEventsOriginStreamVersionAsync() {
+    await using var ctx = CreateDbContext();
+    var connection = await _openAsync(ctx);
+    var stream = Guid.CreateVersion7();
+    var ids = await _streamAsync(connection, stream, 2);
+    await using (var place = connection.CreateCommand()) {
+      place.CommandText =
+        "UPDATE wh_event_store SET origin_service_id = @origin, origin_commit_sequence = NULL, origin_stream_version = 17 WHERE event_id = @received";
+      place.Parameters.AddWithValue("origin", Guid.CreateVersion7());
+      place.Parameters.AddWithValue("received", ids[0]);
+      _ = await place.ExecuteNonQueryAsync();
+    }
+    var store = _store();
+
+    _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    var read = await _readAllAsync(store, stream);
+    _ = await store.RestoreAsync(stream);
+
+    await Assert.That(read[0].OriginStreamVersion).IsEqualTo(17L)
+      .Because("an event received before its origin stamped it is placed by this version, archived or not");
+    await Assert.That(read[1].OriginStreamVersion).IsNull();
+    await Assert.That(await _scalarAsync(connection, "SELECT origin_stream_version FROM wh_event_store WHERE event_id = @id", ids[0]))
+      .IsEqualTo(17L).Because("the restore puts the event back with its position");
+  }
+
   [Test]
   public async Task Read_ARowArchivedBeforeTheStoreKeptEveryColumn_ReadsTheMissingOnesAsNullAsync() {
     // Rows archived by migration 085's copy have no flags; a reaped body was archived as NULL.

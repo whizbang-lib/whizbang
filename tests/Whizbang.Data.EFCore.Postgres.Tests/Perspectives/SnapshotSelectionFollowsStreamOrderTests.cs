@@ -74,6 +74,32 @@ public class SnapshotSelectionFollowsStreamOrderTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2801: the snapshot "before an event" lies before it in the stream (by version), never by id. The snapshot's event
+  /// (version 1) carries an id that sorts above the event's (version 2), as a cascade's derived ids can.
+  /// </summary>
+  [Test]
+  public async Task GetLatestSnapshotBefore_ASnapshotEarlierInTheStream_IsSelected_WhateverTheIdsAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    var streamId = Guid.NewGuid();
+    var ids = new[] { Guid.CreateVersion7(DateTimeOffset.UtcNow.AddMinutes(-1)), Guid.CreateVersion7() };
+    var (earlierHigherId, laterLowerId) = (ids[1], ids[0]);
+    await _commitAsync(connection, earlierHigherId, streamId);
+    await _commitAsync(connection, laterLowerId, streamId);
+    await _placeAsync(connection, earlierHigherId, version: 1, commitSequence: 10);
+    await _placeAsync(connection, laterLowerId, version: 2, commitSequence: 20);
+    await _snapshotAsync(connection, streamId, earlierHigherId, version: 1, commitSequence: 10);
+    await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+    IPerspectiveSnapshotStore store = new EFCorePerspectiveSnapshotStore(dataSource);
+
+    var before = await store.GetLatestSnapshotBeforeAsync(streamId, _perspectiveName, laterLowerId, CancellationToken.None);
+
+    await Assert.That(before.HasValue).IsTrue()
+      .Because("the snapshot is at version 1, before the event at version 2, though its id sorts above the event's");
+    await Assert.That(before!.Value.SnapshotEventId).IsEqualTo(earlierHigherId);
+  }
+
+  /// <summary>
   /// #2295, the floor a reap-driven snapshot gives: the pass bootstraps at the cursor's tip, and a snapshot at the tip
   /// is a rewind floor only for a late event placed after it in the stream. A late event below the tip finds no floor
   /// in it, so for an ephemeral perspective that late event is dropped (its earlier bodies are reaped once the tip

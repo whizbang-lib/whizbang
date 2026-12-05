@@ -164,6 +164,30 @@ public class ObjectArchiveCoordinatorTests : PostgresTestBase {
     await Assert.That(objects.Requests).Contains("prepare").Because("the location is prepared before the first object is put");
   }
 
+  /// <summary>#2800: an event archived to an object keeps its origin stream version, read back and restored.</summary>
+  [Test]
+  public async Task Write_ThenReadAndRestore_KeepEachEventsOriginStreamVersionAsync() {
+    var stream = await _seedAsync(2);
+    await using (var connection = await _openAsync()) {
+      await connection.ExecuteAsync(
+        "UPDATE wh_event_store SET origin_service_id = @origin, origin_stream_version = 23 WHERE stream_id = @stream AND version = 1",
+        new { origin = Guid.CreateVersion7(), stream });
+    }
+    var coordinator = _coordinator(_objects());
+
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    var read = new List<long?>();
+    await foreach (var e in coordinator.ReadAsync(stream)) {
+      read.Add(e.OriginStreamVersion);
+    }
+    _ = await coordinator.RestoreAsync(stream);
+
+    await Assert.That(read).IsEquivalentTo(new long?[] { 23, null }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await using var after = await _openAsync();
+    await Assert.That(await after.ExecuteScalarAsync<long?>(
+      "SELECT origin_stream_version FROM wh_event_store WHERE stream_id = @stream AND version = 1", new { stream })).IsEqualTo(23L);
+  }
+
   [Test]
   public async Task Write_ThePutFails_TheStreamStaysFullyHot_AndNothingIsListedAsync() {
     var stream = await _seedAsync(3);

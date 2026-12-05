@@ -60,6 +60,25 @@ public class ArchiveChunkTests {
       .IsEquivalentTo(lines, TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
+  /// <summary>
+  /// #2800: a line carries its event's origin stream version, and a line written before the field (format 1 as an older
+  /// release wrote it) reads with none.
+  /// </summary>
+  [Test]
+  public async Task OriginStreamVersion_RoundTrips_AndAnOlderLineReadsWithNoneAsync() {
+    ArchiveChunkLine[] lines = [_full(1) with { OriginStreamVersion = 41 }, _full(2)];
+
+    var bytes = ArchiveChunk.Encode(lines, ArchiveCompression.None, quality: 4);
+    var text = Encoding.UTF8.GetString(bytes);
+    var older = Encoding.UTF8.GetBytes(text.Replace(",\"origin_stream_version\":41", "", StringComparison.Ordinal));
+
+    await Assert.That(text).Contains("\"origin_stream_version\":41");
+    await Assert.That(text.Split('\n')[1]).DoesNotContain("origin_stream_version")
+      .Because("a line without a version encodes to the bytes, and its object to the name, an older release wrote");
+    await Assert.That(ArchiveChunk.Decode(bytes, ArchiveCompression.None)[0].ToArchivedEvent().OriginStreamVersion).IsEqualTo(41L);
+    await Assert.That(ArchiveChunk.Decode(older, ArchiveCompression.None)[0].OriginStreamVersion).IsNull();
+  }
+
   [Test]
   public async Task Encode_IsDeterministic_SoARetryWritesTheSameObjectName_AndOtherEventsAnotherAsync() {
     var first = ArchiveChunk.Encode(_lines(5), ArchiveCompression.Brotli, quality: 4);

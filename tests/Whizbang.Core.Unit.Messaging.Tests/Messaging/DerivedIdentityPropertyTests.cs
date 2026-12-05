@@ -12,9 +12,9 @@ using Whizbang.Core.Tests.Helpers;
 namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
-/// Property tests for <see cref="DerivedIdentity"/>, the layout behind emission and composite-child ids. Events
-/// are versioned, claimed and applied in id order, so a derived id must sort where its source sorts, then by its
-/// ordinal, and must come out the same every time for the same inputs. <see cref="DerivedIdentityTests"/> pins
+/// Property tests for <see cref="DerivedIdentity"/>, the layout behind emission and composite-child ids. A derived id
+/// keeps its source's position and then its ordinal (index locality, and one derivation's ids among themselves), and
+/// must come out the same every time for the same inputs; it is identity, never a stream position (#2801). <see cref="DerivedIdentityTests"/> pins
 /// the layout with fixed examples; these check it for generated sources, ordinals and canonical strings.
 /// </summary>
 [Category("Core")]

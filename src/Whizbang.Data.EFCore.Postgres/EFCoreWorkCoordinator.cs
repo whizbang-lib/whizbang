@@ -7215,6 +7215,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         // 851 (#1627): an order-critical event's published predecessor, appended after the position.
         PredecessorCommitSequence = await _valueOrNullAsync(reader, 18, reader.GetInt64, cancellationToken),
         PredecessorEventType = await _stringOrNullAsync(reader, 19, cancellationToken),
+        // 912 (#2800): the version the event's origin appended it at, appended after the predecessor.
+        OriginStreamVersion = await _valueOrNullAsync(reader, 20, reader.GetInt64, cancellationToken),
       };
 
   private static async Task<string?> _stringOrNullAsync(

@@ -180,6 +180,13 @@ public sealed class OriginPositionStore {
     return lookups;
   }
 
+  // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a
+  // fill that lands where the version already placed the event changes nothing.
+  private static StoredStreamEvent _planned(NpgsqlDataReader reader, Guid origin) =>
+    new(reader.GetGuid(1), reader.GetInt64(2), origin, reader.IsDBNull(3) ? 0 : reader.GetInt64(3)) {
+      OriginStreamVersion = reader.IsDBNull(5) ? null : reader.GetInt64(5),
+    };
+
   /// <summary>
   /// The receiver's side: applies one origin's answer in one transaction. The streams the fill touches are locked and
   /// that origin's events of them read (<c>wh_origin_position_fill_plan</c>), with the cursors that read those streams and
@@ -202,7 +209,7 @@ public sealed class OriginPositionStore {
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     var streams = new Dictionary<Guid, List<(StoredStreamEvent Event, string Type)>>();
     await using (var plan = new NpgsqlCommand(
-      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
+      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
       connection, transaction)) {
       plan.Parameters.AddWithValue(answer.OriginServiceId);
       plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = fills.Keys.ToArray() });
@@ -212,8 +219,7 @@ public sealed class OriginPositionStore {
         if (!streams.TryGetValue(stream, out var events)) {
           streams[stream] = events = [];
         }
-        events.Add((new StoredStreamEvent(reader.GetGuid(1), reader.GetInt64(2), answer.OriginServiceId,
-          reader.IsDBNull(3) ? 0 : reader.GetInt64(3)), reader.GetString(4)));
+        events.Add((_planned(reader, answer.OriginServiceId), reader.GetString(4)));
       }
     }
     var rewinds = new List<(Guid Stream, string Perspective, Guid Trigger)>();

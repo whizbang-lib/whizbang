@@ -67,6 +67,16 @@ public sealed class CoalescedEventsComposite
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginSequenceTests.cs:OlderProducersComposite_ReadsWithNoSequences_AndChildrenCarryTheCompositesAsync</tests>
   public List<long?>? InnerCommitSequences { get; init; }
 
+  /// <summary>
+  /// #2800: each folded single's stream version at the producer, parallel to <see cref="InnerPayloads"/>: the
+  /// <c>SourceStreamVersion</c> a direct delivery of the single carries, present whether or not it was stamped. A null
+  /// entry is a single with no version (not stored as an event, or forwarded from another origin). Null on a composite
+  /// minted by an older build: its children then carry no version, as before.
+  /// </summary>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs</tests>
+  public List<long?>? InnerStreamVersions { get; init; }
+
   IReadOnlyList<JsonElement> IRawInnerComposite.InnerPayloads => InnerPayloads;
 
   IReadOnlyList<string> IRawInnerComposite.InnerTypeNames => InnerTypeNames;
@@ -74,6 +84,8 @@ public sealed class CoalescedEventsComposite
   IReadOnlyList<Guid> IIdentityPreservingComposite.InnerEventIds => InnerEventIds;
 
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerCommitSequences => InnerCommitSequences;
+
+  IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
 
   IReadOnlyList<Guid>? IRawInnerComposite.InnerStreamIds => InnerStreamIds.Count > 0 ? InnerStreamIds : null;
 }

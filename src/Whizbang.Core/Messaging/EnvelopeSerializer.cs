@@ -89,6 +89,8 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       // #1627: an order-critical event's predecessor survives the conversion, or the receiver never waits for it.
       PredecessorCommitSequence = envelope.PredecessorCommitSequence,
       PredecessorType = envelope.PredecessorType,
+      // #2800: the event's place in its origin's stream survives the conversion.
+      SourceStreamVersion = envelope.SourceStreamVersion,
     };
 
     return new SerializedEnvelope(

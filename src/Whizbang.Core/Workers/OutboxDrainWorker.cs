@@ -1450,6 +1450,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         // for an event held until stamped, so the normal flow puts nothing new on the wire.
         PredecessorCommitSequence = row.PredecessorCommitSequence,
         PredecessorType = row.PredecessorEventType,
+        // #2800: the version the origin appended the event at, stamped or not, so an event published before its stamp
+        // still goes out with a position.
+        SourceStreamVersion = row.OriginStreamVersion,
         Priority = priority,
         // A directed or state-only envelope stays so through the publish rebuild; dropping Target here
         // would broadcast a point-to-point message, and dropping StateOnly would re-fire triggers.

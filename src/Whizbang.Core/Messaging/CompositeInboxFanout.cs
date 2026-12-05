@@ -317,6 +317,8 @@ public static partial class CompositeInboxFanout {
     var identityComposite = composite as IIdentityPreservingComposite;
     var identityIds = identityComposite?.InnerEventIds;
     var identitySequences = identityComposite?.InnerCommitSequences;
+    // #2800: each child's stream version at the producer, carried beside its sequence.
+    var identityVersions = identityComposite?.InnerStreamVersions;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     var isRedelivery = composite is RedeliveryComposite;
 
@@ -336,6 +338,12 @@ public static partial class CompositeInboxFanout {
       return new FanoutResult(
         FanoutOutcome.Failed, [],
         $"Identity-preserving composite '{compositeTypeName}' carries {identitySequences.Count} InnerCommitSequences for {payloads.Count} inner events.",
+        compositeTypeName);
+    }
+    if (identityVersions is not null && identityVersions.Count != payloads.Count) {
+      return new FanoutResult(
+        FanoutOutcome.Failed, [],
+        $"Identity-preserving composite '{compositeTypeName}' carries {identityVersions.Count} InnerStreamVersions for {payloads.Count} inner events.",
         compositeTypeName);
     }
     if (payloads.Count > composite.MaxInnerEventsAllowed) {
@@ -373,12 +381,14 @@ public static partial class CompositeInboxFanout {
 
       var sourceServiceId = originOverride != Guid.Empty ? originOverride : source.SourceServiceId;
       var sourceCommitSequence = identitySequences?[i] ?? source.SourceCommitSequence;
+      var sourceStreamVersion = identityVersions?[i];
       // #2116: the bundle names the service that answered it. A child of a type another service owns was only received
       // there, so it is stored under its owner; the carried sequence is a position in the answerer's lane, so none is
       // stored (zero), and the owner's next redelivery fills it.
       if (ownerOf?.Invoke(wireTypeName) is { } owner) {
         sourceServiceId = owner;
         sourceCommitSequence = 0;
+        sourceStreamVersion = null;   // #2800: a version in the answerer's stream, which the owner's does not number
         reattributed++;
       }
       var childEnvelope = new MessageEnvelope<JsonElement> {
@@ -393,6 +403,7 @@ public static partial class CompositeInboxFanout {
         Hops = childHops,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
+        SourceStreamVersion = sourceStreamVersion,
         CausedByServiceId = source.CausedByServiceId,
         CausedByCommitSequence = source.CausedByCommitSequence,
         StateOnly = source.StateOnly,
@@ -436,6 +447,7 @@ public static partial class CompositeInboxFanout {
         MessageType = wireTypeName,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
+        SourceStreamVersion = sourceStreamVersion,
         // A redelivery restores what the event store lost, so the store checks deduplication against the event
         // store for its children instead of trusting it alone (#1843).
         RestoreIfMissing = isRedelivery,

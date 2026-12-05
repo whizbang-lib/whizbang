@@ -300,6 +300,8 @@ public abstract class DapperEventStoreBase : IEventStore {
       // stream into its origin's order by it.
       SourceServiceId = row.OriginServiceId ?? Guid.Empty,
       SourceCommitSequence = row.OriginCommitSequence ?? 0,
+      // #2800: the version the origin appended it at, which places an event received before its stamp.
+      SourceStreamVersion = row.OriginStreamVersion,
     };
   }
 
@@ -358,6 +360,11 @@ public abstract class DapperEventStoreBase : IEventStore {
     /// read selects it; null for a local event (#2509).
     /// </summary>
     public long? OriginCommitSequence { get; set; }
+    /// <summary>
+    /// The version the origin appended the event at (<c>wh_event_store.origin_stream_version</c>), when the read selects
+    /// it; null for a local event or one from an origin that sent none (#2800).
+    /// </summary>
+    public long? OriginStreamVersion { get; set; }
   }
 
   /// <inheritdoc />

@@ -110,6 +110,20 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public long SourceCommitSequence { get; init; }
 
   /// <summary>
+  /// The version the origin's store appended this event at in its stream (#2800): the event's position in its stream at
+  /// <see cref="SourceServiceId"/>, assigned in the transaction that appended it and so known before the commit-order
+  /// stamper reaches the row. Every event a producer of this release publishes carries it, whatever its
+  /// <see cref="Messaging.SequenceIntegrity"/>: an event published before its stamp (<see cref="SourceCommitSequence"/>
+  /// zero) is still placed in its origin's order by it. Null for an event from an older producer, or a message that is
+  /// not an event; omitted from the wire when null, so such a wire reads as before.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeOriginVersionWireTests.cs</tests>
+  [JsonPropertyName("sver")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public long? SourceStreamVersion { get; init; }
+
+  /// <summary>
   /// Slice 26 — optional causality reference. Populated when this event was emitted
   /// in response to another event (e.g., a handler reacted to an upstream event and
   /// emitted a new one). Forensic only; NOT consulted by cursor logic — projection
@@ -299,6 +313,7 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     CausedByCommitSequence = source.CausedByCommitSequence,
     PredecessorCommitSequence = source.PredecessorCommitSequence,
     PredecessorType = source.PredecessorType,
+    SourceStreamVersion = source.SourceStreamVersion,
     LocalCommitSequence = source.LocalCommitSequence,
     LocalStreamVersion = source.LocalStreamVersion,
     Flags = source.Flags,
