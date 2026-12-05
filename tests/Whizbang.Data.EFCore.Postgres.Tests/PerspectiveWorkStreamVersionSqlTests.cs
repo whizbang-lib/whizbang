@@ -80,6 +80,62 @@ public class PerspectiveWorkStreamVersionSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ARewindFromAboveAFlagAlreadySet_QueuesTheTriggerItKeeps_AtThatTriggersVersionAsync() {
+    await using var s = await _scenarioAsync();
+    var ids = await s.AppendAsync(3);
+    await s.ExecAsync("DELETE FROM wh_perspective_events WHERE stream_id = @s", ("s", s.Stream));
+    await s.ExecAsync("""
+      INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, rewind_trigger_event_id)
+      VALUES (@s, @p, @l, 34, @t)
+      """, ("s", s.Stream), ("p", PERSPECTIVE), ("l", ids[2]), ("t", ids[0]));
+
+    await s.ExecAsync("SELECT _wh_rewind_perspectives_from(@s, @p, @t, NOW())",
+      ("s", new[] { s.Stream }), ("p", new[] { PERSPECTIVE }), ("t", new[] { ids[1] }));
+
+    var queued = await s.QueuedVersionsAsync();
+    await Assert.That(queued.Keys).IsEquivalentTo([ids[0]]).Because("precondition: the lower trigger already set is kept and queued");
+    await Assert.That(queued[ids[0]]).IsEqualTo((await s.StoredVersionsAsync())[ids[0]])
+      .Because("the queued trigger is the one the cursor keeps, at that trigger's version, not the one asked for");
+  }
+
+  [Test]
+  public async Task ARewind_MakesAnAppliedTriggerPendingAgain_AtItsVersionAsync() {
+    await using var s = await _scenarioAsync();
+    var ids = await s.AppendAsync(3);
+    // Debug mode keeps an applied row; this one was queued by an older instance, without a version.
+    await s.ExecAsync("UPDATE wh_perspective_events SET processed_at = NOW(), stream_version = NULL WHERE stream_id = @s",
+      ("s", s.Stream));
+    await s.ExecAsync("INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status) VALUES (@s, @p, @l, 2)",
+      ("s", s.Stream), ("p", PERSPECTIVE), ("l", ids[2]));
+
+    await s.ExecAsync("SELECT _wh_rewind_perspectives_from(@s, @p, @t, NOW())",
+      ("s", new[] { s.Stream }), ("p", new[] { PERSPECTIVE }), ("t", new[] { ids[1] }));
+
+    var pending = await s.PendingVersionsAsync();
+    await Assert.That(pending.Keys).IsEquivalentTo([ids[1]]).Because("precondition: the applied trigger is pending again");
+    await Assert.That(pending[ids[1]]).IsEqualTo((await s.StoredVersionsAsync())[ids[1]]);
+  }
+
+  [Test]
+  public async Task TheResequence_RequeuesAnAppliedTrigger_AtItsNewVersionAsync() {
+    await using var s = await _scenarioAsync();
+    var ids = await s.AppendAsync(3);
+    var before = await s.StoredVersionsAsync();
+    var from = ids.Select(i => (int)before[i]!.Value).ToArray();
+    await s.ExecAsync("UPDATE wh_perspective_events SET processed_at = NOW() WHERE stream_id = @s", ("s", s.Stream));
+    await s.ExecAsync("INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status) VALUES (@s, @p, @l, 2)",
+      ("s", s.Stream), ("p", PERSPECTIVE), ("l", ids[2]));
+
+    await s.ExecAsync("SELECT * FROM wh_resequence_stream(@s, @e, @f, @t, NOW())",
+      ("s", s.Stream), ("e", ids), ("f", from), ("t", from.Reverse().ToArray()));
+
+    var pending = await s.PendingVersionsAsync();
+    await Assert.That(pending.Keys).IsEquivalentTo([ids[2]]).Because("precondition: the stream's new first event is the replay's trigger");
+    await Assert.That(pending[ids[2]]).IsEqualTo((await s.StoredVersionsAsync())[ids[2]])
+      .Because("the trigger made pending again carries its new version");
+  }
+
+  [Test]
   public async Task TheResequence_MovesTheQueuedCopies_WithTheVersionsItRenumbersAsync() {
     await using var s = await _scenarioAsync();
     var ids = await s.AppendAsync(3);
@@ -181,6 +237,9 @@ public class PerspectiveWorkStreamVersionSqlTests : EFCoreTestBase {
 
     public Task<Dictionary<Guid, long?>> StoredVersionsAsync() =>
       _versionsAsync("SELECT event_id, version::bigint FROM wh_event_store WHERE stream_id = @s");
+
+    public Task<Dictionary<Guid, long?>> PendingVersionsAsync() =>
+      _versionsAsync($"SELECT event_id, stream_version FROM wh_perspective_events WHERE stream_id = @s AND perspective_name = '{PERSPECTIVE}' AND processed_at IS NULL");
 
     public Task<Dictionary<Guid, long?>> QueuedVersionsAsync() =>
       _versionsAsync($"SELECT event_id, stream_version FROM wh_perspective_events WHERE stream_id = @s AND perspective_name = '{PERSPECTIVE}'");
