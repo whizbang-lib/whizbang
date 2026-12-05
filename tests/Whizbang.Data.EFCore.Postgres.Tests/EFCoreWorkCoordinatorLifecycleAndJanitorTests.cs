@@ -488,6 +488,30 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task CarryFlaggedRewindsAsync_AFlagWithNoQueuedWork_QueuesItsTriggerAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openConnectionAsync(dbContext);
+    var streamId = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    await _insertEventStoreRowAsync(connection, eventId, streamId, "T");
+    await _insertCursorAsync(connection, streamId, "A.First", eventId, status: 2 | 32, rewindTriggerEventId: eventId);
+    await using (var assoc = connection.CreateCommand()) {
+      // The perspective reads the event's type: a rewind starts only from an event its perspective reads.
+      assoc.CommandText = "INSERT INTO wh_message_associations (id, message_type, association_type, target_name, service_name, "
+        + "normalized_message_type, created_at, updated_at) VALUES (gen_random_uuid(), 'T', 'perspective', 'A.First', 'svc', 'T', NOW(), NOW())";
+      await assoc.ExecuteNonQueryAsync();
+    }
+
+    var coordinator = _createCoordinator(dbContext);
+    var carry = await coordinator.CarryFlaggedRewindsAsync(10, TimeSpan.FromHours(1));
+
+    await Assert.That(carry).IsEqualTo(new Whizbang.Core.Messaging.FlaggedRewindCarry(1, 0));
+    await Assert.That(await _countAsync(connection,
+      "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s AND event_id = @e AND processed_at IS NULL",
+      ("s", streamId), ("e", eventId))).IsEqualTo(1L).Because("the trigger is queued, so a drain pair forms and rewinds the cursor");
+  }
+
+  [Test]
   public async Task GetCursorsRequiringRewindAsync_NoFlaggedCursors_ReturnsEmptyAsync() {
     await using var dbContext = CreateDbContext();
     var connection = await _openConnectionAsync(dbContext);

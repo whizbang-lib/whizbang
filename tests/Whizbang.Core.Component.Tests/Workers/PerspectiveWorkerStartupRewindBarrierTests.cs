@@ -289,6 +289,87 @@ public class PerspectiveWorkerStartupRewindBarrierTests {
   }
 
   // ============================================================
+  // #2811: the scan carries what it found
+  // ============================================================
+
+  [Test]
+  [Timeout(30000)]
+  public async Task Blocking_TheFlagsTheScanFinds_AreCarried_InStatementsOfTheBound_NoMoreThanTheScanFoundAsync(CancellationToken cancellationToken) {
+    // Five cursors found and a bound of two: three statements at most, however much each one carries.
+    var coordinator = new BarrierCoordinator { ScanResult = [.. Enumerable.Range(0, 5).Select(_ => _flagged(Guid.CreateVersion7(), PERSPECTIVE))] };
+    coordinator.CarryAnswers.Enqueue(new FlaggedRewindCarry(2, 0));
+    coordinator.CarryAnswers.Enqueue(new FlaggedRewindCarry(1, 1));
+    coordinator.CarryAnswers.Enqueue(new FlaggedRewindCarry(2, 0));
+    await using var fx = _build(coordinator, rewind: new PerspectiveRewindOptions {
+      MaxFlaggedRewindsCarriedPerPass = 2,
+      FlaggedRewindCarryRetryInterval = TimeSpan.FromMinutes(5),
+    });
+
+    await fx.Worker.StartAsync(CancellationToken.None);
+    await fx.Clock.WaitForArmedAsync(POLL, cancellationToken);
+
+    await Assert.That(coordinator.CarryCalls).IsEquivalentTo(
+      [(2, TimeSpan.FromMinutes(5)), (2, TimeSpan.FromMinutes(5)), (2, TimeSpan.FromMinutes(5))])
+      .Because("a flag the scan found with no queued work is rewound only once its trigger is queued (#2811)");
+    await Assert.That(fx.Worker.StartupScanComplete.IsCompleted).IsFalse()
+      .Because("the barrier still waits on the scan-time cursors: carrying them is what lets them clear");
+    await Assert.That(fx.Log.Entries).Contains(e => e.Level == LogLevel.Information && e.Message.Contains("carried 5"));
+    await Assert.That(fx.Log.Entries).Contains(e => e.Level == LogLevel.Warning && e.Message.Contains("cleared 1"))
+      .Because("a flag cleared because nothing can be replayed is a rewind that never happens, said at Warning");
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task Background_TheFlagsTheScanFinds_AreCarried_StoppingAtAStatementShortOfTheBoundAsync(CancellationToken cancellationToken) {
+    var coordinator = new BarrierCoordinator { ScanResult = [.. Enumerable.Range(0, 5).Select(_ => _flagged(Guid.CreateVersion7(), PERSPECTIVE))] };
+    coordinator.CarryAnswers.Enqueue(new FlaggedRewindCarry(1, 0));
+    await using var fx = _build(coordinator, RewindStartupMode.Background, rewind: new PerspectiveRewindOptions {
+      StartupRewindMode = RewindStartupMode.Background,
+      MaxFlaggedRewindsCarriedPerPass = 2,
+    });
+
+    await fx.Worker.StartAsync(CancellationToken.None);
+    await fx.Worker.StartupScanComplete.WaitAsync(cancellationToken);
+
+    await Assert.That(coordinator.CarryCalls.Count).IsEqualTo(1)
+      .Because("a statement that carried less than its bound found every flag there was to carry");
+    await Assert.That(fx.Log.Entries).DoesNotContain(e => e.Level == LogLevel.Warning);
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task Startup_ACarryThatThrows_IsLogged_AndTheBarrierStillWaitsOnTheScanTimeCursorsAsync(CancellationToken cancellationToken) {
+    var coordinator = new BarrierCoordinator {
+      ScanResult = [_flagged(Guid.CreateVersion7(), PERSPECTIVE)],
+      CarryException = new InvalidOperationException("simulated carry failure"),
+    };
+    await using var fx = _build(coordinator);
+
+    await fx.Worker.StartAsync(CancellationToken.None);
+    await fx.Clock.WaitForArmedAsync(POLL, cancellationToken);
+
+    await Assert.That(fx.Log.Entries).Contains(e => e.Level == LogLevel.Warning && e.Exception is InvalidOperationException);
+    await Assert.That(fx.Worker.StartupScanComplete.IsCompleted).IsFalse()
+      .Because("a failed carry leaves the flags to the next maintenance pass; the scan's own result stands");
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task Startup_CarriesNothing_WhenRewindsAreOff_OrTheBoundIsZeroAsync(CancellationToken cancellationToken) {
+    var off = new BarrierCoordinator { ScanResult = [_flagged(Guid.CreateVersion7(), PERSPECTIVE)] };
+    var zero = new BarrierCoordinator { ScanResult = [_flagged(Guid.CreateVersion7(), PERSPECTIVE)] };
+    await using var offFx = _build(off, rewind: new PerspectiveRewindOptions { Enabled = false });
+    await using var zeroFx = _build(zero, rewind: new PerspectiveRewindOptions { MaxFlaggedRewindsCarriedPerPass = 0 });
+
+    await offFx.Worker.StartAsync(CancellationToken.None);
+    await zeroFx.Worker.StartAsync(CancellationToken.None);
+    await offFx.Clock.WaitForArmedAsync(POLL, cancellationToken);
+    await zeroFx.Clock.WaitForArmedAsync(POLL, cancellationToken);
+
+    await Assert.That(off.CarryCalls.Count + zero.CarryCalls.Count).IsEqualTo(0);
+  }
+
+  // ============================================================
   // Fixture
   // ============================================================
 
@@ -324,7 +405,8 @@ public class PerspectiveWorkerStartupRewindBarrierTests {
     }
   }
 
-  private static Fixture _build(BarrierCoordinator coordinator, RewindStartupMode mode = RewindStartupMode.Blocking, bool registerCoordinator = true) {
+  private static Fixture _build(BarrierCoordinator coordinator, RewindStartupMode mode = RewindStartupMode.Blocking, bool registerCoordinator = true,
+      PerspectiveRewindOptions? rewind = null) {
     var harness = new PerspectiveWorkerTestHarness();
     var clock = new ArmedTimerClock();
     var log = new ListLoggerProvider(SCAN_LOG_CATEGORY);
@@ -363,7 +445,7 @@ public class PerspectiveWorkerStartupRewindBarrierTests {
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
       workChannelWriter: new WorkChannelWriter(),
-      rewindOptions: Options.Create(new PerspectiveRewindOptions { StartupRewindMode = mode }),
+      rewindOptions: Options.Create(rewind ?? new PerspectiveRewindOptions { StartupRewindMode = mode }),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
       failureChannel: harness.FailureCapture,
@@ -459,6 +541,18 @@ public class PerspectiveWorkerStartupRewindBarrierTests {
       Interlocked.Increment(ref _scanQueryCount);
       _scanned.TrySetResult();
       return Task.FromResult(ScanResult);
+    }
+
+    public Queue<FlaggedRewindCarry> CarryAnswers { get; } = new();
+    public List<(int Max, TimeSpan RetryAfter)> CarryCalls { get; } = [];
+    public Exception? CarryException { get; init; }
+
+    public Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) {
+      CarryCalls.Add((maxCursors, retryAfter));
+      if (CarryException is not null) {
+        throw CarryException;
+      }
+      return Task.FromResult(CarryAnswers.Count > 0 ? CarryAnswers.Dequeue() : default);
     }
 
     public Task<List<PerspectiveCursorInfo>> GetPerspectiveCursorsBatchAsync(Guid[] streamIds, CancellationToken cancellationToken = default) {

@@ -656,6 +656,12 @@ public static class ServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, RetiredEventTypePurgeStep>(
       RetiredEventTypePurgeStep.FromServices));
     // #2601: the maintenance step that removes the cursors, queued rows and snapshots of perspectives no service runs.
+    // #2811: the maintenance step that queues the work carrying a rewind flag no queued work carries.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.FlaggedRewindCarryStep>(
+      global::Whizbang.Core.Workers.FlaggedRewindCarryStep.FromServices));
+    // #2810, Transitional: remove before 1.0. The one-time replay-order catch-up (declares by default, capped per pass).
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReplayOrderCatchUpStep>(
+      ReplayOrderCatchUpStep.FromServices));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, UnregisteredPerspectiveCleanupStep>(
       UnregisteredPerspectiveCleanupStep.FromServices));
     // #2116: the maintenance step that re-attributes stored events recorded under an origin that does not own their type.

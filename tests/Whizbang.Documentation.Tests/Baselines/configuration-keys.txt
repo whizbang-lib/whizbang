@@ -249,8 +249,10 @@ Whizbang:Perspectives:Rebuild:StreamReadBatchSize
 Whizbang:Perspectives:Rebuild:StrictHoldTimeout
 Whizbang:Perspectives:Rewind:DebounceWindow
 Whizbang:Perspectives:Rewind:Enabled
+Whizbang:Perspectives:Rewind:FlaggedRewindCarryRetryInterval
 Whizbang:Perspectives:Rewind:MaxConcurrentRewinds
 Whizbang:Perspectives:Rewind:MaxDebounceWindow
+Whizbang:Perspectives:Rewind:MaxFlaggedRewindsCarriedPerPass
 Whizbang:Perspectives:Rewind:RepeatWarningThreshold
 Whizbang:Perspectives:Rewind:StartupRewindMode
 Whizbang:Perspectives:Rewind:StartupScanEnabled
@@ -863,6 +865,10 @@ Whizbang:Workers:Perspective:OrderGuarantee
 Whizbang:Workers:Perspective:PartitionCount
 Whizbang:Workers:Perspective:PerspectiveBatchSize
 Whizbang:Workers:Perspective:PollingIntervalMilliseconds
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:BatchCursors
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:MaxBatchesPerPass
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:MaxRewindsPerPass
+Whizbang:Workers:Perspective:ReplayOrderCatchUp:Mode
 Whizbang:Workers:Perspective:RetryOptions:BackoffMultiplier
 Whizbang:Workers:Perspective:RetryOptions:EnableExponentialBackoff
 Whizbang:Workers:Perspective:RetryOptions:MaxBackoffSeconds

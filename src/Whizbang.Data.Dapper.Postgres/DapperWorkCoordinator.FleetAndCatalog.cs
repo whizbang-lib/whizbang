@@ -197,6 +197,11 @@ public partial class DapperWorkCoordinator {
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.CursorsRequiringRewindAsync(cmd, prefix, cancellationToken), cancellationToken);
 
   /// <inheritdoc />
+  public Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, prefix) =>
+      CoordinatorCatalogSql.CarryFlaggedRewindsAsync(cmd, prefix, maxCursors, retryAfter, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
   public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.LocalServiceIdAsync(cmd, prefix, cancellationToken), cancellationToken);
 

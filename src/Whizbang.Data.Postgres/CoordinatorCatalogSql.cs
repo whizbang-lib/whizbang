@@ -207,6 +207,24 @@ internal static class CoordinatorCatalogSql {
     return results;
   }
 
+  /// <summary>
+  /// Carries at most <paramref name="maxCursors"/> rewind flags no queued work carries (<c>wh_carry_flagged_rewinds</c>,
+  /// migration 916, #2811): each flagged cursor with no pending row has its trigger queued, or its flag cleared when nothing
+  /// at or after the trigger can be replayed.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:CarryFlaggedRewindsAsync_AFlagWithNoQueuedWork_QueuesItsTriggerAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AFlagWithNoQueuedWork_IsCarried_ByQueueingItsTriggerAsync</tests>
+  internal static async Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+      DbCommand cmd, string prefix, int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT carried, cleared FROM {prefix}wh_carry_flagged_rewinds(@max_cursors, @retry_after)";
+    cmd.Parameters.Add(new NpgsqlParameter("max_cursors", NpgsqlDbType.Integer) { Value = maxCursors });
+    cmd.Parameters.Add(new NpgsqlParameter("retry_after", NpgsqlDbType.Interval) { Value = retryAfter });
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    // The function returns exactly one row.
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new FlaggedRewindCarry(reader.GetInt32(0), reader.GetInt32(1));
+  }
+
   /// <summary>The service id in <c>wh_service_config</c>, or <see cref="Guid.Empty"/> when there is none.</summary>
   internal static async Task<Guid> LocalServiceIdAsync(DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText = $"SELECT service_id FROM {prefix}wh_service_config LIMIT 1";

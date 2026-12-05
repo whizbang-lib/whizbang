@@ -148,6 +148,45 @@ public sealed class PerspectiveMetrics {
   /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
   public PassiveCounter<long> CursorGenerationMismatches { get; }
 
+  /// <summary>
+  /// Rewind flags no queued work carried whose trigger was queued, by the startup scan or the maintenance pass (#2811).
+  /// </summary>
+  /// <remarks>
+  /// A cursor flagged RewindRequired while nothing is queued for its stream (an operator's or a maintenance declaration)
+  /// is rewound only once its trigger is queued. A steady rate here names a flag something keeps raising without queuing
+  /// work, or a rewind that fails until its row is dead-lettered and is then carried again after the retry interval.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  public PassiveCounter<long> FlaggedRewindsCarried { get; }
+
+  /// <summary>
+  /// Rewind flags cleared because no event at or after the trigger can be replayed (its body and every later one is gone)
+  /// (#2811). Each is a rewind that will never happen; the row keeps what it holds.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  public PassiveCounter<long> FlaggedRewindsCleared { get; }
+
+  // Transitional (#2810): remove before 1.0, with the replay-order catch-up.
+  /// <summary>Cursors the replay-order catch-up found applied in an order other than the replay order (#2810, transitional).</summary>
+  /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
+  public PassiveCounter<long> ReplayOrderCatchUpOutOfOrder { get; }
+
+  // Transitional (#2810): remove before 1.0, with the replay-order catch-up.
+  /// <summary>Rewinds the replay-order catch-up declared (#2810, transitional).</summary>
+  /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
+  public PassiveCounter<long> ReplayOrderCatchUpDeclared { get; }
+
+  private long _replayOrderCatchUpRemainingValue;
+
+  // Transitional (#2810): remove before 1.0, with the replay-order catch-up.
+  /// <summary>
+  /// Sets the cursors the replay-order catch-up's walk has still to read (#2810, transitional), reported on
+  /// <c>whizbang.perspective.replay_order_catch_up.remaining</c>. Zero once the walk has read every cursor.
+  /// </summary>
+  /// <param name="remaining">The cursors left.</param>
+  /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
+  public void UpdateReplayOrderCatchUpRemaining(long remaining) => Interlocked.Exchange(ref _replayOrderCatchUpRemainingValue, remaining);
+
   /// <summary>Rewinds that threw. Tags: perspective_name.</summary>
   /// <remarks>
   /// Distinct from the generic <see cref="Errors"/> counter, which mixes every processing failure
@@ -290,6 +329,18 @@ public sealed class PerspectiveMetrics {
     RewindsFailed = meter.CreatePassiveCounter<long>("whizbang.perspective.rewinds_failed", description: "Rewinds that threw");
     CursorGenerationMismatches = meter.CreatePassiveCounter<long>("whizbang.perspective.cursor_generation_mismatches",
       description: "Fetched work whose cursor generation was newer than the cursor the worker held");
+    FlaggedRewindsCarried = meter.CreatePassiveCounter<long>("whizbang.perspective.flagged_rewinds_carried",
+      description: "Rewind flags no queued work carried whose trigger was queued");
+    FlaggedRewindsCleared = meter.CreatePassiveCounter<long>("whizbang.perspective.flagged_rewinds_cleared",
+      description: "Rewind flags cleared because nothing at or after the trigger can be replayed");
+    // Transitional (#2810): remove before 1.0, with the replay-order catch-up.
+    ReplayOrderCatchUpOutOfOrder = meter.CreatePassiveCounter<long>("whizbang.perspective.replay_order_catch_up.out_of_order",
+      description: "Cursors the replay-order catch-up found applied in an order other than the replay order");
+    ReplayOrderCatchUpDeclared = meter.CreatePassiveCounter<long>("whizbang.perspective.replay_order_catch_up.declared",
+      description: "Rewinds the replay-order catch-up declared");
+    meter.CreateObservableGauge("whizbang.perspective.replay_order_catch_up.remaining",
+      observeValue: () => Interlocked.Read(ref _replayOrderCatchUpRemainingValue),
+      description: "Cursors the replay-order catch-up's walk has still to read");
     RewindRepeats = meter.CreatePassiveCounter<long>("whizbang.perspective.rewind_repeats",
       description: "Rewinds asked for again with the same trigger on an unchanged stream, settled without running");
     StragglersDropped = meter.CreatePassiveCounter<long>("whizbang.perspective.stragglers_dropped",
