@@ -34,9 +34,10 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   private readonly Func<string, string> _fn;
   private readonly WorkCoordinatorGate? _gate;
   private readonly int _partitionCount;
-  // #2832: where a recovery refused again as a derived-id collision is counted and logged; unset counts nothing.
+  // #2832: where a recovery refused again as a derived-id collision is counted (_collisionMetrics) and logged (_logger);
+  // unset counts and logs nothing.
   private Whizbang.Core.Observability.WorkCoordinatorMetrics? _collisionMetrics;
-  private Microsoft.Extensions.Logging.ILogger? _collisionLogger;
+  private Microsoft.Extensions.Logging.ILogger? _logger;
 
   /// <summary>Creates the service.</summary>
   /// <param name="open">Opens (or hands over, already open) the connection a call runs on.</param>
@@ -68,7 +69,7 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   /// <param name="logger">The logger the refusal is written to, when there is one.</param>
   internal void ReportCollisionsTo(Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics, Microsoft.Extensions.Logging.ILogger? logger) {
     _collisionMetrics = metrics;
-    _collisionLogger = logger;
+    _logger = logger;
   }
 
   /// <inheritdoc />
@@ -262,7 +263,7 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = deadLetterId });
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("partitions", NpgsqlTypes.NpgsqlDbType.Integer) { Value = _partitionCount });
     // #2832: a recovered message re-enters its store; when it still collides the store refuses it again, and says so.
-    using var collisions = DerivedIdCollisionNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _collisionMetrics, _collisionLogger);
+    using var collisions = DerivedIdCollisionNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _collisionMetrics, _logger);
     var result = await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     return result is bool b && b;
   }

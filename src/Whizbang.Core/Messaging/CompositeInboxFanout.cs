@@ -402,7 +402,7 @@ public static partial class CompositeInboxFanout {
       // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
       // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key. #2832: a derived
       // child carries the fingerprint of that derivation; a carried id carries the one its composite carries for it, or none.
-      int? childFingerprint = null;
+      int? childFingerprint;
       Guid childId;
       if (identityIds is not null) {
         childId = identityIds[i];

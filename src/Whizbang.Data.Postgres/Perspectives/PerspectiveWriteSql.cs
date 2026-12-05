@@ -30,6 +30,9 @@ namespace Whizbang.Data.Postgres.Perspectives;
 /// <docs>fundamentals/perspectives/write-modes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SetBasedPerspectiveWriteSinkTests.cs</tests>
 internal static class PerspectiveWriteSql {
+  // The conjunction each fence appends to a statement's WHERE clause.
+  private const string SQL_AND = " AND ";
+
   /// <summary>The parameters a statement binds once for all its rows: the system clock, the activity and version decisions.</summary>
   internal const int GROUP_PARAMETERS = 3;
 
@@ -64,10 +67,10 @@ internal static class PerspectiveWriteSql {
     var columns = "id" + (fence is null ? "" : ", p, e") + (cursorPrefix is null ? "" : ", n, g, h");
     var sql = "DELETE FROM " + table + " USING unnest(" + arrays + ") AS wb_f(" + columns + ") WHERE " + table + ".id = wb_f.id";
     if (fence is not null) {
-      sql += " AND " + fence.Hold("wb_f.p", "wb_f.e");
+      sql += SQL_AND + fence.Hold("wb_f.p", "wb_f.e");
     }
     if (cursorPrefix is not null) {
-      sql += " AND " + PerspectiveCursorFenceSql.Hold(cursorPrefix, "wb_f.id", "wb_f.n", "wb_f.g", "wb_f.h");
+      sql += SQL_AND + PerspectiveCursorFenceSql.Hold(cursorPrefix, "wb_f.id", "wb_f.n", "wb_f.g", "wb_f.h");
     }
     return sql;
   }
@@ -192,10 +195,10 @@ internal static class PerspectiveWriteSql {
     sql.Append(") WHERE ").Append(t).Append(".id = r.id AND ").Append(t).Append(".xmin = r.expected AND (")
       .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "r.metadata", shape.OrdersOnEventId)).Append(')');
     if (fence is not null) {
-      sql.Append(" AND ").Append(fence.Hold("r.wb_fp", "r.wb_fe"));
+      sql.Append(SQL_AND).Append(fence.Hold("r.wb_fp", "r.wb_fe"));
     }
     if (cursorPrefix is not null) {
-      sql.Append(" AND ").Append(PerspectiveCursorFenceSql.Hold(cursorPrefix, "r.id", "r.wb_cn", "r.wb_cg", "r.wb_ch"));
+      sql.Append(SQL_AND).Append(PerspectiveCursorFenceSql.Hold(cursorPrefix, "r.id", "r.wb_cn", "r.wb_cg", "r.wb_ch"));
     }
     return sql.Append(" RETURNING ").Append(t).Append(".id").ToString();
   }

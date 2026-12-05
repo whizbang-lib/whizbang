@@ -82,12 +82,11 @@ public static partial class DerivedIdCollisionNotices {
       _connection.Notice += _onNotice;
     }
 
-    /// <summary>The ids refused so far: never a deduplicated republish.</summary>
-    public IReadOnlyCollection<Guid> RefusedIds {
-      get {
-        lock (_refusals) {
-          return [.. _refusals.Select(r => r.Id)];
-        }
+    /// <summary>A snapshot of the ids refused so far: never a deduplicated republish.</summary>
+    /// <returns>A copy, taken under the scope's lock, that later refusals do not change.</returns>
+    public IReadOnlyCollection<Guid> GetRefusedIds() {
+      lock (_refusals) {
+        return [.. _refusals.Select(r => r.Id)];
       }
     }
 

@@ -66,7 +66,7 @@ public class DerivedIdCollisionNoticesTests {
       scope.Observe(_notice("outbox", _id));
       scope.Observe("whizbang.fenced");
       scope.Observe(_notice("inbox", second));
-      await Assert.That(scope.RefusedIds).IsEquivalentTo([_id, second]);
+      await Assert.That(scope.GetRefusedIds()).IsEquivalentTo([_id, second]);
     }
 
     await Assert.That(observer.ByStore()).IsEquivalentTo([("inbox", 1L), ("outbox", 1L)])
@@ -81,7 +81,7 @@ public class DerivedIdCollisionNoticesTests {
 
     scope.Observe(_notice("event_store", _id));
 
-    await Assert.That(scope.RefusedIds).IsEquivalentTo([_id]);
+    await Assert.That(scope.GetRefusedIds()).IsEquivalentTo([_id]);
   }
 
   [Test]

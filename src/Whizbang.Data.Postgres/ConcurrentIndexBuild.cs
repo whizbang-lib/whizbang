@@ -64,6 +64,9 @@ public enum ConcurrentIndexOutcome {
 /// <docs>operations/infrastructure/migrations#indexes-built-after-the-migrations</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ConcurrentIndexBuildTests.cs</tests>
 public static partial class ConcurrentIndexBuild {
+  // The predicate of the indexes over work rows still to be done.
+  private const string PENDING_ROWS = "processed_at IS NULL";
+
   /// <summary>
   /// The framework indexes built this way: the paced backfill's read of one type in commit order (#2092), the
   /// paced repair drain's count of the answers it is waiting for (#2184), and the claim's held-lanes walk over the inbox,
@@ -101,7 +104,7 @@ public static partial class ConcurrentIndexBuild {
       "(instance_id, (CASE WHEN priority <= 99 THEN 0 WHEN priority <= 199 THEN 1 WHEN priority <= 399 THEN 2 ELSE 3 END), "
         + "is_event, ((attempts = 0)), stream_id, received_at, message_id) "
         + "INCLUDE (priority, attempts, partition_number, status, lease_expiry, chain_emitted_at)",
-      "processed_at IS NULL",
+      PENDING_ROWS,
       "Pending inbox rows by holder, priority bucket, kind, class, stream and arrival (#2345): claim_work's held-lanes walk reads every column it tests from here, chain_emitted_at included, so each probe is index-only and a held row it passes over costs no heap page. Replaces idx_inbox_state_held_lanes (167). Built concurrently after the migrations.",
       Replaces: "idx_inbox_state_held_lanes"),
     new ConcurrentIndexDefinition(
@@ -115,21 +118,21 @@ public static partial class ConcurrentIndexBuild {
       "wh_perspective_events",
       "idx_perspective_stream_order",
       "(stream_id, (COALESCE(stream_version, -1)), event_id)",
-      "processed_at IS NULL",
+      PENDING_ROWS,
       "Pending perspective work by stream in the stream's order (#2800): the claim walks a stream by (stream version, id), a row an older instance queued without a version first (versions start at 0). Every read by stream that used idx_perspective_stream_pending (161) is served from here. Replaces it. Built concurrently after the migrations.",
       Replaces: "idx_perspective_stream_pending"),
     new ConcurrentIndexDefinition(
       "wh_perspective_events",
       "idx_perspective_stream_probe",
       "(stream_id, perspective_name, (COALESCE(stream_version, -1)), event_id)",
-      "processed_at IS NULL",
+      PENDING_ROWS,
       "One perspective's pending work on a stream in the stream's order (#2800): the claim's ordering probe reads the rows of the perspective before one, by (stream version, id), as one range. Replaces idx_perspective_event_order (009), which duplicated the unique key uq_perspective_event, so every read that used it is served by that key. Built concurrently after the migrations.",
       Replaces: "idx_perspective_event_order"),
     new ConcurrentIndexDefinition(
       "wh_perspective_events",
       "idx_perspective_event_urgency_versioned",
       "(priority, event_id) INCLUDE (event_work_id, stream_id, perspective_name, instance_id, lease_expiry, scheduled_for, partition_number, stream_version)",
-      "processed_at IS NULL",
+      PENDING_ROWS,
       "Pending perspective work by urgency (157), covering each row's stream version (#2800): the claim's window reads the version its ordering probe compares without a heap fetch, so the window stays index-only. Replaces idx_perspective_event_urgency. Built concurrently after the migrations.",
       Replaces: "idx_perspective_event_urgency"),
   ];

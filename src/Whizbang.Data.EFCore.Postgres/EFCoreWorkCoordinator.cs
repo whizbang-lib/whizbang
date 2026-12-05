@@ -82,6 +82,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_TYPES = "p_types";
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
+  private const string P_UNTIL = "p_until";
   private const string P_STREAMS = "p_streams";
   private const string P_FROM = "p_from";
   private const string P_TO = "p_to";
@@ -1103,7 +1104,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     try {
       return await _withCoordinatorCommandAsync<IntegrityLedgerTally?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT opened, closed FROM {schema}.wh_integrity_ledger_tally_since(@p_since)";
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", since));
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, since));
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);   // one row, always
         return new IntegrityLedgerTally(reader.GetInt64(0), reader.GetInt64(1));
@@ -1752,7 +1753,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
         cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_type_lanes_through")}(@p_origin_service_id,@p_through)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
         return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
       }, cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
@@ -1781,8 +1782,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = eventTypes.ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)since ?? DBNull.Value });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)through ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)since ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)through ?? DBNull.Value });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_present_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
           Value = presentStreams.ToArray()
         });
@@ -1814,8 +1815,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           "@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_unnamed_types,@p_page_after,@p_page_through,@p_present_streams,@p_only_streams)";
 #pragma warning restore S2077
         _bindDivergenceKeyArrays((Npgsql.NpgsqlCommand)cmd, proof.OriginServiceId, proof.Matched);
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Since });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_through", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Through });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Since });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Through });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_unnamed_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = proof.UnnamedTypes.ToArray()
         });
@@ -3790,7 +3791,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)sinceSequence ?? DBNull.Value
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)untilSequence ?? DBNull.Value
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
@@ -3967,7 +3968,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
 
       var results = new List<StreamDigest>();
@@ -4010,7 +4011,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       AddDigestFilterParams(cmd, null, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = streamIds.ToArray()
       });
@@ -4053,7 +4054,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = WindowedStreamDigestSql(schema);
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = (object?)resumeAfterStreamId ?? DBNull.Value
       });
@@ -6338,7 +6339,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       }
       var skippedId = reader.GetGuid(0);
       // #2832: the store refused this one as another emission's id; it is counted as a collision, not a retry.
-      if (collisions.RefusedIds.Contains(skippedId)) {
+      if (collisions.GetRefusedIds().Contains(skippedId)) {
         continue;
       }
       var messageType = messages.First(m => m.MessageId == skippedId).MessageType;
