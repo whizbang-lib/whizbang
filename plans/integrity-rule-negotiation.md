@@ -114,10 +114,12 @@ The answerer always stamps the version it negotiated, so the requester learns it
   answer under it, with its form's hashes, and the old peer agrees. (Today: halt.)
 - **We send to an old peer:** the old peer compares the primary fields only. A directed message is stamped with the
   last version negotiated with that peer, so it matches. Before anything was learned (a fresh process), the first ask is
-  stamped at our max; an old peer then pauses the pair (its existing Warning, not an Error) and replies with a halted
-  answer carrying its own version (it already does: `_publishHaltedAnswerAsync`). We learn the version from that answer,
-  the next ask matches, and the old peer resumes (its existing Information line). One pause-and-resume per pair per
-  restart of the new side, only while old peers exist (decision N4).
+  stamped at our max; an old peer then stops the pair and replies with a halted answer carrying its own version (it
+  already does: `_publishHaltedAnswerAsync`). How it stops depends on its release: one from #2588 on pauses (a
+  Warning); v0.4521.0 and every release before #2588 halts (an Error, `pair_halts` counted, and the Critical alert if
+  it stays halted past `HaltedAlertAfter`), as `OurStamp_AtTheNewestVersion_IsHaltedByTheOldCodeAsync` shows. We learn
+  the version from that answer, the next ask matches, and the old peer resumes (its existing Information line). One
+  stop-and-resume per pair per restart of the new side, only while old peers exist (decision N4).
 - **A peer with no fingerprint** (v0.2626.0 and earlier): its implied version is semantics 1, below our floor. No
   shared version: the pair stays halted, as today.
 
@@ -242,7 +244,7 @@ adds its delta function beside the current readers; the readers are never duplic
    checkpoint counts and redelivery selections; a local-lane row carrying flag 256 fails it.
 6. **Ledger guard**: every version between the floor and the max is in the ledger with a class; the floor cannot rise
    without a dropped line carrying an approval reference; supported ranges in code equal the ledger.
-7. **Learn and converge**: an old-shape origin that pauses a first ask at the wrong version, then agrees on the second,
+7. **Learn and converge**: an old-shape origin that stops a first ask at the wrong version, then agrees on the second,
    with the learned version used; signal-based (the halted answer's arrival), no timing.
 8. **Broadcast**: a checkpoint read by a new consumer negotiates from ranges and forms; read by an old-shape consumer it
    agrees when the primary matches (N3).
@@ -278,12 +280,13 @@ guard section and an "upgrading services separately" section, with the design ch
   D with a one-time background refold per pair (cost scales with history). **Recommend (a).**
 - **N3. A checkpoint's primary stamp** (an old consumer reads only that; new consumers negotiate from the ranges).
   Options: (a) the floor, (2, 1): matches the stable releases; an old consumer on an alpha-only version such as (3, 1)
-  pauses on each checkpoint and resumes on each answer, so it keeps comparing manifests but skips checkpoint
-  verification and logs a pause per checkpoint; (b) the lowest version negotiated with any consumer seen recently,
+  stops on each checkpoint and resumes on each answer, so it keeps comparing manifests but skips checkpoint
+  verification and logs a stop per checkpoint (a pause on a release from #2588 on, an Error halt before it); (b) the lowest version negotiated with any consumer seen recently,
   the floor until one is seen: same as (a) when only stable releases are old, and right for a fleet whose oldest
   consumer is an alpha; (c) this service's max: every old consumer skips checkpoints. **Recommend (b).**
 - **N4. Remember the per-peer version across a restart?** Options: (a) memory only: a new side's first ask after a
-  restart may pause an old peer once (a Warning, then an Information resume one audit cycle later), and only while old
+  restart may stop an old peer once (a Warning pause on a release from #2588 on; on v0.4521.0 and earlier an Error
+  halt, corrected 2026-12-04 after the decision), then an Information resume one audit cycle later, and only while old
   peers exist; (b) a small table written on change and read once at start. **Recommend (a)**; (b) is half a day if the
   pause line on old peers is unwelcome.
 - **N5. No shared version** reports as `paused` (Warning, alert after `HaltedAlertAfter`) rather than `halted` (Error),
@@ -306,7 +309,8 @@ guard section and an "upgrading services separately" section, with the design ch
   is seen.
 - **N4.** (a) The per-peer version is kept in memory only.
 - **N5.** No shared version is `paused` (Warning, then the alert); a missing fingerprint stays `halted`.
-- **N6.** (a) Seals do not record the version.
+- **N6.** (a) Seals do not record the version. Locked by
+  `TwoServiceRuleNegotiationTests.ASealReachedUnderTheNewestVersion_IsNeitherLoweredNorRechecked_WhenThePairNegotiatesDownAsync`.
 - **N7.** (a) The v0.4521.0 compare code and wire shape are frozen in the tests, with fixtures built from the real types
   at that tag.
 
@@ -335,3 +339,9 @@ guard section and an "upgrading services separately" section, with the design ch
   version, log event 6 (Warning) rewritten to name both ranges and which side must upgrade.
 - **No data path changed**: every supported step is class A or B, so no digest, epoch, seal or count is computed
   differently; the compute paths take no version parameter (that arrives with the first class C step).
+
+**Correction (2026-12-04).** Earlier drafts said an old peer "pauses" on a first ask stamped at the wrong version. Only
+releases from #2588 on pause (a Warning). v0.4521.0 and every earlier release with a fingerprint halt the pair: an
+Error, the `pair_halts` counter, and the Critical alert once it stays halted past `HaltedAlertAfter`. Either resumes on
+the next ask, which is stamped under its version. Operators of a fleet with such releases may see one Error halt per
+pair after each restart of a service on this release.
