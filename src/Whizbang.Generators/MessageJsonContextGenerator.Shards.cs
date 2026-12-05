@@ -54,7 +54,7 @@ public partial class MessageJsonContextGenerator {
         _shards.Add(new StringBuilder());
         _currentCost = 0;
       }
-      _shards[_shards.Count - 1].AppendLine(factories);
+      _shards[^1].AppendLine(factories);
       _currentCost += cost;
       foreach (var entry in _declaredEntries(factories)) {
         _shardOf[entry] = _shards.Count - 1;
