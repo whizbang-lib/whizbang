@@ -393,6 +393,9 @@ public sealed class DeadLetterRecoveryOptions {
     // way on every re-drive. Both wait for an operator: a quarantined message is held for review by definition.
     [MessageFailureReason.ReceptorDenied] = new(HOLD_FOR_REVIEW, 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
     [MessageFailureReason.ReceptorQuarantined] = new(HOLD_FOR_REVIEW, 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
+    // #2832: re-driving a message refused as a derived-id collision derives the same id and collides with the same stored
+    // emission every time, so hold it for an operator.
+    [MessageFailureReason.DerivedIdCollision] = new(HOLD_FOR_REVIEW, 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
   };
 }
 

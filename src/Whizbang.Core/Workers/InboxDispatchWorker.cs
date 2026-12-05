@@ -528,6 +528,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     MessagePayloadTooLargeException => MessageFailureReason.MessagePayloadTooLarge,
     // #2659: the attempt lost a race for its stream; the redelivery reads the stream again
     StreamVersionConflictException => MessageFailureReason.StreamVersionConflict,
+    // #2832: the attempt's awaited write named a derived id another emission holds; a redelivery derives it again
+    DerivedIdCollisionException => MessageFailureReason.DerivedIdCollision,
     AggregateException aggregate => aggregate.InnerExceptions.Any(e => ClassifyHandlerFailure(e) == MessageFailureReason.MessagePayloadTooLarge)
       ? MessageFailureReason.MessagePayloadTooLarge
       : MessageFailureReason.Unknown,

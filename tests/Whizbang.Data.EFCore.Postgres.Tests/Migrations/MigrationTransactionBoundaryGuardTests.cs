@@ -94,6 +94,10 @@ public partial class MigrationTransactionBoundaryGuardTests {
       "740 (#2633): fetch_inbox_batch_in_stream_order's body (576) under a new name for its new result: status, attempts, "
       + "partition_number, error, processed_at, lease_expiry, instance_id and the new derivation_scheme are read from "
       + "wh_inbox_state (alias ist); wh_inbox supplies the message, its priority and its arrival_position, none of which moved",
+    ["_wh_refuse_inbox_derived_id_collisions"] =
+      "928 (#2832): reads instance_id, chain_emitted_at, processed_at and attempts from wh_inbox_state (alias ist) and "
+      + "completes the refused row there; wh_inbox supplies only message_type and the envelope's derivation fingerprint "
+      + "(event_data), none of which moved",
     ["wh_lock_park_inbox_message"] =
       "871 (#2714): reads attempts, instance_id and lease_expiry from wh_inbox_state (alias s) to refund the claim's "
       + "attempt; wh_inbox supplies the message by message_id and its stream_id, message_type, body, priority and "
