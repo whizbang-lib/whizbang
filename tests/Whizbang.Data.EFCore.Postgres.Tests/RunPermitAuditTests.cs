@@ -92,6 +92,8 @@ public sealed class RunPermitAuditTests {
     "RegistrationCollisionStartupValidator",
     // Refuses a host that declares a perspective fan-out it could not apply, from its registrations alone (#2620).
     "PerspectiveFanOutWiringValidator",
+    // Refuses a host where a strict perspective has a collective applied to its model, from its registrations alone (#2788).
+    "StrictPerspectiveCollectiveValidator",
     // The startup settings report (#2251) writes one log entry per settings section when the host is up, and nothing else.
     "StartupSettingsReportService",
     // Logs at Debug which assemblies the host's service scope included and excluded, from the anchors (#2243).

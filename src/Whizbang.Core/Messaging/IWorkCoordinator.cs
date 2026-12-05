@@ -4874,6 +4874,14 @@ public record PerspectiveCursorInfo {
   /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
   public long? Generation { get; init; }
+
+  /// <summary>
+  /// Whether a rebuild of a strict perspective holds the cursor now (#2788, <see cref="Perspectives.IPerspectiveRebuildHolds"/>):
+  /// the rebuild is rewriting the stream's row, and a worker leaves the stream until the hold is released or lapses.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderRebuildHoldSqlTests.cs</tests>
+  public bool HeldByRebuild { get; init; }
 }
 
 /// <summary>

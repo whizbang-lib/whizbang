@@ -184,8 +184,11 @@ public class RunnerBaseLiveApplyTests {
   [Test]
   public async Task TheApplyIsTraced_PerEventWhenSpansAreOn_AndSummarizedOnTheCurrentActivityAsync() {
     var started = new List<Activity>();
+    // Read before the listener is added: reading it inside ShouldListenTo would run WhizbangActivitySource's type
+    // initializer from within the callback the initializer's own sources raise, when no earlier test has run it.
+    var tracing = WhizbangActivitySource.Tracing.Name;
     using var listener = new ActivityListener {
-      ShouldListenTo = source => source.Name == WhizbangActivitySource.Tracing.Name,
+      ShouldListenTo = source => source.Name == tracing,
       Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
       ActivityStarted = started.Add,
     };
@@ -375,5 +378,28 @@ public class RunnerBaseLiveApplyTests {
     await Assert.That(async () => await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [marked]))
       .Throws<InvalidOperationException>();
     await Assert.That(harness.Rows.Writes).IsEqualTo(0);
+  }
+  /// <summary>
+  /// #2788 with #2805: a strict write the cursor fence stopped wrote nothing, so it is never saved as partial progress,
+  /// which would stamp the row with the refused event and have the idempotency filter drop that event for good. The
+  /// refusal passes straight through, and the same events apply again on the redo.
+  /// </summary>
+  [Test]
+  public async Task AStrictWriteTheFenceStopped_IsNeverSavedAsPartialProgress_AndItsEventsApplyAgainOnTheRedoAsync() {
+    var harness = new RbHarness();
+    var marked = harness.Add(harness.Marked("a"));
+    harness.Rows.WriteFails = new PerspectiveCursorMovedException(harness.StreamId, RbHarness.NAME);
+
+    await Assert.That(async () => await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [marked]))
+      .Throws<PerspectiveCursorMovedException>();
+    var writesWhenStopped = harness.Rows.Writes;
+    harness.Rows.WriteFails = null;
+    var redo = await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [marked]);
+
+    await Assert.That(writesWhenStopped).IsEqualTo(1).Because("no partial-progress save follows a refused write");
+    await Assert.That(harness.Log.Count(LogLevel.Warning, "Saving partial progress")).IsEqualTo(0);
+    await Assert.That(redo.EventsProcessed).IsEqualTo(1).Because("the refused event is applied again, not filtered as applied");
+    await Assert.That(redo.LastEventId).IsEqualTo(marked.MessageId.Value);
+    await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("a");
   }
 }

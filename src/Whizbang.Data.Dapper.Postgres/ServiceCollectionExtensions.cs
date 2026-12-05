@@ -222,6 +222,8 @@ public static class ServiceCollectionExtensions {
         connectionString,
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PerspectiveStreamLockOptions>>(),
         sp.GetService<ILogger<DapperPerspectiveStreamLocker>>()));
+    // #2788: a rebuild in place of a perspective that never shows a stale order holds the streams it rewrites.
+    services.TryAddSingletonOverNullDefault<IPerspectiveRebuildHolds>(_ => new DapperPerspectiveRebuildHolds(connectionString));
 
     services.DecorateEventStoreWithSyncTracking();
 
@@ -408,6 +410,8 @@ public static class ServiceCollectionExtensions {
         connectionString,
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PerspectiveStreamLockOptions>>(),
         sp.GetService<ILogger<DapperPerspectiveStreamLocker>>()));
+    // #2788: a rebuild in place of a perspective that never shows a stale order holds the streams it rewrites.
+    services.TryAddSingletonOverNullDefault<IPerspectiveRebuildHolds>(_ => new DapperPerspectiveRebuildHolds(connectionString));
 
     // TURNKEY: Wrap IEventStore with sync tracking decorator
     // This enables perspective synchronization by tracking emitted events

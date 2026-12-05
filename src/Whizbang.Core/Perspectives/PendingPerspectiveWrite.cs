@@ -114,13 +114,21 @@ public sealed class PendingPerspectiveWrite {
   /// <docs>fundamentals/perspectives/write-modes#the-batch</docs>
   public object? SinkKey { get; private init; }
 
+  /// <summary>
+  /// The cursor fence the write carries (#2788): the one in scope (<see cref="PerspectiveCursorFences"/>) for its row
+  /// when it was prepared, or null. A fenced write lands only while the cursor is at the generation the worker read.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs</tests>
+  public PerspectiveCursorFence? CursorFence { get; private init; }
+
   /// <summary>The same write, for the sink registered under <paramref name="sinkKey"/>.</summary>
   /// <param name="sinkKey">The key of the sink of the row's DbContext.</param>
   /// <returns>The write, keyed to that sink.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PendingPerspectiveWriteTests.cs:ForSink_KeysTheSameWriteToTheContextsSinkAsync</tests>
   public PendingPerspectiveWrite ForSink(object sinkKey) {
     ArgumentNullException.ThrowIfNull(sinkKey);
-    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, Row) { SinkKey = sinkKey };
+    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, Row) { SinkKey = sinkKey, CursorFence = CursorFence };
   }
 
   /// <summary>
@@ -156,7 +164,11 @@ public sealed class PendingPerspectiveWrite {
       UpdatedAt = next.SuppressActivity ? earlier.UpdatedAt : next.UpdatedAt,
       SuppressActivity = next.SuppressActivity && earlier.SuppressActivity,
     };
-    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, merged) { SinkKey = SinkKey };
+    // #2788: the later write's fence applies; it was prepared from the generation read last.
+    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, merged) {
+      SinkKey = SinkKey,
+      CursorFence = later.CursorFence ?? CursorFence,
+    };
   }
 
   /// <summary>An upsert, insert or update of a row, decided by the version the apply read.</summary>
@@ -174,7 +186,10 @@ public sealed class PendingPerspectiveWrite {
       PerspectiveRowVersionState.Present => PerspectiveWriteOperation.Update,
       _ => PerspectiveWriteOperation.Upsert,
     };
-    return new PendingPerspectiveWrite(table, streamId, operation, expectedVersion, row);
+    // #2788: a strict pair's write carries the fence in scope for its row, wherever it is prepared.
+    return new PendingPerspectiveWrite(table, streamId, operation, expectedVersion, row) {
+      CursorFence = PerspectiveCursorFences.For(streamId),
+    };
   }
 
   /// <summary>A delete of the row, whatever its version.</summary>
@@ -183,6 +198,8 @@ public sealed class PendingPerspectiveWrite {
   /// <returns>The pending purge.</returns>
   public static PendingPerspectiveWrite Purge(string table, Guid streamId) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
-    return new PendingPerspectiveWrite(table, streamId, PerspectiveWriteOperation.Purge, PerspectiveRowVersion.Unchecked, null);
+    return new PendingPerspectiveWrite(table, streamId, PerspectiveWriteOperation.Purge, PerspectiveRowVersion.Unchecked, null) {
+      CursorFence = PerspectiveCursorFences.For(streamId),
+    };
   }
 }

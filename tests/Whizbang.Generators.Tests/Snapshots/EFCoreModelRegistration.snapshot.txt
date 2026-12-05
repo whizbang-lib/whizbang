@@ -639,6 +639,13 @@ public static class GeneratedModelRegistration {
       // Schema initialization's own timeout key (Whizbang:Postgres:<name>-init:CommandTimeoutSeconds), with or without an -init string.
       var initCommandTimeoutSeconds = global::Whizbang.Data.Postgres.PostgresCommandTimeouts.Configured(config, initConnectionStringKey + "-init");
 
+      // A context this host does not register is not its to initialize, with or without an -init connection.
+      if (scope.ServiceProvider.GetService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>() is { } isService
+          && !isService.IsService(typeof(global::TestApp.TestDbContext))) {
+        logger?.LogDebug("{DbContextName} not registered in DI, skipping initialization", "TestDbContext");
+        return;
+      }
+
       if (initConnStr != null) {
         if (logger is not null) {
           Whizbang.Data.EFCore.Postgres.SchemaInitializationLog.UsingInitConnectionString(logger, initConnectionStringKey);

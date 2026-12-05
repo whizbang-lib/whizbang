@@ -174,6 +174,7 @@ WHIZ200 | active | Whizbang.Generators | An array of records stores the perspect
 WHIZ201 | active | Whizbang.Generators | A perspective model holds a circular reference and cannot be saved
 WHIZ202 | active | Whizbang.Generators | A recursive type stores the perspective model as one opaque document
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
+WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index
 WHIZ303 | active | Whizbang.Generators | Declared index cannot be built for this field's type
 WHIZ304 | active | Whizbang.Generators | Declared index cannot be reached for this model's storage

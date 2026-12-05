@@ -2503,6 +2503,8 @@ public partial class PerspectiveWorker(
       cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired) ? cursor.RewindTriggerEventId : null);
     // #2788: the generation the drain compares each fetched row's with.
     cache.SetGeneration(cursor.StreamId, cursor.PerspectiveName, cursor.Generation ?? 0);
+    // #2788: whether a rebuild of a strict perspective is rewriting the stream; the drain leaves a held pair.
+    cache.SetHeldByRebuild(cursor.StreamId, cursor.PerspectiveName, cursor.HeldByRebuild);
   }
 
   /// <summary>
@@ -4213,6 +4215,16 @@ public partial class PerspectiveWorker(
       LogSinkEventsNotAppliedHere(_logger, _instanceProvider.ServiceName, byType.Key, byType.Count(), streamId);
     }
   }
+
+  [LoggerMessage(EventId = 96, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} on stream {StreamId} is being rebuilt, which holds its cursor; its events are left "
+            + "for the next lease, read again once the rebuild releases the stream or its hold lapses")]
+  static partial void LogPairHeldByRebuild(ILogger logger, string perspectiveName, Guid streamId);
+
+  [LoggerMessage(EventId = 97, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} on stream {StreamId} wrote nothing: its cursor moved on since it was read (a rewind "
+            + "or a rebuild was asked for meanwhile). Its events are left for the next lease, which reads the cursor again")]
+  static partial void LogPairLeftForMovedCursor(ILogger logger, string perspectiveName, Guid streamId);
 
   [LoggerMessage(EventId = 95, Level = LogLevel.Warning,
     Message = "Service {ServiceName} neither applies {EventType} as a collective nor fans it out: completed {Count} queued "
@@ -6358,6 +6370,17 @@ public class PerspectiveWorkerOptions {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveWriteModesTests.cs:WorkerOptions_DefaultToSetBasedAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderBatchedWriteTests.cs:Rebuild_InPlace_OfAServiceThatWritesPerStream_WritesEachRowOnItsOwnAsync</tests>
   public PerspectiveWriteMode WriteMode { get; set; } = PerspectiveWriteMode.SetBased;
+
+  /// <summary>
+  /// What the service's perspective rows promise about the order their events were folded in when a writer asks for a
+  /// rewind while the worker applies the stream (#2788). <see cref="PerspectiveOrderGuarantee.RepairsAfter"/>, the
+  /// default, lets a row show arrival order until the rewind repairs it, at no extra cost;
+  /// <see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/> fences every row write by the cursor's generation.
+  /// A perspective overrides it with <see cref="PerspectiveOrderGuaranteeAttribute"/>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs:WorkerOptions_DefaultToRepairsAfterAsync</tests>
+  public PerspectiveOrderGuarantee OrderGuarantee { get; set; } = PerspectiveOrderGuarantee.RepairsAfter;
 
   /// <summary>
   /// The bounds of the write-behind model cache (#2247), bound from <c>Whizbang:Workers:Perspective:WriteBehind</c>.
