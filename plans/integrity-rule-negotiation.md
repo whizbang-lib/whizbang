@@ -309,3 +309,28 @@ guard section and an "upgrading services separately" section, with the design ch
 - **N6.** (a) Seals do not record the version.
 - **N7.** (a) The v0.4521.0 compare code and wire shape are frozen in the tests, with fixtures built from the real types
   at that tag.
+
+## As built (feat/integrity-rule-negotiation-2615)
+
+- **Rules library** (rules version 4.1.0): `RuleVersion`, `RuleVersionRange`, `RuleVersionSupport` (`Current` is
+  semantics 2..3, SQL 1..2), `RuleStamp`, `RuleNegotiation.Negotiate`; `TypeRules.Canonical(int)` and `Hash(int)` with
+  the frozen semantics 2 form and the retired-type marker; `RulePairHaltReason.NoSharedVersion`;
+  `RulePairVerdict.Negotiated`. The ledger is `src/Whizbang.Rules/rule-versions.txt`, held to the code by
+  `RuleVersionLedgerTests`.
+- **Wire**: `RuleFingerprint` gains `Min/MaxSemanticsVersion`, `Min/MaxEligibilitySqlVersion` and `Forms`
+  (`RuleHashForm`), `From(primary, supported, otherForms)` and `ToStamp()`; a malformed range or a form that does not
+  line up with the types is not believed.
+- **Source**: `IRuleFingerprintSource` is now `Supported` plus `RulesFor(types, semanticsVersion)`; the one-argument
+  `RulesFor` is an extension at the newest version. `CatalogRuleFingerprintSource` hashes each form once.
+- **Guard**: `Stamp` is replaced by `StampFor(peer, side, types)` (the version last negotiated with that pair, else the
+  newest) and `StampBroadcast(types)` (checkpoints: the oldest version negotiated with a consumer seen within
+  `PairGuard:BroadcastVersionLookback`, default 1 day, else the floor). Every call site names its peer. The pair state
+  keeps `LastSeen` and `PeerSupport`; a halt record keeps `PeerSupport`.
+- **Storage**: migration 906 adds the peer's range columns to `wh_integrity_pair_halts` and a 15-argument
+  `wh_integrity_pair_halt_record`; 535's 11-argument recorder stays for rolling deploys. The Dapper driver keeps no
+  halt history (the interface default), as before #2615.
+- **Metrics and logs**: gauge `whizbang.stream_integrity.pair_rules_version{peer,side,axis}`, counter
+  `whizbang.stream_integrity.pair_rules_version_changes{side,direction}`, log event 8 (Information) on a change of
+  version, log event 6 (Warning) rewritten to name both ranges and which side must upgrade.
+- **No data path changed**: every supported step is class A or B, so no digest, epoch, seal or count is computed
+  differently; the compute paths take no version parameter (that arrives with the first class C step).
