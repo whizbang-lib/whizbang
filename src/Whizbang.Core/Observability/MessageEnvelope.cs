@@ -124,6 +124,12 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public long? SourceStreamVersion { get; init; }
 
   /// <summary>
+  /// #2832: a fingerprint of the inputs this message's id was derived from, so a store that finds the id already written
+  /// can tell a retry of the same emission from a different emission that derived the same id.
+  /// </summary>
+  public int? DerivationFingerprint { get; init; }
+
+  /// <summary>
   /// Slice 26 — optional causality reference. Populated when this event was emitted
   /// in response to another event (e.g., a handler reacted to an upstream event and
   /// emitted a new one). Forensic only; NOT consulted by cursor logic — projection

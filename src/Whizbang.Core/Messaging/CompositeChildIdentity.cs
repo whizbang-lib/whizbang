@@ -106,6 +106,18 @@ public static class CompositeChildIdentity {
   public static Guid Derive(Guid compositeMessageId, int ordinal, string childTypeName) =>
     _derive(compositeMessageId, ordinal, childTypeName);
 
+  /// <summary>The id <see cref="ForChild(Guid, int, Type)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid ForChild(Guid compositeMessageId, int ordinal, Type childType, out int fingerprint) {
+    fingerprint = 0;
+    return _derive(compositeMessageId, ordinal, HashedTypeName(childType));
+  }
+
+  /// <summary>The id <see cref="ForChild(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid ForChild(Guid compositeMessageId, int ordinal, string wireTypeName, out int fingerprint) {
+    fingerprint = 0;
+    return _derive(compositeMessageId, ordinal, wireTypeName);
+  }
+
   private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName) {
     if (compositeMessageId == Guid.Empty) {
       throw new ArgumentException("A deterministic child id needs the composite it was expanded from.", nameof(compositeMessageId));

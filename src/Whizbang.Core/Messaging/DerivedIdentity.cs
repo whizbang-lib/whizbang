@@ -56,7 +56,14 @@ internal static class DerivedIdentity {
   /// Derives the id that sorts at <paramref name="source"/>'s position, then at <paramref name="ordinal"/>, and
   /// whose remaining bits hash <paramref name="canonical"/>.
   /// </summary>
-  internal static Guid FromCanonical(Guid source, int ordinal, string canonical) {
+  internal static Guid FromCanonical(Guid source, int ordinal, string canonical) =>
+    FromCanonical(source, ordinal, canonical, out _);
+
+  /// <summary>
+  /// Derives the id <see cref="FromCanonical(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832).
+  /// </summary>
+  internal static Guid FromCanonical(Guid source, int ordinal, string canonical, out int fingerprint) {
+    fingerprint = 0;
     Span<byte> id = stackalloc byte[16];
     _writeSourcePrefix(source, id);
     var field = Math.Min(ordinal, MAX_ORDINAL_FIELD);
