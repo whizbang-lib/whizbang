@@ -7,6 +7,14 @@ ConnectionPool:MinPoolSize
 ConnectionPool:Timeout
 ConnectionStrings:*
 ServiceName
+Whizbang:AddressedDelivery:AdvertiseIntervalSeconds
+Whizbang:AddressedDelivery:AutomaticRetirement
+Whizbang:AddressedDelivery:ChangeDebounceSeconds
+Whizbang:AddressedDelivery:Enabled
+Whizbang:AddressedDelivery:FreshnessIntervals
+Whizbang:AddressedDelivery:MaxAdvertisementBytes
+Whizbang:AddressedDelivery:RetireAfterDays
+Whizbang:AddressedDelivery:ShrinkDwellMinutes
 Whizbang:Application:DeployNumber
 Whizbang:Application:Version
 Whizbang:Archive:AzureBlob:AccessTier
