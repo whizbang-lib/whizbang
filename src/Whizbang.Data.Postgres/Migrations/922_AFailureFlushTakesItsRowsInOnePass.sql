@@ -15,7 +15,10 @@
 --
 --              Now every row the function writes (each failed row, and each run row it releases) is locked first in one
 --              (stream_id, created_at, message_id) pass, the pass flush_completions already takes for the same rows
---              (245, #1785), so the writes after it wait on nothing.
+--              (245, #1785), and a run releases only the rows that pass locked, so the writes after it take no lock and
+--              wait on nothing. Re-reading a run after the pass would lock a row leased to the holder since the pass read
+--              it, after rows of later streams the pass already holds: the same crossing, one statement later. Such a
+--              row stays leased to its holder, as a row its claim leases after the release statement always could.
 --
 --                process_outbox_failures   579's definition, with the pass before the loop.
 --
@@ -44,6 +47,7 @@ SELECT __SCHEMA__.drop_all_overloads('process_outbox_failures');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimOrphanedAttemptsIncrementSqlTests.cs:ProcessOutboxFailures_DoesNotDoubleCountAttemptsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ProcessOutboxFailures_TakesTheRunItReleasesInStreamOrderAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ProcessOutboxFailures_TwoFailuresOfAStream_WhileAnotherTransactionCompletesTheSecondAndTheRun_NeverDeadlocksAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ProcessOutboxFailures_ARowLeasedBehindAFailureAfterItsRowsAreLocked_IsNotTakenOutOfOrderAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ConcurrentClaimsDrainsContinuationsCompletionsAndFailureReleases_NeverDeadlockAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.process_outbox_failures(
   p_failures JSONB,
@@ -58,6 +62,8 @@ DECLARE
   v_stream UUID;
   -- 579 (#2551): the failed row's place in its stream; the rows after it in emission order are its run's rest.
   v_emission BIGINT;
+  -- 922 (#2830): the run rows the lock pass locked; the loop releases these and no others.
+  v_run_ids UUID[];
 BEGIN
   IF jsonb_array_length(p_failures) = 0 THEN RETURN; END IF;
 
@@ -67,11 +73,16 @@ BEGIN
   -- loop visited the failures in that order, but each one locked its row and then its run, and a run is not bounded by
   -- the next failure: with two failures on one stream and a row of another holder between them, the first failure's run
   -- reached past the second failed row, so the flush held a later row of the stream while it waited on an earlier one.
-  -- A completion of the same rows, which locks in that order, closed the cycle. With every row held first, the loop
-  -- waits on nothing.
-  PERFORM 1
+  -- A completion of the same rows, which locks in that order, closed the cycle.
+  --
+  -- The loop then writes only rows the pass locked: the failed rows, and of each run the rows collected here. A row
+  -- leased to the holder after the pass read the runs is not released: locked now, it would be locked after rows of
+  -- later streams the pass already holds, which is the same crossing again. With every row held first, the loop waits
+  -- on nothing.
+  SELECT array_agg(locked.message_id) FILTER (WHERE locked.k_kind = 3)
+  INTO v_run_ids
   FROM (
-    SELECT o.message_id
+    SELECT o.message_id, k.k_kind
     FROM __SCHEMA__.wh_outbox o
     JOIN (
       SELECT f.id AS k_id, 2 AS k_kind, NULL::UUID AS k_holder
@@ -186,6 +197,8 @@ BEGIN
           FROM __SCHEMA__.wh_outbox r
           WHERE r.stream_id = v_stream
             AND r.emission_position > v_emission
+            -- 922 (#2830): only the run rows the lock pass locked, so this takes no lock the pass did not.
+            AND r.message_id = ANY(v_run_ids)
             AND r.instance_id = v_holder
             AND r.processed_at IS NULL
             AND r.published_at IS NULL
@@ -214,4 +227,5 @@ COMMENT ON FUNCTION __SCHEMA__.process_outbox_failures(JSONB, TIMESTAMPTZ) IS
   'refunded), so the stream is retried in order. 172: the failures are applied in (stream_id, created_at, message_id) '
   'order, so the rows are locked in the order every waiting writer of wh_outbox uses. 922 (#2830): every row it writes '
   '(the failed rows and the runs they release) is locked first in one (stream_id, created_at, message_id) pass, so a run '
-  'that reaches past a later failed row of its stream is never held while that row is waited on.';
+  'that reaches past a later failed row of its stream is never held while that row is waited on; a run releases only '
+  'the rows that pass locked, so nothing is locked after it.';
