@@ -1,7 +1,8 @@
-# Directed delivery: publishers address events, subscriptions keep two fixed rules (#2835 stage 2): design note
+# Addressed delivery: publishers address events, subscriptions keep two fixed rules (#2835 stage 2): design note
 
-Status: PROPOSED (2026-12-05). Direction approved by the owner on 2026-12-05; the open decisions in section 10 are the
-owner's. No code yet.
+Status: DECIDED (owner, 2026-12-05). Direction approved on 2026-12-05, and every recommendation in section 10 accepted
+the same day: D1 (b) the mode is named Addressed, D2 (c), D3 (a) with (b) available, D4 (a), D5 (a), D6 (a), D7 (a),
+D8 phases 1 to 3 in 1.0, D9 one new issue. No code yet.
 Builds on: #2835 (stage 1, the filtering-mode setting with `ReceiveEverything` and `Exclude`, on
 `fix/servicebus-long-exclusions-2835`), #2826 (provisioning cache, single-flight recovery), #2058 (consumer registry),
 #2060 (fleet keep-set advertisement with a dwell, decided but not built), #2615 (negotiation for mixed releases),
@@ -15,7 +16,7 @@ Today a service receives every event on each topic it subscribes to and drops th
 receive boundary. The `Exclude` mode asks the broker to drop them instead, with one SQL `NOT IN` rule, which stops
 working past 1,024 characters (about 12 subjects) and has to be rewritten whenever the consumed set changes.
 
-**Directed** inverts the question. The publisher already knows the message type; if it also knows which services
+**Addressed** inverts the question. The publisher already knows the message type; if it also knows which services
 consume that type, it can address the message. Each event carries one application property per recipient service
 (`whizbang.to.<service>`) or a `whizbang.broadcast` flag. Each subscription has the same two correlation rules forever:
 "addressed to me" and "broadcast". Correlation rules have no length limit, add no per-send credit charge, and never
@@ -27,9 +28,9 @@ database. When a publisher's view cannot be trusted, it sets `broadcast`. When a
 holds a temporary bridge rule until every live publisher has acknowledged its new advertisement. Integrity's checkpoint
 and backfill heal anything left.
 
-The invariant every choice below serves: **a failure in Directed delivery over-delivers; it never drops a message a
-service keeps.** The one place where that needs a cost decision is a publisher on a release that does not stamp
-(section 3.4, decision D2).
+The invariant every choice below serves: **a failure in Addressed delivery over-delivers; it never drops a message a
+service keeps.** The one place where that needed a cost decision is a publisher on a release that does not stamp
+(section 3.4, decided as D2 (c): a safety rule by default).
 
 ## 1. What the code does today (the facts the design rests on)
 
@@ -49,9 +50,9 @@ service keeps.** The one place where that needs a cost decision is a publisher o
 | An absorbed namespace is matched exactly against the payload namespace, which is the topic. | `MessageDiscardPolicy._isAbsorbedNamespace` |
 | Within one service, instances learn each other through `wh_service_instances` in the service's own database; capability levels for mixed releases ride the heartbeat metadata (stored-form level, partition-ownership level, shared-vector state). | `HeartbeatRequest` metadata keys |
 | Across services, the only periodic broadcast is `IntegrityCheckpoint` (once per window per service, by compare-and-swap claim, default 60 s), carrying `OriginServiceName`, `OwnedDomains`, `RequestTopic` and `RuleFingerprint`. It rides the system broadcast or control topic. | `IntegrityCheckpoint.cs`, `IntegrityCheckpointWorker` |
-| The fleet keep-set advertisement the brief refers to is **decided in #2060 but not built**. Directed builds it; integrity cleanup then reuses it. | #2060 (open); grep finds no advertisement code |
+| The fleet keep-set advertisement the brief refers to is **decided in #2060 but not built**. Addressed builds it; integrity cleanup then reuses it. | #2060 (open); grep finds no advertisement code |
 | Subscription growth backfill exists: a type newly consumed on a later boot is backfilled from its owner, paced, **state-only** (perspectives rebuild; triggers and business receptors do not re-fire). | `SubscriptionExpansionWorker`, `SubscriptionBackfillWorker` |
-| Directed integrity traffic (repair, redelivery, bundles) travels on each service's own control inbox, not on event topics. Directed delivery does not touch it. | `RepairTopicResolver` |
+| Directed integrity traffic (repair, redelivery, bundles) travels on each service's own control inbox, not on event topics. Addressed delivery does not touch it. | `RepairTopicResolver` |
 
 Service Bus Standard pricing facts used below (throttling page): 1,000 credits per second per namespace; data operations
 1 credit per 8 KB, rounded up, for both send and receive; complete, abandon or defer 1 credit; management operations 10
@@ -69,7 +70,7 @@ ConsumerDirectoryAdvertisement           (framework control message, whizbang.co
   ServiceName          string            normalized exactly as the subscription rule names it (section 2.5)
   Generation           long              bumped whenever the advertised set changes; a counter, never a timestamp
   ProtocolLevel        int               min over this service's live instances (0 = cannot stamp, 1 = stamps)
-  DirectedTopics       string[]          topics on which this service's subscription is in Directed mode
+  AddressedTopics       string[]          topics on which this service's subscription is in Addressed mode
   Types                string[]          normalized wire type names this service keeps
   Namespaces           string[]          absorbed namespaces (namespace consumers)
   Applied              {service: long}   for every entry it holds, the generation it has applied (the acknowledgment)
@@ -102,17 +103,17 @@ Once per advertisement window, one instance of the service wins the window by co
   leaves the entry only after `ShrinkDwell` (default 15 minutes), which covers a rolling deploy followed by a rollback.
   Growth is immediate.
 - `ProtocolLevel` is the minimum over live instances, the #2615 pattern: one old instance makes the whole service level 0.
-- `Generation` increases whenever `Types`, `Namespaces` or `DirectedTopics` change.
+- `Generation` increases whenever `Types`, `Namespaces` or `AddressedTopics` change.
 
 ### 2.3 Where it lives and how it travels
 
-Recommended (decision D4): **advertised on the framework control topic, stored in every service's own database.**
+Decided (D4, 2026-12-05): **advertised on the framework control topic, stored in every service's own database.**
 
 - Publish: on change (debounced, a few seconds) and otherwise once per window (`AdvertiseInterval`, default 60 s, the
   checkpoint cadence). It is control-class traffic: a time to live of a few intervals, no dead-lettering, safe to lose,
   because the next window resends the whole state.
 - Receive: each service's control subscription delivers it to one instance, which upserts
-  `wh_consumer_directory(service_name, generation, protocol_level, types, namespaces, directed_topics, applied,
+  `wh_consumer_directory(service_name, generation, protocol_level, types, namespaces, addressed_topics, applied,
   last_heard_at)` when the generation is newer, then signals its peers over the signal bus so every instance reloads its
   in-memory index. Stale or duplicate generations are ignored, so ordering and redelivery do not matter.
 - Publish-time lookup is an in-memory map from type name to recipient service names (plus namespace to recipients). No
@@ -140,7 +141,7 @@ case; one `AdvertiseInterval` when the change-driven message is lost. The handsh
 
 The service name in `whizbang.to.<service>` and in the consumer's own rule come from one normalizer (the same character
 rules as `CommandInboxNaming.ServiceControlTopicFor`: lowercase, letters, digits, `.`, `-`, `_`). A mismatch here is the
-one way Directed could drop a message silently, so both sides call the same function and a test exercises awkward names
+one way Addressed could drop a message silently, so both sides call the same function and a test exercises awkward names
 end to end (C9).
 
 ### 2.6 Size bounds
@@ -167,7 +168,7 @@ means all of:
 3. **The pipeline is alive:** it has received some advertisement within `Freshness`. A stalled control subscription makes
    every type broadcast.
 
-Silence never shrinks an entry (decision D3). A consumer that is down still has a subscription that is queuing its
+Silence never shrinks an entry (decided, D3). A consumer that is down still has a subscription that is queuing its
 events, so publishers keep addressing it with its last known set.
 
 ### 3.2 A consumer that starts consuming a type (the gap)
@@ -176,9 +177,9 @@ A publisher cannot address a service whose new consumption it has not yet heard.
 
 1. On growth (a deploy that consumes type T, a new absorbed namespace, a runtime registration), the consumer first adds
    a **bridge rule** to the affected subscription, then advertises generation g.
-2. The bridge is a correlation rule on the marker `whizbang.directed` (every stamping publisher sets it), so the
+2. The bridge is a correlation rule on the marker `whizbang.addressed` (every stamping publisher sets it), so the
    subscription briefly receives every stamped message on that topic, as `ReceiveEverything` would. The receive gate
-   discards the excess. (Per-type bridges are the alternative; decision D5.)
+   discards the excess. (Per-type bridges were the alternative; decided, D5.)
 3. Each publisher applies g and acknowledges it in its next advertisement: `Applied[consumer] >= g`.
 4. The consumer removes the bridge when every **live** advertiser (heard within `Freshness`) has acknowledged g.
 
@@ -193,64 +194,64 @@ clears in seconds; worst case about one `AdvertiseInterval`.
 ### 3.3 How integrity closes what is left
 
 - **Types consumed for the first time** (history published before this service consumed them) are backfilled by the
-  existing subscription-growth backfill. This is unchanged by Directed.
+  existing subscription-growth backfill. This is unchanged by Addressed.
 - **Residual live gaps** (a handshake bug, the rollback window of section 3.4 option a) show up as a per-(tenant, type)
-  deficit against the origin's checkpoint and are repaired by redelivery on the service's control inbox, which Directed
+  deficit against the origin's checkpoint and are repaired by redelivery on the service's control inbox, which Addressed
   does not filter.
-- **Caveat the owner should weigh (decision D6):** backfill is state-only. Perspectives rebuild, but business receptors
+- **Caveat, weighed by the owner (decided, D6):** backfill is state-only. Perspectives rebuild, but business receptors
   and triggers do not re-fire for healed events. So integrity makes state whole, not side effects. That is why the
-  handshake, not integrity, is the primary guarantee, and why Directed should require integrity checkpoints to be on.
+  handshake, not integrity, is the primary guarantee, and why Addressed requires integrity checkpoints to be on.
 
 ### 3.4 Publishers that do not stamp (mixed releases)
 
 A message from a publisher on an older release carries neither `whizbang.to.*` nor `whizbang.broadcast`, so the two
-correlation rules drop it. Correlation rules cannot express "property absent". Options (decision D2):
+correlation rules drop it. Correlation rules cannot express "property absent". The options were (decided as (c), D2):
 
 - **(a) Two correlation rules plus a fleet gate.** The consumer removes its legacy rule (`$Default` or the exclusion)
   only when every service it can see (checkpoint origins and advertisers) advertises `ProtocolLevel` 1. Zero per-send
   charge. A later rollback of a publisher to a non-stamping release opens a loss window until the consumer sees the level
   drop and re-adds a catch-all, healed only by integrity (state-only).
-- **(b) A third, permanent SQL rule:** `whizbang_directed IS NULL` (the marker every stamping publisher sets). Unstamped
+- **(b) A third, permanent SQL rule:** `whizbang_addressed IS NULL` (the marker every stamping publisher sets). Unstamped
   messages always arrive. Costs ceil(N/20) credits per send on that topic, the same as `Exclude` or `ReceiveEverything`
   pay today; the receive saving is kept in full.
-- **(c, recommended) (b) by default, with an opt-out** once the fleet floor is a stamping release. The net rule also
+- **(c, decided) (b) by default, with an opt-out** once the fleet floor is a stamping release. The net rule also
   tells the consumer when it is safe to drop: a message that arrives without the marker increments
-  `whizbang.directed.unstamped_received{source_service}`, so "zero for a week" is an observable fact, not a guess.
+  `whizbang.addressed.unstamped_received{source_service}`, so "zero for a week" is an observable fact, not a guess.
 
 ## 4. Mode transitions
 
 Every transition keeps the subscription a **superset** of what it needs at every instant: add rules first, remove the
 old ones last, and never delete-then-create (the no-rule window the routing-pattern code already documents).
 
-### 4.1 `ReceiveEverything` or `Exclude` to `Directed`
+### 4.1 `ReceiveEverything` or `Exclude` to `Addressed`
 
-1. Add `directed-to-self` (correlation: `whizbang.to.<self>` = true) and `directed-broadcast` (correlation:
-   `whizbang.broadcast` = true). With option D2 (b) or (c), add `directed-unstamped` (SQL: `whizbang_directed IS NULL`).
+1. Add `addressed-to-self` (correlation: `whizbang.to.<self>` = true) and `addressed-broadcast` (correlation:
+   `whizbang.broadcast` = true). With option D2 (b) or (c), add `addressed-unstamped` (SQL: `whizbang_addressed IS NULL`).
    The legacy rule still matches everything it did, so nothing changes yet.
-2. Advertise the topic in `DirectedTopics` with a new generation.
+2. Advertise the topic in `AddressedTopics` with a new generation.
 3. Wait for both gates: the handshake (every live advertiser acknowledged the generation) and, for D2 (a), the fleet
-   gate. Also the **intra-service gate**: every live instance of this service runs a release that understands Directed
+   gate. Also the **intra-service gate**: every live instance of this service runs a release that understands Addressed
    mode for this topic (heartbeat metadata level), so an older instance's resubscribe does not fight the removal.
 4. Remove the legacy rule (`$Default` or `ExcludedEventTypes`). A 404 means another instance already removed it.
 
 During step 3, an older instance of the same service that resubscribes may re-create its exclusion rule. That is a
 superset and costs management calls, not messages; the intra-service gate exists to make it rare.
 
-### 4.2 `Directed` back to `ReceiveEverything` or `Exclude`
+### 4.2 `Addressed` back to `ReceiveEverything` or `Exclude`
 
 1. Add the target rule first (match-all or the exclusion rule).
-2. Remove the Directed rules. Leaving them would be harmless (correlation, no per-send charge) but untidy; they are
+2. Remove the Addressed rules. Leaving them would be harmless (correlation, no per-send charge) but untidy; they are
    removed.
-3. Keep advertising. Publishers keep stamping; a subscription not in Directed mode ignores the stamps.
+3. Keep advertising. Publishers keep stamping; a subscription not in Addressed mode ignores the stamps.
 
 ### 4.3 Mixed fleets
 
 | Publisher | Consumer subscription | Result |
 |---|---|---|
-| Stamps, settled | Directed | Delivered when addressed or broadcast. |
-| Stamps, unsettled | Directed | Broadcast: delivered (over-delivery). |
-| Does not stamp (older release) | Directed, D2 (b)/(c) | Delivered by `directed-unstamped`. |
-| Does not stamp | Directed, D2 (a) | Legacy rule kept by the fleet gate until every publisher stamps. |
+| Stamps, settled | Addressed | Delivered when addressed or broadcast. |
+| Stamps, unsettled | Addressed | Broadcast: delivered (over-delivery). |
+| Does not stamp (older release) | Addressed, D2 (b)/(c) | Delivered by `addressed-unstamped`. |
+| Does not stamp | Addressed, D2 (a) | Legacy rule kept by the fleet gate until every publisher stamps. |
 | Any | `ReceiveEverything` or `Exclude` | Unchanged; stamps ignored. |
 
 ## 5. Credit budget
@@ -259,7 +260,7 @@ superset and costs management calls, not messages; the intra-service gate exists
 
 | Action | Calls per subscription | When |
 |---|---|---|
-| Switch to Directed | 1 read + 2 or 3 creates + 1 delete = 4 or 5 | once |
+| Switch to Addressed | 1 read + 2 or 3 creates + 1 delete = 4 or 5 | once |
 | Resubscribe (deploy, recovery) | 1 read, or 0 with the #2826 provisioning cache | each subscribe |
 | Consumption growth (bridge) | 1 create + 1 delete | per growth event, not per type |
 | `Exclude`, for comparison | 1 read + 1 update per change of the consumed set | every deploy that changes the set |
@@ -286,9 +287,9 @@ are under 8 KB; one credit to receive and one to complete per delivery.
 | `ReceiveEverything` | 1 | ceil(20/20) = 1 | 20 x 2 = 40 | **42** | about 23 | 20 (17 stored as discards) |
 | `Exclude` (this list is over 1,024 characters, so it is ignored) | 1 | 1 | 40 | **42** | about 23 | 20 |
 | `Exclude`, if the list fitted | 1 | 1 | 3 x 2 = 6 | 8 | 125 | 3 |
-| Directed, two correlation rules (D2 a) | 1 | 0 | 6 | **7** | about 142 | 3 |
-| Directed with the unstamped net (D2 b, c) | 1 | 1 | 6 | **8** | 125 | 3 |
-| Directed, publisher unsettled (broadcast) | 1 | 0 or 1 | 40 | 41 or 42 | about 24 | 20 |
+| Addressed, two correlation rules (D2 a) | 1 | 0 | 6 | **7** | about 142 | 3 |
+| Addressed with the unstamped net (D2 b, c) | 1 | 1 | 6 | **8** | 125 | 3 |
+| Addressed, publisher unsettled (broadcast) | 1 | 0 or 1 | 40 | 41 or 42 | about 24 | 20 |
 
 Directory overhead for the same fleet: 20 advertisements per minute, each 1 send plus about 1 rule charge plus 20
 deliveries x 2, is about 840 credits per minute, **about 14 credits per second**. Change-driven publishing with a longer
@@ -316,11 +317,11 @@ test list).
 | F13 | Rule convergence fails part way (any call) | Add-before-remove: every prefix of the call sequence is a superset | Over-delivery | C8 |
 | F14 | Management calls throttled during a switch | Single-flight, paced, retried; state stays a superset | Slower switch | C8 |
 | F15 | An advertisement exceeds the cap | Largest topics advertised as namespaces, `Complete` false | Over-delivery | C10 |
-| F16 | A type no one advertises | Stamped to no one; no Directed subscription receives it; `ReceiveEverything` and `Exclude` subscriptions still do; a new consumer is protected by its bridge | None | C5 |
+| F16 | A type no one advertises | Stamped to no one; no Addressed subscription receives it; `ReceiveEverything` and `Exclude` subscriptions still do; a new consumer is protected by its bridge | None | C5 |
 | F17 | Clock skew between services | Generations are counters; freshness and dwell use each service's own database clock, never a sender's timestamp | None | C11 |
 | F18 | A publisher that never comes back | Not live, not waited for; on return it stays on broadcast until warm | None | C3, C5 |
-| F19 | Integrity disabled on the consumer | Startup validation refuses Directed without checkpoints (D6), or warns | (if allowed) residual gaps not healed | C12 |
-| F20 | The subscription is deleted and auto-provisioned again (`$Default` comes back) | Convergence re-applies the Directed rules, then removes `$Default` | Over-delivery until converged | C8 |
+| F19 | Integrity disabled on the consumer | Startup validation refuses Addressed without checkpoints (D6), or warns | (if allowed) residual gaps not healed | C12 |
+| F20 | The subscription is deleted and auto-provisioned again (`$Default` comes back) | Convergence re-applies the Addressed rules, then removes `$Default` | Over-delivery until converged | C8 |
 
 ## 7. RabbitMQ parity
 
@@ -328,10 +329,10 @@ RabbitMQ has no credit budget, so the gain is fewer deliveries and fewer discard
 deployed behavior the same (today they differ: section 1).
 
 - Keep publishing to the per-namespace **topic** exchange. Declare a **headers** exchange beside it
-  (`<namespace>.directed`) and bind it to the topic exchange with `#` (an exchange-to-exchange binding). Publishers do
+  (`<namespace>.addressed`) and bind it to the topic exchange with `#` (an exchange-to-exchange binding). Publishers do
   not change address, and an exchange's type cannot be changed in place anyway.
-- A Directed queue binds to the headers exchange with **one** binding: `x-match = any`, `whizbang.to.<self> = true`,
-  `whizbang.broadcast = true`. The bridge is a second binding on `whizbang.directed`.
+- A Addressed queue binds to the headers exchange with **one** binding: `x-match = any`, `whizbang.to.<self> = true`,
+  `whizbang.broadcast = true`. The bridge is a second binding on `whizbang.addressed`.
 - Headers matching cannot express "absent", so the unstamped net (D2 b, c) is the existing `#` binding on the topic
   exchange, kept until the fleet gate. RabbitMQ is used for development and tests, where fleets are one release, so this
   costs nothing in practice.
@@ -345,9 +346,9 @@ deployed behavior the same (today they differ: section 1).
 | Phase | Ships | Behavior change | Estimate |
 |---|---|---|---|
 | 0. Spike | Correlation filters on dotted property names (real namespace and emulator), SQL `IS NULL` on the marker, header byte cost measured, RabbitMQ exchange-to-exchange plus headers binding | None | 1 day |
-| 1. Directory, dark | `KeepSet.Enumerate`, runtime registry enumeration and change event, `wh_keep_sets`, instance fingerprint in heartbeat metadata, the per-window advertiser with union and dwell, receive and store, in-memory index, metrics, and a report: "per type, who would receive it under Directed" | None (advertisements only). Also the #2060 fleet keep-set, so cleanup can build on it. | 5 to 6 days |
+| 1. Directory, dark | `KeepSet.Enumerate`, runtime registry enumeration and change event, `wh_keep_sets`, instance fingerprint in heartbeat metadata, the per-window advertiser with union and dwell, receive and store, in-memory index, metrics, and a report: "per type, who would receive it under Addressed" | None (advertisements only). Also the #2060 fleet keep-set, so cleanup can build on it. | 5 to 6 days |
 | 2. Stamping, dark | Transport decorator stamping recipients, marker and broadcast; settled logic; counters for stamped, broadcast and unsettled | Extra headers only | 3 days |
-| 3. Directed on Service Bus | Filtering-mode value `Directed`, rule convergence, bridges, handshake, fleet and intra-service gates, net rule | Opt-in per service | 5 to 6 days |
+| 3. Addressed on Service Bus | Filtering-mode value `Addressed`, rule convergence, bridges, handshake, fleet and intra-service gates, net rule | Opt-in per service | 5 to 6 days |
 | 4. RabbitMQ parity | Headers exchange, bindings, transitions | Opt-in | 2 to 3 days |
 | 5. Docs and the failure matrix | Docs page with every design choice and its test; integration matrix for F1 to F20 | None | 3 days |
 
@@ -364,48 +365,57 @@ Owner rule: each choice has a reason and a test that fails if it flips. Strict r
 | # | Choice | Reason | Test that fails if it flips |
 |---|---|---|---|
 | C1 | The advertised set is the receive gate's keep set, enumerated by one function | Two derivations drift; a type the gate keeps but the directory omits is a silent loss | `KeepSet_EveryCatalogType_AdvertisedIffTheGateKeepsIt` (all catalog types, both directions, including runtime registrations, tags, composites, absorbed namespaces) |
-| C2 | Two fixed correlation rules per subscription, never changed on deploy | No length limit, no per-send charge, no deploy churn | `DirectedConvergence_SecondDeployWithDifferentConsumedSet_MakesNoRuleWrites` (fake admin client counts calls) |
+| C2 | Two fixed correlation rules per subscription, never changed on deploy | No length limit, no per-send charge, no deploy churn | `AddressedConvergence_SecondDeployWithDifferentConsumedSet_MakesNoRuleWrites` (fake admin client counts calls) |
 | C3 | Unsettled means broadcast (cold, warming up, or stalled) | The only safe default for an unknown view | `Stamping_ColdDirectory_Broadcasts`, `Stamping_NoAdvertisementWithinFreshness_Broadcasts`, `Stamping_ReturnedPublisher_BroadcastsUntilHeardFromEveryLiveEntry` |
 | C4 | Silence never shrinks an entry; shrink only on a live advertisement, after `ShrinkDwell` | A stopped consumer still has a queuing subscription; rolling deploys and rollbacks overlap | `Directory_SilentEntry_KeepsItsRecipients`, `Advertiser_TypeLeavesOnlyAfterDwell_OnTheDatabaseClock` |
 | C5 | The consumer bridges its own growth and removes the bridge only on acknowledgment from every live advertiser | A publisher cannot address what it has not heard | `Bridge_AddedBeforeTheNewGenerationIsAdvertised`, `Bridge_RemovedOnlyWhenEveryLiveAdvertiserApplied`, `Bridge_NonLivePublisherIsNotWaitedFor` |
-| C6 | An unstamped net rule by default (D2 c) | A non-stamping publisher must not lose messages; correlation cannot test absence | Integration (emulator): `UnstampedEventFromOlderPublisher_ReachesADirectedSubscription`; `NetRule_RemovedOnlyWhenOptedOut` |
+| C6 | An unstamped net rule by default (D2 c) | A non-stamping publisher must not lose messages; correlation cannot test absence | Integration (emulator): `UnstampedEventFromOlderPublisher_ReachesAAddressedSubscription`; `NetRule_RemovedOnlyWhenOptedOut` |
 | C7 | Stamping is a transport decorator, not a step in `TransportPublishStrategy` | Five publish paths call `ITransport` directly; the decorator makes a bypass impossible (gravity) | Guard: `EveryRegisteredTransport_IsWrappedByTheStampingDecorator`; `Stamping_BodyClaimEnvelope_Broadcasts` |
 | C8 | Rule changes are add-before-remove, gated by the intra-service and fleet gates, through the #2826 single-flight path | Every partial failure must leave a superset | Exhaustive: for each call index k in each transition, fail call k; assert the rule set still matches every message the target mode needs |
 | C9 | One normalizer for `whizbang.to.<service>` and the consumer's rule | A one-character mismatch is a silent loss | `ServiceNameNormalizer_StampAndRuleAgree` over awkward names; integration with a mixed-case, punctuated service name |
 | C10 | Over the size cap, advertise namespaces instead of types | Coarser is safe, truncated is not | `Advertisement_OverCap_FallsBackToNamespaces_AndMarksIncomplete` |
 | C11 | Generations are counters; times are the receiver's database clock | Cross-host clocks disagree | `Directory_OlderGenerationWithNewerTimestamp_IsIgnored` |
-| C12 | Directed requires integrity checkpoints (D6) | Integrity heals what the handshake misses | `Startup_DirectedWithoutCheckpoints_Fails` |
+| C12 | Addressed requires integrity checkpoints (D6) | Integrity heals what the handshake misses | `Startup_AddressedWithoutCheckpoints_Fails` |
 | C13 | Stamp value is boolean true on both transports | Correlation and headers matching compare typed values | `AsbStamp_IsBooleanTrue`, `RabbitStamp_IsBooleanTrue`, and each transport's integration test matching it |
 | C14 | The directory lives in each service's database, carried by control-topic advertisements | Services do not share databases; a central service is optional (#1474) | `Directory_SurvivesRestart_WithoutAnyAdvertisement` (warm load from the table) |
-| C15 | Directed applies to domain event topics only; framework and control topics keep their own rules | Control traffic has its own discard rules (#2091) and must reach services before the directory exists | `DirectedMode_ControlTopicSubscription_IsUnchanged` |
-| C16 | Publishers stamp whenever the directory feature is on, whatever the consumers' modes | Removes an ordering dependency between publisher and consumer rollouts; the cost is about 130 bytes | `Stamping_NoDirectedConsumers_StillStamps` |
+| C15 | Addressed applies to domain event topics only; framework and control topics keep their own rules | Control traffic has its own discard rules (#2091) and must reach services before the directory exists | `AddressedMode_ControlTopicSubscription_IsUnchanged` |
+| C16 | Publishers stamp whenever the directory feature is on, whatever the consumers' modes | Removes an ordering dependency between publisher and consumer rollouts; the cost is about 130 bytes | `Stamping_NoAddressedConsumers_StillStamps` |
 
 Coverage: 100% line and branch of new code, with numbers in the PR.
 
-## 10. Open decisions for the owner
+## 10. Decisions (owner, 2026-12-05)
 
-- **D1. Name.** "Directed" already means a message with an envelope `Target` (directed integrity traffic, the
-  `FOREIGN_TARGET` discard, `TransportConsumerWorkerDirectedTargetTests`). Options: (a) keep `Directed` and disambiguate
-  in docs; (b) `Addressed`; (c) `Stamped`. Recommendation: (b), because it says what the publisher does and does not
-  collide.
-- **D2. Publishers that do not stamp.** (a) two correlation rules plus a fleet gate, zero per-send charge, a rollback
-  loss window healed state-only; (b) a permanent SQL net rule, one extra credit per send per 20 subscriptions, never loss;
-  (c) the net by default, with an opt-out once `unstamped_received` stays zero. Recommendation: (c).
-- **D3. Entry expiry.** The brief says entries expire after a dwell. Expiring a silent entry would stop addressing a
-  consumer that is merely down while its subscription queues, a loss. Options: (a) silence never shrinks, and a service
-  that is gone for good is retired by an operator command; (b) also retire automatically after a long silence (for
-  example 7 days, off by default); (c) retire when its subscription no longer exists (a management read per check).
-  Recommendation: (a), with a gauge of silent entries, and (b) available.
-- **D4. Where the directory lives.** (a) control-topic advertisements, stored in each service's database; (b) riding
-  `IntegrityCheckpoint`; (c) a central service. Recommendation: (a).
-- **D5. Bridge granularity.** (a) one marker bridge per subscription (2 management calls per growth event, the topic is
-  over-delivered for seconds); (b) one exact-subject correlation rule per new type (no over-delivery, 2 calls per type).
-  Recommendation: (a); absorbed namespaces need it anyway.
-- **D6. Require integrity.** (a) Directed refuses to start without integrity checkpoints; (b) warn only. Note that healed
-  events are state-only: receptors do not re-fire. Recommendation: (a).
-- **D7. Defaults.** (a) directory and stamping on by default in the release after they ship dark, Directed opt-in per
-  service; (b) everything opt-in. Recommendation: (a) (turnkey: about 14 credits per second for 20 services).
-- **D8. Release.** Recommendation: phases 1 to 3 in 1.0 (Service Bus is the production transport and phase 1 is the
-  #2060 advertisement 1.0 already needs); RabbitMQ parity may trail.
-- **D9. Tracking.** Recommendation: one issue for Directed (phases 0 to 5), with phase 1 also closing the advertisement
-  part of #2060.
+Every recommendation was accepted on 2026-12-05. Each decision keeps its reasoning here and its locking test in
+section 9, so a later change of mind has to change a test.
+
+- **D1. Name: `Addressed` (option b).** "Directed" already means a message with an envelope `Target` (directed
+  integrity traffic, the `FOREIGN_TARGET` discard, `TransportConsumerWorkerDirectedTargetTests`). The options were (a)
+  keep `Directed` and disambiguate in docs, (b) `Addressed`, (c) `Stamped`. `Addressed` says what the publisher does and
+  does not collide. Locked by the filtering-mode enum's value name and its configuration-binding test (phase 3), and by
+  the property names `whizbang.addressed` and `whizbang_addressed` in C6.
+- **D2. Publishers that do not stamp: option (c).** A third SQL safety rule, `whizbang_addressed IS NULL`, is present by
+  default and removable by an opt-out once `whizbang.addressed.unstamped_received` stays at zero. Reason: (a) two
+  correlation rules plus a fleet gate leaves a rollback loss window that integrity heals only as state; (b) a permanent
+  rule never drops the cost of about one credit per send per 20 subscriptions even when the fleet no longer needs it.
+  (c) is never-loss by default with an observable exit. Locked by C6.
+- **D3. Entry expiry: option (a), with (b) available.** Silence never shrinks an entry; a service gone for good is retired
+  by an operator command. Automatic retirement after a long silence (for example 7 days) exists and is off by default.
+  Reason: expiring a silent entry would stop addressing a consumer that is merely down while its subscription queues,
+  which is a loss. Option (c), retiring when the subscription no longer exists, was rejected because it costs a
+  management read per check. Locked by C4, plus `Directory_AutomaticRetirement_IsOffByDefault`.
+- **D4. Where the directory lives: option (a).** Control-topic advertisements, stored in each service's database. Reason:
+  riding `IntegrityCheckpoint` (b) ties delivery to integrity's settings and enlarges a hot message; a central service
+  (c) is optional (#1474). Locked by C14.
+- **D5. Bridge granularity: option (a).** One temporary marker rule per subscription per growth event (2 management
+  calls; the topic is over-delivered for seconds). Reason: constant management cost, and absorbed namespaces need it
+  anyway; per-type rules (b) cost 2 calls per type. Locked by C5.
+- **D6. Require integrity: option (a).** Addressed mode refuses to start without integrity checkpoints. Reason: integrity
+  heals what the handshake misses. Accepted with the caveat that healed events are state-only: receptors do not re-fire.
+  Locked by C12.
+- **D7. Defaults: option (a).** The directory and stamping are on by default (dark: they change no delivery); Addressed
+  mode is opt-in per service. Reason: turnkey, at about 14 credits per second for 20 services, and publishers are ready
+  before any consumer opts in. Locked by C16, plus `Defaults_DirectoryAndStampingOn_AddressedModeOff`.
+- **D8. Release: phases 1 to 3 in 1.0; RabbitMQ parity (phase 4) later.** Reason: Service Bus is the production
+  transport, and phase 1 is the #2060 advertisement that 1.0 already needs.
+- **D9. Tracking: one new issue for Addressed delivery (phases 0 to 5).** Phase 1 also closes the advertisement part of
+  #2060.
