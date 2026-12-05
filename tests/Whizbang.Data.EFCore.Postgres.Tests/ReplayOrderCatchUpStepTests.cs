@@ -54,7 +54,7 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     var measured = new List<(string Name, long Value)>();
     using var listener = _listen(measured, meterServices.GetRequiredService<IMeterFactory>());
     var metrics = new PerspectiveMetrics(new WhizbangMetrics(meterServices.GetRequiredService<IMeterFactory>()));
-    await using var services = _services(new ReplayOrderCatchUpOptions(), metrics);
+    await using var services = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.DryRun }, metrics);
 
     var result = await new ReplayOrderCatchUpStep(logger).CatchUpAsync(services, CancellationToken.None);
 
@@ -82,7 +82,7 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var (outOfOrder, firstApplied) = await _seedArrivedOutOfOrderAsync(conn, ORDERS);
     var inOrder = await _seedArrivedInOrderAsync(conn, ORDERS);
-    await using var dryRun = _services(new ReplayOrderCatchUpOptions());
+    await using var dryRun = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.DryRun });
     await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(dryRun, CancellationToken.None);
     await using var meterServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
     var measured = new List<(string Name, long Value)>();
@@ -104,6 +104,27 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync(conn, $"SELECT count(*) FROM wh_perspective_events WHERE stream_id = '{outOfOrder}' AND processed_at IS NULL"))
       .IsEqualTo(1L).Because("the declaration queues its trigger, as every declared rewind does");
     await Assert.That((await _cursorAsync(conn, inOrder, ORDERS)).Status & REWIND_REQUIRED).IsEqualTo(0);
+  }
+
+  /// <summary>
+  /// The owner's ruling: the pass repairs on first deploy in every environment with no configuration. The default mode
+  /// declares, and the per-pass cap bounds the load; DryRun is the opt-in that only counts.
+  /// </summary>
+  [Test]
+  public async Task TheDefault_IsDeclare_AndAnUnconfiguredHostDeclaresTheRewindsAsync() {
+    await Assert.That(new ReplayOrderCatchUpOptions().Mode).IsEqualTo(ReplayOrderCatchUpMode.Declare);
+    await Assert.That(new PerspectiveWorkerOptions().ReplayOrderCatchUp.Mode).IsEqualTo(ReplayOrderCatchUpMode.Declare);
+    await using var conn = await _openAsync();
+    var (outOfOrder, firstApplied) = await _seedArrivedOutOfOrderAsync(conn, ORDERS);
+    // No options registered at all: what a host that configures nothing runs.
+    await using var unconfigured = new ServiceCollection().AddSingleton(_database("public")).BuildServiceProvider();
+
+    var result = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(unconfigured, CancellationToken.None);
+
+    await Assert.That((result.OutOfOrder, result.Declared)).IsEqualTo((1, 1))
+      .Because("an unconfigured host repairs what it finds, within the per-pass cap");
+    var (status, trigger) = await _cursorAsync(conn, outOfOrder, ORDERS);
+    await Assert.That((status & REWIND_REQUIRED, trigger)).IsEqualTo((REWIND_REQUIRED, (Guid?)firstApplied));
   }
 
   [Test]
@@ -209,10 +230,10 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     // Off by configuration: the run reaches nothing else.
     await using var off = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Off });
     await new ReplayOrderCatchUpStep(NullLogger.Instance).RunAsync(off, CancellationToken.None);
-    // No options at all: the default, a dry run.
+    // No options at all: the default mode, over a store with no cursors.
     await using var defaults = new ServiceCollection().AddSingleton(_database("public")).BuildServiceProvider();
-    var dryRun = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(defaults, CancellationToken.None);
-    await Assert.That(dryRun.Status).IsEqualTo("completed");
+    var unconfigured = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(defaults, CancellationToken.None);
+    await Assert.That(unconfigured.Status).IsEqualTo("completed");
   }
 
   [Test]
