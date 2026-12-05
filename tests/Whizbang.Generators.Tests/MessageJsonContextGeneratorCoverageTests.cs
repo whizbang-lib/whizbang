@@ -68,7 +68,7 @@ public record NoticeContainer : ICommand {
 
     // ...but its Create_ factory must exist exactly once (top-level discovery), never duplicated
     // by the nested-type discovery walk.
-    const string factorySignature = "private JsonTypeInfo<global::TestApp.ConcreteNotice> Create_TestApp_ConcreteNotice(";
+    const string factorySignature = "internal JsonTypeInfo<global::TestApp.ConcreteNotice> Create_TestApp_ConcreteNotice(";
     var occurrences = code!.Split(factorySignature).Length - 1;
     await Assert.That(occurrences).IsEqualTo(1)
         .Because("a type that is both a top-level message and a [JsonDerivedType] target must get exactly one factory, or the generated file fails to compile with CS0111");
@@ -107,7 +107,7 @@ public record LabelsAssignedEvent : IEvent {
     await Assert.That(code).Contains("Create_TestApp_TagsAssignedEvent");
     await Assert.That(code).Contains("Create_TestApp_LabelsAssignedEvent");
 
-    const string arrayFactorySignature = "private JsonTypeInfo<global::System.String[]> CreateArray_System_String(";
+    const string arrayFactorySignature = "internal JsonTypeInfo<global::System.String[]> CreateArray_System_String(";
     var occurrences = code!.Split(arrayFactorySignature).Length - 1;
     await Assert.That(occurrences).IsEqualTo(1)
         .Because("two messages sharing an array element type must reuse one CreateArray_ factory, not duplicate it");

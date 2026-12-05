@@ -54,7 +54,7 @@ public class MessageJsonContextInterfaceCollectionTests {
   public async Task AnIListProperty_GetsAFactoryAndATypeCheckAsync() {
     var code = await _generatedAsync(_source("IList"));
 
-    await Assert.That(code).Contains("private JsonTypeInfo<global::System.Collections.Generic.IList<global::TestApp.CatalogItem>> CreateIList_TestApp_CatalogItem(");
+    await Assert.That(code).Contains("internal JsonTypeInfo<global::System.Collections.Generic.IList<global::TestApp.CatalogItem>> CreateIList_TestApp_CatalogItem(");
     await Assert.That(code).Contains("if (type == typeof(global::System.Collections.Generic.IList<global::TestApp.CatalogItem>)) {");
     await Assert.That(code).Contains("JsonMetadataServices.CreateIEnumerableInfo<global::System.Collections.Generic.IList<global::TestApp.CatalogItem>, global::TestApp.CatalogItem>(");
     await Assert.That(code).Contains("Create_TestApp_CatalogItem")
@@ -73,7 +73,7 @@ public class MessageJsonContextInterfaceCollectionTests {
   public async Task ACollectionInterfaceProperty_GetsAFactoryAndATypeCheckAsync(string collection) {
     var code = await _generatedAsync(_source(collection));
 
-    await Assert.That(code).Contains($"private JsonTypeInfo<global::System.Collections.Generic.{collection}<global::TestApp.CatalogItem>> Create{collection}_TestApp_CatalogItem(");
+    await Assert.That(code).Contains($"internal JsonTypeInfo<global::System.Collections.Generic.{collection}<global::TestApp.CatalogItem>> Create{collection}_TestApp_CatalogItem(");
     await Assert.That(code).Contains($"if (type == typeof(global::System.Collections.Generic.{collection}<global::TestApp.CatalogItem>)) {{");
     await Assert.That(code).Contains($"JsonMetadataServices.CreateIEnumerableInfo<global::System.Collections.Generic.{collection}<global::TestApp.CatalogItem>, global::TestApp.CatalogItem>(");
     await Assert.That(code).Contains("Create_TestApp_CatalogItem");
@@ -88,7 +88,7 @@ public class MessageJsonContextInterfaceCollectionTests {
   public async Task AnImmutableListProperty_GetsAFactoryAndItsElementIsDiscoveredAsync() {
     var code = await _generatedAsync(_source("ImmutableList"));
 
-    await Assert.That(code).Contains("private JsonTypeInfo<global::System.Collections.Immutable.ImmutableList<global::TestApp.CatalogItem>> CreateImmutableList_TestApp_CatalogItem(");
+    await Assert.That(code).Contains("internal JsonTypeInfo<global::System.Collections.Immutable.ImmutableList<global::TestApp.CatalogItem>> CreateImmutableList_TestApp_CatalogItem(");
     await Assert.That(code).Contains("if (type == typeof(global::System.Collections.Immutable.ImmutableList<global::TestApp.CatalogItem>)) {");
     await Assert.That(code).Contains("JsonMetadataServices.CreateImmutableEnumerableInfo<global::System.Collections.Immutable.ImmutableList<global::TestApp.CatalogItem>, global::TestApp.CatalogItem>(");
     await Assert.That(code).Contains("global::System.Collections.Immutable.ImmutableList.CreateRange");

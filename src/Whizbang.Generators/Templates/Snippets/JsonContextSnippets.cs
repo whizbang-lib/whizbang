@@ -62,7 +62,7 @@ if (type == typeof(global::System.Collections.Generic.List<__ELEMENT_TYPE__>)) {
 #endregion
 
 #region LIST_TYPE_FACTORY
-private JsonTypeInfo<global::System.Collections.Generic.List<__ELEMENT_TYPE__>> CreateList___ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<global::System.Collections.Generic.List<__ELEMENT_TYPE__>> CreateList___ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   // Get element type info - use TryGetOrCreateTypeInfo to handle circular references gracefully
   // (e.g., List<MyEvent> where MyEvent contains a List<MyEvent> property)
   var elementInfo = TryGetOrCreateTypeInfo<__ELEMENT_TYPE__>(options)
@@ -74,7 +74,7 @@ private JsonTypeInfo<global::System.Collections.Generic.List<__ELEMENT_TYPE__>> 
     ElementInfo = elementInfo
   };
   var jsonTypeInfo = JsonMetadataServices.CreateListInfo<global::System.Collections.Generic.List<__ELEMENT_TYPE__>, __ELEMENT_TYPE__>(options, collectionInfo);
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -90,7 +90,7 @@ if (type == typeof(__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>)) {
 #endregion
 
 #region IREADONLYLIST_TYPE_FACTORY
-private JsonTypeInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>> Create__COLLECTION_NAME_____ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>> Create__COLLECTION_NAME_____ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   // Get element type info - use TryGetOrCreateTypeInfo to handle circular references gracefully
   var elementInfo = TryGetOrCreateTypeInfo<__ELEMENT_TYPE__>(options)
     ?? throw new InvalidOperationException(
@@ -103,13 +103,13 @@ private JsonTypeInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>> Create__COLLEC
     ElementInfo = elementInfo
   };
   var jsonTypeInfo = JsonMetadataServices.CreateIEnumerableInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>, __ELEMENT_TYPE__>(options, collectionInfo);
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
 
 #region IMMUTABLE_COLLECTION_TYPE_FACTORY
-private JsonTypeInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>> Create__COLLECTION_NAME_____ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>> Create__COLLECTION_NAME_____ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   // Get element type info - use TryGetOrCreateTypeInfo to handle circular references gracefully
   var elementInfo = TryGetOrCreateTypeInfo<__ELEMENT_TYPE__>(options)
     ?? throw new InvalidOperationException(
@@ -122,7 +122,7 @@ private JsonTypeInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>> Create__COLLEC
   };
   var jsonTypeInfo = JsonMetadataServices.CreateImmutableEnumerableInfo<__COLLECTION_DEFINITION__<__ELEMENT_TYPE__>, __ELEMENT_TYPE__>(
     options, collectionInfo, static elements => __COLLECTION_DEFINITION__.CreateRange(elements));
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -138,10 +138,10 @@ if (type == typeof(__FULLY_QUALIFIED_NAME__)) {
 #endregion
 
 #region ENUM_TYPE_FACTORY
-private JsonTypeInfo<__FULLY_QUALIFIED_NAME__> CreateEnum___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<__FULLY_QUALIFIED_NAME__> CreateEnum___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   var converter = JsonMetadataServices.GetEnumConverter<__FULLY_QUALIFIED_NAME__>(options);
   var jsonTypeInfo = JsonMetadataServices.CreateValueInfo<__FULLY_QUALIFIED_NAME__>(options, converter);
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -157,10 +157,10 @@ if (type == typeof(__FULLY_QUALIFIED_NAME__?)) {
 #endregion
 
 #region NULLABLE_ENUM_TYPE_FACTORY
-private JsonTypeInfo<__FULLY_QUALIFIED_NAME__?> CreateNullableEnum___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<__FULLY_QUALIFIED_NAME__?> CreateNullableEnum___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   var nullableConverter = JsonMetadataServices.GetNullableConverter<__FULLY_QUALIFIED_NAME__>(options);
   var jsonTypeInfo = JsonMetadataServices.CreateValueInfo<__FULLY_QUALIFIED_NAME__?>(options, nullableConverter);
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -176,7 +176,7 @@ if (type == typeof(__ELEMENT_TYPE__[])) {
 #endregion
 
 #region ARRAY_TYPE_FACTORY
-private JsonTypeInfo<__ELEMENT_TYPE__[]> CreateArray___ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<__ELEMENT_TYPE__[]> CreateArray___ELEMENT_UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   // Get element type info - use TryGetOrCreateTypeInfo to handle circular references gracefully
   var elementInfo = TryGetOrCreateTypeInfo<__ELEMENT_TYPE__>(options)
     ?? throw new InvalidOperationException(
@@ -187,7 +187,7 @@ private JsonTypeInfo<__ELEMENT_TYPE__[]> CreateArray___ELEMENT_UNIQUE_IDENTIFIER
     ElementInfo = elementInfo
   };
   var jsonTypeInfo = JsonMetadataServices.CreateArrayInfo<__ELEMENT_TYPE__>(options, arrayInfo);
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -206,7 +206,7 @@ if (type == typeof(global::System.Collections.Generic.Dictionary<__KEY_TYPE__, _
 #endregion
 
 #region DICTIONARY_TYPE_FACTORY
-private JsonTypeInfo<global::System.Collections.Generic.Dictionary<__KEY_TYPE__, __VALUE_TYPE__>> CreateDictionary___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<global::System.Collections.Generic.Dictionary<__KEY_TYPE__, __VALUE_TYPE__>> CreateDictionary___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   // Get key and value type info - use TryGetOrCreateTypeInfo to handle circular references gracefully
   var keyInfo = TryGetOrCreateTypeInfo<__KEY_TYPE__>(options)
     ?? throw new InvalidOperationException(
@@ -222,7 +222,7 @@ private JsonTypeInfo<global::System.Collections.Generic.Dictionary<__KEY_TYPE__,
     ElementInfo = valueInfo
   };
   var jsonTypeInfo = JsonMetadataServices.CreateDictionaryInfo<global::System.Collections.Generic.Dictionary<__KEY_TYPE__, __VALUE_TYPE__>, __KEY_TYPE__, __VALUE_TYPE__>(options, dictionaryInfo);
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -238,7 +238,7 @@ if (type == typeof(__BASE_TYPE__)) {
 #endregion
 
 #region POLYMORPHIC_TYPE_FACTORY
-private JsonTypeInfo<__BASE_TYPE__> CreatePolymorphic___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
+internal JsonTypeInfo<__BASE_TYPE__> CreatePolymorphic___UNIQUE_IDENTIFIER__(JsonSerializerOptions options) {
   var polyOptions = new JsonPolymorphismOptions {
     TypeDiscriminatorPropertyName = "$type",
     UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FallBackToNearestAncestor
@@ -256,7 +256,7 @@ __DERIVED_TYPE_REGISTRATIONS__
 
   var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo<__BASE_TYPE__>(options, objectInfo);
   jsonTypeInfo.PolymorphismOptions = polyOptions;
-  jsonTypeInfo.OriginatingResolver = this;
+  jsonTypeInfo.OriginatingResolver = _context;
   return jsonTypeInfo;
 }
 #endregion
@@ -331,8 +331,31 @@ if (type == typeof(global::System.Collections.Generic.List<__INTERFACE_TYPE__>))
 }
 #endregion
 
+#region JSON_METADATA_SHARD
+/// <summary>
+/// One shard of this context's type metadata factories. The runtime allows at most 65,535 methods in one type, and
+/// every non-capturing lambda a factory declares becomes a method of its containing type's compiler-generated lambda
+/// class, so the factories are spread over shards of bounded size instead of all living in the context (#2856).
+/// </summary>
+private sealed class __SHARD_NAME__ {
+  private readonly MessageJsonContext _context;
+
+  internal __SHARD_NAME__(MessageJsonContext context) => _context = context;
+
+  private JsonTypeInfo<T> GetOrCreateTypeInfo<T>(JsonSerializerOptions options) => _context.GetOrCreateTypeInfo<T>(options);
+
+  private JsonTypeInfo<T>? TryGetOrCreateTypeInfo<T>(JsonSerializerOptions options) => _context.TryGetOrCreateTypeInfo<T>(options);
+
+__SHARD_FACTORIES__
+}
+#endregion
+
+#region JSON_METADATA_SHARD_FIELD
+private __SHARD_NAME__? __SHARD_FIELD__;
+#endregion
+
 #region HELPER_CREATE_PROPERTY
-private JsonPropertyInfo CreateProperty<TProperty>(
+private static JsonPropertyInfo CreateProperty<TProperty>(
     JsonSerializerOptions options,
     string propertyName,
     string jsonPropertyName,

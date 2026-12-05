@@ -69,11 +69,8 @@ public partial class MessageJsonContext : JsonSerializerContext, IJsonTypeInfoRe
   // Factory methods for Whizbang core types (MessageId, CorrelationId, etc.)
   #endregion
 
-  #region MESSAGE_TYPE_FACTORIES
-  // Factory methods for discovered message types (ICommand, IEvent)
-  #endregion
-
-  #region MESSAGE_ENVELOPE_FACTORIES
-  // Factory methods for MessageEnvelope<T> instances
+  #region JSON_METADATA_SHARDS
+  // The factories of every discovered type (messages, nested types, collections, enums, polymorphic bases and
+  // MessageEnvelope<T>), spread over shard classes of bounded size, and the context's field for each shard
   #endregion
 }

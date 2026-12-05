@@ -926,15 +926,17 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     lazyFields.Append(_generateEnumLazyFields(assembly, enumTypes));
     lazyFields.Append(_generatePolymorphicLazyFields(assembly, polymorphicTypes));
 
-    // Generate factory methods (messages + lists + ireadonlylists + arrays + dictionaries + enums + polymorphic)
-    var factories = new System.Text.StringBuilder();
-    factories.Append(_generateMessageTypeFactories(assembly, allTypes));
-    factories.Append(_generateListFactories(assembly, listTypes));
-    factories.Append(_generateIReadOnlyListFactories(assembly, iReadOnlyListTypes));
-    factories.Append(_generateArrayFactories(assembly, arrayTypes));
-    factories.Append(_generateDictionaryFactories(assembly, dictionaryTypes));
-    factories.Append(_generateEnumFactories(assembly, enumTypes));
-    factories.Append(_generatePolymorphicFactories(assembly, polymorphicTypes));
+    // Factory methods (messages + lists + ireadonlylists + arrays + dictionaries + enums + polymorphic + envelopes),
+    // spread over shard classes of bounded size so no generated type nears the runtime's per-type method limit (#2856)
+    var shards = new JsonMetadataShards();
+    _generateMessageTypeFactories(assembly, allTypes, shards);
+    _generateListFactories(assembly, listTypes, shards);
+    _generateIReadOnlyListFactories(assembly, iReadOnlyListTypes, shards);
+    _generateArrayFactories(assembly, arrayTypes, shards);
+    _generateDictionaryFactories(assembly, dictionaryTypes, shards);
+    _generateEnumFactories(assembly, enumTypes, shards);
+    _generatePolymorphicFactories(assembly, polymorphicTypes, shards);
+    _generateMessageEnvelopeFactories(assembly, messages, shards);
 
     // Discover WhizbangId converters by examining message property types
     var converters = _discoverWhizbangIdConverters(allTypes);
@@ -943,13 +945,12 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     template = TemplateUtilities.ReplaceRegion(template, "LAZY_FIELDS", lazyFields.ToString());
     template = TemplateUtilities.ReplaceRegion(template, "LAZY_PROPERTIES", _generateInterfaceProperties(assembly, allTypes));
     template = TemplateUtilities.ReplaceRegion(template, "ASSEMBLY_AWARE_HELPER", _generateAssemblyAwareHelper(assembly, converters, messages, analysis.AssemblyName, renameAliases));
-    template = TemplateUtilities.ReplaceRegion(template, "GET_DISCOVERED_TYPE_INFO", _generateGetTypeInfo(assembly,
-      new JsonTypeCollections(allTypes, listTypes, iReadOnlyListTypes, arrayTypes, dictionaryTypes, enumTypes, polymorphicTypes)));
+    template = TemplateUtilities.ReplaceRegion(template, "GET_DISCOVERED_TYPE_INFO", shards.RouteCalls(_generateGetTypeInfo(assembly,
+      new JsonTypeCollections(allTypes, listTypes, iReadOnlyListTypes, arrayTypes, dictionaryTypes, enumTypes, polymorphicTypes))));
     template = TemplateUtilities.ReplaceRegion(template, "HELPER_METHODS", _generateHelperMethods(assembly));
     template = TemplateUtilities.ReplaceRegion(template, "GET_TYPE_INFO_BY_NAME", _generateGetTypeInfoByName(allTypes, analysis.AssemblyName));
     template = TemplateUtilities.ReplaceRegion(template, "CORE_TYPE_FACTORIES", _generateCoreTypeFactories(assembly));
-    template = TemplateUtilities.ReplaceRegion(template, "MESSAGE_TYPE_FACTORIES", factories.ToString());
-    template = TemplateUtilities.ReplaceRegion(template, "MESSAGE_ENVELOPE_FACTORIES", _generateMessageEnvelopeFactories(assembly, messages));
+    template = TemplateUtilities.ReplaceRegion(template, "JSON_METADATA_SHARDS", shards.Render(assembly));
 
     context.AddSource("MessageJsonContext.g.cs", template);
 
@@ -1893,9 +1894,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     return sb.ToString();
   }
 
-  private static string _generateMessageTypeFactories(Assembly assembly, ImmutableArray<JsonMessageTypeInfo> messages) {
-    var sb = new StringBuilder();
-
+  private static void _generateMessageTypeFactories(Assembly assembly, ImmutableArray<JsonMessageTypeInfo> messages, JsonMetadataShards shards) {
     // Load snippets
     var propertyCreationSnippet = TemplateUtilities.ExtractSnippet(
         assembly,
@@ -1913,6 +1912,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         "STORED_VECTOR_CONVERTER");
 
     foreach (var message in messages) {
+      var sb = new StringBuilder();
       var constructionMembers = _constructionMembers(message);
 
       _generateFactoryMethod(sb, message, constructionMembers);
@@ -1920,9 +1920,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       if (constructionMembers.Length > 0) {
         _generateCtorParamsMethod(sb, message, constructionMembers, parameterInfoSnippet);
       }
+      shards.Add(sb.ToString());
     }
-
-    return sb.ToString();
   }
 
   /// <summary>
@@ -1951,7 +1950,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// Supports both parameterized constructors and object initializers.
   /// </summary>
   private static void _generateFactoryMethod(StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers) {
-    sb.AppendLine($"private JsonTypeInfo<{message.FullyQualifiedName}> Create_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
+    sb.AppendLine($"internal JsonTypeInfo<{message.FullyQualifiedName}> Create_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
 
     // Generate different code based on constructor type
     sb.AppendLine($"  var objectInfo = new JsonObjectInfoValues<{message.FullyQualifiedName}> {{");
@@ -1969,7 +1968,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // This is critical for self-referencing types
     sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
     sb.AppendLine($"  TypeInfoCacheFor(options)[typeof({message.FullyQualifiedName})] = jsonTypeInfo;");
-    sb.AppendLine("  jsonTypeInfo.OriginatingResolver = this;");
+    sb.AppendLine("  jsonTypeInfo.OriginatingResolver = _context;");
     sb.AppendLine("  return jsonTypeInfo;");
     sb.AppendLine("}");
     sb.AppendLine();
@@ -2129,9 +2128,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine();
   }
 
-  private static string _generateMessageEnvelopeFactories(Assembly assembly, ImmutableArray<JsonMessageTypeInfo> messages) {
-    var sb = new StringBuilder();
-
+  private static void _generateMessageEnvelopeFactories(Assembly assembly, ImmutableArray<JsonMessageTypeInfo> messages, JsonMetadataShards shards) {
     // Load snippets
     var propertyCreationSnippet = TemplateUtilities.ExtractSnippet(
         assembly,
@@ -2144,7 +2141,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         "PARAMETER_INFO_VALUES");
 
     foreach (var message in messages) {
-      sb.AppendLine($"private JsonTypeInfo<MessageEnvelope<{message.FullyQualifiedName}>> CreateMessageEnvelope_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
+      var sb = new StringBuilder();
+      sb.AppendLine($"internal JsonTypeInfo<MessageEnvelope<{message.FullyQualifiedName}>> CreateMessageEnvelope_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
 
       // Generate properties array for MessageEnvelope<T>: MessageId, Payload, Hops, Target, StateOnly, Priority,
       // then the init-only envelope fields the wire carries (version, dispatch context, origin, causality).
@@ -2270,13 +2268,11 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
 
       // Create JsonTypeInfo
       sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
-      sb.AppendLine("  jsonTypeInfo.OriginatingResolver = this;");
+      sb.AppendLine("  jsonTypeInfo.OriginatingResolver = _context;");
       sb.AppendLine("  return jsonTypeInfo;");
       sb.AppendLine("}");
-      sb.AppendLine();
+      shards.Add(sb.ToString());
     }
-
-    return sb.ToString();
   }
 
   /// <summary>Fully qualified name of the envelope's dispatch context type, as generated code spells it.</summary>
@@ -3034,23 +3030,15 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// <summary>
   /// Generates factory methods for List&lt;T&gt; types.
   /// </summary>
-  private static string _generateListFactories(Assembly assembly, ImmutableArray<ListTypeInfo> listTypes) {
-    if (listTypes.IsEmpty) {
-      return string.Empty;
-    }
-
-    var sb = new System.Text.StringBuilder();
+  private static void _generateListFactories(Assembly assembly, ImmutableArray<ListTypeInfo> listTypes, JsonMetadataShards shards) {
     var snippet = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "LIST_TYPE_FACTORY");
 
     foreach (var listType in listTypes) {
       var factory = snippet
           .Replace(PLACEHOLDER_ELEMENT_TYPE, listType.ElementTypeName)
           .Replace(PLACEHOLDER_ELEMENT_UNIQUE_IDENTIFIER, listType.ElementUniqueIdentifier);
-      sb.AppendLine(factory);
-      sb.AppendLine();
+      shards.Add(factory);
     }
-
-    return sb.ToString();
   }
 
   /// <summary>
@@ -3188,22 +3176,14 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_MessageWithIReadOnlyListProperty_GeneratesIReadOnlyListFactoryAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_IReadOnlyListWithNestedGenericElement_GeneratesFactoryAsync</tests>
-  private static string _generateIReadOnlyListFactories(Assembly assembly, ImmutableArray<ReadOnlyListTypeInfo> iReadOnlyListTypes) {
-    if (iReadOnlyListTypes.IsEmpty) {
-      return string.Empty;
-    }
-
-    var sb = new System.Text.StringBuilder();
+  private static void _generateIReadOnlyListFactories(Assembly assembly, ImmutableArray<ReadOnlyListTypeInfo> iReadOnlyListTypes, JsonMetadataShards shards) {
     var filled = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "IREADONLYLIST_TYPE_FACTORY");
     var immutable = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "IMMUTABLE_COLLECTION_TYPE_FACTORY");
 
     foreach (var iReadOnlyListType in iReadOnlyListTypes) {
       var factory = _fillCollectionSnippet(iReadOnlyListType.IsImmutable ? immutable : filled, iReadOnlyListType);
-      sb.AppendLine(factory);
-      sb.AppendLine();
+      shards.Add(factory);
     }
-
-    return sb.ToString();
   }
 
   /// <summary>
@@ -3239,23 +3219,15 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// <summary>
   /// Generates factory methods for array types (T[]).
   /// </summary>
-  private static string _generateArrayFactories(Assembly assembly, ImmutableArray<ArrayTypeInfo> arrayTypes) {
-    if (arrayTypes.IsEmpty) {
-      return string.Empty;
-    }
-
-    var sb = new System.Text.StringBuilder();
+  private static void _generateArrayFactories(Assembly assembly, ImmutableArray<ArrayTypeInfo> arrayTypes, JsonMetadataShards shards) {
     var snippet = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "ARRAY_TYPE_FACTORY");
 
     foreach (var arrayType in arrayTypes) {
       var factory = snippet
           .Replace(PLACEHOLDER_ELEMENT_TYPE, arrayType.ElementTypeName)
           .Replace(PLACEHOLDER_ELEMENT_UNIQUE_IDENTIFIER, arrayType.ElementUniqueIdentifier);
-      sb.AppendLine(factory);
-      sb.AppendLine();
+      shards.Add(factory);
     }
-
-    return sb.ToString();
   }
 
   /// <summary>
@@ -3375,12 +3347,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_MessageWithDictionaryProperty_GeneratesDictionaryFactoryAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_DictionaryWithNestedGenericValue_GeneratesFactoryAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_MultipleDictionaryProperties_GeneratesAllFactoriesAsync</tests>
-  private static string _generateDictionaryFactories(Assembly assembly, ImmutableArray<DictionaryTypeInfo> dictionaryTypes) {
-    if (dictionaryTypes.IsEmpty) {
-      return string.Empty;
-    }
-
-    var sb = new System.Text.StringBuilder();
+  private static void _generateDictionaryFactories(Assembly assembly, ImmutableArray<DictionaryTypeInfo> dictionaryTypes, JsonMetadataShards shards) {
     var snippet = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "DICTIONARY_TYPE_FACTORY");
 
     foreach (var dictType in dictionaryTypes) {
@@ -3388,11 +3355,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
           .Replace("__KEY_TYPE__", dictType.KeyTypeName)
           .Replace("__VALUE_TYPE__", dictType.ValueTypeName)
           .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, dictType.UniqueIdentifier);
-      sb.AppendLine(factory);
-      sb.AppendLine();
+      shards.Add(factory);
     }
-
-    return sb.ToString();
   }
 
   /// <summary>
@@ -3440,12 +3404,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_MessageWithEnumProperty_DiscoversEnumAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_NestedTypeWithEnumProperty_DiscoversEnumAsync</tests>
-  private static string _generateEnumFactories(Assembly assembly, ImmutableArray<JsonEnumInfo> enumTypes) {
-    if (enumTypes.IsEmpty) {
-      return string.Empty;
-    }
-
-    var sb = new System.Text.StringBuilder();
+  private static void _generateEnumFactories(Assembly assembly, ImmutableArray<JsonEnumInfo> enumTypes, JsonMetadataShards shards) {
     var enumSnippet = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "ENUM_TYPE_FACTORY");
     var nullableEnumSnippet = TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "NULLABLE_ENUM_TYPE_FACTORY");
 
@@ -3454,18 +3413,13 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       var factory = enumSnippet
           .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, enumType.FullyQualifiedName)
           .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, enumType.UniqueIdentifier);
-      sb.AppendLine(factory);
-      sb.AppendLine();
 
       // Nullable enum factory (always generate both - no need to discover which are used as nullable)
       var nullableFactory = nullableEnumSnippet
           .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, enumType.FullyQualifiedName)
           .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, enumType.UniqueIdentifier);
-      sb.AppendLine(nullableFactory);
-      sb.AppendLine();
+      shards.Add(factory + "\n" + nullableFactory);
     }
-
-    return sb.ToString();
   }
 
   // ========================================
@@ -4353,12 +4307,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// <summary>
   /// Generates factory methods for polymorphic base types.
   /// </summary>
-  private static string _generatePolymorphicFactories(Assembly assembly, ImmutableArray<PolymorphicTypeInfo> polymorphicTypes) {
-    if (polymorphicTypes.IsEmpty) {
-      return "";
-    }
-
-    var sb = new System.Text.StringBuilder();
+  private static void _generatePolymorphicFactories(Assembly assembly, ImmutableArray<PolymorphicTypeInfo> polymorphicTypes, JsonMetadataShards shards) {
     var factorySnippet = TemplateUtilities.ExtractSnippet(
         assembly,
         TEMPLATE_SNIPPET_FILE,
@@ -4384,11 +4333,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
           .Replace("__BASE_TYPE__", polyType.BaseTypeName)
           .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier)
           .Replace("__DERIVED_TYPE_REGISTRATIONS__", registrations.ToString());
-      sb.AppendLine(factory);
-      sb.AppendLine();
+      shards.Add(factory);
     }
-
-    return sb.ToString();
   }
 
   /// <summary>

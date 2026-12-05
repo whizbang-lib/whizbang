@@ -22,17 +22,17 @@ public partial class MessageJsonContextGeneratorTests {
   private static partial System.Text.RegularExpressions.Regex _createPropertyNameRegex();
   [System.Text.RegularExpressions.GeneratedRegex(@"CreateProperty<[^>]+>\(\s*options,\s*""Value""")]
   private static partial System.Text.RegularExpressions.Regex _createPropertyValueRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Address\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal JsonTypeInfo<[^>]+> Create_TestApp_Address\(")]
   private static partial System.Text.RegularExpressions.Regex _createAddressFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Person\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal JsonTypeInfo<[^>]+> Create_TestApp_Person\(")]
   private static partial System.Text.RegularExpressions.Regex _createPersonFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_TreeNode\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal JsonTypeInfo<[^>]+> Create_TestApp_TreeNode\(")]
   private static partial System.Text.RegularExpressions.Regex _createTreeNodeFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Employee\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal JsonTypeInfo<[^>]+> Create_TestApp_Employee\(")]
   private static partial System.Text.RegularExpressions.Regex _createEmployeeFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_Department\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal JsonTypeInfo<[^>]+> Create_TestApp_Department\(")]
   private static partial System.Text.RegularExpressions.Regex _createDepartmentFactoryRegex();
-  [System.Text.RegularExpressions.GeneratedRegex(@"private JsonTypeInfo<[^>]+> Create_TestApp_TemplateCreatedEvent\(")]
+  [System.Text.RegularExpressions.GeneratedRegex(@"internal JsonTypeInfo<[^>]+> Create_TestApp_TemplateCreatedEvent\(")]
   private static partial System.Text.RegularExpressions.Regex _createTemplateCreatedEventFactoryRegex();
 
 

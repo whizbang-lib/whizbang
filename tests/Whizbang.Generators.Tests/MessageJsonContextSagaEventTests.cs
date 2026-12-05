@@ -322,7 +322,7 @@ public partial class LandingSaga { }
     // Scoped to the factory body so the concrete type cannot satisfy this by appearing elsewhere
     // in a file that names every message in the assembly.
     var body = context![context.IndexOf(factory + "(JsonSerializerOptions", StringComparison.Ordinal)..];
-    body = body[..body.IndexOf("private JsonTypeInfo", 1, StringComparison.Ordinal)];
+    body = body[..body.IndexOf("return jsonTypeInfo;", StringComparison.Ordinal)];
     await Assert.That(body).Contains("LandingSaga.ItemCompletedEvent")
       .Because("the factory has to name the synthesized event as a derived type, or it resolves "
              + "the interface to nothing");
