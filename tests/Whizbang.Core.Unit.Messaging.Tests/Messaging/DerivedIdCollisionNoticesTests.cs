@@ -4,7 +4,6 @@
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -62,7 +61,7 @@ public class DerivedIdCollisionNoticesTests {
     var logger = new WarningLogger();
     var second = Guid.Parse("0199f0a1-0000-7000-8000-000000000002");
 
-    using (var scope = DerivedIdCollisionNotices.Watch(new NpgsqlConnection(), metrics, logger)) {
+    using (var scope = DerivedIdCollisionNotices.Collect(metrics, logger)) {
       scope.Observe(_notice("outbox", _id));
       scope.Observe("whizbang.fenced");
       scope.Observe(_notice("inbox", second));
@@ -77,7 +76,7 @@ public class DerivedIdCollisionNoticesTests {
 
   [Test]
   public async Task AScope_WithoutMetricsOrLogger_StillKnowsTheIdsAsync() {
-    using var scope = DerivedIdCollisionNotices.Watch(new NpgsqlConnection(), metrics: null, logger: null);
+    using var scope = DerivedIdCollisionNotices.Collect(metrics: null, logger: null);
 
     scope.Observe(_notice("event_store", _id));
 
@@ -88,7 +87,7 @@ public class DerivedIdCollisionNoticesTests {
   public async Task AScope_IsDisposedOnce_AndCountsOnceAsync() {
     var metrics = _metrics();
     using var observer = new CollisionObserver(metrics);
-    var scope = DerivedIdCollisionNotices.Watch(new NpgsqlConnection(), metrics, logger: null);
+    var scope = DerivedIdCollisionNotices.Collect(metrics, logger: null);
     scope.Observe(_notice("outbox", _id));
 
     scope.Dispose();

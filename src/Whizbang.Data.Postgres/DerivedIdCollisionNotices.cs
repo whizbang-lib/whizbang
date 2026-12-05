@@ -63,23 +63,34 @@ public static partial class DerivedIdCollisionNotices {
     return new RefusalScope(connection, metrics, logger);
   }
 
+  /// <summary>
+  /// A scope that watches no connection: it counts and logs what it is handed through <see cref="RefusalScope.Observe"/>,
+  /// as a watched scope does with what its connection raises. The seam that lets the counting be tested without one.
+  /// </summary>
+  /// <param name="metrics">The coordinator's metrics, when registered.</param>
+  /// <param name="logger">The coordinator's logger, when it has one.</param>
+  /// <returns>The scope; dispose it to count and log.</returns>
+  internal static RefusalScope Collect(WorkCoordinatorMetrics? metrics, ILogger? logger) => new(null, metrics, logger);
+
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
     Message = "A derived-id collision was refused at {Store}, not deduplicated: {Refusal}")]
   private static partial void LogRefused(ILogger logger, string store, string refusal);
 
   /// <summary>Collects the refusals a call raises; counts and logs them on dispose.</summary>
   public sealed class RefusalScope : IDisposable {
-    private readonly NpgsqlConnection _connection;
+    private readonly NpgsqlConnection? _connection;
     private readonly WorkCoordinatorMetrics? _metrics;
     private readonly ILogger? _logger;
     private readonly List<(string Store, Guid Id, string Text)> _refusals = [];
     private bool _disposed;
 
-    internal RefusalScope(NpgsqlConnection connection, WorkCoordinatorMetrics? metrics, ILogger? logger) {
+    internal RefusalScope(NpgsqlConnection? connection, WorkCoordinatorMetrics? metrics, ILogger? logger) {
       _connection = connection;
       _metrics = metrics;
       _logger = logger;
-      _connection.Notice += _onNotice;
+      if (_connection is not null) {
+        _connection.Notice += _onNotice;
+      }
     }
 
     /// <summary>A snapshot of the ids refused so far: never a deduplicated republish.</summary>
@@ -101,7 +112,9 @@ public static partial class DerivedIdCollisionNotices {
 
     /// <inheritdoc />
     public void Dispose() {
-      _connection.Notice -= _onNotice;
+      if (_connection is not null) {
+        _connection.Notice -= _onNotice;
+      }
       lock (_refusals) {
         if (_disposed) {
           return;
