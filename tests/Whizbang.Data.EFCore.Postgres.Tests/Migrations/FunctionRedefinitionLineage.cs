@@ -215,7 +215,7 @@ public static partial class FunctionRedefinitionLineage {
   }
 
   private static List<string> _tokens(string text) =>
-    _token().Matches(text).Select(m => m.Value.ToLowerInvariant()).ToList();
+    [.. _token().Matches(text).Select(m => m.Value.ToLowerInvariant())];
 
   private static List<string> _trimPunctuation(IReadOnlyList<string> tokens) {
     var start = 0;
@@ -226,7 +226,7 @@ public static partial class FunctionRedefinitionLineage {
     while (end > start && !_isWord(tokens[end - 1])) {
       end--;
     }
-    return tokens.Skip(start).Take(end - start).ToList();
+    return [.. tokens.Skip(start).Take(end - start)];
   }
 
   private static bool _isWord(string token) => char.IsLetterOrDigit(token[0]) || token[0] == '_';
