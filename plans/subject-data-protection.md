@@ -108,7 +108,7 @@ acquired before serialization or deserialization:
 ## Slices (each one PR, code + docs, strict TDD, wired end to end)
 
 ### S0. Minimal central service hosting the key store (prerequisite)
-Needs its own design plan (`plans/central-service.md`) before code. Questions it must answer:
+Design plan: `plans/central-service.md` (draft for owner review). Questions it answers:
 - Packaging and hosting: a Whizbang host a deployment runs as its own service.
 - **All services call through the central service.** It is the only component that talks to the key
   backend, so services never hold backend credentials, and authorization, audit and erasure have one place.
