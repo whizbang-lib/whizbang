@@ -33,6 +33,8 @@ public enum EventCategory {
   Collective,
   /// <summary>A schedule's occurrences, minted by the database and stored through the outbox chain.</summary>
   Temporal,
+  /// <summary>Events dispatched for a later time (ScheduledFor), stored through the outbox chain once due.</summary>
+  ScheduledLater,
   /// <summary>Ephemeral events (flag 8).</summary>
   Ephemeral,
   /// <summary>Ephemeral events whose earliest body was reaped after it was applied.</summary>
@@ -177,6 +179,9 @@ public sealed class EventCategoryScenario : IAsyncDisposable {
         await EmitAsync(stream, ids, type: LEGACY_EVENT_TYPE);
         await QueueAsync(stream, PERSPECTIVE, ids);
         break;
+      case EventCategory.ScheduledLater:
+        await EmitAsync(stream, ids, scheduledFor: DateTimeOffset.UtcNow.AddMinutes(-1));
+        break;
       case EventCategory.Temporal:
         ids = await ScheduleAsync(stream, count);
         break;
@@ -219,18 +224,22 @@ public sealed class EventCategoryScenario : IAsyncDisposable {
   }
 
   /// <summary>Emits <paramref name="ids"/> in that order onto <paramref name="stream"/> through the outbox chain.</summary>
-  public async Task EmitAsync(Guid stream, Guid[] ids, int flags = 0, string? key = null, string? coalesceGroup = null, string type = EVENT_TYPE) {
+  public async Task EmitAsync(Guid stream, Guid[] ids, int flags = 0, string? key = null, string? coalesceGroup = null, string type = EVENT_TYPE,
+      DateTimeOffset? scheduledFor = null) {
     var instance = (Guid)TrackedGuid.New();
     for (var i = 0; i < ids.Length; i++) {
       await ExecAsync("""
         INSERT INTO wh_outbox
           (message_id, destination, message_type, envelope_type, event_data, metadata,
-           status, attempts, instance_id, lease_expiry, partition_number, stream_id, is_event, flags, created_at, coalesce_group)
+           status, attempts, instance_id, lease_expiry, partition_number, stream_id, is_event, flags, created_at, coalesce_group,
+           scheduled_for)
         VALUES (@id, 'probe-topic', @type, 'env', '{"p":{}}'::jsonb,
                 CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END,
-                1, 0, @inst, NOW() + INTERVAL '5 minutes', 0, @sid, true, @flags, NOW() + make_interval(secs => @n), @group)
+                1, 0, @inst, NOW() + INTERVAL '5 minutes', 0, @sid, true, @flags, NOW() + make_interval(secs => @n), @group,
+                @scheduled)
         """, ("id", ids[i]), ("type", type), ("key", (object?)key ?? DBNull.Value), ("inst", instance), ("sid", stream),
-        ("flags", flags), ("n", (double)i), ("group", (object?)coalesceGroup ?? DBNull.Value));
+        ("flags", flags), ("n", (double)i), ("group", (object?)coalesceGroup ?? DBNull.Value),
+        ("scheduled", scheduledFor is { } at ? at : DBNull.Value));
     }
     await ExecAsync("SELECT _emit_event_store_chain(@ids, NULL::uuid, NULL::timestamptz, NOW(), 10000)", ("ids", ids));
   }

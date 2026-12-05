@@ -61,6 +61,26 @@ public class SequencingByEventCategoryTests : EFCoreTestBase {
       .Because($"{category}: the claim takes the stream's work from its head in version order, never by id");
   }
 
+  [Test]
+  [MethodDataSource(nameof(Categories))]
+  public async Task AStreamsWork_WaitsBehindItsHeadRow_WhileThatRowIsScheduledForLater_LockInAsync(EventCategory category) {
+    // 923: an event is held back while an earlier event of the same perspective is leased or scheduled, so a row put off
+    // to a later time (a retry's backoff, a scheduled replay) keeps the rest of its stream behind it.
+    await using var s = await _scenarioAsync();
+    var stream = await s.ProduceAsync(category);
+    var head = await s.ScalarAsync<Guid>("""
+      SELECT pe.event_id FROM wh_perspective_events pe JOIN wh_event_store es ON es.event_id = pe.event_id
+      WHERE pe.stream_id = @s AND pe.processed_at IS NULL ORDER BY es.version LIMIT 1
+      """, ("s", stream.Stream));
+    await s.ExecAsync("UPDATE wh_perspective_events SET scheduled_for = NOW() + INTERVAL '1 hour' WHERE stream_id = @s AND event_id = @e",
+      ("s", stream.Stream), ("e", head));
+
+    var claimed = await _claimVersionsAsync(s, 100);
+
+    await Assert.That(claimed).IsEmpty()
+      .Because($"{category}: no later event of the stream is applied before its scheduled head");
+  }
+
   // ── #2801: every event keeps the position the replay reads ───────────────────────────────────────────────────
 
   [Test]
