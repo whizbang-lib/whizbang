@@ -3,7 +3,6 @@
 
 using System.Globalization;
 
-#pragma warning disable S2325 // #2615 RED stubs only
 namespace Whizbang.Rules;
 
 /// <summary>
@@ -62,7 +61,14 @@ public sealed record TypeRules(string TypeName) {
   /// <param name="semanticsVersion">A supported rule-semantics version.</param>
   /// <returns>The canonical text, or null when the rules cannot be written in that form (a retired type, before #2329).</returns>
   /// <exception cref="ArgumentOutOfRangeException">The version is not one this release supports.</exception>
-  public string? Canonical(int semanticsVersion) => throw new NotImplementedException("#2615 RED");
+  public string? Canonical(int semanticsVersion) => semanticsVersion switch {
+    RuleSemantics.VERSION => Canonical(),
+    2 => Retired ? null : string.Create(CultureInfo.InvariantCulture,
+      $"type={TypeName};ephemeral={Ephemeral};superseding={Superseding};group={SupersedingGroup};key={SupersedingKey};"
+      + $"terminal={Terminal};end_of_life={EndOfLife};digest_exempt={DigestExempt}"),
+    _ => throw new ArgumentOutOfRangeException(nameof(semanticsVersion), semanticsVersion,
+      "Not a rule-semantics version this release supports."),
+  };
 
   /// <summary>The rules' hash: the first 16 lowercase hex digits of the SHA-256 of <see cref="Canonical()"/>.</summary>
   /// <returns>The hash.</returns>
@@ -75,5 +81,7 @@ public sealed record TypeRules(string TypeName) {
   /// </summary>
   /// <param name="semanticsVersion">A supported rule-semantics version.</param>
   /// <returns>The hash.</returns>
-  public string Hash(int semanticsVersion) => throw new NotImplementedException("#2615 RED");
+  public string Hash(int semanticsVersion) =>
+    RuleHashing.Short(Canonical(semanticsVersion)
+      ?? string.Create(CultureInfo.InvariantCulture, $"type={TypeName};no_form={semanticsVersion}"));
 }

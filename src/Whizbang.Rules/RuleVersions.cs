@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S2325 // #2615 RED stubs only
 namespace Whizbang.Rules;
 
 /// <summary>
@@ -26,6 +25,8 @@ public readonly record struct RuleVersionRange {
   /// <param name="max">The newest version, at least <paramref name="min"/>.</param>
   /// <exception cref="ArgumentOutOfRangeException">The range is empty or starts below version 1.</exception>
   public RuleVersionRange(int min, int max) {
+    ArgumentOutOfRangeException.ThrowIfLessThan(min, 1);
+    ArgumentOutOfRangeException.ThrowIfLessThan(max, min);
     Min = min;
     Max = max;
   }
@@ -39,13 +40,14 @@ public readonly record struct RuleVersionRange {
   /// <summary>Whether <paramref name="version"/> is in the range.</summary>
   /// <param name="version">A version.</param>
   /// <returns>True when it is.</returns>
-  public bool Contains(int version) => throw new NotImplementedException("#2615 RED");
+  public bool Contains(int version) => version >= Min && version <= Max;
 
   /// <summary>The highest version both ranges hold, or null when they share none.</summary>
   /// <param name="other">The other range.</param>
   /// <returns>The highest shared version, or null.</returns>
   public int? HighestSharedWith(RuleVersionRange other) {
-    throw new NotImplementedException("#2615 RED");
+    var highest = Math.Min(Max, other.Max);
+    return highest >= Math.Max(Min, other.Min) ? highest : null;
   }
 
   /// <inheritdoc />
@@ -73,7 +75,9 @@ public sealed record RuleVersionSupport(RuleVersionRange Semantics, RuleVersionR
   /// <summary>The support of a service that runs exactly one version: a peer on a release that advertises no range.</summary>
   /// <param name="version">The one version.</param>
   /// <returns>The support.</returns>
-  public static RuleVersionSupport Exactly(RuleVersion version) => throw new NotImplementedException("#2615 RED");
+  public static RuleVersionSupport Exactly(RuleVersion version) => new(
+    new RuleVersionRange(version.Semantics, version.Semantics),
+    new RuleVersionRange(version.EligibilitySql, version.EligibilitySql));
 
   /// <summary>The newest version on both axes.</summary>
   public RuleVersion Max => new(Semantics.Max, EligibilitySql.Max);
@@ -84,13 +88,18 @@ public sealed record RuleVersionSupport(RuleVersionRange Semantics, RuleVersionR
   /// <summary>Whether both axes of <paramref name="version"/> are supported.</summary>
   /// <param name="version">A version.</param>
   /// <returns>True when it is.</returns>
-  public bool Contains(RuleVersion version) => throw new NotImplementedException("#2615 RED");
+  public bool Contains(RuleVersion version) =>
+    Semantics.Contains(version.Semantics) && EligibilitySql.Contains(version.EligibilitySql);
 
   /// <summary>The highest version both services support, axis by axis, or null when an axis shares none.</summary>
   /// <param name="other">The peer's support.</param>
   /// <returns>The version to compare under, or null.</returns>
   public RuleVersion? HighestSharedWith(RuleVersionSupport other) {
-    throw new NotImplementedException("#2615 RED");
+    ArgumentNullException.ThrowIfNull(other);
+    return Semantics.HighestSharedWith(other.Semantics) is { } semantics
+        && EligibilitySql.HighestSharedWith(other.EligibilitySql) is { } sql
+      ? new RuleVersion(semantics, sql)
+      : null;
   }
 
   /// <inheritdoc />

@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S2325 // #2615 RED stubs only
 namespace Whizbang.Rules;
 
 /// <summary>
@@ -23,7 +22,8 @@ public sealed record RuleStamp(
   /// </summary>
   public RuleVersionSupport EffectiveSupport {
     get {
-      throw new NotImplementedException("#2615 RED");
+      var primary = new RuleVersion(Primary.SemanticsVersion, Primary.EligibilitySqlVersion);
+      return Supported is { } supported && supported.Contains(primary) ? supported : RuleVersionSupport.Exactly(primary);
     }
   }
 
@@ -31,7 +31,10 @@ public sealed record RuleStamp(
   /// <param name="semanticsVersion">A rule-semantics version.</param>
   /// <returns>The hashes, by type name, or null.</returns>
   public IReadOnlyDictionary<string, string>? HashesIn(int semanticsVersion) {
-    throw new NotImplementedException("#2615 RED");
+    if (semanticsVersion == Primary.SemanticsVersion) {
+      return Primary.TypeHashes;
+    }
+    return Forms is not null && Forms.TryGetValue(semanticsVersion, out var hashes) ? hashes : null;
   }
 }
 
@@ -55,6 +58,18 @@ public static class RuleNegotiation {
   /// one whose shared types' rules differ).
   /// </returns>
   public static RulePairVerdict Negotiate(RuleVersionSupport mine, Func<int, RuleSet> myRules, RuleStamp? theirs) {
-    throw new NotImplementedException("#2615 RED");
+    ArgumentNullException.ThrowIfNull(mine);
+    ArgumentNullException.ThrowIfNull(myRules);
+    if (theirs is null) {
+      return new RulePairVerdict(RulePairHaltReason.NoFingerprint, []);
+    }
+    if (mine.HighestSharedWith(theirs.EffectiveSupport) is not { } version
+        || theirs.HashesIn(version.Semantics) is not { } theirHashes) {
+      // No shared version; or a peer that claims the version and sent no hashes in its form, which cannot be compared.
+      return new RulePairVerdict(RulePairHaltReason.NoSharedVersion, []);
+    }
+    var ours = new RuleSet(version.Semantics, version.EligibilitySql, myRules(version.Semantics).TypeHashes);
+    var peer = new RuleSet(version.Semantics, version.EligibilitySql, theirHashes);
+    return ours.CompareWith(peer) with { Negotiated = version };
   }
 }
