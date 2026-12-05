@@ -71,6 +71,33 @@ public class MessageJsonContextShardingTests {
   }
 
   /// <summary>
+  /// The shards are marked compiler-generated, as their lambda and closure classes are, so code that attributes a
+  /// method to the type a developer wrote, by walking out of compiler-generated types, still attributes every factory
+  /// and lambda to the context, as it did when they all lived in the context itself. A consumer's architecture test
+  /// that exempts the serialization context from a rule finds them the same way.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task EveryTypeNestedInTheContext_WalksOutThroughCompilerGeneratedTypesToTheContextAsync() {
+    var image = _image.Value;
+    var context = new AssemblyLoadContext("MessageJsonContextShardingOwner", isCollectible: true);
+    try {
+      var assembly = context.LoadFromStream(new MemoryStream(image.Bytes));
+
+      var owners = assembly.GetTypes()
+        .Where(static t => t.FullName!.StartsWith("ShardingContracts.Generated.MessageJsonContext+", StringComparison.Ordinal))
+        .Select(static t => _outermostWritten(t).FullName!)
+        .Distinct()
+        .ToList();
+
+      await Assert.That(owners).IsEquivalentTo(["ShardingContracts.Generated.MessageJsonContext"])
+        .Because("every shard and lambda class nested in the context is compiler-generated, so it belongs to the context");
+    } finally {
+      context.Unload();
+    }
+  }
+
+  /// <summary>
   /// No generated type, compiler-generated lambda and closure classes included, comes near the runtime's per-type
   /// method limit, and the fixture is large enough that the old single-class shape did.
   /// </summary>
@@ -103,6 +130,15 @@ public class MessageJsonContextShardingTests {
   }
 
   // ------------------------------------------------------------------------------------------
+
+  /// <summary>The type a developer wrote that <paramref name="type"/> belongs to: out through compiler-generated types.</summary>
+  private static Type _outermostWritten(Type type) {
+    while (type.DeclaringType is not null
+           && type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false)) {
+      type = type.DeclaringType;
+    }
+    return type;
+  }
 
   private sealed record GeneratedImage(byte[] Bytes, Dictionary<string, int> MethodsPerType, int TotalLambdaClassMethods);
 
