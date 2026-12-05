@@ -1964,7 +1964,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// closure class the compiler generates for its lambdas, grows with the number of types the assembly carries. A type
   /// heavier than the budget gets a class of its own.
   /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextMethodLimitTests.cs</tests>
+  /// <tests>tests/Whizbang.Generators.Component.Tests/MessageJsonContextMethodLimitTests.cs</tests>
   private static List<List<JsonMessageTypeInfo>> _metadataClasses(ImmutableArray<JsonMessageTypeInfo> types) {
     var classes = new List<List<JsonMessageTypeInfo>>();
     var current = new List<JsonMessageTypeInfo>();
@@ -2214,7 +2214,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// them per message type put two methods per field per type into one compiler-generated closure class, and a
   /// large contracts assembly crossed the CLR's 65,535-methods-per-type limit and failed to load.
   /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextMethodLimitTests.cs</tests>
+  /// <tests>tests/Whizbang.Generators.Component.Tests/MessageJsonContextMethodLimitTests.cs</tests>
   private static string _generateMessageEnvelopeFactories(Assembly assembly) {
     var sb = new StringBuilder();
 

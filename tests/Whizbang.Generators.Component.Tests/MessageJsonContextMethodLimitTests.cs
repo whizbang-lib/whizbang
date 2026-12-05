@@ -7,6 +7,9 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Whizbang.Generators.Tests;
 
@@ -19,6 +22,10 @@ namespace Whizbang.Generators.Tests;
 /// count of every type in it, pin what an envelope field costs to a constant, and round-trip every envelope through
 /// the loaded context to show the wire is unchanged.
 /// </summary>
+/// <remarks>
+/// Component: the round trip runs on a thread of its own with a 1 MB stack (docs/TEST-PROJECTS.md). The whole class
+/// lives here because its tests share one compile of the large set, which takes minutes.
+/// </remarks>
 [Category("SourceGenerators")]
 [Category("JsonSerialization")]
 public class MessageJsonContextMethodLimitTests {

@@ -4,7 +4,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <WhizbangTestTags>Component</WhizbangTestTags>
-    <!-- Component: generator tests that read and write the real file system (temporary docs folders and code-docs maps), in one process with no external infrastructure. The unit tests stay in Whizbang.Generators.Tests (docs/TEST-PROJECTS.md). -->
+    <!-- Component: generator tests that read and write the real file system (temporary docs folders and code-docs maps) or run generated code on a thread of their own, in one process with no external infrastructure. The unit tests stay in Whizbang.Generators.Tests (docs/TEST-PROJECTS.md). -->
     <WhizbangTestType>Component</WhizbangTestType>
     <!-- Enable viewing generated files -->
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
