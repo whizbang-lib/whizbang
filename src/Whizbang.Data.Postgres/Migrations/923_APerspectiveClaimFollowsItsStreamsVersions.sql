@@ -24,7 +24,8 @@
 --              over pending rows, built concurrently after the migrations (ConcurrentIndexBuild), and each replaces the
 --              index it supersedes once it is valid: idx_perspective_stream_pending (161), idx_perspective_event_order (009,
 --              a duplicate of the unique key uq_perspective_event) and idx_perspective_event_urgency (157). The queue keeps
---              its index count. Until the walk's and the probe's are valid (a catalog check per call) the claim keeps
+--              its index count. Until the walk's and the probe's are valid (read from the catalog once per session, then
+--              kept by the indexes' ids in a session setting) the claim keeps
 --              566's query unchanged: the new shape without them would read each selected stream whole and each probe
 --              every row of its perspective, the cost of the depth, and a deep queue (a bulk load) is when maintenance,
 --              which builds them, may wait.
@@ -103,14 +104,29 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_perspective_events(
 DECLARE
   -- 566 (#2554, #2555): the service's switch, read once: on, the partition ownership table alone decides.
   v_map BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map();
-  -- 923 (#2800): whether the walk's and the probe's indexes are built and valid (see below).
-  v_ordered BOOLEAN := (
-    SELECT count(*) = 2
-    FROM pg_catalog.pg_index i
-    WHERE i.indexrelid IN (to_regclass('__SCHEMA__.idx_perspective_stream_order'),
-                           to_regclass('__SCHEMA__.idx_perspective_stream_probe'))
-      AND i.indisvalid AND i.indisready);
+  -- 923 (#2800): whether the walk's and the probe's indexes are built and valid (see below). The two names are resolved
+  -- on every call (a cached relation lookup each, well under a microsecond), so a dropped index is never trusted. Their
+  -- validity is read from the catalog once per session and kept as the pair of index ids in a session setting: a valid
+  -- index stays valid until something drops it, and one rebuilt under its name is a new id, which is checked afresh. A
+  -- pair not yet valid is not kept, so the next call sees the build finish. The setting is per server session, so a
+  -- pooled connection shares it only with sessions of the same database, where the same ids mean the same indexes.
+  v_order REGCLASS := to_regclass('__SCHEMA__.idx_perspective_stream_order');
+  v_probe REGCLASS := to_regclass('__SCHEMA__.idx_perspective_stream_probe');
+  v_ready_key TEXT := '|' || v_order::OID::TEXT || ':' || v_probe::OID::TEXT || '|';
+  v_ordered BOOLEAN := strpos(COALESCE(current_setting('whizbang.claim_stream_order_ready', TRUE), ''), v_ready_key) > 0;
 BEGIN
+  IF v_ready_key IS NOT NULL AND NOT COALESCE(v_ordered, FALSE) THEN
+    v_ordered := (
+      SELECT count(*) = 2
+      FROM pg_catalog.pg_index i
+      WHERE i.indexrelid IN (v_order, v_probe)
+        AND i.indisvalid AND i.indisready);
+    IF v_ordered THEN
+      PERFORM set_config('whizbang.claim_stream_order_ready',
+        COALESCE(current_setting('whizbang.claim_stream_order_ready', TRUE), '') || v_ready_key, FALSE);
+    END IF;
+  END IF;
+  v_ordered := COALESCE(v_ordered, FALSE);
   -- 923 (#2800): the stream-order shape needs its two indexes, which are built concurrently after the migrations
   -- (ConcurrentIndexBuild). Without them its walk would read and sort each selected stream whole and each ordering probe
   -- would read every row of its perspective on the stream: the cost of the depth, which a deep queue (a bulk load, when
