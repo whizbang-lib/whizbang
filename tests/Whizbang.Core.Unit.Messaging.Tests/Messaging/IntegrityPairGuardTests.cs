@@ -21,15 +21,18 @@ namespace Whizbang.Core.Tests.Messaging;
 /// sent none, reports the halt once (log and metric), alerts once the halt passes the threshold, and resumes on its own.
 /// </summary>
 [Category("Messaging")]
-public class IntegrityPairGuardTests {
+public partial class IntegrityPairGuardTests {
   private const string PEER = "orders-svc";
   private const string SHARED = "Contracts.OrderPlaced";
 
+  /// <summary>Rules whose hashes are the same in every semantics form, so these tests compare versions only.</summary>
   private sealed class Rules(params (string Type, string Hash)[] types) : IRuleFingerprintSource {
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) {
+    public RuleVersionSupport Supported => RuleVersionSupport.Current;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
       var all = types.ToDictionary(t => t.Type, t => t.Hash, StringComparer.Ordinal);
       var wanted = eventTypes is null ? all.Keys.ToHashSet(StringComparer.Ordinal) : eventTypes.Select(RuleTypeName.Of).ToHashSet(StringComparer.Ordinal);
-      return new RuleSet(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION,
+      return new RuleSet(semanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION,
         all.Where(t => wanted.Contains(t.Key)).ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal));
     }
   }
@@ -115,21 +118,23 @@ public class IntegrityPairGuardTests {
       new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED] = "a" }));
 
   /// <summary>
-  /// #2588 (maintainer's decision on D2): all instances of one service deploy together, different services may not, so
-  /// two services on different rules versions are an expected state until both upgrade. The pair still compares nothing
-  /// (it is paused, so no false mismatch), but the pause is a Warning with its own metric, never the Error and the
-  /// Critical alert of a real halt; it ends with the first message from the upgraded peer.
+  /// #2588 (maintainer's decision on D2), #2615 (owner decision N5): all instances of one service deploy together,
+  /// different services may not. Since #2615 two services on different versions compare under the highest they share;
+  /// two that share none (a peer below this release's floor, or one whose floor is above this release) are an expected
+  /// state until one upgrades. The pair compares nothing (it is paused, so no false mismatch), but the pause is a
+  /// Warning with its own metric, never the Error and the Critical alert of a real halt; it ends with the first message
+  /// from the upgraded peer.
   /// </summary>
   [Test]
-  [Arguments(0, -1)]
-  [Arguments(-1, 0)]
-  public async Task Admit_APeerOnAnotherRulesVersion_IsPausedWithAWarning_NotHaltedAsync(int semanticsDelta, int sqlDelta) {
+  [Arguments(RuleSemantics.MIN_VERSION - 1, RuleSemantics.ELIGIBILITY_SQL_VERSION, "the peer must upgrade")]
+  [Arguments(RuleSemantics.VERSION + 1, RuleSemantics.ELIGIBILITY_SQL_VERSION + 1, "this service must upgrade")]
+  public async Task Admit_APeerSharingNoRulesVersion_IsPausedWithAWarning_NotHaltedAsync(int semantics, int sql, string whoUpgrades) {
     var (guard, log, _, services) = _guard(new Rules((SHARED, "a")));
     await using var owned = services;
     var factory = services.GetRequiredService<IMeterFactory>();
     using var pauses = new Recorder<long>(factory, "whizbang.stream_integrity.pair_rules_version_pauses");
     using var halts = new Recorder<long>(factory, "whizbang.stream_integrity.pair_halts");
-    var olderPeer = _peerOnRules(RuleSemantics.VERSION + semanticsDelta, RuleSemantics.ELIGIBILITY_SQL_VERSION + sqlDelta);
+    var olderPeer = _peerOnRules(semantics, sql);
 
     var paused = guard.Admit(PEER, IntegrityPairSide.Consumer, olderPeer);
     _ = guard.Admit(PEER, IntegrityPairSide.Consumer, olderPeer);
@@ -141,9 +146,10 @@ public class IntegrityPairGuardTests {
     await Assert.That(log.Entries.Any(e => e.Level >= LogLevel.Error)).IsFalse()
       .Because("an expected state between services that deploy separately is not an error");
     var warning = log.Entries.Single(e => e.Level == LogLevel.Warning).Message;
-    await Assert.That(warning).Contains("paused").And.Contains("rules version")
-      .And.Contains($"eligibility SQL {RuleSemantics.ELIGIBILITY_SQL_VERSION}")
-      .Because("the operator sees which side runs which rules version, once per pause");
+    await Assert.That(warning).Contains("paused").And.Contains("rules version").And.Contains("no_shared_version")
+      .And.Contains(RuleVersionSupport.Current.ToString()).And.Contains($"semantics {semantics}, eligibility SQL {sql}")
+      .And.Contains(whoUpgrades)
+      .Because("the operator sees which versions each side supports, and which one must upgrade, once per pause");
     await Assert.That(log.Entries[^1].Level).IsEqualTo(LogLevel.Information).Because("the resumption is logged");
     var counted = pauses.GetMeasurementSnapshot();
     await Assert.That(counted.Count).IsEqualTo(1);
@@ -158,7 +164,7 @@ public class IntegrityPairGuardTests {
     var factory = services.GetRequiredService<IMeterFactory>();
     using var pauseAlerts = new Recorder<long>(factory, "whizbang.stream_integrity.pair_rules_version_pause_alerts");
     using var haltAlerts = new Recorder<long>(factory, "whizbang.stream_integrity.pair_halt_alerts");
-    var olderPeer = _peerOnRules(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION - 1);
+    var olderPeer = _peerOnRules(RuleSemantics.MIN_VERSION - 1, RuleSemantics.ELIGIBILITY_SQL_VERSION);
     _ = guard.Admit(PEER, IntegrityPairSide.Origin, olderPeer);
 
     time.Advance(TimeSpan.FromMinutes(30));
@@ -178,7 +184,7 @@ public class IntegrityPairGuardTests {
   public async Task Admit_APauseOnAGuardWithoutMetrics_StillWarnsAndAlertsOnceAsync() {
     var (guard, log, time, services) = _guard(new Rules((SHARED, "a")), TimeSpan.FromMinutes(30), withMetrics: false);
     await using var owned = services;
-    var olderPeer = _peerOnRules(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION - 1);
+    var olderPeer = _peerOnRules(RuleSemantics.MIN_VERSION - 1, RuleSemantics.ELIGIBILITY_SQL_VERSION);
     var paused = guard.Admit(PEER, IntegrityPairSide.Origin, olderPeer);
 
     time.Advance(TimeSpan.FromMinutes(30));
@@ -196,7 +202,7 @@ public class IntegrityPairGuardTests {
     var (guard, _, _, services) = _guard(new Rules((SHARED, "a")));
     await using var owned = services;
     using var state = new Recorder<long>(services.GetRequiredService<IMeterFactory>(), "whizbang.stream_integrity.pair_state");
-    _ = guard.Admit("paused-peer", IntegrityPairSide.Consumer, _peerOnRules(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION - 1));
+    _ = guard.Admit("paused-peer", IntegrityPairSide.Consumer, _peerOnRules(RuleSemantics.MIN_VERSION - 1, RuleSemantics.ELIGIBILITY_SQL_VERSION));
     _ = guard.Admit("halted-peer", IntegrityPairSide.Consumer, _peer((SHARED, "b")));
 
     state.RecordObservableInstruments();
@@ -228,7 +234,8 @@ public class IntegrityPairGuardTests {
       .Because("a package version on the wire would pause every ordinary upgrade; the rules versions are what is compared");
   }
 
-  private static readonly string[] _ruleFingerprintFields = ["ELIGIBILITYSQLVERSION", "FINGERPRINT", "SEMANTICSVERSION", "TYPES"];
+  // #2615: Forms is written even when empty; the range fields are null on a stamp built from a rule set alone, and left out.
+  private static readonly string[] _ruleFingerprintFields = ["ELIGIBILITYSQLVERSION", "FINGERPRINT", "FORMS", "SEMANTICSVERSION", "TYPES"];
 
   [Test]
   public async Task Admit_ADifferentSharedType_HaltsWithOneErrorNamingBothSidesAndTheTypeAsync() {
@@ -246,7 +253,7 @@ public class IntegrityPairGuardTests {
     var (level, message) = log.Entries.Single();
     await Assert.That(level).IsEqualTo(LogLevel.Error).Because("a halt is reported once, not per message");
     await Assert.That(message).Contains(PEER).And.Contains(SHARED).And.Contains("type_rules")
-      .And.Contains(peer.Fingerprint).And.Contains(guard.Stamp([SHARED]).Fingerprint);
+      .And.Contains(peer.Fingerprint).And.Contains(guard.StampFor(PEER, IntegrityPairSide.Origin, [SHARED]).Fingerprint);
     var halts = collector.GetMeasurementSnapshot();
     await Assert.That(halts.Count).IsEqualTo(1);
     await Assert.That(halts[0].Tags["reason"]).IsEqualTo("type_rules");
@@ -345,9 +352,9 @@ public class IntegrityPairGuardTests {
 
     await Assert.That(IntegrityPairGuard.Resolve(empty)).IsSameReferenceAs(IntegrityPairGuard.Fallback);
     await Assert.That(IntegrityPairGuard.Resolve(registered)).IsSameReferenceAs(guard);
-    await Assert.That(IntegrityPairGuard.Fallback.Admit(PEER, IntegrityPairSide.Origin, IntegrityPairGuard.Fallback.Stamp([SHARED])).IsAgreed).IsTrue();
+    await Assert.That(IntegrityPairGuard.Fallback.Admit(PEER, IntegrityPairSide.Origin, IntegrityPairGuard.Fallback.StampFor(PEER, IntegrityPairSide.Origin, [SHARED])).IsAgreed).IsTrue();
     await Assert.That(Enum.GetValues<RulePairHaltReason>().Select(IntegrityPairGuard.ReasonTag))
-      .IsEquivalentTo(["none", "no_fingerprint", "semantics_version", "eligibility_sql_version", "type_rules"]);
+      .IsEquivalentTo(["none", "no_fingerprint", "semantics_version", "eligibility_sql_version", "type_rules", "no_shared_version"]);
     await Assert.That(() => new IntegrityPairGuard(new Rules(), null!, NullLogger<IntegrityPairGuard>.Instance)).Throws<ArgumentNullException>();
     await Assert.That(() => guard.Admit(null!, IntegrityPairSide.Origin, null)).Throws<ArgumentNullException>();
   }
@@ -378,7 +385,7 @@ public class IntegrityPairGuardTests {
     await Assert.That(provider.GetRequiredService<IRuleFingerprintSource>()).IsTypeOf<CatalogRuleFingerprintSource>();
     var guard = provider.GetRequiredService<IntegrityPairGuard>();
     await Assert.That(IntegrityPairGuard.Resolve(provider)).IsSameReferenceAs(guard);
-    await Assert.That(guard.Stamp(null).SemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
+    await Assert.That(guard.StampFor(PEER, IntegrityPairSide.Consumer, null).SemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
   }
 
   /// <summary>Without a catalog registered at all, the source knows no type and still stamps both versions.</summary>

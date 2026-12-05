@@ -222,6 +222,8 @@ public static class ServiceCollectionExtensions {
         connectionString,
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PerspectiveStreamLockOptions>>(),
         sp.GetService<ILogger<DapperPerspectiveStreamLocker>>()));
+    // #2788: a rebuild in place of a perspective that never shows a stale order holds the streams it rewrites.
+    services.TryAddSingletonOverNullDefault<IPerspectiveRebuildHolds>(_ => new DapperPerspectiveRebuildHolds(connectionString));
 
     services.DecorateEventStoreWithSyncTracking();
 
@@ -408,6 +410,8 @@ public static class ServiceCollectionExtensions {
         connectionString,
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PerspectiveStreamLockOptions>>(),
         sp.GetService<ILogger<DapperPerspectiveStreamLocker>>()));
+    // #2788: a rebuild in place of a perspective that never shows a stale order holds the streams it rewrites.
+    services.TryAddSingletonOverNullDefault<IPerspectiveRebuildHolds>(_ => new DapperPerspectiveRebuildHolds(connectionString));
 
     // TURNKEY: Wrap IEventStore with sync tracking decorator
     // This enables perspective synchronization by tracking emitted events
@@ -652,6 +656,12 @@ public static class ServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, RetiredEventTypePurgeStep>(
       RetiredEventTypePurgeStep.FromServices));
     // #2601: the maintenance step that removes the cursors, queued rows and snapshots of perspectives no service runs.
+    // #2811: the maintenance step that queues the work carrying a rewind flag no queued work carries.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.FlaggedRewindCarryStep>(
+      global::Whizbang.Core.Workers.FlaggedRewindCarryStep.FromServices));
+    // #2810, Transitional: remove before 1.0. The one-time replay-order catch-up (declares by default, capped per pass).
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReplayOrderCatchUpStep>(
+      ReplayOrderCatchUpStep.FromServices));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, UnregisteredPerspectiveCleanupStep>(
       UnregisteredPerspectiveCleanupStep.FromServices));
     // #2116: the maintenance step that re-attributes stored events recorded under an origin that does not own their type.
@@ -839,12 +849,17 @@ public static class ServiceCollectionExtensions {
   /// <docs>operations/dead-letter-queue/recovery</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveRestoreRedriveTests.cs:AddWhizbangPostgres_AnAwaitingRestoreDeadLetter_IsRedrivenThroughTheOutbox_OnceItsRestoreCompletesAsync</tests>
   internal static void _addDeadLetterRecoveryService(IServiceCollection services, string connectionString) =>
-    services.TryAddScoped<IDeadLetterRecoveryService>(sp =>
-      new Whizbang.Data.Postgres.PostgresDeadLetterRecoveryService(
+    services.TryAddScoped<IDeadLetterRecoveryService>(sp => {
+      var recovery = new Whizbang.Data.Postgres.PostgresDeadLetterRecoveryService(
         async ct => await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false),
         ownsConnection: true,
         // This driver's SQL names the framework's objects bare and reaches them through the connection's search path.
         static name => name,
         sp.GetService<WorkCoordinatorGate>(),
-        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount));
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount);
+      // #2832: a recovery refused again as a derived-id collision is counted and logged like any other refusal.
+      recovery.ReportCollisionsTo(sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
+        sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope>>());
+      return recovery;
+    });
 }

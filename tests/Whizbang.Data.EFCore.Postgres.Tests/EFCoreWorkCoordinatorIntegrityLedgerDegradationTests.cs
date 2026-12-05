@@ -369,6 +369,29 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task IntegrityProveRecheckWindow_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_prove_recheck_window");
+
+    var outcome = await ((IWorkCoordinator)_build(ctx)).IntegrityProveRecheckWindowAsync(
+      new IntegrityRecheckWindowProof { OriginServiceId = _originId, Since = 0, Through = 300 });
+
+    await Assert.That(outcome).IsNull().Because("a failed proof moves nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityProveRecheckWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityProveRecheckWindowAsync(
+        new IntegrityRecheckWindowProof { OriginServiceId = _originId, Since = 0, Through = 300 }, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityRecordBundleAnswer_MismatchedArrays_AreRefusedAsync() {
     await using var ctx = CreateDbContext();
 

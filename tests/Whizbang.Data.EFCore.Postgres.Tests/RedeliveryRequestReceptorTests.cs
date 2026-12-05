@@ -53,7 +53,7 @@ public partial class RedeliveryRequestReceptorTests {
     var typeFilter = new List<string> { "Contracts.ProbeHappened" };
     var streamFilter = new List<Guid> { streamId };
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       TenantScope = "tenant-a",
       EventTypes = typeFilter,
       StreamIds = streamFilter,
@@ -103,7 +103,7 @@ public partial class RedeliveryRequestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       MaxEvents = 50_000,
       RequesterService = "svc",
       Topic = "t"
@@ -113,7 +113,7 @@ public partial class RedeliveryRequestReceptorTests {
                "(SelectPageSize defaults above this cap, so the first page IS the cap).");
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       MaxEvents = null,
       RequesterService = "svc",
       Topic = "t"
@@ -142,7 +142,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "svc", Topic = "t" });
 
     // Memory bound: every select asked for at most one page.
     foreach (var request in coordinator.Requests) {
@@ -174,7 +174,7 @@ public partial class RedeliveryRequestReceptorTests {
 
     // A builds: it holds the gate and parks inside its select.
     var taskA = _handleAsync(receptor, new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       EventTypes = ["A"],
       RequesterService = "svc-a",
       Topic = "t"
@@ -184,7 +184,7 @@ public partial class RedeliveryRequestReceptorTests {
 
     // B arrives while A builds: it waits at the gate, and its select has not begun.
     var taskB = _handleAsync(receptor, new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       EventTypes = ["B"],
       RequesterService = "svc-b",
       Topic = "t"
@@ -212,7 +212,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "svc", Topic = "t" });
 
     await Assert.That(transport.Published.Count).IsEqualTo(1)
       .Because("#2703: a request is always answered; nothing selected is an empty answer, never silence");
@@ -237,7 +237,7 @@ public partial class RedeliveryRequestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     // Must not throw — a host without the re-delivery infrastructure ignores the command.
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "svc", Topic = "t" });
 
     await Assert.That(transport.Published).IsEmpty()
       .Because("an origin that cannot select anything has nothing to repair with — it must ignore the "
@@ -314,7 +314,7 @@ public partial class RedeliveryRequestReceptorTests {
   // ── helpers / fakes ─────────────────────────────────────────────────────
 
   private static RequestRedeliveryCommand _request(Guid streamId) => new() {
-    RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     TenantScope = "tenant-a",
     EventTypes = ["Contracts.ProbeHappened"],
     StreamIds = [streamId],
@@ -604,7 +604,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, transport, new CaptureSerializer(), "orders-svc", metrics);
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "Orders-Svc", Topic = "inbox", StateOnly = true });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "Orders-Svc", Topic = "inbox", StateOnly = true });
     listener.RecordObservableInstruments();
 
     await Assert.That(coordinator.Requests).IsEmpty()
@@ -620,7 +620,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, transport, new CaptureSerializer(), "orders-svc");
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "orders-svc", Topic = "inbox", StateOnly = true });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "orders-svc", Topic = "inbox", StateOnly = true });
 
     await Assert.That(coordinator.Requests).IsEmpty();
     await Assert.That(transport.Published).IsEmpty();
@@ -632,7 +632,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, new CaptureTransport(), new CaptureSerializer(), "orders-svc");
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "damaged-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "damaged-svc", Topic = "inbox" });
 
     await Assert.That(coordinator.Requests[0].AuthoredBy).IsEqualTo("orders-svc")
       .Because("the bundle names this service as origin, so it may carry only events this service wrote");
@@ -656,7 +656,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, transport, serializer, "orders-svc", ownedDomains: "App.Contracts.Orders");
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "damaged-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "damaged-svc", Topic = "inbox" });
 
     await Assert.That(serializer.Captured.SelectMany(c => c.Payload.InnerEventIds)).IsEquivalentTo([owned])
       .Because("events of a type this service does not own were authored elsewhere; receivers refuse them (#1844)");
@@ -686,7 +686,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       StreamIds = [stream],
       EventIds = [missing],
       FromCommitSequence = 0,
@@ -713,7 +713,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       StreamIds = [named, unnamed],
       EventIds = [e1, TrackedGuid.New().Value],
       FromCommitSequence = 0,
@@ -741,7 +741,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       StreamIds = [stream],
       EventIds = [e1],
       RequesterService = "damaged-svc",
@@ -762,7 +762,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       EventIds = [e1, TrackedGuid.New().Value],
       RequesterService = "damaged-svc",
       Topic = "events-topic",

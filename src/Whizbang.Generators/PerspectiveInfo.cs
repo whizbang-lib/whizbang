@@ -64,7 +64,8 @@ internal sealed record PerspectiveInfo(
     bool IsOverwriteOnly = false,
     EquatableArray<string>? OverwriteDecisiveEventTypes = null,
     string? InterfaceName = null,
-    int WriteMode = -1
+    int WriteMode = -1,
+    int OrderGuarantee = -1
 );
 
 /// <summary>

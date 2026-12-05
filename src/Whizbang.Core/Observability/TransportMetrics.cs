@@ -109,6 +109,25 @@ public sealed class TransportMetrics {
   /// <summary>Currently active transport subscriptions.</summary>
   public PassiveCounter<int> ActiveSubscriptions { get; }
 
+  // Connection recovery
+
+  /// <summary>
+  /// Connection recoveries run: each replaces every live subscription of the consumer after its transport reported a
+  /// lost connection (#2826).
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs:ManySimultaneousConnectionErrors_RunExactlyOneRecovery_AndKeepEachSubscriptionsRetryAttemptsAsync</tests>
+  public PassiveCounter<long> ConnectionRecoveries { get; }
+
+  /// <summary>
+  /// Connection recoveries asked for and skipped, tagged by <c>reason</c>: <c>in_flight</c> while another recovery runs,
+  /// <c>cooldown</c> within <see cref="Resilience.SubscriptionResilienceOptions.ConnectionRecoveryCooldown"/> of the
+  /// last one (#2826). A steady rate means the transport keeps reporting connection errors.
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs:ConnectionErrorWithinTheCooldown_IsSuppressed_AndOneAfterTheCooldownRunsAsync</tests>
+  public PassiveCounter<long> ConnectionRecoveriesSuppressed { get; }
+
   // Event store
 
   /// <summary>AppendAsync latency.</summary>
@@ -172,6 +191,13 @@ public sealed class TransportMetrics {
     InboxBatchFlushes = meter.CreatePassiveCounter<long>("whizbang.transport.inbox.batch.flushes", description: "Total inbox batch flushes");
 
     ActiveSubscriptions = meter.CreatePassiveUpDownCounter<int>("whizbang.transport.active_subscriptions", description: "Currently active transport subscriptions");
+
+    ConnectionRecoveries = meter.CreatePassiveCounter<long>(
+      "whizbang.transport.connection_recoveries",
+      description: "Connection recoveries run (every live subscription replaced)");
+    ConnectionRecoveriesSuppressed = meter.CreatePassiveCounter<long>(
+      "whizbang.transport.connection_recoveries_suppressed",
+      description: "Connection recoveries skipped because one was running or had just finished (tagged by reason)");
 
     EventStoreAppendDuration = meter.CreateHistogram<double>("whizbang.event_store.append.duration", "ms", "AppendAsync latency");
     EventStoreQueryDuration = meter.CreateHistogram<double>("whizbang.event_store.query.duration", "ms", "GetEventsBetweenPolymorphicAsync latency");

@@ -993,7 +993,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = result.MessageId,
             Destination = row.Destination
           });
-          await _completionChannel.EnqueueAsync(result.MessageId, ct);
+          await _completionChannel.EnqueueAsync(result.MessageId, _sentWithoutPosition(row), ct);
           _markPublished(row);
         } else {
           _markStreamFailed(row);
@@ -1110,7 +1110,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         Destination = row.Destination
       });
-      await _completionChannel.EnqueueAsync(row.MessageId, ct);
+      await _completionChannel.EnqueueAsync(row.MessageId, _sentWithoutPosition(row), ct);
       _markPublished(row);
       return true;
     }
@@ -1407,6 +1407,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     return true;
   }
 
+  // #2825: whether the envelope _toOutboxWork built for this row carries no commit sequence: an event whose row was
+  // fetched before the stamper reached it (and not received with its origin's). The completion records it, so a stamp
+  // that lands before the completion does not leave the event marked as published with its sequence.
+  private static bool _sentWithoutPosition(OutboxBatchRow row) =>
+    row.IsEvent && (row.OriginCommitSequence ?? row.CommitSequence) is null;
+
   private OutboxWork _toOutboxWork(OutboxBatchRow row) {
     var typeInfo = _jsonOptions.GetTypeInfo(typeof(MessageEnvelope<JsonElement>));
     var envelope = JsonSerializer.Deserialize(row.EventData, typeInfo) as IMessageEnvelope<JsonElement>
@@ -1444,6 +1450,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         // for an event held until stamped, so the normal flow puts nothing new on the wire.
         PredecessorCommitSequence = row.PredecessorCommitSequence,
         PredecessorType = row.PredecessorEventType,
+        // #2800: the version the origin appended the event at, stamped or not, so an event published before its stamp
+        // still goes out with a position.
+        SourceStreamVersion = row.OriginStreamVersion,
         Priority = priority,
         // A directed or state-only envelope stays so through the publish rebuild; dropping Target here
         // would broadcast a point-to-point message, and dropping StateOnly would re-fire triggers.

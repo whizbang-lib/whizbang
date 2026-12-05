@@ -88,7 +88,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private const string STAGED_COLUMNS =
     "event_id, stream_id, version, event_type, event_data::text, metadata::text, scope::text, aggregate_id, aggregate_type, " +
-    "created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order";
+    "created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, " +
+    "derivation_fingerprint";
 
   private readonly PostgresArchiveConnection _database;
   private readonly IArchiveObjectStore _objects;
@@ -620,6 +621,11 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// (<c>wh_record_archived_event_positions</c>, under the stream's lock), and the object is marked indexed whether it held
   /// such an event or not, so it is read once. Only objects of <see cref="ConfiguredLocation"/> are read; a database that
   /// never wrote there reads nothing. An object a restore or delete removed meanwhile records nothing and is not counted.
+  /// The same read also records, for an object listed before migration 908 (<c>carried_indexed</c> false), the received
+  /// events it holds without an origin position, which a cut carried before cuts recorded them (#2727,
+  /// <c>wh_record_archived_carried_events</c>): once every object of the stream is read they go into
+  /// <c>wh_unplaced_carried_events</c> by 801's rule, and the position fill places them into their windows. An object
+  /// that owes both is read once.
   /// </summary>
   /// <remarks>
   /// The calls walk the unindexed objects in order from where the previous call stopped, and start over once a call reaches
@@ -635,6 +641,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AnUnreadableObject_IsCounted_NotMarkedIndexed_DoesNotHoldBackTheRest_AndIsReadAgainNextLapAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Index_AFailedReadUnderShutdown_IsNotCounted_AndStopsTheCycleAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchivedCarriedEventsTests.cs</tests>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-without-a-position-are-placed</docs>
   public async Task<int> IndexArchivedPositionsAsync(int maxObjects, CancellationToken cancellationToken = default) =>
     (await IndexArchivedPositionsBatchAsync(maxObjects, cancellationToken).ConfigureAwait(false)).Indexed;
 
@@ -642,15 +650,16 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // the next read). The maintenance step reads batches until a pass ends or its time budget is spent (#2708).
   internal async Task<(int Indexed, bool PassEnded)> IndexArchivedPositionsBatchAsync(int maxObjects, CancellationToken cancellationToken) {
     ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
-    var due = new List<(Guid Stream, ManifestRow Row)>();
+    var due = new List<DueObject>();
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
         return (0, true);
       }
       var after = _indexAfter;
+      // #2727: the walk also reads the objects whose carried events are not recorded yet, each once for whatever it owes.
       await using var command = new NpgsqlCommand(
-        "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256 " +
-        $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND NOT positions_indexed " +
+        "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256, positions_indexed, carried_indexed " +
+        $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND (NOT positions_indexed OR NOT carried_indexed) " +
         (after is null ? string.Empty : "AND (stream_id, first_version) > ($3, $4) ") +
         "ORDER BY stream_id, first_version LIMIT $2", connection);
       command.Parameters.AddWithValue(location);
@@ -661,40 +670,88 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       }
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        due.Add((reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
-          reader.GetInt64(5), reader.GetString(6), location, Recorded: null)));
+        due.Add(new DueObject(reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
+          reader.GetInt64(5), reader.GetString(6), location, Recorded: null), PositionsOwed: !reader.GetBoolean(7), CarriedOwed: !reader.GetBoolean(8)));
       }
     }
     // The walk's next start: past the last object listed, or the beginning once the listing reached the end.
     var passEnded = due.Count < maxObjects;
     _indexAfter = passEnded ? null : new IndexCursor(due[^1].Stream, due[^1].Row.FirstVersion);
     var indexed = 0;
-    foreach (var (stream, row) in due) {
+    foreach (var item in due) {
       IReadOnlyList<ArchiveChunkLine> lines;
       try {
-        lines = await _downloadAsync(stream, row, cancellationToken).ConfigureAwait(false);
+        lines = await _downloadAsync(item.Stream, item.Row, cancellationToken).ConfigureAwait(false);
       } catch (Exception ex) when (!cancellationToken.IsCancellationRequested) {
         Metrics?.PositionIndexObjectsUnreadable.Add(1);
-        LogPositionIndexUnreadable(_logger, row.RelativePath, stream, ex);
+        LogPositionIndexUnreadable(_logger, item.Row.RelativePath, item.Stream, ex);
         continue;
       }
-      var written = lines
-        .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
-        .ToList();
       await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-      await using var record = new NpgsqlCommand(
-        $"SELECT {_prefix}wh_record_archived_event_positions($1, $2, $3, $4, $5, $6)", connection);
-      record.Parameters.AddWithValue(stream);
-      record.Parameters.AddWithValue(row.FirstVersion);
-      record.Parameters.AddWithValue(written.ConvertAll(l => l.EventId).ToArray());
-      record.Parameters.AddWithValue(written.ConvertAll(l => l.CommitSequence!.Value).ToArray());
-      record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = written.ConvertAll(l => l.Scope).ToArray() });
-      record.Parameters.AddWithValue(written.ConvertAll(l => l.EventType).ToArray());
-      if (await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true) {
+      var positions = item.PositionsOwed && await _recordPositionsAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
+      var carried = item.CarriedOwed && await _recordCarriedAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
+      if (positions || carried) {
         indexed++;
       }
     }
     return (indexed, passEnded);
+  }
+
+  // #2727: the objects of the configured location the read-back still has to read, for the remaining gauge; none when
+  // this database never wrote there. A count over the walk's partial index, empty once caught up.
+  internal async Task<long> CountObjectsToIndexAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+      return 0;
+    }
+    await using var command = new NpgsqlCommand(
+      $"SELECT count(*) FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND (NOT positions_indexed OR NOT carried_indexed)",
+      connection);
+    command.Parameters.AddWithValue(location);
+    return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  // An object the read-back lists: what it still owes, its positions (800), its carried events (908), or both.
+  private sealed record DueObject(Guid Stream, ManifestRow Row, bool PositionsOwed, bool CarriedOwed);
+
+  // #2701: the position of each event written here with a commit sequence, recorded under the stream's lock.
+  private async Task<bool> _recordPositionsAsync(
+      NpgsqlConnection connection, DueObject item, IReadOnlyList<ArchiveChunkLine> lines, CancellationToken cancellationToken) {
+    var written = lines
+      .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
+      .ToList();
+    await using var record = new NpgsqlCommand(
+      $"SELECT {_prefix}wh_record_archived_event_positions($1, $2, $3, $4, $5, $6)", connection);
+    record.Parameters.AddWithValue(item.Stream);
+    record.Parameters.AddWithValue(item.Row.FirstVersion);
+    record.Parameters.AddWithValue(written.ConvertAll(l => l.EventId).ToArray());
+    record.Parameters.AddWithValue(written.ConvertAll(l => l.CommitSequence!.Value).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = written.ConvertAll(l => l.Scope).ToArray() });
+    record.Parameters.AddWithValue(written.ConvertAll(l => l.EventType).ToArray());
+    // The function returns a boolean, never null.
+    return (bool)(await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  // #2727: each received event without an origin position, which a cut may have carried before cuts recorded what they
+  // carry (801); the function applies the eligibility rule and decides the stream once all its objects are read.
+  private async Task<bool> _recordCarriedAsync(
+      NpgsqlConnection connection, DueObject item, IReadOnlyList<ArchiveChunkLine> lines, CancellationToken cancellationToken) {
+    var received = lines
+      .Where(line => line.OriginServiceId is not null && line.OriginCommitSequence is null)
+      .ToList();
+    await using var record = new NpgsqlCommand(
+      $"SELECT indexed FROM {_prefix}wh_record_archived_carried_events($1, $2, $3, $4, $5, $6, $7, $8)", connection);
+    record.Parameters.AddWithValue(item.Stream);
+    record.Parameters.AddWithValue(item.Row.FirstVersion);
+    record.Parameters.AddWithValue(received.ConvertAll(l => l.EventId).ToArray());
+    record.Parameters.AddWithValue(received.ConvertAll(l => l.OriginServiceId!.Value).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = received.ConvertAll(l => l.Scope).ToArray() });
+    record.Parameters.AddWithValue(received.ConvertAll(l => l.EventType).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = received.ConvertAll(l => l.Flags).ToArray() });
+    var receivedAt = received.ConvertAll(l => l.CreatedAt?.ToUniversalTime()).ToArray();
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = receivedAt });
+    // The function returns one row, its indexed flag never null.
+    return (bool)(await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
 
@@ -945,14 +1002,15 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     await using var command = new NpgsqlCommand(
       $"INSERT INTO {_prefix}wh_event_archive " +
       "(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, flags, " +
-      " commit_sequence, origin_service_id, origin_commit_sequence, insert_order) " +
+      " commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, derivation_fingerprint) " +
       "SELECT u.event_id, u.stream_id, u.version, u.event_type, u.event_data::jsonb, u.metadata::jsonb, u.scope::jsonb, " +
       "       u.aggregate_id, u.aggregate_type, u.created_at, u.flags, u.commit_sequence, u.origin_service_id, " +
-      "       u.origin_commit_sequence, u.insert_order " +
+      "       u.origin_commit_sequence, u.insert_order, u.origin_stream_version, u.derivation_fingerprint " +
       "FROM unnest($1::uuid[], $2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::uuid[], $9::text[], " +
-      "            $10::timestamptz[], $11::int[], $12::bigint[], $13::uuid[], $14::bigint[], $15::bigint[]) " +
+      "            $10::timestamptz[], $11::int[], $12::bigint[], $13::uuid[], $14::bigint[], $15::bigint[], $16::bigint[], $17::int[]) " +
       "AS u(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, " +
-      "     flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order) " +
+      "     flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, " +
+      "     derivation_fingerprint) " +
       "ON CONFLICT (event_id) DO NOTHING",
       connection, transaction);
     command.Parameters.AddWithValue(lines.Select(l => l.EventId).ToArray());
@@ -970,6 +1028,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     command.Parameters.AddWithValue(lines.Select(l => l.OriginServiceId).ToArray());
     command.Parameters.AddWithValue(lines.Select(l => l.OriginCommitSequence).ToArray());
     command.Parameters.AddWithValue(lines.Select(l => l.InsertOrder).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.OriginStreamVersion).ToArray());   // #2800
+    command.Parameters.AddWithValue(lines.Select(l => l.DerivationFingerprint).ToArray());   // #2832
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
@@ -1006,7 +1066,12 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       reader.IsDBNull(11) ? null : reader.GetInt64(11),
       reader.IsDBNull(12) ? null : reader.GetGuid(12),
       reader.IsDBNull(13) ? null : reader.GetInt64(13),
-      reader.IsDBNull(14) ? null : reader.GetInt64(14));
+      reader.IsDBNull(14) ? null : reader.GetInt64(14)) {
+      // #2800: the event's origin stream version, carried on the line.
+      OriginStreamVersion = reader.IsDBNull(15) ? null : reader.GetInt64(15),
+      // #2832: and its derivation fingerprint, so a restored event is compared like a hot one.
+      DerivationFingerprint = reader.IsDBNull(16) ? null : reader.GetInt32(16),
+    };
 
   private static string? _textOrNull(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 

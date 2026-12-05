@@ -176,6 +176,34 @@ public class CoalesceFoldCoordinatorSqlTests : EFCoreTestBase {
     await Assert.That(fetched[notAnEvent].SourceCommitSequence).IsNull();
   }
 
+  /// <summary>
+  /// #2800: and each single's stream version here, the version a direct delivery of it carries, whether or not it was
+  /// stamped. A forwarded event's direct delivery carries its origin's identity, so it reads none, as does a message not
+  /// stored as an event.
+  /// </summary>
+  [Test]
+  public async Task FetchPendingCoalesce_ReadsEachSinglesStreamVersionAsync() {
+    await using var dbContext = CreateDbContext();
+    var coordinator = _coordinator(dbContext);
+    var connection = await _openAsync(dbContext);
+    const string group = "group-version";
+    var stamped = await _seedPendingAsync(connection, group, createdAgoSeconds: 400, isEvent: true);
+    var unstamped = await _seedPendingAsync(connection, group, createdAgoSeconds: 300, isEvent: true);
+    var forwarded = await _seedPendingAsync(connection, group, createdAgoSeconds: 200, isEvent: true);
+    var notAnEvent = await _seedPendingAsync(connection, group, createdAgoSeconds: 100);
+    await _seedStoredEventAsync(connection, stamped, stamped: true, origin: null);
+    await _seedStoredEventAsync(connection, unstamped, stamped: false, origin: null);
+    await _seedStoredEventAsync(connection, forwarded, stamped: true, origin: (Guid.CreateVersion7(), 9_002));
+
+    var fetched = (await coordinator.FetchPendingCoalesceAsync(group, limit: 10)).ToDictionary(m => m.MessageId);
+
+    await Assert.That(fetched[stamped].SourceStreamVersion).IsEqualTo(1L);
+    await Assert.That(fetched[unstamped].SourceStreamVersion).IsEqualTo(1L)
+      .Because("the version is assigned when the event is appended, so a single folded before its stamp still has one");
+    await Assert.That(fetched[forwarded].SourceStreamVersion).IsNull();
+    await Assert.That(fetched[notAnEvent].SourceStreamVersion).IsNull();
+  }
+
   [Test]
   public async Task FetchPendingCoalesce_WhenStoredMetadataIsJsonNull_SynthesizesMinimalMetadataAsync() {
     // A JSON null is a stored value, not a missing column: it deserializes to no metadata at all.

@@ -71,6 +71,14 @@ public class SubscriptionResilienceOptionsTests {
   }
 
   [Test]
+  public async Task ConnectionRecoveryCooldown_Default_IsThirtySecondsAsync() {
+    var options = new SubscriptionResilienceOptions();
+
+    // A connection recovery re-subscribes every destination; a second one inside this window is skipped (#2826)
+    await Assert.That(options.ConnectionRecoveryCooldown).IsEqualTo(TimeSpan.FromSeconds(30));
+  }
+
+  [Test]
   public async Task ReconnectBackoffResetAfter_Default_IsThirtySecondsAsync() {
     // Arrange
     var options = new SubscriptionResilienceOptions();

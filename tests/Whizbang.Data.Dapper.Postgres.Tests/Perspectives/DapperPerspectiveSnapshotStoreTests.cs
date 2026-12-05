@@ -208,6 +208,26 @@ public sealed class DapperPerspectiveSnapshotStoreTests {
 
   #region GetLatestSnapshotBeforeEventInStreamOrderAsync Tests
 
+  /// <summary>#2801: the snapshot "before an event" lies before it in the stream (by version), never by id.</summary>
+  [Test]
+  public async Task GetLatestSnapshotBefore_ASnapshotEarlierInTheStream_IsSelected_WhateverTheIdsAsync() {
+    var streamId = TrackedGuid.New().Value;
+    const string perspectiveName = "StreamOrderPerspective";
+    var laterLowerId = TrackedGuid.New().Value;
+    var earlierHigherId = TrackedGuid.New().Value;
+    await _appendEventAsync(streamId, earlierHigherId, version: 1, commitSequence: 10);
+    await _appendEventAsync(streamId, laterLowerId, version: 2, commitSequence: 20);
+    await _store.CreateSnapshotAsync(streamId, perspectiveName, earlierHigherId, JsonDocument.Parse("""{"at":1}"""));
+
+    var before = await _store.GetLatestSnapshotBeforeAsync(streamId, perspectiveName, laterLowerId);
+
+    await Assert.That(before.HasValue).IsTrue()
+      .Because("the snapshot is at version 1, before the event at version 2, though its id sorts above the event's");
+    await Assert.That(before!.Value.SnapshotEventId).IsEqualTo(earlierHigherId);
+    before.Value.SnapshotData.Dispose();
+  }
+
+
   [Test]
   public async Task GetLatestSnapshotBeforeEventInStreamOrder_SnapshotLaterInTheStream_IsNotSelectedAsync() {
     var streamId = TrackedGuid.New().Value;

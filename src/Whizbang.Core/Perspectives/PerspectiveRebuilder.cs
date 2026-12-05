@@ -371,6 +371,10 @@ public sealed partial class PerspectiveRebuilder(
           // In place, each batch's rows are written together through the write sink (#2522). Blue-green writes a shadow
           // table, which the prepared writes do not name, so it keeps its own writes (the staging load, #2248).
           run.BatchWrites = _batchWritesFor(sp, perspectiveName);
+          // #2788: a rebuild that writes the live table of a perspective that never shows a stale order holds each stream
+          // it rewrites, so a worker's write never lands between its own. A blue-green rebuild writes a shadow the workers
+          // never write, and catches it up with the live table closed to them.
+          run.Holds = _strictHoldsFor(sp, perspectiveName);
           await _replayStreamsAsync(run, streamIds, RebuildPhase.Replaying, ct);
         } else {
           var modelTypeName = registry.GetRegisteredPerspectives().FirstOrDefault(p => p.ClrTypeName == perspectiveName)?.ModelType;
@@ -526,14 +530,21 @@ public sealed partial class PerspectiveRebuilder(
       // The streams' events are read a batch at a time, with one read per batch rather than one per stream (#2513).
       foreach (var batch in streamIds.Chunk(run.StreamReadBatchSize)) {
         ct.ThrowIfCancellationRequested();
-        var read = await _readBatchAsync(run, batch, extents, ct);
-        var batchState = _planBatchState(run, read);
-        var written = await _writeBatchAsync(run, batch, read, batchState, ct);
-        foreach (var streamId in batch) {
-          ct.ThrowIfCancellationRequested();
-          processed = await _replayStreamAsync(
-            run, streamId, extents.GetValueOrDefault(streamId, Archival.ArchivedStreamExtent.None),
-            new StreamRead(read?.GetValueOrDefault(streamId), batchState, written?.GetValueOrDefault(streamId)), status, processed, ct);
+        await _holdBatchAsync(run, batch, ct);
+        try {
+          var read = await _readBatchAsync(run, batch, extents, ct);
+          var batchState = _planBatchState(run, read);
+          var written = await _writeBatchAsync(run, batch, read, batchState, ct);
+          foreach (var streamId in batch) {
+            ct.ThrowIfCancellationRequested();
+            using var fence = PerspectiveCursorFences.Enter(_heldFence(run, streamId));
+            processed = await _replayStreamAsync(
+              run, streamId, extents.GetValueOrDefault(streamId, Archival.ArchivedStreamExtent.None),
+              new StreamRead(read?.GetValueOrDefault(streamId), batchState, written?.GetValueOrDefault(streamId)), status, processed, ct);
+          }
+          await _completeHeldAsync(run, ct);
+        } finally {
+          await _releaseHeldAsync(run);
         }
       }
     }
@@ -826,12 +837,7 @@ public sealed partial class PerspectiveRebuilder(
           run.StagedRowStreams[completion.StreamId] = streamId;
         }
 
-        if (run.PendingCompletions != null) {
-          run.PendingCompletions.Add(completion);
-          if (run.PendingCompletions.Count >= (run.Staging?.ChunkRows ?? COMPLETION_FLUSH_BATCH_SIZE)) {
-            await _flushPendingCompletionsAsync(run, processed, status.TotalStreams, ct);
-          }
-        }
+        await _queueCompletionAsync(run, completion, processed, status.TotalStreams, ct);
       }
       if (run.Staging is { } staging && staging.StagedCount >= staging.ChunkRows) {
         await _flushStagingAsync(run, ct);
@@ -953,7 +959,9 @@ public sealed partial class PerspectiveRebuilder(
       }
       var partitions = RebuildRowRouting.Partition(streamId, events);
       if (partitions.FirstOrDefault(p => !p.IsRekeyed) is { } own) {
-        pairs.Add((new Workers.PerspectiveApplyBatch.Pair(streamId, run.PerspectiveName, run.Runner, null, own.Events), partitions));
+        pairs.Add((new Workers.PerspectiveApplyBatch.Pair(streamId, run.PerspectiveName, run.Runner, null, own.Events) {
+          CursorFence = _heldFence(run, streamId),
+        }, partitions));
       }
     }
     if (pairs.Count == 0) {
@@ -1072,6 +1080,98 @@ public sealed partial class PerspectiveRebuilder(
   /// <summary>Flushes any queued cursor completions through the optional
   /// <see cref="IPerspectiveCheckpointCompleter"/> and logs the batch size + flush time.
   /// No-op when the completer or pending list is null/empty.</summary>
+  /// <summary>
+  /// Queues a stream's cursor completion: a held stream's to be written through its hold (#2788), at the generation the
+  /// hold raised, which releases it; any other's for the completer, flushed when the batch of them is full.
+  /// </summary>
+  private async Task _queueCompletionAsync(
+      RebuildRun run, PerspectiveCursorCompletion completion, int processed, int totalStreams, CancellationToken ct) {
+    if (run.Holds is { } holds && holds.Generations.TryGetValue(completion.StreamId, out var generation)) {
+      holds.Pending.Add(completion with { Generation = generation });
+      return;
+    }
+    if (run.PendingCompletions is { } pending) {
+      pending.Add(completion);
+      if (pending.Count >= (run.Staging?.ChunkRows ?? COMPLETION_FLUSH_BATCH_SIZE)) {
+        await _flushPendingCompletionsAsync(run, processed, totalStreams, ct);
+      }
+    }
+  }
+
+  /// <summary>
+  /// #2788: the holds a rebuild in place of <paramref name="perspectiveName"/> takes, or null when the perspective may show
+  /// a stale order (its declared guarantee, else the service's) and takes none. A strict perspective in a host with no
+  /// rebuild holds is refused: rebuilt without them, its rows could interleave with a worker's.
+  /// </summary>
+  private static RebuildHolds? _strictHoldsFor(IServiceProvider sp, string perspectiveName) {
+    var serviceGuarantee = (sp.GetOptionsValue<Workers.PerspectiveWorkerOptions>() ?? new Workers.PerspectiveWorkerOptions()).OrderGuarantee;
+    if (!PerspectiveOrderGuarantees.NeverShowsStaleOrder(perspectiveName, serviceGuarantee)) {
+      return null;
+    }
+    if (sp.GetService<IPerspectiveRebuildHolds>() is not { IsConfigured: true } service) {
+      throw new InvalidOperationException(
+        $"Perspective '{perspectiveName}' never shows a stale order (NeverShowsStaleOrder), and this host registers no rebuild "
+        + "holds (IPerspectiveRebuildHolds), so it is not rebuilt in place: its rows could interleave with a worker's. The "
+        + "storage driver registers them; rebuild it blue-green, or register the driver.");
+    }
+    var holdFor = (sp.GetOptionsValue<PerspectiveRebuildOptions>() ?? new PerspectiveRebuildOptions()).StrictHoldTimeout;
+    return new RebuildHolds(service, TrackedGuid.New(), holdFor);
+  }
+
+  /// <summary>#2788: takes the holds of a batch's streams before any of them is written.</summary>
+  private static async Task _holdBatchAsync(RebuildRun run, Guid[] batch, CancellationToken ct) {
+    if (run.Holds is not { } holds) {
+      return;
+    }
+    foreach (var (streamId, generation) in await holds.Service.TakeAsync(run.PerspectiveName, batch, holds.Holder, holds.HoldFor, ct)) {
+      holds.Generations[streamId] = generation;
+    }
+  }
+
+  /// <summary>#2788: the fence a held stream's row writes carry, or null for a stream the run does not hold.</summary>
+  private static PerspectiveCursorFence? _heldFence(RebuildRun run, Guid streamId) =>
+    run.Holds is { } holds && holds.Generations.TryGetValue(streamId, out var generation)
+      ? new PerspectiveCursorFence(streamId, run.PerspectiveName, generation, holds.Holder)
+      : null;
+
+  /// <summary>
+  /// #2788: writes the batch's held cursors through their holds, which releases them. A stream whose hold was lost first
+  /// (it lapsed, another rebuild took it, or a rewind was asked for) is failed: its cursor was not written.
+  /// </summary>
+  private async Task _completeHeldAsync(RebuildRun run, CancellationToken ct) {
+    if (run.Holds is not { Pending.Count: > 0 } holds) {
+      return;
+    }
+    var lost = (await holds.Service.CompleteAsync(holds.Pending, holds.Holder, ct)).ToHashSet();
+    foreach (var completion in holds.Pending) {
+      if (lost.Contains(completion.StreamId)) {
+        run.FailedStreams.Add(completion.StreamId);
+        LogStreamHoldLost(logger, run.PerspectiveName, completion.StreamId);
+      } else if (completion.LastEventId != Guid.Empty) {
+        holds.Generations.Remove(completion.StreamId);
+      }
+    }
+    holds.Pending.Clear();
+  }
+
+  /// <summary>
+  /// #2788: releases the batch's holds its cursor writes did not: a stream that failed, was skipped or replayed nothing.
+  /// A release that fails is logged; the hold lapses at its deadline.
+  /// </summary>
+  private async Task _releaseHeldAsync(RebuildRun run) {
+    if (run.Holds is not { Generations.Count: > 0 } holds) {
+      return;
+    }
+    Guid[] remaining = [.. holds.Generations.Keys];
+    holds.Generations.Clear();
+    holds.Pending.Clear();
+    try {
+      await holds.Service.ReleaseAsync(run.PerspectiveName, remaining, holds.Holder, CancellationToken.None);
+    } catch (Exception ex) {
+      LogStreamHoldsNotReleased(logger, ex, run.PerspectiveName, remaining.Length);
+    }
+  }
+
   private async Task _flushPendingCompletionsAsync(RebuildRun run, int processed, int totalStreams, CancellationToken ct) {
     // The rows a cursor names are written before the cursor is (#2248).
     await _flushStagingAsync(run, ct);
@@ -1084,6 +1184,18 @@ public sealed partial class PerspectiveRebuilder(
     flushSw.Stop();
     LogCursorFlushed(logger, run.PerspectiveName, flushCount, flushSw.ElapsedMilliseconds, processed, totalStreams);
     pending.Clear();
+  }
+
+  /// <summary>
+  /// #2788: a strict rebuild's holds: the service, the run's hold id and how long each hold lasts, the generation of each
+  /// stream the current batch holds, and the held streams' cursors waiting to be written through their holds.
+  /// </summary>
+  private sealed class RebuildHolds(IPerspectiveRebuildHolds service, Guid holder, TimeSpan holdFor) {
+    public IPerspectiveRebuildHolds Service { get; } = service;
+    public Guid Holder { get; } = holder;
+    public TimeSpan HoldFor { get; } = holdFor;
+    public Dictionary<Guid, long> Generations { get; } = [];
+    public List<PerspectiveCursorCompletion> Pending { get; } = [];
   }
 
   /// <summary>One rebuild's fixed inputs and running totals, threaded through its phases.</summary>
@@ -1140,6 +1252,8 @@ public sealed partial class PerspectiveRebuilder(
     public Workers.PerspectiveApplyBatch.Services? BatchWrites { get; set; }
     /// <summary>The stream each staged row re-keyed away from its own stream was read from.</summary>
     public Dictionary<Guid, Guid> StagedRowStreams { get; } = [];
+    /// <summary>#2788: the holds of a strict rebuild in place, or null.</summary>
+    public RebuildHolds? Holds { get; set; }
   }
 
   /// <summary>
@@ -1284,6 +1398,16 @@ public sealed partial class PerspectiveRebuilder(
   [LoggerMessage(Level = LogLevel.Warning,
       Message = "Rebuild {Perspective}: failed to fold row {StreamId} from its own stream and {Sources} re-keyed source(s)")]
   private static partial void LogRekeyedRowFailed(ILogger logger, Exception ex, string perspective, Guid streamId, int sources);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+      Message = "Rebuild {Perspective}: lost its hold on stream {StreamId} before writing its cursor (the hold lapsed, another "
+        + "rebuild took it, or a rewind was asked for); the stream is failed and a worker applies it from its own cursor")]
+  private static partial void LogStreamHoldLost(ILogger logger, string perspective, Guid streamId);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+      Message = "Rebuild {Perspective}: could not release its holds on {Count} stream(s); they lapse at their deadline, and "
+        + "workers apply those streams then")]
+  private static partial void LogStreamHoldsNotReleased(ILogger logger, Exception ex, string perspective, int count);
 
   [LoggerMessage(Level = LogLevel.Warning,
       Message = "Rebuild {Perspective}: failed on stream {StreamId} ({Processed}/{Total})")]

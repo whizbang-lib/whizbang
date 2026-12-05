@@ -74,4 +74,26 @@ public class PostgresDriverExtensions_DeadLetterRegistrationTests {
                "Without registration, the recovery worker degrades to a no-op and dead-lettered " +
                "rows never get retried.");
   }
+
+  [Test]
+  public async Task Postgres_TheRecoveryService_CountsARefusedRecoveryOnTheCoordinatorsMetricsAsync() {
+    // #2832: a recovery the store refuses again as a derived-id collision is counted with every other refusal.
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    var metrics = new Whizbang.Core.Observability.WorkCoordinatorMetrics(new Whizbang.Core.Observability.WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    services.AddSingleton(metrics);
+    services.AddDbContext<PostgresTestDbContext>(options =>
+        options.UseInMemoryDatabase("DlqRegistrationDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    var builder = new WhizbangPerspectiveBuilder(services);
+    var selector = builder.WithEFCore<PostgresTestDbContext>();
+    _ = selector.WithDriver.Postgres;
+
+    await using var sp = services.BuildServiceProvider();
+    using var scope = sp.CreateScope();
+    var recovery = (EFCoreDeadLetterRecoveryService<Microsoft.EntityFrameworkCore.DbContext>)scope.ServiceProvider.GetRequiredService<IDeadLetterRecoveryService>();
+
+    await Assert.That(recovery.CollisionMetrics).IsSameReferenceAs(metrics)
+      .Because("the registered recovery service counts a refused recovery on the coordinator's metrics");
+  }
 }

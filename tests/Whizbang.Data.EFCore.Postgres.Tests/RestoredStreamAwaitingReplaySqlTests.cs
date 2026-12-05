@@ -122,6 +122,32 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ClosingTheBooks_OrASealByPolicy_OfAStreamWhoseRestoreRequestIsOpen_WaitsAwaitingReplay_AndSealsNothingAsync() {
+    await using var conn = await _openAsync();
+    var stream = await _hotStreamAsync(conn, events: 3);
+    var closeControl = await _hotStreamAsync(conn, events: 3);
+    var sealControl = await _hotStreamAsync(conn, events: 3);
+    await _executeAsync(conn,
+      "INSERT INTO wh_archive_restore_requests (stream_id, state, requested_at, updated_at) VALUES (@s, 'Pending', @at, @at)",
+      ("s", stream), ("at", _t0));
+
+    var closed = await _closeBooksAsync(conn, stream, 3);
+    var sealedByPolicy = await _sealIfUnchangedAsync(conn, stream, 3);
+    var controlClosed = await _closeBooksAsync(conn, closeControl, 3);
+    var controlSealed = await _sealIfUnchangedAsync(conn, sealControl, 3);
+
+    await Assert.That(closed).IsEqualTo(ArchiveStatus.AWAITING_REPLAY)
+      .Because("a seal would refuse the restored stream's waiting appends for another reason than their restore (#2808)");
+    await Assert.That(sealedByPolicy).IsFalse().Because("a policy's seal before a purge or compaction reads the same rule");
+    await Assert.That(await _stateAsync(conn, stream)).IsEqualTo("Active");
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_stream_lifecycle WHERE stream_id = @s AND sealed_at IS NOT NULL", ("s", stream)))
+      .IsEqualTo(0L).Because("nothing sealed the stream");
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L, 3L]).Because("no closing summary was appended");
+    await Assert.That(controlClosed).IsEqualTo("closed").Because("a stream with no restore request closes its books as before");
+    await Assert.That(controlSealed).IsTrue();
+  }
+
+  [Test]
   public async Task Readiness_OfAStreamWithAReplayDue_IsAwaitingReplay_AndOfAStreamWithNoneIsReadyAsync() {
     await using var conn = await _openAsync();
     var stream = await _streamWithAWaitingAppendAsync(conn);
@@ -349,6 +375,33 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     cmd.Parameters.AddWithValue("s", stream);
     cmd.Parameters.AddWithValue(nameof(through), through);
     return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  // wh_close_books for the stream at its newest version, with a closing summary and an opening balance of the probe type.
+  private static async Task<string> _closeBooksAsync(NpgsqlConnection conn, Guid stream, long expected) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT close_status FROM wh_close_books(@p, @v, @ce, @t, @tt, '{}'::jsonb, '{}'::jsonb, NULL, 0, @succ, @oe, @t, @tt,
+        '{}'::jsonb, '{}'::jsonb, NULL, 0, 'closed', @now)
+      """;
+    cmd.Parameters.AddWithValue("p", stream);
+    cmd.Parameters.AddWithValue("v", expected);
+    cmd.Parameters.AddWithValue("ce", (Guid)TrackedGuid.New());
+    cmd.Parameters.AddWithValue("t", STREAM_TYPE);
+    cmd.Parameters.AddWithValue("tt", EVENT_TYPE);
+    cmd.Parameters.AddWithValue("succ", (Guid)TrackedGuid.New());
+    cmd.Parameters.AddWithValue("oe", (Guid)TrackedGuid.New());
+    cmd.Parameters.AddWithValue("now", _t0);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task<bool> _sealIfUnchangedAsync(NpgsqlConnection conn, Guid stream, long lastVersion) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT wh_seal_stream_if_unchanged(@s, @v, 'policy', @now)";
+    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue("v", lastVersion);
+    cmd.Parameters.AddWithValue("now", _t0);
+    return (bool)(await cmd.ExecuteScalarAsync())!;
   }
 
   private static async Task<string> _stateAsync(NpgsqlConnection conn, Guid stream) {

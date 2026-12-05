@@ -34,6 +34,10 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   private readonly Func<string, string> _fn;
   private readonly WorkCoordinatorGate? _gate;
   private readonly int _partitionCount;
+  // #2832: where a recovery refused again as a derived-id collision is counted (_collisionMetrics) and logged (_logger);
+  // unset counts and logs nothing.
+  private Whizbang.Core.Observability.WorkCoordinatorMetrics? _collisionMetrics;
+  private Microsoft.Extensions.Logging.ILogger? _logger;
 
   /// <summary>Creates the service.</summary>
   /// <param name="open">Opens (or hands over, already open) the connection a call runs on.</param>
@@ -55,6 +59,17 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     _fn = fn;
     _gate = gate;
     _partitionCount = partitionCount;
+  }
+
+  /// <summary>The metrics a refused recovery is counted on; null counts nothing.</summary>
+  internal Whizbang.Core.Observability.WorkCoordinatorMetrics? CollisionMetrics => _collisionMetrics;
+
+  /// <summary>Where a recovery that is refused as a derived-id collision again is counted and logged (#2832).</summary>
+  /// <param name="metrics">The coordinator's metrics, when registered.</param>
+  /// <param name="logger">The logger the refusal is written to, when there is one.</param>
+  internal void ReportCollisionsTo(Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics, Microsoft.Extensions.Logging.ILogger? logger) {
+    _collisionMetrics = metrics;
+    _logger = logger;
   }
 
   /// <inheritdoc />
@@ -247,6 +262,8 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     await using var call = await _callAsync($"SELECT {_fn("wh_recover_dead_letter")}(@id, @partitions)", ct).ConfigureAwait(false);
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = deadLetterId });
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("partitions", NpgsqlTypes.NpgsqlDbType.Integer) { Value = _partitionCount });
+    // #2832: a recovered message re-enters its store; when it still collides the store refuses it again, and says so.
+    using var collisions = DerivedIdCollisionNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _collisionMetrics, _logger);
     var result = await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     return result is bool b && b;
   }
@@ -329,6 +346,8 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
 
   private sealed class Call(DbConnection connection, DbCommand command, bool ownsConnection) : IAsyncDisposable {
     public DbCommand Command => command;
+
+    public DbConnection Connection => connection;
 
     public async ValueTask DisposeAsync() {
       await command.DisposeAsync().ConfigureAwait(false);

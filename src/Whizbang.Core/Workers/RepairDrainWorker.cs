@@ -239,7 +239,7 @@ public sealed partial class RepairDrainWorker(
         ToCommitSequence = toSeq,
         AcceptsStreamSpanningBundles = true,
         // #2362: the origin refuses a repair while the pair's rules differ.
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([group.Key.EventType]),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(origin.OriginServiceName, IntegrityPairSide.Consumer, [group.Key.EventType]),
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
         BackfillId = walk ? requestId : null,

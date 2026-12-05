@@ -67,7 +67,52 @@ public class IntegrityPairHaltSqlTests : EFCoreTestBase {
     await Assert.That(open.PeerSemanticsVersion).IsNull().Because("a peer that sent no fingerprint has no versions to keep");
     await Assert.That(open.PeerEligibilitySqlVersion).IsNull();
     await Assert.That(open.PeerFingerprint).IsNull();
+    await Assert.That(open.PeerSupport).IsNull().Because("#2615: a peer that sent no fingerprint advertised no versions");
     await Assert.That(open.AlertedAt).IsNull();
+  }
+
+  /// <summary>#2615: a halt keeps the versions the peer supports, so a pause says which side must upgrade.</summary>
+  [Test]
+  public async Task AHalt_KeepsTheVersionsThePeerSupports_AndIsLoadedWithThemAsync() {
+    var support = new RuleVersionSupport(new RuleVersionRange(1, 1), new RuleVersionRange(1, 2));
+    var halt = _halt("orders-svc", IntegrityPairSide.Origin, _t0, RulePairHaltReason.NoSharedVersion) with { PeerSupport = support };
+
+    var kept = await _coordinator().IntegrityRecordPairHaltAsync(halt);
+    _ = await _coordinator().IntegrityRecordPairHaltAsync(halt with {
+      HaltedAt = _t0.AddMinutes(5),
+      PeerSupport = new RuleVersionSupport(new RuleVersionRange(1, 1), new RuleVersionRange(1, 1)),
+    });
+    var open = (await _coordinator().IntegrityLoadPairHaltsAsync())!.Single();
+
+    await Assert.That(kept!.PeerSupport).IsEqualTo(support);
+    await Assert.That(open.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion);
+    await Assert.That(open.PeerSupport).IsEqualTo(new RuleVersionSupport(new RuleVersionRange(1, 1), new RuleVersionRange(1, 1)))
+      .Because("the same pair halted again keeps what the peer said last");
+    await Assert.That(open.HaltedAt).IsEqualTo(_t0).Because("and the earliest halted-at");
+  }
+
+  /// <summary>
+  /// #2615, rolling deploys: an instance on a release before 906 still records a halt with 535's recorder, and the halt
+  /// loads with no peer range.
+  /// </summary>
+  [Test]
+  public async Task AHaltRecordedByTheOlderRecorder_LoadsWithNoPeerRangeAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT * FROM wh_integrity_pair_halt_record('orders-svc'::text, 1::smallint, 4::smallint, ARRAY['Contracts.A'],
+        3, 2, 'local-fp', 3, 2, 'peer-fp', @at)
+      """;
+    cmd.Parameters.AddWithValue("at", _t0);
+    await using (var reader = await cmd.ExecuteReaderAsync()) {
+      await Assert.That(await reader.ReadAsync()).IsTrue();
+    }
+
+    var open = (await _coordinator().IntegrityLoadPairHaltsAsync())!.Single();
+
+    await Assert.That(open.PeerSemanticsVersion).IsEqualTo(3);
+    await Assert.That(open.PeerSupport).IsNull();
   }
 
   [Test]

@@ -63,6 +63,7 @@ public class OutboxDrainWorkerGapTests {
 
   private sealed class GapCompletionChannel : IOutboxCompletionChannel {
     public ConcurrentBag<Guid> AllIds { get; } = [];
+    public ConcurrentBag<Guid> SentWithoutPosition { get; } = [];
     public int Target { get; set; } = 1;
     public TaskCompletionSource ReachedTarget { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default) {
@@ -71,6 +72,12 @@ public class OutboxDrainWorkerGapTests {
         ReachedTarget.TrySetResult();
       }
       return ValueTask.CompletedTask;
+    }
+    public ValueTask EnqueueAsync(Guid outboxMessageId, bool sentWithoutPosition, CancellationToken cancellationToken = default) {
+      if (sentWithoutPosition) {
+        SentWithoutPosition.Add(outboxMessageId);
+      }
+      return EnqueueAsync(outboxMessageId, cancellationToken);
     }
   }
 
@@ -334,7 +341,7 @@ public class OutboxDrainWorkerGapTests {
       Guid messageId, Guid streamId, int attempts = 0,
       Guid? originServiceId = null, long? originCommitSequence = null, long? commitSequence = null,
       int priority = 0, int storedEnvelopePriority = 0, string? target = null, bool stateOnly = false,
-      long? predecessorCommitSequence = null, string? predecessorEventType = null) {
+      long? predecessorCommitSequence = null, string? predecessorEventType = null, long? originStreamVersion = null) {
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(messageId),
       Payload = JsonElement.Parse("{}"),
@@ -366,6 +373,7 @@ public class OutboxDrainWorkerGapTests {
       Priority = priority,
       PredecessorCommitSequence = predecessorCommitSequence,
       PredecessorEventType = predecessorEventType,
+      OriginStreamVersion = originStreamVersion,
     };
   }
 
@@ -437,6 +445,43 @@ public class OutboxDrainWorkerGapTests {
     await Assert.That(envelope.StateOnly).IsTrue();
     await Assert.That(envelope.SourceServiceId).IsEqualTo(origin);
     await Assert.That(envelope.SourceCommitSequence).IsEqualTo(12L);
+  }
+
+  /// <summary>
+  /// #2825: each completion says whether the message left without its commit sequence, read from the row the drain
+  /// published, never after the fact: an event written here and not stamped when fetched did; a stamped one, a received
+  /// one carrying its origin's position, and a message that is not an event did not. On both publish paths.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task OutboxDrainWorker_CompletesEachRow_SayingWhetherItLeftWithoutItsPositionAsync(bool bulk) {
+    var streamId = (Guid)TrackedGuid.New();
+    var unstamped = (Guid)TrackedGuid.New();
+    var stamped = (Guid)TrackedGuid.New();
+    var received = (Guid)TrackedGuid.New();
+    var command = (Guid)TrackedGuid.New();
+    var coord = new GapWorkCoordinator { LocalServiceId = (Guid)TrackedGuid.New() };
+    coord.RowsByStream[streamId] = [
+      _row(unstamped, streamId) with { IsEvent = true },
+      _row(stamped, streamId, commitSequence: 7) with { IsEvent = true },
+      _row(received, streamId, originServiceId: (Guid)TrackedGuid.New(), originCommitSequence: 12) with { IsEvent = true },
+      _row(command, streamId)];
+    var drainChannel = new GapDrainChannel();
+    var completion = new GapCompletionChannel { Target = 4 };
+    IMessagePublishStrategy publish = bulk ? new GapBulkPublishStrategy() : new GapPublishStrategy { TargetCount = 4 };
+    var worker = _worker(_sp(coord), drainChannel, completion, new GapFailureChannel(),
+      new OutboxDrainWorkerOptions { Enabled = true }, publish);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+
+    await drainChannel.WriteAsync(streamId);
+    await completion.ReachedTarget.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(completion.AllIds).IsEquivalentTo([unstamped, stamped, received, command]);
+    await Assert.That(completion.SentWithoutPosition).IsEquivalentTo([unstamped]);
   }
 
   private static OutboxBatchRow _badRow(Guid messageId, Guid streamId, string eventData) =>
@@ -616,6 +661,26 @@ public class OutboxDrainWorkerGapTests {
     await Assert.That(concrete!.SourceServiceId).IsEqualTo(localServiceId)
       .Because("locally-originated rows must COALESCE SourceServiceId to the local wh_service_config identity");
     await Assert.That(concrete.SourceCommitSequence).IsEqualTo(42L);
+  }
+
+  /// <summary>
+  /// #2800: every event goes out with the version its origin appended it at, whatever its sequence integrity. The common
+  /// case is an event of the default bounded hold that the drain publishes before the stamp reaches it: no commit
+  /// sequence, and the version is then its only position on the wire.
+  /// </summary>
+  [Test]
+  public async Task OutboxDrainWorker_AnEventPublishedBeforeItsStamp_GoesOutWithItsOriginVersionAsync() {
+    var unstamped = await _publishOneAsync(_row((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), commitSequence: null,
+      originStreamVersion: 17L));
+    var stamped = await _publishOneAsync(_row((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), commitSequence: 90L,
+      originStreamVersion: 18L));
+    var command = await _publishOneAsync(_row((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()));
+
+    await Assert.That(unstamped.SourceCommitSequence).IsEqualTo(0L).Because("precondition: published before its stamp");
+    await Assert.That(unstamped.SourceStreamVersion).IsEqualTo(17L)
+      .Because("the version is the position a receiver places an unstamped event by");
+    await Assert.That(stamped.SourceStreamVersion).IsEqualTo(18L);
+    await Assert.That(command.SourceStreamVersion).IsNull().Because("a row with no stored event has no version to send");
   }
 
   /// <summary>

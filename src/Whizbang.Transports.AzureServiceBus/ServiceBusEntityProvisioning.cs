@@ -98,7 +98,11 @@ internal static partial class ServiceBusEntityProvisioning {
   /// silently dropped). Failures are logged and swallowed — a filterless subscription is
   /// over-delivery, not data loss.
   /// </summary>
-  internal static async Task ApplyRoutingPatternFilterAsync(
+  /// <returns>
+  /// <see langword="true"/> when the rules have converged; <see langword="false"/> when a failure was logged, so a caller
+  /// does not remember the subscription as provisioned (#2826).
+  /// </returns>
+  internal static async Task<bool> ApplyRoutingPatternFilterAsync(
       IServiceBusAdminClient adminClient,
       string topicName,
       string subscriptionName,
@@ -135,7 +139,7 @@ internal static partial class ServiceBusEntityProvisioning {
             topicName,
             subscriptionName);
         }
-        return;
+        return true;
       }
 
       // Delete existing rules (including $Default)
@@ -160,6 +164,7 @@ internal static partial class ServiceBusEntityProvisioning {
           topicName,
           subscriptionName);
       }
+      return true;
     } catch (Exception ex) {
       logger.LogWarning(
         ex,
@@ -167,6 +172,7 @@ internal static partial class ServiceBusEntityProvisioning {
         topicName,
         subscriptionName
       );
+      return false;
     }
   }
 
@@ -232,8 +238,11 @@ internal static partial class ServiceBusEntityProvisioning {
   /// <param name="subjects">The excluded subjects; empty to deliver every event.</param>
   /// <param name="logger">Logger.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>A task completing when the subscription has converged, or the failure has been logged.</returns>
-  internal static async Task ApplyExcludedEventTypesAsync(
+  /// <returns>
+  /// <see langword="true"/> when the subscription is in the state wanted (or the exclusion is too long to apply, which no
+  /// retry changes); <see langword="false"/> when a failure was logged, so a caller does not remember it as done (#2826).
+  /// </returns>
+  internal static async Task<bool> ApplyExcludedEventTypesAsync(
       IServiceBusAdminClient adminClient,
       string topicName,
       string subscriptionName,
@@ -245,7 +254,7 @@ internal static partial class ServiceBusEntityProvisioning {
       // One NOT IN cannot be split across rules: the broker delivers a message when ANY rule matches, so a second rule
       // would deliver everything the first excludes. Over the limit, the subscription keeps delivering every event.
       LogExclusionTooLong(logger, topicName, subscriptionName, subjects.Count, desired.Length, MAX_SQL_FILTER_LENGTH);
-      return;
+      return true;
     }
 
     try {
@@ -264,7 +273,7 @@ internal static partial class ServiceBusEntityProvisioning {
           await adminClient.UpdateRuleAsync(topicName, subscriptionName, ours, cancellationToken);
         }
         LogDeliversEveryEvent(logger, topicName, subscriptionName);
-        return;
+        return true;
       }
 
       if (ours is null) {
@@ -283,8 +292,10 @@ internal static partial class ServiceBusEntityProvisioning {
         LogForeignRuleRemains(logger, topicName, subscriptionName, foreign.Name);
       }
       LogExcludes(logger, topicName, subscriptionName, desired);
+      return true;
     } catch (Exception ex) {
       LogExclusionFailed(logger, ex, topicName, subscriptionName);
+      return false;
     }
   }
 

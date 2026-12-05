@@ -118,6 +118,34 @@ public sealed class OriginPositionFillOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public TimeSpan UnknownRecheckAfter { get; set; } = TimeSpan.FromDays(1);
+
+  /// <summary>
+  /// How many times an origin answers an event unknown before the answer is acted on
+  /// (<c>...:OriginPositionFill:UnknownAnswersBeforeResolution</c>, default 3, #2818). An event the origin genuinely never
+  /// stored keeps its window undecided for good, so at this many answers it is resolved: excluded from integrity by rule
+  /// when its stream holds the origin's copy of it, and otherwise reported for an operator's exclusion. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
+  public int UnknownAnswersBeforeResolution { get; set; } = 3;
+
+  /// <summary>
+  /// The backlog of one origin at which a cycle catches up (<c>...:OriginPositionFill:CatchUpBacklog</c>, default 10,000,
+  /// #2817): when any origin still holds at least this many received events without a position, the cycle sends up to
+  /// <see cref="CatchUpMaxBatchesPerCycle"/> requests instead of <see cref="MaxBatchesPerCycle"/>. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#catching-up-a-large-backlog</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AnOriginsBacklogAtTheCatchUpMark_TakesTheCatchUpBudget_AndNeverLessThanTheBaseAsync</tests>
+  public long CatchUpBacklog { get; set; } = 10_000;
+
+  /// <summary>
+  /// Requests one catching-up cycle sends (<c>...:OriginPositionFill:CatchUpMaxBatchesPerCycle</c>, default 40, #2817).
+  /// Each request is still <see cref="BatchSize"/> events, so each answer's fill stays as small as a normal one; only the
+  /// number per cycle grows. Never fewer than <see cref="MaxBatchesPerCycle"/>; set it to that value to turn catching up
+  /// off. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#catching-up-a-large-backlog</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AnOriginsBacklogAtTheCatchUpMark_TakesTheCatchUpBudget_AndNeverLessThanTheBaseAsync</tests>
+  public int CatchUpMaxBatchesPerCycle { get; set; } = 40;
 }
 
 /// <summary>

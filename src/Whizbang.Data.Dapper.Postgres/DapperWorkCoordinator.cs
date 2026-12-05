@@ -175,14 +175,17 @@ public partial class DapperWorkCoordinator(
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
       var now = DateTimeOffset.UtcNow;
-      await connection.ExecuteAsync(
-        $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
-        new {
-          messages = json,
-          now,
-          partitionCount
-        },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        await connection.ExecuteAsync(
+          $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
+          new {
+            messages = json,
+            now,
+            partitionCount
+          },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
       // #720: ring the doorbells the store queued, after its commit.
       await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken);
@@ -215,10 +218,13 @@ public partial class DapperWorkCoordinator(
       // The store runs exactly as StoreInboxMessagesAsync runs it — same function, same
       // parameters, result discarded. The observation read is a SECOND statement in the SAME
       // command, so the pair is one round trip and Postgres orders them for us.
-      await connection.ExecuteAsync(
-        $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
-        new { messages = json, now, partitionCount },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        await connection.ExecuteAsync(
+          $"SELECT * FROM {prefix}store_inbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
+          new { messages = json, now, partitionCount },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
       projection = await connection.ExecuteScalarAsync<string>(
         Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
         new { observedIds },
@@ -243,22 +249,25 @@ public partial class DapperWorkCoordinator(
     // #1546: a WHIZ133 refusal of an event this write's caller awaits reaches it as MixedStreamEventException, and
     // (#1733) an awaited event on a sealed stream as StreamSealedException, and (#1738) one on a stream archived whole as
     // StreamArchivedException, and (#2659) one whose stream moved since its handling read it as StreamVersionConflictException.
-    await Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
+    await Whizbang.Data.Postgres.DerivedIdCollisionRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamVersionConflictRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() => Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => PostgresDeadlockRetry.ExecuteAsync(async () => {
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
       var now = DateTimeOffset.UtcNow;
-      await connection.ExecuteAsync(
-        $"SELECT * FROM {prefix}store_outbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
-        new {
-          messages = json,
-          now,
-          partitionCount
-        },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      // #2832: every derived-id collision the store refuses, raised or dead-lettered, is counted from its notice.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        await connection.ExecuteAsync(
+          $"SELECT * FROM {prefix}store_outbox_messages(@messages::jsonb, NULL::uuid, NULL::timestamptz, @now, @partitionCount)",
+          new {
+            messages = json,
+            now,
+            partitionCount
+          },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
       // #720: ring the doorbells the store queued, after its commit.
       await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
-    }, logger: _logger, cancellationToken: cancellationToken)))));
+    }, logger: _logger, cancellationToken: cancellationToken))))));
   }
 
   /// <inheritdoc />
@@ -794,6 +803,8 @@ public partial class DapperWorkCoordinator(
     OriginCommitSequence = r.origin_commit_sequence,
     PredecessorCommitSequence = r.predecessor_commit_sequence,
     PredecessorEventType = r.predecessor_event_type,
+    // 912 (#2800): the version the event's origin appended it at.
+    OriginStreamVersion = r.origin_stream_version,
     Error = r.error,
     Priority = r.priority,
     StreamPosition = r.stream_position,
@@ -824,6 +835,8 @@ public partial class DapperWorkCoordinator(
     // 851 (#1627): an order-critical event's published predecessor.
     public long? predecessor_commit_sequence { get; set; }
     public string? predecessor_event_type { get; set; }
+    // 912 (#2800): the version the event's origin appended it at.
+    public long? origin_stream_version { get; set; }
   }
 
   private sealed class InboxBatchRowDto {
@@ -882,7 +895,9 @@ public partial class DapperWorkCoordinator(
       // #1734: the live cursor, else the one a whole-stream archive parked (a NewGeneration stream resumes after it).
       // #2366: and the frontier a completed replay read through, from the live cursor.
       // #2788: and the live cursor's generation, which the drain compares with the one each fetched row names.
-      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, COALESCE(lc.generation, 0) AS generation "
+      "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, lc.replayed_through_commit_sequence, COALESCE(lc.generation, 0) AS generation, "
+      // #2788: whether a rebuild of a strict perspective holds the cursor now (906).
+      + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
       + $"FROM {prefix}wh_perspective_resume_cursors(ARRAY[@StreamId]::uuid[], @PerspectiveName) c "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name",
       new { StreamId = streamId, PerspectiveName = perspectiveName },
@@ -899,7 +914,8 @@ public partial class DapperWorkCoordinator(
       Status = (PerspectiveProcessingStatus)result.status,
       RewindTriggerEventId = result.rewind_trigger_event_id,
       ReplayedThroughCommitSequence = result.replayed_through_commit_sequence,
-      Generation = result.generation
+      Generation = result.generation,
+      HeldByRebuild = result.held_by_rebuild
     };
   }
 
@@ -1323,8 +1339,14 @@ public partial class DapperWorkCoordinator(
     CompleteOutboxPublishedAsync(ids, epochs: null, debugMode, cancellationToken);
 
   /// <inheritdoc />
+  public Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) =>
+    CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition: null, debugMode, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<int> CompleteOutboxPublishedAsync(
-    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, bool debugMode, CancellationToken cancellationToken = default) {
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
+    CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(ids);
     if (ids.Count == 0) {
       return 0;
@@ -1335,12 +1357,14 @@ public partial class DapperWorkCoordinator(
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
+    Guid[] sent = [.. sentWithoutPosition ?? []];
     int affected;
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {
       affected = await connection.ExecuteScalarAsync<int>(
         // complete_outbox_published keeps its two parameters; the fenced mark is its own function.
-        $"SELECT {prefix}wh_complete_outbox_published_fenced(@Ids, @DebugMode, @Epochs)",
-        new { Ids = idArray, DebugMode = debugMode, Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)) },
+        // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
+        $"SELECT {prefix}wh_complete_outbox_published_as_sent(@Ids, @DebugMode, @Epochs, @SentWithoutPosition)",
+        new { Ids = idArray, DebugMode = debugMode, Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)), SentWithoutPosition = sent },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     }
     TenureFill.Forget(_tenures, ids);
@@ -1587,6 +1611,8 @@ public partial class DapperWorkCoordinator(
     __scope.Connection.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = QueueStatisticsRefreshNotices.Watch(__scope.Connection, _metrics, _logger);
+    // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
+    using var collisions = DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger);
     IEnumerable<ClaimWorkRow> rows;
     try {
       // Phase C lands the full envelope-deserializing path. For now Dapper backend
@@ -1818,6 +1844,8 @@ internal class CursorQueryResult {
   public long? replayed_through_commit_sequence { get; set; }
   // #2788: COALESCE(lc.generation, 0) in the select, so never null.
   public long generation { get; set; }
+  // #2788: true while a rebuild of a strict perspective holds the cursor.
+  public bool held_by_rebuild { get; set; }
 }
 
 /// <summary>

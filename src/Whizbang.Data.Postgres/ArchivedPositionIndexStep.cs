@@ -23,8 +23,13 @@ namespace Whizbang.Data.Postgres;
 /// walk reached the end of its pass, or <see cref="ArchivedPositionIndexOptions.MaxCycleDuration"/> (default 10 seconds,
 /// measured on the host's <see cref="TimeProvider"/>) is spent; the next cycle continues where it stopped (#2708). An object that cannot be read is counted, left
 /// unindexed and read again on a later lap, without holding back the objects after it. With the table store registered it
-/// does nothing: that archive keeps its events, positions included, in the database.
+/// does nothing: that archive keeps its events, positions included, in the database. The same reads record the received
+/// events an object listed before migration 908 holds without an origin position, so the position fill places them into
+/// their windows (#2727); after each cycle the objects left to read are reported on
+/// <see cref="ArchiveSweepMetrics.PositionIndexObjectsRemaining"/>.
 /// </summary>
+/// <docs>resilience/stream-integrity#events-archived-to-an-object-store-without-a-position-are-placed</docs>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchivedCarriedEventsTests.cs:Step_ReportsTheObjectsLeftToRead_AndNothingBeforeItMeasuredAsync</tests>
 /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Step_IndexesThroughTheRegisteredCoordinator_AndDoesNothingWithTheTableStoreAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:Step_OneCycle_ReadsBatchAfterBatchUntilCaughtUp_AndTheOriginPlacesEveryEventAsync</tests>
@@ -90,12 +95,15 @@ public sealed partial class ArchivedPositionIndexStep : IMaintenanceStep {
       indexed += batchIndexed;
       batches++;
     } while (!passEnded && clock.GetElapsedTime(started) < options.MaxCycleDuration);
+    // #2727: what is left, for the remaining gauge and the log.
+    var remaining = await coordinator.CountObjectsToIndexAsync(cancellationToken).ConfigureAwait(false);
+    coordinator.Metrics?.RecordObjectsRemaining(remaining);
     if (indexed > 0) {
-      LogIndexed(_logger, indexed, batches, passEnded);
+      LogIndexed(_logger, indexed, batches, passEnded, remaining);
     }
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
-    Message = "Recorded the event positions of {Objects} archived object(s) written before the archive kept them, so their origin can still place them, in {Batches} read(s); pass ended: {PassEnded} (#2701, #2708)")]
-  static partial void LogIndexed(ILogger logger, int objects, int batches, bool passEnded);
+    Message = "Read back {Objects} archived object(s) written before the archive kept their events' positions or recorded their carried received events, so those can still be placed, in {Batches} read(s); pass ended: {PassEnded}; {Remaining} object(s) left to read (#2701, #2708, #2727)")]
+  static partial void LogIndexed(ILogger logger, int objects, int batches, bool passEnded, long remaining);
 }

@@ -38,7 +38,10 @@ public sealed class EFCorePostgresPerspectiveWriteSink(DbContext context, TimePr
   public async Task<IReadOnlyList<PerspectiveWriteOutcome>> WriteAsync(
       IReadOnlyList<PendingPerspectiveWrite> writes, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(writes);
-    var fence = EFCorePerspectiveWriteFence.Of(Context);
+    // #2788: with no tenure ledger the fence holds no partition, but still names the framework schema, which a strict
+    // perspective's row holds its cursor under.
+    var fence = EFCorePerspectiveWriteFence.Of(Context)
+      ?? new PerspectiveWriteFence(EFCorePerspectiveWriteFence.PrefixOf(Context), static _ => null);
     var outcomes = await _onConnectionAsync(writes,
       (c, t, w, clock, ct) => PostgresPerspectiveWriter.WriteAsync(c, t, w, clock, ct, fence: fence), cancellationToken).ConfigureAwait(false);
     EFCorePerspectiveWriteFence.Report(Context, outcomes.Count(o => o.Status == PerspectiveWriteStatus.Fenced));

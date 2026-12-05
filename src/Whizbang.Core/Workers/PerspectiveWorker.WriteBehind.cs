@@ -324,9 +324,11 @@ public partial class PerspectiveWorker {
       if (reason is not WriteBehindFlushReason.Interval) {
         _metrics?.WriteBehindForcedFlushes.Add(1, tag);
       }
-      if (outcomes[i].Status == PerspectiveWriteStatus.Fenced) {
+      if (outcomes[i].Status is PerspectiveWriteStatus.Fenced or PerspectiveWriteStatus.CursorMoved) {
         // #2556: the model's partition is no longer owned at its epoch. It is dropped, never written: its held batches
-        // are released uncompleted by the flush, and the current owner replays them.
+        // are released uncompleted by the flush, and the current owner replays them. #2788: a strict model whose cursor
+        // moved on is dropped the same way; its batches' next fetch names the newer generation, and the stream is
+        // redone through the rewind.
         LogWriteBehindFenced(_logger, entries[i].Key.PerspectiveName, entries[i].Key.StreamId, entry.Holds.Count);
         _metrics?.WriteBehindDropped.Add(1);
         return;

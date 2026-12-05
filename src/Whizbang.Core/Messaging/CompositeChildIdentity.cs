@@ -19,7 +19,7 @@ namespace Whizbang.Core.Messaging;
 /// <para>
 /// Same layout as <see cref="EmissionIdentity"/> (see <see cref="DerivedIdentity"/>): the composite id's first 80
 /// bits, then the child's ordinal, then SHA-256 over <c>whizbang.composite-child.v2\n{composite}\n{ordinal}\n{type}</c> (the type version-free),
-/// so children sort in the order the composite lists them and after every child of an earlier composite.
+/// so one composite's children sort by their ordinals among themselves; an id orders nothing beyond that (#2801).
 /// The ordinal is the child's position in the composite as the producer packed it, never its position in
 /// the set a given consumer keeps, so two consumers of one composite derive the same id for the same child.
 /// A composite that carries its children's original ids (<see cref="Whizbang.Core.Minting.IIdentityPreservingComposite"/>)
@@ -106,7 +106,18 @@ public static class CompositeChildIdentity {
   public static Guid Derive(Guid compositeMessageId, int ordinal, string childTypeName) =>
     _derive(compositeMessageId, ordinal, childTypeName);
 
-  private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName) {
+  /// <summary>The id <see cref="ForChild(Guid, int, Type)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid ForChild(Guid compositeMessageId, int ordinal, Type childType, out int fingerprint) =>
+    _derive(compositeMessageId, ordinal, HashedTypeName(childType), out fingerprint);
+
+  /// <summary>The id <see cref="ForChild(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832).</summary>
+  internal static Guid ForChild(Guid compositeMessageId, int ordinal, string wireTypeName, out int fingerprint) =>
+    _derive(compositeMessageId, ordinal, wireTypeName, out fingerprint);
+
+  private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName) =>
+    _derive(compositeMessageId, ordinal, childTypeName, out _);
+
+  private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName, out int fingerprint) {
     if (compositeMessageId == Guid.Empty) {
       throw new ArgumentException("A deterministic child id needs the composite it was expanded from.", nameof(compositeMessageId));
     }
@@ -119,6 +130,6 @@ public static class CompositeChildIdentity {
       ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture), "\n",
       HashedTypeName(childTypeName));
 
-    return DerivedIdentity.FromCanonical(compositeMessageId, ordinal, canonical);
+    return DerivedIdentity.FromCanonical(compositeMessageId, ordinal, canonical, out fingerprint);
   }
 }

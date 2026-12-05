@@ -40,6 +40,15 @@ public sealed record OriginPositionLookup(Guid EventId, string State, long? Comm
 public sealed record OriginPositionFillResult(int Filled, int UnknownRecorded, int StreamsReordered, int PerspectivesRewound,
   int RewindsSkipped = 0, OriginPositionSkippedRewind? FirstSkippedRewind = null);
 
+/// <summary>
+/// #2818: an event its origin answered unknown at least the resolution bound's number of times: excluded from integrity by
+/// rule (its stream holds the origin's copy of it), or left for an operator to exclude.
+/// </summary>
+/// <param name="EventId">The event.</param>
+/// <param name="Excluded">True when it was excluded by rule; false when it waits for an operator.</param>
+/// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
+public sealed record OriginPositionUnknownResolution(Guid EventId, bool Excluded);
+
 /// <summary>A rewind the fill asked for and skipped, because nothing at or after its trigger can be read (#2591).</summary>
 /// <param name="StreamId">The stream.</param>
 /// <param name="PerspectiveName">The perspective whose cursor stays where it is.</param>
@@ -110,6 +119,46 @@ public sealed class OriginPositionStore {
     return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), reader.GetBoolean(2));
   }
 
+  /// <summary>
+  /// #2818: counts a repeated unknown answer for each of <paramref name="unknown"/> this service already recorded as unknown
+  /// to <paramref name="originServiceId"/>, and resolves each that has now been answered unknown at least
+  /// <paramref name="answersBeforeResolution"/> times (<c>wh_origin_position_resolve_unknown</c>): it is excluded from
+  /// integrity (the #2588 mark, by this service) when its stream holds the origin's copy of it, a positioned event of the
+  /// same origin and type with the same body; otherwise it is left for an operator. Called before the answer is filled,
+  /// so the fill records only the events answered unknown for the first time.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="unknown">The events it answered unknown.</param>
+  /// <param name="answersBeforeResolution">How many unknown answers resolve an event.</param>
+  /// <param name="serviceName">This service's name, which the exclusion checks an event's first hop against.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Each event resolved by this answer, and how.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownResolution.cs</tests>
+  public async Task<IReadOnlyList<OriginPositionUnknownResolution>> ResolveRepeatedUnknownAsync(Guid originServiceId,
+      IReadOnlyList<Guid> unknown, int answersBeforeResolution, string? serviceName, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(unknown);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+    var resolved = new List<OriginPositionUnknownResolution>();
+    await using (var command = new NpgsqlCommand(
+      $"SELECT event_id, excluded FROM {_prefix}wh_origin_position_resolve_unknown($1, $2, $3, $4, $5)", connection, transaction)) {
+      command.Parameters.AddWithValue(originServiceId);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown.ToArray() });
+      command.Parameters.AddWithValue(answersBeforeResolution);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)serviceName ?? DBNull.Value });
+      command.Parameters.AddWithValue(now);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        resolved.Add(new OriginPositionUnknownResolution(reader.GetGuid(0), reader.GetBoolean(1)));
+      }
+    }
+    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    return resolved;
+  }
+
   /// <summary>The origin's side: what it can say about each asked event (<c>wh_origin_positions_of</c>).</summary>
   /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
   /// <param name="cancellationToken">Cancellation.</param>
@@ -130,6 +179,13 @@ public sealed class OriginPositionStore {
     }
     return lookups;
   }
+
+  // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a
+  // fill that lands where the version already placed the event changes nothing.
+  private static StoredStreamEvent _planned(NpgsqlDataReader reader, Guid origin) =>
+    new(reader.GetGuid(1), reader.GetInt64(2), origin, reader.IsDBNull(3) ? 0 : reader.GetInt64(3)) {
+      OriginStreamVersion = reader.IsDBNull(5) ? null : reader.GetInt64(5),
+    };
 
   /// <summary>
   /// The receiver's side: applies one origin's answer in one transaction. The streams the fill touches are locked and
@@ -153,7 +209,7 @@ public sealed class OriginPositionStore {
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     var streams = new Dictionary<Guid, List<(StoredStreamEvent Event, string Type)>>();
     await using (var plan = new NpgsqlCommand(
-      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
+      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
       connection, transaction)) {
       plan.Parameters.AddWithValue(answer.OriginServiceId);
       plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = fills.Keys.ToArray() });
@@ -163,8 +219,7 @@ public sealed class OriginPositionStore {
         if (!streams.TryGetValue(stream, out var events)) {
           streams[stream] = events = [];
         }
-        events.Add((new StoredStreamEvent(reader.GetGuid(1), reader.GetInt64(2), answer.OriginServiceId,
-          reader.IsDBNull(3) ? 0 : reader.GetInt64(3)), reader.GetString(4)));
+        events.Add((_planned(reader, answer.OriginServiceId), reader.GetString(4)));
       }
     }
     var rewinds = new List<(Guid Stream, string Perspective, Guid Trigger)>();

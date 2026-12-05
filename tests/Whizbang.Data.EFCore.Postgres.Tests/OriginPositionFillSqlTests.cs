@@ -392,6 +392,35 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     await Assert.That(p2).IsNotEqualTo(Guid.Empty);
   }
 
+  /// <summary>
+  /// #2800: an event received before its origin stamped it is placed by its origin stream version, so a fill that gives
+  /// it the position its version already placed it at changes nothing and rewinds nothing. Its id sorts below both
+  /// positioned events, so placed by id it would have moved.
+  /// </summary>
+  [Test]
+  public async Task Fill_WhereTheOriginVersionAlreadyPlacedTheEvent_RewindsNothingAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var u = await _seedAsync(conn, origin, null, minutesAgo: 10, stream: stream, version: 2);
+    var p1 = await _seedAsync(conn, origin, 10, minutesAgo: 10, stream: stream, version: 1);
+    var p2 = await _seedAsync(conn, origin, 30, minutesAgo: 10, stream: stream, version: 3);
+    _ = await _scalarAsync(conn, $"""
+      WITH v AS (UPDATE wh_event_store SET origin_stream_version = CASE event_id WHEN '{p1}' THEN 1 WHEN '{u}' THEN 2 ELSE 3 END
+                 WHERE stream_id = '{stream}' RETURNING 1)
+      SELECT count(*) FROM v
+      """);
+    await _associateAsync(conn, TYPE, READS_TYPE);
+    await _cursorAsync(conn, stream, READS_TYPE, p2);
+
+    var result = await _store().FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [new(u, 20)] },
+      _t0, CancellationToken.None);
+
+    await Assert.That(result.Filled).IsEqualTo(1);
+    await Assert.That(await _flagAsync(conn, stream, READS_TYPE)).IsEqualTo(0L)
+      .Because("the version placed it between the two positioned events, where its position puts it too");
+  }
+
   [Test]
   public async Task Fill_ThatKeepsTheStreamsOrder_ButReordersAPerspectivesOwnEvents_RewindsThatPerspectiveAsync() {
     await using var conn = await _openAsync();
@@ -827,6 +856,44 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     await Assert.That((await step.FillAsync(services, CancellationToken.None)).Status).IsEqualTo("caught-up")
       .Because("every lap ended: nothing is due until the pause passes");
     await step.RunAsync(services, CancellationToken.None);
+  }
+
+  /// <summary>
+  /// #2817: a receiver that consumes far more of an origin's events than the base budget fills per cycle falls behind for
+  /// good; once one origin's backlog reaches <c>CatchUpBacklog</c>, the cycle takes <c>CatchUpMaxBatchesPerCycle</c>
+  /// batches of the same size instead, and never fewer than the base budget.
+  /// </summary>
+  [Test]
+  [Arguments(6L, 4, 4, true)]
+  [Arguments(7L, 4, 2, false)]
+  [Arguments(6L, 1, 2, true)]
+  public async Task Step_AnOriginsBacklogAtTheCatchUpMark_TakesTheCatchUpBudget_AndNeverLessThanTheBaseAsync(
+      long catchUpBacklog, int catchUpBatches, int expectedBatches, bool catchUpLogged) {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    for (var i = 0; i < 6; i++) {
+      _ = await _seedAsync(conn, origin, null, minutesAgo: 60 - i);
+    }
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "busy-svc", _t0, "busy.requests");
+    var options = new StreamIntegrityOptions {
+      OriginPositionFill = {
+        BatchSize = 1, MaxBatchesPerCycle = 2, CatchUpBacklog = catchUpBacklog, CatchUpMaxBatchesPerCycle = catchUpBatches,
+      },
+    };
+    await using var services = _services(options, transport, tracker, metrics: null);
+    var logger = new ListLogger();
+
+    var cycle = await new OriginPositionFillStep(logger).FillAsync(services, CancellationToken.None);
+
+    await Assert.That(cycle).IsEqualTo(new OriginPositionFillCycle(expectedBatches, expectedBatches, "budget"))
+      .Because("six held events of one origin, one per batch: the budget, not the backlog, ends the cycle");
+    await Assert.That(transport.Published.Count(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true))
+      .IsEqualTo(expectedBatches).Because("each batch is still one request of the base size");
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Information && e.Message.Contains("catching up", StringComparison.Ordinal)
+        && e.Message.Contains(origin.ToString(), StringComparison.Ordinal)))
+      .IsEqualTo(catchUpLogged).Because("a cycle that takes the catch-up budget says so, naming the origin with the largest backlog");
   }
 
   [Test]

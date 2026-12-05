@@ -34,7 +34,7 @@ public partial class RedeliveryRequestReceptorTests {
   }
 
   private static RequestRedeliveryCommand _typed(params string[] types) => new() {
-    RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     RequesterService = "damaged-svc",
     Topic = "inbox",
     EventTypes = types,

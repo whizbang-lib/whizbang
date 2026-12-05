@@ -457,6 +457,12 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
 
   public int Writes { get; private set; }
   public int Flushes { get; private set; }
+
+  /// <summary>
+  /// #2788: the cursor fence each write and purge carried: a prepared one's own, else the one in scope for its row.
+  /// </summary>
+  public List<(Guid StreamId, PerspectiveCursorFence? Fence)> WriteFences { get; } = [];
+  private bool _writingPrepared;
   public List<Guid> Purged { get; } = [];
   public List<(PerspectiveScope? Scope, bool Force)> WrittenScopes { get; } = [];
   public List<IDictionary<string, object?>> PhysicalWrites { get; } = [];
@@ -536,6 +542,9 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
   private bool _write(Guid streamId, RbModel model, PerspectiveScope? scope, bool force, PerspectiveMetadata metadata,
       PerspectiveRowVersion expectedVersion) {
     Writes++;
+    if (!_writingPrepared) {
+      WriteFences.Add((streamId, PerspectiveCursorFences.For(streamId)));
+    }
     BeforeWrite?.Invoke(streamId);
     if (WriteFails is { } failure) {
       throw failure;
@@ -577,18 +586,22 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
   /// write lands only on the version it read (a conflict otherwise) and is refused below the row's stamp.
   /// </summary>
   public PerspectiveWriteOutcome ApplyPrepared(PendingPerspectiveWrite write) {
+    WriteFences.Add((write.StreamId, write.CursorFence));
     if (write.Operation == PerspectiveWriteOperation.Purge) {
       Purged.Add(write.StreamId);
       _rows.Remove(write.StreamId);
       return PerspectiveWriteOutcome.Written;
     }
     var (model, scope, force, metadata) = _preparedRows[write.StreamId];
+    _writingPrepared = true;
     try {
       return _write(write.StreamId, model, scope, force, metadata, write.ExpectedVersion)
         ? PerspectiveWriteOutcome.Written
         : PerspectiveWriteOutcome.Refused;
     } catch (PerspectiveRowConflictException conflict) {
       return PerspectiveWriteOutcome.Conflict(conflict.ActualVersion);
+    } finally {
+      _writingPrepared = false;
     }
   }
 
@@ -612,6 +625,7 @@ internal sealed class RbRows : IPerspectiveStore<RbModel> {
   }
 
   public Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    WriteFences.Add((streamId, PerspectiveCursorFences.For(streamId)));
     Purged.Add(streamId);
     _rows.Remove(streamId);
     return Task.CompletedTask;

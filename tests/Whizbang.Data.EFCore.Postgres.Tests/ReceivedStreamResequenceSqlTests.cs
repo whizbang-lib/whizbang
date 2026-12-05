@@ -133,6 +133,80 @@ public class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
     await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([b, a], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
+  /// <summary>
+  /// #2800: a cascade received before its origin stamped it is stored in its origin's version order, its ids in a hash
+  /// order. The re-sequence must keep it: placed by id, it would store the stream back in the hash order.
+  /// </summary>
+  [Test]
+  public async Task Resequence_ACascadeStoredInItsOriginVersionOrder_IsNotMoved_WhateverItsIdsAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, c) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(c, 1, _originA), new Seed(a, 2, _originA), new Seed(b, 3, _originA));
+    await _originVersionsAsync(conn, (c, 1), (a, 2), (b, 3));
+
+    var report = await _resequencer().ResequenceAsync(_request());
+
+    await Assert.That(report.Resequenced).IsEmpty();
+    await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([c, a, b], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  /// <summary>#2800: a cascade stored against its origin versions is marked and stored in them, whatever its ids.</summary>
+  [Test]
+  public async Task Resequence_ACascadeStoredAgainstItsOriginVersions_IsStoredInThemAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, c) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(a, 1, _originA), new Seed(b, 2, _originA), new Seed(c, 3, _originA));
+    await _originVersionsAsync(conn, (a, 3), (b, 1), (c, 2));
+
+    var report = await _resequencer().ResequenceAsync(_request());
+
+    await Assert.That(report.Resequenced).Count().IsEqualTo(1);
+    await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([b, c, a], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the origin wrote them in version order; their ids would have kept the stream as it was");
+  }
+
+  [Test]
+  public async Task Window_AStreamInItsOriginVersionOrder_IsNotMarked_WhateverItsIdsAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, _) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(b, 1, _originA), new Seed(a, 2, _originA));
+    await _originVersionsAsync(conn, (b, 1), (a, 2));
+
+    await using var window = new NpgsqlCommand(
+      "SELECT out_of_order FROM wh_received_stream_order_window($1, 1000) WHERE stream_id = $2", conn);
+    window.Parameters.AddWithValue(Guid.Empty);
+    window.Parameters.AddWithValue(stream);
+
+    await Assert.That((bool)(await window.ExecuteScalarAsync())!).IsFalse()
+      .Because("the origin versions order the two; the ids running backward say nothing");
+  }
+
+  [Test]
+  public async Task FillPlan_ReturnsEachEventsOriginVersionAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, _) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(a, 1, _originA), new Seed(b, 2, _originA));
+    await _originVersionsAsync(conn, (a, 7));
+
+    var versions = new Dictionary<Guid, long?>();
+    await using (var plan = new NpgsqlCommand(
+      "SELECT event_id, origin_stream_version FROM wh_origin_position_fill_plan($1, $2)", conn)) {
+      plan.Parameters.AddWithValue(_originA);
+      plan.Parameters.Add(new NpgsqlParameter { Value = new[] { a }, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+      await using var reader = await plan.ExecuteReaderAsync();
+      while (await reader.ReadAsync()) {
+        versions[reader.GetGuid(0)] = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+      }
+    }
+
+    await Assert.That(versions[a]).IsEqualTo(7L).Because("the fill judges a reorder with the replay's rule, versions included");
+    await Assert.That(versions[b]).IsNull();
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Dry run and the perspectives
   // ---------------------------------------------------------------------------------------------
@@ -549,6 +623,15 @@ public class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
   private static (Guid, Guid, Guid) _threeIds() {
     var ids = _ids(3);
     return (ids[0], ids[1], ids[2]);
+  }
+
+  private static async Task _originVersionsAsync(NpgsqlConnection conn, params (Guid Id, long Version)[] versions) {
+    foreach (var (id, version) in versions) {
+      await using var update = new NpgsqlCommand("UPDATE wh_event_store SET origin_stream_version = $2 WHERE event_id = $1", conn);
+      update.Parameters.AddWithValue(id);
+      update.Parameters.AddWithValue(version);
+      await update.ExecuteNonQueryAsync();
+    }
   }
 
   private static async Task _seedAsync(NpgsqlConnection conn, Guid stream, params Seed[] events) {

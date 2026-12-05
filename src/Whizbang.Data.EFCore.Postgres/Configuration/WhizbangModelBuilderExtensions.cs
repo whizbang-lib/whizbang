@@ -138,6 +138,7 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.CommitSequence).HasColumnName("commit_sequence");
       entity.Property(e => e.OriginServiceId).HasColumnName("origin_service_id");
       entity.Property(e => e.OriginCommitSequence).HasColumnName("origin_commit_sequence");
+      entity.Property(e => e.OriginStreamVersion).HasColumnName("origin_stream_version");   // 912 (#2800)
 
       entity.HasIndex(e => new { e.StreamId, e.Version }).IsUnique();  // Required for ON CONFLICT in _emit_event_store_chain
       entity.HasIndex(e => new { e.AggregateId, e.Version }).IsUnique();

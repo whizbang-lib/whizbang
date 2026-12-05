@@ -184,11 +184,53 @@ public class ReceiveOrderVersioningSqlTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// #2800: the same property with origin stream versions: each origin's events carry the version it wrote them at, some
+  /// stamped (a commit sequence that runs with the version) and some not, a few from an older producer with neither, in
+  /// any arrival and with ids in any order. The stored order is still the replay's.
+  /// </summary>
+  [Test]
+  public async Task OverManyArrangementsWithOriginVersions_TheStoredOrderIsTheReplaysOrderAsync() {
+    var rng = new Random(2800);
+    await using var connection = await _openAsync();
+    var origins = new[] { (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New() };
+    for (var arrangement = 0; arrangement < 40; arrangement++) {
+      var instance = await _registerInstanceAsync(connection);
+      var stream = (Guid)TrackedGuid.New();
+      var count = rng.Next(2, 8);
+      var ids = _orderedIds(count).OrderBy(_ => rng.Next()).ToArray();
+      var rows = new Row[count];
+      for (var i = 0; i < count; i++) {
+        var olderProducer = rng.Next(6) == 0;
+        var stamped = rng.Next(3) == 0;
+        rows[i] = new Row(ids[i], origins[rng.Next(origins.Length)], stamped ? (i + 1) * 10 : 0, rng.Next(0, 3),
+          olderProducer ? null : i + 1);
+      }
+      await _receiveAsync(connection, stream, rows);
+      await _leaseAsync(connection, instance, ids);
+      await _emitInboxChainAsync(connection, instance);
+
+      var stored = await _eventIdsInVersionOrderAsync(connection, stream);
+      var byId = rows.ToDictionary(r => r.Id);
+      var envelopes = stored.Select((id, index) => new MessageEnvelope<IEvent>(MessageId.From(id), new Probe(), []) {
+        LocalStreamVersion = index + 1,
+        SourceServiceId = byId[id].Origin,
+        SourceCommitSequence = byId[id].Sequence,
+        SourceStreamVersion = byId[id].Version,
+      }).ToList();
+
+      await Assert.That(stored.Count).IsEqualTo(count);
+      await Assert.That(ReplayEventOrder.Order(envelopes).Select(e => e.MessageId.Value))
+        .IsEquivalentTo(stored, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+        .Because($"arrangement {arrangement}: the store's receive order and the replay's order are one rule");
+    }
+  }
+
   private sealed record Probe : IEvent;
 
   // ===== Helpers =====
 
-  private readonly record struct Row(Guid Id, Guid Origin, long Sequence, int ArrivedSecondsLater);
+  private readonly record struct Row(Guid Id, Guid Origin, long Sequence, int ArrivedSecondsLater, long? Version = null);
 
   private static Guid[] _orderedIds(int count) =>
     [.. Enumerable.Range(0, count).Select(_ => (Guid)TrackedGuid.New()).Order()];
@@ -209,10 +251,10 @@ public class ReceiveOrderVersioningSqlTests : EFCoreTestBase {
       WITH m AS (
         INSERT INTO wh_inbox
           (message_id, handler_name, message_type, event_data, metadata, scope,
-           received_at, stream_id, is_event, source_service_id, source_commit_sequence)
+           received_at, stream_id, is_event, source_service_id, source_commit_sequence, source_stream_version)
         SELECT r.id, 'OrderAdjustedHandler', @type, '{"p":{}}'::jsonb, '{}'::jsonb, '{}'::jsonb,
-               NOW() - INTERVAL '60 seconds' + r.later * INTERVAL '1 second', @stream, true, r.origin, r.seq
-        FROM unnest(@ids, @origins, @seqs, @laters) AS r(id, origin, seq, later)
+               NOW() - INTERVAL '60 seconds' + r.later * INTERVAL '1 second', @stream, true, r.origin, r.seq, r.ver
+        FROM unnest(@ids, @origins, @seqs, @laters, @vers) AS r(id, origin, seq, later, ver)
         RETURNING message_id, stream_id, received_at, priority, is_event
       )
       INSERT INTO wh_inbox_state
@@ -223,6 +265,7 @@ public class ReceiveOrderVersioningSqlTests : EFCoreTestBase {
     command.Parameters.Add(new NpgsqlParameter("origins", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rows.Select(r => r.Origin).ToArray() });
     command.Parameters.Add(new NpgsqlParameter("seqs", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = rows.Select(r => r.Sequence).ToArray() });
     command.Parameters.Add(new NpgsqlParameter("laters", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = rows.Select(r => r.ArrivedSecondsLater).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter("vers", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = rows.Select(r => r.Version).ToArray() });
     command.Parameters.AddWithValue("type", TYPE);
     command.Parameters.AddWithValue("stream", streamId);
     await command.ExecuteNonQueryAsync();

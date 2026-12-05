@@ -243,7 +243,7 @@ public class ServiceBusExcludedEventTypesTests {
   // HELPERS
   // ========================================
 
-  private static Task _applyAsync(StatefulRuleAdminClient admin, IReadOnlyList<string> subjects, ILogger? logger = null) =>
+  private static Task<bool> _applyAsync(StatefulRuleAdminClient admin, IReadOnlyList<string> subjects, ILogger? logger = null) =>
     ServiceBusEntityProvisioning.ApplyExcludedEventTypesAsync(
       admin, TOPIC, SUBSCRIPTION, subjects, logger ?? new RecordingLogger(), CancellationToken.None);
 

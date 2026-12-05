@@ -373,13 +373,22 @@ public sealed class DeadLetterCanaryCampaignTests {
     svc.TrickleWaveReturns.Enqueue(0);   // nothing left: drained
     svc.WaveRequarantineReturns.Enqueue(0);
     var (worker, _, logs, bell) = _build(_opts(RetryHeldOnStartupMode.Canary), svc);
+    // The empty wave and the drained entry are made in one scan; its end is the signal. Waiting for a third fetch
+    // instead depended on how the worker coalesced the rings: when the first ring came before the scan loop's wake set
+    // lowered it, no third scan was asked for and the test waited out the one-minute backstop on every run (#2733).
+    var drainedScanEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.OnScanCompleted += () => {
+      lock (svc.TrickleWaves) {
+        if (svc.TrickleWaves.Count >= 2) {
+          drainedScanEnded.TrySetResult();
+        }
+      }
+    };
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     await svc.WaveSignal(1).WaitAsync(_timeout);
     bell.Ring();
-    await svc.WaveSignal(2).WaitAsync(_timeout);
-    bell.Ring();
-    await svc.FetchSignal(3).WaitAsync(_timeout);
+    await drainedScanEnded.Task.WaitAsync(_timeout);
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
 

@@ -105,6 +105,42 @@ public class LastInReplayOrderTests {
       .Because($"{row.Name}: the matching events are ordered by the ordering the whole read chose");
   }
 
+  /// <summary>
+  /// #2800: one origin's read with commit sequences, origin stream versions and ids in every mix, read in a random order:
+  /// the last event is the one the full replay folds last. An unpositioned event follows every positioned one only when
+  /// it precedes none of them (by version when both carry one, by id otherwise), not when its id merely sorts after the
+  /// last positioned event's.
+  /// </summary>
+  [Test]
+  public async Task Last_OverManyOneOriginReadsWithVersions_IsTheEventTheReplayFoldsLastAsync() {
+    var rng = new Random(28001);
+    for (var round = 0; round < 1000; round++) {
+      var count = rng.Next(1, 10);
+      var ids = Enumerable.Range(1, count).OrderBy(_ => rng.Next()).ToArray();
+      var batch = new List<MessageEnvelope<IEvent>>();
+      for (var i = 0; i < count; i++) {
+        var stamped = rng.Next(3) == 0;
+        var versioned = rng.Next(3) > 0;
+        batch.Add(new MessageEnvelope<IEvent>(_id(ids[i]), new Probe(Marked: false), []) {
+          SourceServiceId = _originA,
+          SourceCommitSequence = stamped ? 50 + i : 0,
+          SourceStreamVersion = versioned ? i + 1 : null,
+        });
+      }
+      var read = batch.OrderBy(_ => rng.Next()).ToArray();
+      for (var i = 0; i < read.Length; i++) {
+        read[i].LocalStreamVersion = i + 1;
+      }
+      var selection = new LastInReplayOrder();
+      foreach (var envelope in read) {
+        selection.Offer(envelope);
+      }
+
+      await Assert.That(selection.Last).IsSameReferenceAs(ReplayEventOrder.Order(read)[^1])
+        .Because($"round {round}");
+    }
+  }
+
   [Test]
   public async Task NothingOffered_HasNoLastEventAsync() {
     var selection = new LastInReplayOrder(static _ => true);

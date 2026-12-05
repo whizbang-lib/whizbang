@@ -122,6 +122,8 @@ public class FanOutLateApplyRewindSqlTests : EFCoreTestBase {
   [Arguments("a local event")]
   [Arguments("unpositioned, minted after it")]
   [Arguments("unpositioned, minted before it")]
+  [Arguments("unpositioned, versioned after it, minted before it")]
+  [Arguments("unpositioned, versioned before it, minted after it")]
   public async Task OnlyAnAppliedFanOutOfTheTypesFromTheSameProducerThatFollowsIt_RewindsAsync(string shape) {
     var (customer, producer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
     var placed = await _appendAsync(order, _shipped(order, "Packed"));
@@ -139,7 +141,7 @@ public class FanOutLateApplyRewindSqlTests : EFCoreTestBase {
     };
     // The fan-out applied first, and the one applied now: the first follows the second in the producer's order unless
     // the shape says otherwise. Ids are minted by the producer, so they are set here.
-    var (laterId, earlierId) = shape == "unpositioned, minted before it"
+    var (laterId, earlierId) = shape is "unpositioned, minted before it" or "unpositioned, versioned after it, minted before it"
       ? (_mintedAt(1), _mintedAt(2))
       : (_mintedAt(2), _mintedAt(1));
     Guid later = shape switch {
@@ -170,11 +172,18 @@ public class FanOutLateApplyRewindSqlTests : EFCoreTestBase {
     if (shape != "a local event") {
       await _originAsync(earlier, producer, earlierPosition);
     }
+    // #2800: the producer's stream versions, which order two unpositioned fan-outs whatever their ids.
+    if (shape.StartsWith("unpositioned, versioned", StringComparison.Ordinal)) {
+      var laterFirst = shape.Contains("versioned before", StringComparison.Ordinal);
+      await _executeAsync($"UPDATE wh_event_store SET origin_stream_version = {(laterFirst ? 1 : 2)} WHERE event_id = '{later}'");
+      await _executeAsync($"UPDATE wh_event_store SET origin_stream_version = {(laterFirst ? 2 : 1)} WHERE event_id = '{earlier}'");
+    }
     await _rowAsync(order, customer, TENANT);
 
     var rewound = await rewinds.RewindRowsAppliedLateAsync(FanOutReplayOrderFanOut.Renamed, customer, TENANT, earlier, CancellationToken.None);
 
-    var expected = shape is "rewinds" or "another type the perspective fans out" or "unpositioned, minted after it";
+    var expected = shape is "rewinds" or "another type the perspective fans out" or "unpositioned, minted after it"
+      or "unpositioned, versioned after it, minted before it";
     await Assert.That(rewound).IsEqualTo(expected ? 1 : 0).Because(shape);
     await Assert.That(await _flaggedAsync())
       .IsEquivalentTo(expected ? new Dictionary<Guid, Guid> { [order] = placed } : []).Because(shape);

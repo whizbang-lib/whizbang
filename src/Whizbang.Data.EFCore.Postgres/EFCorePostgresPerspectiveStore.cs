@@ -135,6 +135,17 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   }
 
   /// <summary>
+  /// #2788: deletes the row, after holding its cursor when a strict perspective's fence is in scope (nothing otherwise);
+  /// a cursor that moved on throws <see cref="PerspectiveCursorMovedException"/> and nothing is deleted.
+  /// </summary>
+  private async Task _deleteHeldAsync(Guid id, CancellationToken cancellationToken) {
+    await EFCorePerspectiveWriteFence.HoldCursorAsync(_context, id, cancellationToken);
+    await _context.Set<PerspectiveRow<TModel>>()
+        .Where(r => r.Id == id)
+        .ExecuteDeleteAsync(cancellationToken);
+  }
+
+  /// <summary>
   /// Reads the model stored under <paramref name="id"/>, with its promoted fields when it is stored Split.
   /// </summary>
   /// <remarks>
@@ -651,9 +662,17 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     // Use ExecuteDeleteAsync to bypass change tracker JSON serialization,
     // which fails on entities with complex collections in deleted state (EF Core bug with Npgsql JSON columns)
     if (_context.Database.IsRelational()) {
-      await _context.Set<PerspectiveRow<TModel>>()
-          .Where(r => r.Id == streamId)
-          .ExecuteDeleteAsync(cancellationToken);
+      // #2788: a strict perspective's purge holds its cursor at the generation the worker read, in the delete's
+      // transaction; with no transaction of the caller's it opens one under the context's execution strategy.
+      if (PerspectiveCursorFences.For(streamId) is not null && _context.Database.CurrentTransaction is null) {
+        await _context.Database.CreateExecutionStrategy().ExecuteAsync(async ct => {
+          await using var transaction = await _context.Database.BeginTransactionAsync(ct);
+          await _deleteHeldAsync(streamId, ct);
+          await transaction.CommitAsync(ct);
+        }, cancellationToken);
+        return;
+      }
+      await _deleteHeldAsync(streamId, cancellationToken);
     } else {
       var row = await _context.Set<PerspectiveRow<TModel>>()
           .OrderBy(r => r.Id)

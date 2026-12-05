@@ -52,6 +52,13 @@ public enum PerspectiveWriteStatus {
   /// </summary>
   /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
   Fenced = 4,
+
+  /// <summary>
+  /// A strict perspective's cursor moved on since the worker read it (#2788): a writer asked for a rewind meanwhile.
+  /// Nothing was written; the worker redoes the stream through the rewind.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  CursorMoved = 5,
 }
 
 /// <summary>The outcome of one pending perspective write.</summary>
@@ -71,6 +78,10 @@ public readonly record struct PerspectiveWriteOutcome(
   /// <summary>The partition's ownership moved on since the work was claimed (#2556).</summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveWritesAreFencedTests.cs</tests>
   public static PerspectiveWriteOutcome Fenced => new(PerspectiveWriteStatus.Fenced, PerspectiveRowVersion.Unchecked, null);
+
+  /// <summary>A strict perspective's cursor moved on since the worker read it (#2788).</summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderWriteFenceSqlTests.cs</tests>
+  public static PerspectiveWriteOutcome CursorMoved => new(PerspectiveWriteStatus.CursorMoved, PerspectiveRowVersion.Unchecked, null);
 
   /// <summary>The row moved since the apply read it.</summary>
   /// <param name="actual">The version the row is at, or absent.</param>

@@ -126,7 +126,7 @@ public class IntegrityExclusionCheckpointTests : EFCoreTestBase {
       FromCommitSequence = 0,
       ToCommitSequence = to,
       Buckets = emptyBuckets ? [] : [new CheckpointBucket { TenantScope = TENANT, EventType = TYPE, Count = count }],
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     });
   }
 

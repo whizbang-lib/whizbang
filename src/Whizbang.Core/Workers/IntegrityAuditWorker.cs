@@ -497,9 +497,13 @@ public sealed partial class IntegrityAuditWorker(
           UseRecompute = sweep,
           Windowed = true,
           SinceSequence = since,
+          // #2816: the seal this service holds, which the origin records; a sweep's window starts below it.
+          ConsumerSealedThrough = seal,
+          // #2813: the walk counts the positions its windows cover from here, against the audit's budget.
+          AuditPositionsWalked = 0,
           KnownOriginGeneration = knownGeneration,
           // #2362: this service's rules for the types it asks about; the origin halts the pair when its own differ.
-          RuleFingerprint = pairGuard.Stamp(consumed),
+          RuleFingerprint = pairGuard.StampFor(originName, IntegrityPairSide.Consumer, consumed),
           // #2365: the ask's id and the cycle's trace link, echoed by the origin's answer.
           RequestId = askLink.RequestId,
           TraceParent = askLink.TraceParent,

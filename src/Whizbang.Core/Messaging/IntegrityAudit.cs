@@ -157,6 +157,43 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   public IReadOnlyList<Guid>? WrittenHereCandidates { get; init; }
+
+  /// <summary>
+  /// #2816: on a type-level audit ask, the seal the asker holds on this origin when it asks: how far it has verified the
+  /// origin's history. The origin records it as the asker's seal (<c>Sealing:CutWaitsForConsumers</c> reads it). A walk
+  /// that continues past an unverified window asks from where that window stopped, so the window's start is not the seal.
+  /// Null from an asker that predates the field; the origin then records the start of the first window of an audit only.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-consumer-reports-the-seal-it-holds</docs>
+  public long? ConsumerSealedThrough { get; init; }
+
+  /// <summary>
+  /// #2815: on a windowed stream-level re-check, the streams of the ledger rows it re-checks. The origin answers those
+  /// streams alone, in one page, and echoes them (<see cref="IntegrityManifest.RequestedStreamIds"/>), so every row is
+  /// compared however many streams the type has in the window. Null asks for every stream of the types, paged; an origin
+  /// that predates the field answers so.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public IReadOnlyList<Guid>? StreamIds { get; init; }
+
+  /// <summary>
+  /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
+  /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
+  /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
+  /// not fit one chunk, and never folds past its cap. Null asks for the cap; an origin that predates the field ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? WindowWidthHint { get; init; }
+
+  /// <summary>
+  /// #2813: how many positions the earlier windows of this audit's walk covered (0 on its first window), echoed on the
+  /// answer (<see cref="IntegrityManifest.AuditPositionsWalked"/>). The walk stops once it has covered
+  /// <see cref="StreamIntegrityOptions.MaxAuditWindowsPerAudit"/> times <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>
+  /// positions, however many windows that took, so a type-rich origin's shortened windows do not slow its consumers'
+  /// catch-up. Null from an asker that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? AuditPositionsWalked { get; init; }
 }
 
 /// <summary>
@@ -212,7 +249,8 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// #80-C: total chunks in this answer (0 = a legacy answer that never said). Chunks carry no
   /// assembly protocol, so a receiver can only certify a window it provably saw ALL of — the seal
   /// advances only on a single-chunk (<c>ChunkCount == 1</c>) clean window. Multi-chunk windows
-  /// still compare and repair; they just never certify.
+  /// still compare and repair; they just never certify. #2813: an origin shortens a windowed type-level answer until it
+  /// fits one chunk, so every such window can seal.
   /// </summary>
   public int ChunkCount { get; init; }
 
@@ -241,9 +279,10 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public long? RewrittenFrom { get; init; }
 
   /// <summary>
-  /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>:
-  /// <see cref="ComputedThrough"/> is the end of the slice it answered, not its settled head, and more settled history
-  /// follows. A consumer that seals a clean capped window asks for the next one from <see cref="ComputedThrough"/>.
+  /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>,
+  /// or (#2813) so that a type-level answer fits one chunk: <see cref="ComputedThrough"/> is the end of the slice it
+  /// answered, not its settled head, and more settled history follows. A consumer that seals a clean capped window asks
+  /// for the next one from <see cref="ComputedThrough"/>.
   /// False on an uncapped answer and on an answer from an origin that predates the cap.
   /// </summary>
   /// <docs>resilience/stream-integrity#windowed-manifests</docs>
@@ -297,6 +336,39 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   public IReadOnlyList<Guid>? ReceivedFromRequester { get; init; }
+
+  /// <summary>
+  /// #2815: on a windowed stream-level answer, the stream this page starts after: the ask's
+  /// <see cref="RequestIntegrityManifest.ResumeAfterStreamId"/>, or <see cref="Guid.Empty"/> for a window's first page.
+  /// With <see cref="ResumeAfterStreamId"/> (the page's last stream) it bounds the streams the page covered, so a re-check
+  /// knows that a stream inside those bounds the page did not name holds nothing in the window at the origin. Null on
+  /// every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public Guid? PageAfterStreamId { get; init; }
+
+  /// <summary>
+  /// #2815: the echo of the ask's <see cref="RequestIntegrityManifest.StreamIds"/> when the origin answered only those
+  /// streams: the answer is then the whole of them over its window, and its silence about one of them means the origin
+  /// holds nothing of it there. Null on every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public IReadOnlyList<Guid>? RequestedStreamIds { get; init; }
+
+  /// <summary>
+  /// #2813: true when the origin answered less than its window cap because the answer would not fit one chunk, or it
+  /// folded only the width the ask hinted (<see cref="RequestIntegrityManifest.WindowWidthHint"/>). The next window of the
+  /// walk then hints twice this one's width. False otherwise, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public bool Shortened { get; init; }
+
+  /// <summary>
+  /// #2813: the echo of the ask's <see cref="RequestIntegrityManifest.AuditPositionsWalked"/>. Null when the ask carried
+  /// none, and from an origin that predates the field; the walk then counts its windows instead.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? AuditPositionsWalked { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

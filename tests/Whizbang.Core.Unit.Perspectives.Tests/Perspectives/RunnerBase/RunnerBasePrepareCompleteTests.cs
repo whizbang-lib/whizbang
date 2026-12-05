@@ -432,4 +432,18 @@ internal sealed class RbMarkers : IPerspectivePurgeMarkerStore {
     PurgedStreams.Remove(streamId);
     return Task.CompletedTask;
   }
+  [Test]
+  public async Task AStrictWriteTheCursorFenceStopped_EndsTheApplyWithoutFinishing_AndNeverRunsPerPairAsync() {
+    var harness = new RbHarness();
+    harness.Rows.Prepares = true;
+    var marked = harness.Add(harness.Marked("a"));
+    var prepared = await harness.Runner.PrepareAsync(harness.StreamId, RbHarness.NAME, null, [marked], null);
+
+    var thrown = await Assert.ThrowsAsync<PerspectiveCursorMovedException>(
+      async () => await harness.Runner.CompleteAsync(prepared, PerspectiveWriteOutcome.CursorMoved));
+
+    await Assert.That(thrown!.StreamId).IsEqualTo(harness.StreamId)
+      .Because("#2788: the worker reads the cursor again and redoes the stream; a per-pair write would be stopped too");
+    await Assert.That(harness.Rows.Writes).IsEqualTo(0);
+  }
 }
