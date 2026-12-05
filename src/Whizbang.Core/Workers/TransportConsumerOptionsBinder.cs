@@ -11,7 +11,7 @@ namespace Whizbang.Core.Workers;
 /// <summary>
 /// Binds the transport consumer's options from the section of each transport the host runs
 /// (<see cref="TransportConfigurationSection"/>): <c>Whizbang:Transports:&lt;transport&gt;:MessageProcessing</c>,
-/// <c>:Batch</c>, <c>:SubscriptionResilience</c> and <c>:Consumer</c>. Applied at resolution time
+/// <c>:Batch</c>, <c>:SubscriptionResilience</c>, <c>:BrokerFiltering</c> and <c>:Consumer</c>. Applied at resolution time
 /// over the values the code set, so configuration overrides per key and an unconfigured key keeps
 /// the code value.
 /// </summary>
@@ -26,6 +26,7 @@ internal static class TransportConsumerOptionsBinder {
   internal const string BATCH_SECTION = "Batch";
   internal const string SUBSCRIPTION_RESILIENCE_SECTION = "SubscriptionResilience";
   internal const string CONSUMER_SECTION = "Consumer";
+  internal const string BROKER_FILTERING_SECTION = "BrokerFiltering";
   internal const string ADDITIONAL_DESTINATIONS_KEY = "AdditionalDestinations";
 
 #pragma warning disable IL2026 // intercepted: the binder source generator compiles these calls to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
@@ -71,6 +72,18 @@ internal static class TransportConsumerOptionsBinder {
     }
     return options;
   }
+
+  /// <summary>
+  /// Binds one transport's <c>BrokerFiltering</c> section over <paramref name="options"/> (#2835). Per transport, unlike
+  /// the consumer's other sections: the key names the transport, so each transport's subscriptions get its own values.
+  /// </summary>
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments
+  internal static BrokerFilteringOptions BindFor(IConfiguration configuration, string transport, BrokerFilteringOptions options) {
+    configuration.GetSection(TransportConfigurationSection.ROOT).GetSection(transport).GetSection(BROKER_FILTERING_SECTION)
+      .Bind(options);
+    return options;
+  }
+#pragma warning restore IL2026
 
   /// <summary>
   /// Registers <typeparamref name="T"/> bound over whatever the host registered before this call:

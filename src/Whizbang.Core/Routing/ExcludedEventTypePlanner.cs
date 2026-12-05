@@ -23,11 +23,14 @@ internal static partial class ExcludedEventTypePlanner {
   /// <param name="runtimeEventTypes">Events consumed through receptors registered at startup.</param>
   /// <param name="messageCatalog">The application's message types, or null when none is known.</param>
   /// <param name="logger">Receives the warnings and the effective exclusions.</param>
+  /// <param name="hookedTagAttributes">The tag attributes this host has hooks for (#2835): a type carrying one is
+  /// consumed here, wherever the tag was declared. Null for none.</param>
   /// <returns>Topic to ordered, distinct excluded subjects.</returns>
   /// <exception cref="InvalidOperationException">Thrown when an excluded type is one this service consumes.</exception>
   /// <remarks>
-  /// An excluded type on a namespace this service absorbs is allowed, with a warning: excluding one type of an absorbed
-  /// namespace is a deliberate refinement, and that type is then neither delivered nor stored.
+  /// An excluded type on a namespace this service absorbs is allowed, with a warning: an absorbed namespace stores every
+  /// event on it, so the transport consumer applies no exclusion at the broker on that topic (#2835) and the type is
+  /// still delivered and stored.
   /// </remarks>
   internal static IReadOnlyDictionary<string, IReadOnlyList<string>> Plan(
       RoutingOptions options,
@@ -35,7 +38,8 @@ internal static partial class ExcludedEventTypePlanner {
       IConsumerRegistry consumers,
       IEnumerable<Type> runtimeEventTypes,
       IMessageTypeCatalog? messageCatalog,
-      ILogger logger) {
+      ILogger logger,
+      IReadOnlySet<Type>? hookedTagAttributes = null) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(eventTopics);
     ArgumentNullException.ThrowIfNull(consumers);
@@ -48,7 +52,8 @@ internal static partial class ExcludedEventTypePlanner {
     }
 
     if (options.ExcludedEventTypes.Count > 0) {
-      _planExclusions(options, plan, consumers, runtimeEventTypes, messageCatalog, logger);
+      _planExclusions(options, plan, consumers, runtimeEventTypes, messageCatalog, logger,
+        hookedTagAttributes ?? new HashSet<Type>());
     }
 
     return plan.ToDictionary(
@@ -64,7 +69,8 @@ internal static partial class ExcludedEventTypePlanner {
       IConsumerRegistry consumers,
       IEnumerable<Type> runtimeEventTypes,
       IMessageTypeCatalog? messageCatalog,
-      ILogger logger) {
+      ILogger logger,
+      IReadOnlySet<Type> hookedTagAttributes) {
     // The subjects this service consumes. A subject is what the broker filters on, so an excluded subject that matches
     // a consumed one would drop a message this service handles: the comparison is the broker's own.
     var consumedSubjects = new HashSet<string>(
@@ -80,13 +86,16 @@ internal static partial class ExcludedEventTypePlanner {
       var subject = EventSubject.For(typeName);
       var topic = TypeNameFormatter.GetNamespace(typeName)?.ToLowerInvariant();
 
-      if (consumedSubjects.Contains(subject) || consumers.HasAnyConsumer(typeName)) {
+      // A type carrying a tag this host hooks is consumed here wherever the tag was declared (#2835): the receive
+      // boundary keeps it, so excluding it would drop an event this host acts on.
+      if (consumedSubjects.Contains(subject) || consumers.HasAnyConsumer(typeName)
+          || HookedTagTypes.IsHookedTagType(typeName, hookedTagAttributes)) {
         violations.Add($"'{typeName}' (this service consumes it)");
         continue;
       }
       if (topic is not null && options.AbsorbedNamespaces.Contains(topic)) {
-        // Allowed (owner decision on #2175): excluding one type of an absorbed namespace is a deliberate refinement of
-        // the absorb, but that type is then never stored, so say so.
+        // Allowed, with a warning: an absorbed namespace stores every event on it, so nothing on it is excluded at the
+        // broker (#2835) and the type is still delivered and stored.
         LogAbsorbedNamespaceExclusion(logger, topic, typeName);
       }
 
@@ -127,6 +136,6 @@ internal static partial class ExcludedEventTypePlanner {
   private static partial void LogEffectiveExclusions(ILogger logger, string topic, int count, IEnumerable<string> subjects);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
-    Message = "absorbed namespace {Namespace}: event type {EventType} is excluded at the broker and will not be delivered")]
+    Message = "absorbed namespace {Namespace}: event type {EventType} is listed as excluded, but nothing on an absorbed namespace is excluded at the broker, so it is still delivered and stored")]
   private static partial void LogAbsorbedNamespaceExclusion(ILogger logger, string @namespace, string eventType);
 }

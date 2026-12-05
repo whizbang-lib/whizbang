@@ -49,3 +49,6 @@ internal sealed class RecordingRoutingLogger : ILogger {
   public bool Has(LogLevel level, string fragment) =>
     Entries.Exists(e => e.Level == level && e.Message.Contains(fragment, StringComparison.Ordinal));
 }
+
+/// <summary>An event tagged in a shared contracts assembly: only the tag registry knows a host consumes it (#2835).</summary>
+public sealed record TaggedInContractsEvent([property: StreamId] Guid StreamId) : IEvent;
