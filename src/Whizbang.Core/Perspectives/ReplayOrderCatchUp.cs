@@ -13,11 +13,14 @@ namespace Whizbang.Core.Perspectives;
 /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReplayOrderCatchUpTests.cs</tests>
 internal static class ReplayOrderCatchUp {
-  /// <summary>A stored event as the order reads it: its id, the service it was received from and its position there.</summary>
+  /// <summary>
+  /// A stored event as the order reads it: its id, the service it was received from and its positions there.
+  /// </summary>
   /// <param name="EventId">The event's id.</param>
   /// <param name="Origin">The service it was received from; <see cref="Guid.Empty"/> for a local event.</param>
-  /// <param name="OriginSequence">Its position at that service; zero or less when it carries none.</param>
-  internal readonly record struct StoredEvent(Guid EventId, Guid Origin, long OriginSequence);
+  /// <param name="OriginSequence">Its commit sequence at that service; zero or less when it carries none.</param>
+  /// <param name="OriginVersion">Its stream version at that service (#2800); null when it carries none.</param>
+  internal readonly record struct StoredEvent(Guid EventId, Guid Origin, long OriginSequence, long? OriginVersion = null);
 
   /// <summary>
   /// The first event whose place in stream order differs from its place in the replay order: the earliest out-of-place
@@ -27,7 +30,7 @@ internal static class ReplayOrderCatchUp {
   /// <returns>The trigger a rewind starts from, or null.</returns>
   internal static Guid? FirstOutOfPlace(IReadOnlyList<StoredEvent> inStreamOrder) {
     var replay = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static e => e.EventId);
+      [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static _ => null, static e => e.EventId);
     for (var i = 0; i < replay.Length; i++) {
       if (replay[i].EventId != inStreamOrder[i].EventId) {
         return inStreamOrder[i].EventId;
