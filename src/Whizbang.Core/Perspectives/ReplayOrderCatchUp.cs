@@ -30,7 +30,7 @@ internal static class ReplayOrderCatchUp {
   /// <returns>The trigger a rewind starts from, or null.</returns>
   internal static Guid? FirstOutOfPlace(IReadOnlyList<StoredEvent> inStreamOrder) {
     var replay = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static _ => null, static e => e.EventId);
+      [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static e => e.OriginVersion, static e => e.EventId);
     for (var i = 0; i < replay.Length; i++) {
       if (replay[i].EventId != inStreamOrder[i].EventId) {
         return inStreamOrder[i].EventId;

@@ -22,7 +22,9 @@
 --                                 complete (903, #2788: its history was replayed, or straggler-checked, under the current
 --                                 rule)
 --                wh_replay_order_catch_up_events     each cursor's applied events, of the types its perspective reads, in
---                                 stream order, with their origin and origin position: the caller computes the replay order
+--                                 stream order, with their origin and origin positions (the commit sequence, and 912's
+--                                 origin stream version, which the replay places an unstamped event by, #2800): the caller
+--                                 computes the replay order
 --                                 (ReplayEventOrder, the rule the rewind folds by) and finds the earliest out-of-place event
 --                wh_replay_order_catch_up_advance    moves the mark and adds the batch's counts
 --
@@ -37,7 +39,7 @@
 --              Number 917: 906-915 are taken by changes in flight, 916 by #2811.
 --
 -- Reversal: reversible (the down file drops the functions and the progress table)
--- Dependencies: 600 (_wh_rewind_perspectives_from), 903 (marks_complete)
+-- Dependencies: 600 (_wh_rewind_perspectives_from), 903 (marks_complete), 912 (wh_event_store.origin_stream_version)
 -- Objects: wh_replay_order_catch_up, wh_replay_order_catch_up_begin, wh_replay_order_catch_up_cursors,
 --          wh_replay_order_catch_up_events, wh_replay_order_catch_up_advance
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
@@ -135,12 +137,14 @@ SELECT __SCHEMA__.drop_all_overloads('wh_replay_order_catch_up_events');
 -- <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReplayOrderCatchUpStepTests.cs:Declare_AfterADryRun_RewalksAndDeclaresARewindAtTheEarliestOutOfPlaceEventAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReplayOrderCatchUpStepTests.cs:TheOrder_IsReadFromThePerspectivesOwnTypes_AtOrBelowTheCursorAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReplayOrderCatchUpStepTests.cs:AnOriginsEventsPublishedBeforeTheirStamp_AreJudgedByTheirOriginStreamVersion_AsTheReplayPlacesThemAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_replay_order_catch_up_events(
   p_stream_ids UUID[],
   p_perspective_names TEXT[],
   p_through_versions BIGINT[]
-) RETURNS TABLE(cursor_ordinal INTEGER, event_id UUID, origin_service_id UUID, origin_commit_sequence BIGINT) AS $$
-  SELECT r.ord::INTEGER, es.event_id, es.origin_service_id, es.origin_commit_sequence
+) RETURNS TABLE(cursor_ordinal INTEGER, event_id UUID, origin_service_id UUID, origin_commit_sequence BIGINT,
+                 origin_stream_version BIGINT) AS $$
+  SELECT r.ord::INTEGER, es.event_id, es.origin_service_id, es.origin_commit_sequence, es.origin_stream_version
   FROM unnest(p_stream_ids, p_perspective_names, p_through_versions) WITH ORDINALITY AS r(sid, pname, through, ord)
   JOIN __SCHEMA__.wh_event_store es ON es.stream_id = r.sid AND es.version <= r.through
   WHERE EXISTS (
@@ -153,7 +157,7 @@ $$ LANGUAGE sql STABLE;
 COMMENT ON FUNCTION __SCHEMA__.wh_replay_order_catch_up_events(UUID[], TEXT[], BIGINT[]) IS
 '917 (#2810), TRANSITIONAL, remove before 1.0: for each (stream, perspective, version) triple, numbered from 1, the '
 'stream''s events at or below the version of the types the perspective''s association rows name (a perspective with none reads nothing, as 660 rules), in stream '
-'order, with their origin and origin position.';
+'order, with their origin and their origin positions (commit sequence, and the stream version of 912, #2800).';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_replay_order_catch_up_advance');
