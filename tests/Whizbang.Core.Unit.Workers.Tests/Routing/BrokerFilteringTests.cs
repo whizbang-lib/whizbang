@@ -52,24 +52,60 @@ public class BrokerFilteringTests {
   }
 
   [Test]
-  public async Task AddTransportConsumer_BrokerFilteringSection_BindsOverTheDefaultsAsync() {
+  public async Task TransportBrokerFiltering_SectionsDiffer_EachTransportSeesItsOwnAsync() {
+    // The key is per transport, so a host running both must not get whichever section was bound last for both.
     var services = _consumerServices(new Dictionary<string, string?> {
       ["Whizbang:Transports:AzureServiceBus:BrokerFiltering:Mode"] = "ReceiveEverything",
-      ["Whizbang:Transports:AzureServiceBus:BrokerFiltering:FailStartupWhenExclusionCannotApply"] = "true",
+      ["Whizbang:Transports:RabbitMQ:BrokerFiltering:FailStartupWhenExclusionCannotApply"] = "true",
     });
+    TransportConfigurationSection.Register(services, "RabbitMQ");
 
-    var options = services.BuildServiceProvider().GetRequiredService<BrokerFilteringOptions>();
+    var filtering = services.BuildServiceProvider().GetRequiredService<TransportBrokerFiltering>();
 
-    await Assert.That(options.Mode).IsEqualTo(BrokerFilteringMode.ReceiveEverything);
-    await Assert.That(options.FailStartupWhenExclusionCannotApply).IsTrue();
+    var serviceBus = filtering.For("AzureServiceBus");
+    var rabbit = filtering.For("RabbitMQ");
+    await Assert.That(serviceBus.Mode).IsEqualTo(BrokerFilteringMode.ReceiveEverything);
+    await Assert.That(serviceBus.FailStartupWhenExclusionCannotApply).IsFalse();
+    await Assert.That(rabbit.Mode).IsEqualTo(BrokerFilteringMode.Exclude);
+    await Assert.That(rabbit.FailStartupWhenExclusionCannotApply).IsTrue();
   }
 
   [Test]
-  public async Task AddTransportConsumer_NoSection_KeepsTheDefaultsAsync() {
-    var options = _consumerServices().BuildServiceProvider().GetRequiredService<BrokerFilteringOptions>();
+  public async Task TransportBrokerFiltering_NoSectionOrNoTransport_KeepsTheCodeValuesAsync() {
+    var services = _consumerServices(
+      before: s => s.AddSingleton(new BrokerFilteringOptions { Mode = BrokerFilteringMode.ReceiveEverything }));
 
-    await Assert.That(options.Mode).IsEqualTo(BrokerFilteringMode.Exclude);
-    await Assert.That(options.FailStartupWhenExclusionCannotApply).IsFalse();
+    var filtering = services.BuildServiceProvider().GetRequiredService<TransportBrokerFiltering>();
+
+    await Assert.That(filtering.For("AzureServiceBus").Mode).IsEqualTo(BrokerFilteringMode.ReceiveEverything)
+      .Because("an unconfigured key keeps the value set in code");
+    await Assert.That(filtering.For(null).Mode).IsEqualTo(BrokerFilteringMode.ReceiveEverything);
+    await Assert.That(filtering.For("AzureServiceBus")).IsNotSameReferenceAs(filtering.For("RabbitMQ"))
+      .Because("each transport binds a copy of the code values, never the shared instance");
+  }
+
+  [Test]
+  [Arguments("AzureServiceBus", true)]
+  [Arguments("RabbitMQ", false)]
+  public async Task AddTransportConsumer_TwoTransportSections_TheConsumerUsesItsOwnTransportsAsync(string transport, bool fails) {
+    // Only the Service Bus section asks to fail startup. The RabbitMQ section is registered last, which is the one a
+    // shared object bound from every section would have ended up with.
+    var services = _consumerServices(
+      new Dictionary<string, string?> {
+        ["Whizbang:Transports:AzureServiceBus:BrokerFiltering:FailStartupWhenExclusionCannotApply"] = "true",
+        ["Whizbang:Transports:RabbitMQ:BrokerFiltering:FailStartupWhenExclusionCannotApply"] = "false",
+      },
+      routing: r => r.ExcludeEventType<NoisyEvent>());
+    TransportConfigurationSection.Register(services, "RabbitMQ");
+    services.AddSingleton<IBrokerExclusionSupport>(new FakeSupport(BrokerExclusionNotAppliedReason.FilterTooLong, transport));
+    var provider = services.BuildServiceProvider();
+
+    if (fails) {
+      await Assert.That(() => provider.GetRequiredService<TransportConsumerOptions>()).Throws<InvalidOperationException>();
+    } else {
+      var destination = provider.GetRequiredService<TransportConsumerOptions>().Destinations.Single(d => d.Address == FIXTURE_TOPIC);
+      await Assert.That(_modeOf(destination)).IsEqualTo("ReceiveEverything");
+    }
   }
 
   // ========================================
@@ -153,7 +189,7 @@ public class BrokerFilteringTests {
   }
 
   [Test]
-  public async Task BuildEventDestinations_AbsorbedTopic_FallsBackWithoutAskingTheTransportAsync() {
+  public async Task BuildEventDestinations_AbsorbedTopicWithNoTransportKnown_FallsBackAsync() {
     var status = new BrokerFilteringStatus();
     var logger = new RecordingRoutingLogger();
 
@@ -170,6 +206,39 @@ public class BrokerFilteringTests {
     await Assert.That(entry.Transport).IsEqualTo("unknown");
     await Assert.That(entry.Subscription).IsEqualTo(SERVICE);
     await Assert.That(logger.Has(LogLevel.Warning, "AbsorbedNamespace")).IsTrue();
+  }
+
+  [Test]
+  public async Task BuildEventDestinations_AbsorbedTopicOnATransportThatExcludes_IsAbsorbedNamespaceAsync() {
+    var status = new BrokerFilteringStatus();
+
+    _ = _fixture(_builder(
+      new RoutingOptions().AbsorbNamespaces(FIXTURE_TOPIC).ExcludeEventType<NoisyEvent>(),
+      support: new FakeSupport(reason: null), status: status));
+
+    await Assert.That(status.NotApplied.Single().Reason).IsEqualTo(BrokerExclusionNotAppliedReason.AbsorbedNamespace);
+  }
+
+  [Test]
+  public async Task BuildEventDestinations_AbsorbedTopicOnATransportWithoutBrokerExclusion_IsReportedAsSuchAsync() {
+    // RabbitMQ never excludes at the broker, absorbed namespace or not: it is Healthy, logged at Information, and never
+    // fails startup, whatever the topic.
+    var status = new BrokerFilteringStatus();
+    var logger = new RecordingRoutingLogger();
+    var builder = _builder(
+      new RoutingOptions().AbsorbNamespaces(FIXTURE_TOPIC).ExcludeEventType<NoisyEvent>(),
+      support: new FakeSupport(BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion, "RabbitMQ"),
+      status: status, logger: logger,
+      filtering: new BrokerFilteringOptions { FailStartupWhenExclusionCannotApply = true });
+
+    var destination = _fixture(builder);
+
+    await Assert.That(_excludedOf(destination)).IsEmpty();
+    var entry = status.NotApplied.Single();
+    await Assert.That(entry.Reason).IsEqualTo(BrokerExclusionNotAppliedReason.TransportHasNoBrokerExclusion);
+    await Assert.That(entry.IsDegraded).IsFalse();
+    await Assert.That(logger.Has(LogLevel.Information, "TransportHasNoBrokerExclusion")).IsTrue();
+    await Assert.That(logger.Has(LogLevel.Warning, "AbsorbedNamespace")).IsFalse();
   }
 
   [Test]
@@ -391,8 +460,10 @@ public class BrokerFilteringTests {
 
   private static ServiceCollection _consumerServices(
       Dictionary<string, string?>? configuration = null,
-      Action<RoutingOptions>? routing = null) {
+      Action<RoutingOptions>? routing = null,
+      Action<IServiceCollection>? before = null) {
     var services = new ServiceCollection();
+    before?.Invoke(services);
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configuration ?? []).Build());
     services.AddLogging();
     TransportConfigurationSection.Register(services, "AzureServiceBus");
@@ -414,10 +485,10 @@ public class BrokerFilteringTests {
       : null;
 
   /// <summary>A transport's exclusion support answering one fixed reason, counting how often it was asked.</summary>
-  private sealed class FakeSupport(BrokerExclusionNotAppliedReason? reason) : IBrokerExclusionSupport {
+  private sealed class FakeSupport(BrokerExclusionNotAppliedReason? reason, string transportName = "Fake") : IBrokerExclusionSupport {
     public int Checks { get; private set; }
 
-    public string TransportName => "Fake";
+    public string TransportName => transportName;
 
     public string SubscriptionNameFor(string subscriberName, string topic) => $"{subscriberName}~{topic}";
 

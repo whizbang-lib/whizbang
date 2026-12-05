@@ -430,6 +430,7 @@ public static class TransportConsumerBuilderExtensions {
     }
     TransportConsumerOptionsBinder.AddBound(services, () => new BrokerFilteringOptions(), TransportConsumerOptionsBinder.Bind);
     services.AddSingleton(sp => new BrokerFilteringStatus(sp.GetService<TransportMetrics>()));
+    services.AddSingleton(sp => new TransportBrokerFiltering(sp));
     services.AddHealthChecks()
       .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
         BrokerFilteringHealthCheck.NAME,
