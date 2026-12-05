@@ -148,4 +148,12 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.WindowedUntilSeen).IsEqualTo(900L).Because("a drill-down keeps the window it inherited");
   }
+
+  [Test]
+  public async Task RequestReceptor_AHintThatIsNotPositive_IsIgnoredAsync() {
+    var (coordinator, _) = await _answerTypeRichAsync(
+      _windowedAsk(since: 0) with { WindowWidthHint = 0 }, typesPerSequence: 0.1, settledHead: 5_000);
+
+    await Assert.That(coordinator.WindowedTypeUntilsSeen).IsEquivalentTo([(long?)1_000L]).Because("an empty hint folds the cap");
+  }
 }
