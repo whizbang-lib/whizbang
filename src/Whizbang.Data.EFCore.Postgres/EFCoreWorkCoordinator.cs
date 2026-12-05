@@ -1800,7 +1800,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
         cmd.CommandText = "SELECT healed, age_seconds, was_open FROM " +
           $"{BuildSchemaQualifiedName(schema, "wh_integrity_prove_recheck_window")}(@p_origin_service_id,@p_since,@p_through," +
-          "@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_unnamed_types,@p_page_after,@p_page_through,@p_present_streams)";
+          "@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_unnamed_types,@p_page_after,@p_page_through,@p_present_streams,@p_only_streams)";
 #pragma warning restore S2077
         _bindDivergenceKeyArrays((Npgsql.NpgsqlCommand)cmd, proof.OriginServiceId, proof.Matched);
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = proof.Since });
@@ -1816,6 +1816,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_present_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
           Value = proof.PresentStreams.ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_only_streams", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)proof.OnlyStreams?.ToArray() ?? DBNull.Value
         });
         var ages = new List<double>();
         var advanced = 0;
@@ -3974,6 +3977,50 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Digests = results,
         ComputedThrough = through.Value,
       };
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_compute_stream_digests_window_streams</c> (migration 924) after the same clamp at the
+  /// settled head as <see cref="ComputeStreamDigestsWindowedAsync"/>.</remarks>
+  public async Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    var through = await _clampWindowEndAsync(null, untilSequence, settleWindow, cancellationToken).ConfigureAwait(false);
+    if (through is null || through <= sinceSequence) {
+      return new WindowedDigestResult { Digests = [], ComputedThrough = sinceSequence };
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT tenant, event_type, stream_id, digest_lo, digest_hi, event_count, id_lo, id_hi " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_compute_stream_digests_window_streams")}" +
+        "(@p_origin, @p_types, @p_since, @p_until, @p_streams, NOW(), @p_settle)";
+#pragma warning restore S2077
+      AddDigestFilterParams(cmd, null, eventTypes);
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", through.Value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      var rows = new List<StreamDigest>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var tenant = reader.GetString(0);
+        rows.Add(new StreamDigest {
+          TenantScope = tenant.Length == 0 ? null : tenant,
+          EventType = reader.GetString(1),
+          StreamId = reader.GetGuid(2),
+          DigestLo = reader.GetInt64(3),
+          DigestHi = reader.GetInt64(4),
+          EventCount = reader.GetInt32(5),
+          UpdatedAt = null,
+          IdLo = reader.GetInt64(6),
+          IdHi = reader.GetInt64(7),
+        });
+      }
+      return (WindowedDigestResult?)new WindowedDigestResult { Digests = rows, ComputedThrough = through.Value };
     }, cancellationToken).ConfigureAwait(false);
   }
 

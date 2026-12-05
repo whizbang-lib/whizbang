@@ -42,6 +42,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_prove_recheck_window');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs:ASliceProvesOnlyTheRowsItCovers_AndLeavesTheRestAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs:AStreamOutsideThePagesBounds_IsNotJudgedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs:WithoutPageBounds_NoUnnamedRowIsJudgedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs:WithOnlySomeStreamsAsked_OnlyTheirRowsAreJudgedBySilenceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorIntegrityLedgerDegradationTests.cs:IntegrityProveRecheckWindow_WithTheLedgerUnavailable_ReturnsNullAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(
   p_origin_service_id UUID,
@@ -53,7 +54,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(
   p_unnamed_types     TEXT[],   -- the asked types whose unnamed rows the page judges
   p_page_after        UUID,     -- the page's exclusive lower stream bound; NULL judges no unnamed row
   p_page_through      UUID,     -- the page's inclusive upper stream bound; NULL runs to the last stream
-  p_present_streams   UUID[]    -- every stream the page named
+  p_present_streams   UUID[],   -- every stream the page named
+  p_only_streams      UUID[]    -- the streams the answer was asked for; NULL = every stream inside the page's bounds
 ) RETURNS TABLE (healed BOOLEAN, age_seconds DOUBLE PRECISION, was_open BOOLEAN)
 LANGUAGE plpgsql
 AS $$
@@ -78,6 +80,7 @@ BEGIN
             AND l.stream_id > p_page_after
             AND (p_page_through IS NULL OR l.stream_id <= p_page_through)
             AND NOT (l.stream_id = ANY(COALESCE(p_present_streams, ARRAY[]::uuid[])))
+            AND (p_only_streams IS NULL OR l.stream_id = ANY(p_only_streams))
             AND (l.is_deficit IS TRUE
                  OR NOT EXISTS (
                    SELECT 1 FROM __SCHEMA__.wh_stream_digests d
@@ -109,5 +112,5 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(UUID, BIGINT, BIGINT, TEXT[], TEXT[], UUID[], TEXT[], UUID, UUID, UUID[]) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(UUID, BIGINT, BIGINT, TEXT[], TEXT[], UUID[], TEXT[], UUID, UUID, UUID[], UUID[]) IS
 '907 (#2815): of the origin''s per-stream ledger rows whose window starts inside a re-check answer''s slice, removes as healed the rows the slice proves over their whole window and moves the window start of the rest it proves to the slice''s end; a row is proven by a bucket that matched in the slice, or, inside a page with stated bounds, by not being named when it is a deficit or this service holds nothing of its stream.';

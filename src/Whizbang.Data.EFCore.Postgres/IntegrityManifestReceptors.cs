@@ -201,6 +201,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var answeredWindowed = false;
     var windowCapped = false;
     var nothingSettledAbove = false;
+    IReadOnlyList<Guid>? answeredStreams = null;
 
     if (message.Windowed && message.Level == ManifestLevel.Types && !message.Recheck
         && _sealTheConsumerHolds(message) is long consumerSeal) {
@@ -216,14 +217,20 @@ public sealed partial class IntegrityManifestRequestReceptor(
       // the honest fallback is the legacy full answer below (correct, just unbounded) — never a
       // fabricated watermark the engine cannot stand behind.
       var (until, capEnd) = AuditWindowCap.Clamp(message.SinceSequence, message.UntilSequence, options.MaxAuditWindowSequences);
-      var windowed = message.Level == ManifestLevel.Types
+      // #2815: a stream-level ask that names its streams is answered for those alone, in one page, when this engine can.
+      var byStream = message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 } named
+        ? await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(
+            eventTypes, message.SinceSequence, until, named, settle, cancellationToken).ConfigureAwait(false)
+        : null;
+      answeredStreams = byStream is null ? null : message.StreamIds;
+      var windowed = byStream ?? (message.Level == ManifestLevel.Types
         ? await coordinator.ComputeTypeDigestsWindowedAsync(
             null, eventTypes, message.SinceSequence, until, settle,
             cancellationToken).ConfigureAwait(false)
         : await coordinator.ComputeStreamDigestsWindowedAsync(
             null, eventTypes, message.SinceSequence, until,
             message.ResumeAfterStreamId, message.MaxDigests ?? options.MaxDigestsPerManifest, settle,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false));
       if (windowed is { Digests.Count: 0 } && windowed.ComputedThrough <= message.SinceSequence) {
         // #2349: nothing settled at or above the asker's start. The engine folds nothing for such a window (it reads the
         // settled head first and returns before the fold), and a type-level ask is answered with exactly that, so the
@@ -349,6 +356,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
             ? message.ResumeAfterStreamId ?? Guid.Empty
             : null,
+          RequestedStreamIds = answeredStreams,
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -1803,6 +1811,7 @@ public sealed partial class IntegrityManifestReceptor(
       PageAfterStreamId = judgesUnnamed ? answered.PageAfterStreamId : null,
       PageThroughStreamId = answered.ResumeAfterStreamId,
       PresentStreams = [.. answered.Digests.Select(d => d.StreamId).Distinct()],
+      OnlyStreams = answered.RequestedStreamIds,
     }, cancellationToken).ConfigureAwait(false);
     if (outcome is null) {
       var absent = judgesUnnamed && _isCompleteRecheck(answered)
