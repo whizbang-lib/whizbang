@@ -43,7 +43,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
 
     await _storeAsync(fixture, [_event(stream, id, SECOND_TYPE, 8)]);
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("outbox", 1L) });
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("outbox", 1L)]);
     await Assert.That(fixture.Deduplicated.Total()).IsEqualTo(0L)
       .Because("the refused message was not a retry of the stored one; counting it as one hides the collision in the retry rate");
     await Assert.That(fixture.Logger.Warnings.Any(w => w.Contains(id.ToString(), StringComparison.Ordinal))).IsTrue();
@@ -58,7 +58,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
     await Assert.That(async () => await _storeAsync(fixture, [_event(stream, id, SECOND_TYPE, 8, awaited: true)]))
       .Throws<DerivedIdCollisionException>();
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("outbox", 1L) });
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("outbox", 1L)]);
   }
 
   [Test]
@@ -70,7 +70,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
 
     await _storeAsync(fixture, [_event(stream, id, SECOND_TYPE, 8)]);
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("event_store", 1L) });
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("event_store", 1L)]);
     await Assert.That(fixture.Deduplicated.Total()).IsEqualTo(0L);
   }
 
@@ -84,7 +84,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
     await Assert.That(async () => await _storeAsync(fixture, [_event(stream, id, SECOND_TYPE, 8, awaited: true)]))
       .Throws<DerivedIdCollisionException>();
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("event_store", 1L) })
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("event_store", 1L)])
       .Because("the chain's refusal is raised to the caller instead of dead-lettered, and counted once, not twice");
   }
 
@@ -96,7 +96,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
 
     await _receiveAsync(fixture, [_received(stream, id, SECOND_TYPE, 8)]);
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("inbox", 1L) });
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("inbox", 1L)]);
   }
 
   [Test]
@@ -108,7 +108,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
     await using var dbContext = CreateDbContext();
     _ = await fixture.Coordinator(dbContext).StoreInboxMessagesWithObservationsAsync([_received(stream, id, SECOND_TYPE, 8)], 100);
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("inbox", 1L) });
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("inbox", 1L)]);
   }
 
   [Test]
@@ -123,7 +123,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
     await using var dbContext = CreateDbContext();
     _ = await fixture.Coordinator(dbContext).ClaimWorkAsync(new ClaimWorkRequest(instance, "test", "test-host", 1, MaxStreams: 1000));
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("inbox_event_store", 1L) })
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("inbox_event_store", 1L)])
       .Because("the inbox's copy runs inside the claim; its refusal reaches the claiming caller as a notice");
   }
 
@@ -141,7 +141,7 @@ public class DerivedIdCollisionMetricSqlTests : EFCoreTestBase {
     recovery.ReportCollisionsTo(fixture.Metrics, fixture.Logger);
     _ = await recovery.RecoverAsync(deadLetterId);
 
-    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo(new[] { ("event_store", 1L) })
+    await Assert.That(fixture.Collisions.ByStore()).IsEquivalentTo([("event_store", 1L)])
       .Because("a refused emission re-entered by recovery collides with the same stored event; that refusal counts too");
   }
 

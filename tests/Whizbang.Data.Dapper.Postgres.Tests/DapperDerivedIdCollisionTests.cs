@@ -66,7 +66,7 @@ public class DapperDerivedIdCollisionTests : PostgresTestBase {
 
     await _build(metrics).StoreOutboxMessagesAsync([_event(stream, id, "Test.Withdrawn, Test", 8)], partitionCount: 10000);
 
-    await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("outbox", 1L) });
+    await Assert.That(collisions.ByStore()).IsEquivalentTo([("outbox", 1L)]);
   }
 
   [Test]
@@ -80,7 +80,7 @@ public class DapperDerivedIdCollisionTests : PostgresTestBase {
     await _build(metrics).StoreInboxMessagesAsync([_received(stream, id, "Test.Withdrawn, Test", 8)], partitionCount: 100);
     _ = await _build(metrics).StoreInboxMessagesWithObservationsAsync([_received(stream, id, "Test.Withdrawn, Test", 9)], partitionCount: 100);
 
-    await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("inbox", 2L) });
+    await Assert.That(collisions.ByStore()).IsEquivalentTo([("inbox", 2L)]);
   }
 
   [Test]
@@ -103,7 +103,7 @@ public class DapperDerivedIdCollisionTests : PostgresTestBase {
 
     _ = await _build(metrics).ClaimWorkAsync(new ClaimWorkRequest(instance, "test", "test-host", 1, MaxStreams: 1000));
 
-    await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("inbox_event_store", 1L) });
+    await Assert.That(collisions.ByStore()).IsEquivalentTo([("inbox_event_store", 1L)]);
   }
 
   private static WorkCoordinatorMetrics _metrics() => new(new WhizbangMetrics(

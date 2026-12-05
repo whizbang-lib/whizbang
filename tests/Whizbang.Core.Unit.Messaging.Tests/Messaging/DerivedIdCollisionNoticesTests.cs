@@ -66,10 +66,10 @@ public class DerivedIdCollisionNoticesTests {
       scope.Observe(_notice("outbox", _id));
       scope.Observe("whizbang.fenced");
       scope.Observe(_notice("inbox", second));
-      await Assert.That(scope.RefusedIds).IsEquivalentTo(new[] { _id, second });
+      await Assert.That(scope.RefusedIds).IsEquivalentTo([_id, second]);
     }
 
-    await Assert.That(observer.ByStore()).IsEquivalentTo(new[] { ("inbox", 1L), ("outbox", 1L) })
+    await Assert.That(observer.ByStore()).IsEquivalentTo([("inbox", 1L), ("outbox", 1L)])
       .Because("every refusal is the operator's signal that two emissions derived one id");
     await Assert.That(logger.Warnings).Count().IsEqualTo(2);
     await Assert.That(logger.Warnings[0]).Contains(_id.ToString());
@@ -81,7 +81,7 @@ public class DerivedIdCollisionNoticesTests {
 
     scope.Observe(_notice("event_store", _id));
 
-    await Assert.That(scope.RefusedIds).IsEquivalentTo(new[] { _id });
+    await Assert.That(scope.RefusedIds).IsEquivalentTo([_id]);
   }
 
   [Test]
@@ -94,7 +94,7 @@ public class DerivedIdCollisionNoticesTests {
     scope.Dispose();
     scope.Dispose();
 
-    await Assert.That(observer.ByStore()).IsEquivalentTo(new[] { ("outbox", 1L) });
+    await Assert.That(observer.ByStore()).IsEquivalentTo([("outbox", 1L)]);
   }
 
   private static WorkCoordinatorMetrics _metrics() => new(new WhizbangMetrics(
