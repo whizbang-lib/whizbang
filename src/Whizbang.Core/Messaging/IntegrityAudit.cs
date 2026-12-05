@@ -194,6 +194,16 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   public long? AuditPositionsWalked { get; init; }
+
+  /// <summary>
+  /// #2865: on a type-level ask that narrows a window that did not match, the exclusive end of the range the window's
+  /// first unproven position lies in. The ask covers the first part of that range from the seal; the origin echoes the
+  /// value (<see cref="IntegrityManifest.NarrowingUntil"/>), so a match seals that part and the asker narrows what is left
+  /// of the range, and a mismatch narrows the part it asked for. Null on every other ask, and from an asker that predates
+  /// the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  public long? NarrowingUntil { get; init; }
 }
 
 /// <summary>
@@ -369,6 +379,14 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   public long? AuditPositionsWalked { get; init; }
+
+  /// <summary>
+  /// #2865: the echo of the ask's <see cref="RequestIntegrityManifest.NarrowingUntil"/>: this answer covers the first part
+  /// of a window that did not match, so a match proves only that part and heals nothing beyond it, and the walk does not go
+  /// on from it. Null on every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  public long? NarrowingUntil { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

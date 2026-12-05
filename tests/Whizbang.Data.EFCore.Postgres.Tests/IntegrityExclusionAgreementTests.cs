@@ -178,7 +178,12 @@ public class IntegrityExclusionAgreementTests : EFCoreTestBase {
       "SELECT count(*) FROM wh_event_store WHERE event_id = @id AND origin_commit_sequence IS NULL", ("id", ids[1])))
       .IsEqualTo(1L).Because("an excluded event's position is not filled: a fill can reorder the stream and rewind perspectives");
     if (audit == TwoServiceAudit.TypesWindowed) {
-      await Assert.That(sealWhilePending).IsEqualTo(0L).Because("an undecided window is never sealed");
+      // #2865: the window holding the undecided bucket is not sealed, but its proven prefix is: everything below the
+      // pending event's position, and nothing from it on.
+      var pendingAt = await TwoServiceHarness.CountAsync(h.Origin,
+        "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[1]));
+      await Assert.That(sealWhilePending).IsEqualTo(pendingAt)
+        .Because("the undecided bucket holds the seal exactly at its pending event: every position below it is proven");
     }
     await _assertAgreedAsync(h, audit);
   }

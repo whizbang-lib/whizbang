@@ -1120,11 +1120,14 @@ public partial class IntegrityManifestReceptorTests {
       .Because("a threshold-crossing type deficit escalates to ONE range-bounded bulk backfill");
     await Assert.That(redeliveries[0].StreamIds is null || redeliveries[0].StreamIds!.Count == 0).IsTrue()
       .Because("the bulk ask carries no stream list — the origin's WHERE covers the whole type window");
-    var drillDowns = transport.Published
+    var asks = transport.Published
       .Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest), StringComparison.Ordinal) == true)
+      .Select(p => _deserializeRequest(p.Envelope))
       .ToList();
-    await Assert.That(drillDowns).IsEmpty()
+    await Assert.That(asks.Where(r => r.Level == ManifestLevel.Streams)).IsEmpty()
       .Because("an escalated type leaves the drill-down list — drilling beside the bulk ask double-ships the window");
+    await Assert.That(asks.Single().NarrowingUntil).IsEqualTo(5000L)
+      .Because("#2865: the only ask narrows the window toward its first unproven position, so a prefix can still seal");
   }
 
   /// <summary>
@@ -1185,6 +1188,8 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the exhausted lane stays denied — that part of the contract stands");
     var drillDowns = transport.Published
       .Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest), StringComparison.Ordinal) == true)
+      .Select(p => _deserializeRequest(p.Envelope))
+      .Where(r => r.Level == ManifestLevel.Streams)
       .ToList();
     await Assert.That(drillDowns.Count).IsEqualTo(1)
       .Because("a lane denied by EXHAUSTION (not in-flight) must fall back to the per-stream " +
@@ -2092,10 +2097,13 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("a window that did not verify is never sealed; the next audit starts again from it");
-    var next = _requests(transport).Single(r => r.Level == ManifestLevel.Types);
+    var next = _requests(transport).Single(r => r.Level == ManifestLevel.Types && r.NarrowingUntil is null);
     await Assert.That(next.SinceSequence).IsEqualTo(1_100L)
       .Because("the history behind a stuck difference is still compared in the same audit");
     await Assert.That(next.WindowNumber).IsEqualTo(2);
+    var narrowed = _requests(transport).Single(r => r.NarrowingUntil is not null);
+    await Assert.That((narrowed.SinceSequence, narrowed.UntilSequence)).IsEqualTo((100L, (long?)600L))
+      .Because("#2865: the stuck window's first half is asked for on its own, so its proven prefix can seal");
   }
 
   [Test]
@@ -2195,7 +2203,9 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("zero origin buckets against local events in the window verifies nothing");
-    await Assert.That(_requests(transport).Single().SinceSequence).IsEqualTo(1_100L);
+    await Assert.That(_requests(transport).Single(r => r.NarrowingUntil is null).SinceSequence).IsEqualTo(1_100L);
+    await Assert.That(_requests(transport).Single(r => r.NarrowingUntil is not null).UntilSequence).IsEqualTo(600L)
+      .Because("#2865: the part of the window below what this service holds may still be proven");
   }
 
   [Test]

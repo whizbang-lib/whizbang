@@ -22,6 +22,10 @@ public partial class IntegrityManifestReceptorTests {
   private static RequestIntegrityManifest? _askBelowGap(CaptureTransport transport) =>
     _requests(transport).SingleOrDefault(r => r.Level == ManifestLevel.Types && r.UntilSequence is not null);
 
+  /// <summary>#2865: with no gap to aim at, a window that did not match is halved from the seal.</summary>
+  private static (long?, long?) _firstHalf(CaptureTransport transport) =>
+    _askBelowGap(transport) is { } ask ? (ask.SinceSequence, ask.UntilSequence) : (null, null);
+
   [Test]
   public async Task ManifestReceptor_AWindowHoldingAGapRepairGaveUpOn_AsksForTheHistoryBelowIt_AndSealsOnlyThatFarAsync() {
     // The seal is at 0. The window [0, 1100) holds a discrepancy repair gave up on, found in the positions after 300,
@@ -80,25 +84,26 @@ public partial class IntegrityManifestReceptorTests {
   [Test]
   [Arguments(1_100L)]
   [Arguments(5_000L)]
-  public async Task ManifestReceptor_AGapAtOrAboveTheWindowsEnd_AsksNothingBelowItAsync(long floor) {
+  public async Task ManifestReceptor_AGapAtOrAboveTheWindowsEnd_AsksForTheWindowsFirstHalf_NotTheGapAsync(long floor) {
     // The window does not match for a reason below the gap: that difference is repaired like any other, and narrowing
-    // the window to the gap would ask for the same window again.
+    // the window to the gap would ask for the same window again. #2865: the window's first half is asked for instead.
     var (coordinator, transport, receptor) = _consumer(seal: 100, local: [_typeDigest("Contracts.TypeX", 99, 98, 4)]);
     coordinator.UnresolvedFloor = floor;
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_typeDigest("Contracts.TypeX", 41, 42, 5)], windowNumber: 1));
 
-    await Assert.That(_askBelowGap(transport)).IsNull();
+    await Assert.That(_firstHalf(transport)).IsEqualTo(((long?)100L, (long?)600L));
   }
 
   [Test]
-  public async Task ManifestReceptor_NoGapRepairGaveUpOn_AsksNothingBelowIt_AndTheWindowIsRepairedAsBeforeAsync() {
+  public async Task ManifestReceptor_NoGapRepairGaveUpOn_HalvesTheWindow_AndTheWindowIsRepairedAsBeforeAsync() {
     var (coordinator, transport, receptor) = _consumer(seal: 100, local: [_typeDigest("Contracts.TypeX", 99, 98, 4)]);
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_typeDigest("Contracts.TypeX", 41, 42, 5)], windowNumber: 1));
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull();
-    await Assert.That(_askBelowGap(transport)).IsNull().Because("a difference repair is still working on heals on its own");
+    await Assert.That(_firstHalf(transport)).IsEqualTo(((long?)100L, (long?)600L))
+      .Because("#2865: with no gap to aim at, the window's first half is asked for, so a proven prefix can seal");
     await Assert.That(_requests(transport).Any(r => r.Level == ManifestLevel.Streams)).IsTrue()
       .Because("the window drills down and repairs as before");
   }

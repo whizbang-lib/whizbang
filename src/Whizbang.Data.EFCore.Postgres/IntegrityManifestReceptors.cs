@@ -367,6 +367,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
           RequestedStreamIds = answeredStreams,
           Shortened = shortened,
           AuditPositionsWalked = message.AuditPositionsWalked,
+          // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
+          NarrowingUntil = message.NarrowingUntil,
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -1470,7 +1472,9 @@ public sealed partial class IntegrityManifestReceptor(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeLevelScope scope,
       CancellationToken cancellationToken) {
     var compared = await _compareTypeLevelAsync(services, options, message, scope, cancellationToken).ConfigureAwait(false);
-    if (!compared || !message.WindowCapped || message.ChunkCount != 1 || message.ComputedThrough is not long through) {
+    // #2865: a narrowed answer covers part of a window the walk already went on from: it never walks on itself.
+    if (!compared || !message.WindowCapped || message.ChunkCount != 1 || message.ComputedThrough is not long through
+        || message.NarrowingUntil is not null) {
       return;
     }
     var window = Math.Max(1, message.WindowNumber);   // 0: the audit's first window, from an asker that never numbered it
@@ -1597,7 +1601,10 @@ public sealed partial class IntegrityManifestReceptor(
       return true;
     }
     if (mismatched.Count == 0 && undecided) {
-      return true;   // #2588: nothing to repair, and nothing proven either: the window is not sealed.
+      // #2588: nothing to repair, and nothing proven either: the window is not sealed. #2865: the part of it below the
+      // undecided bucket's events may still be proven.
+      await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
+      return true;
     }
     if (mismatched.Count == 0) {
       // #80-C seal advance — only when the whole window PROVABLY passed: every bucket matched,
@@ -1614,15 +1621,28 @@ public sealed partial class IntegrityManifestReceptor(
           && (message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
+        LogSealAdvanced(logger, message.OriginServiceName, through);
+        if (message.NarrowingUntil is not null) {
+          // #2865: only the first part of a window that did not match is proven. The window above the seal did not match in
+          // full, so no match is remembered and no type lane is healed; what is left of the window is narrowed in turn.
+          await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, through, cancellationToken)
+            .ConfigureAwait(false);
+          return true;
+        }
         // #2349: the window above the seal matched in full; the next audit skips the ask while nothing moves.
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: true, cancellationToken)
           .ConfigureAwait(false);
-        LogSealAdvanced(logger, message.OriginServiceName, through);
         if (!message.WindowCapped) {
           // #2699: the window reached the settled head, so the whole consumed surface is proven through it.
           await _healTypeLanesThroughAsync(services, coordinator, message.OriginServiceId, through, cancellationToken)
             .ConfigureAwait(false);
         }
+        return true;
+      }
+      if (windowed) {
+        // #2865: a quiet answer over what this service holds there is not proven; the part below what it holds may be. A
+        // window that could not seal for another reason (several chunks, a start above the seal) narrows nothing.
+        await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
       }
       return true;   // every type roll-up matches: the whole subscribed surface is provably complete.
     }
@@ -1630,8 +1650,11 @@ public sealed partial class IntegrityManifestReceptor(
       // #2349: a window that disagrees is under repair; forgetting the last match makes the next audit ask again.
       await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: false, cancellationToken)
         .ConfigureAwait(false);
-      // #2668: the history below the first gap repair gave up on can still be sealed.
-      await _askBelowTheFirstGapAsync(services, coordinator, options, message, cancellationToken).ConfigureAwait(false);
+      // #2668, #2865: the history below the first unproven position can still be sealed.
+      await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
+      if (message.NarrowingUntil is not null) {
+        return true;   // #2865: the window this part narrows already drilled down and repaired; the part asks for nothing again.
+      }
     }
 
     var transport = services.GetService<ITransport>();
@@ -1904,7 +1927,8 @@ public sealed partial class IntegrityManifestReceptor(
   private static async Task _healProvenTypeLanesAsync(
       IServiceProvider services, IWorkCoordinator coordinator, IntegrityManifest message, List<StreamDigest> matched,
       CancellationToken cancellationToken) {
-    if (matched.Count == 0) {
+    // #2865: a narrowed answer proves only the first part of its window; a type's recorded gap may lie above it.
+    if (matched.Count == 0 || message.NarrowingUntil is not null) {
       return;
     }
     if (message.ComputedThrough is not null
@@ -1944,34 +1968,65 @@ public sealed partial class IntegrityManifestReceptor(
   /// numbered <paramref name="Window"/>, with (#2813) the width hint after a shortened window and the positions the walk
   /// covered so far (null when unknown).
   /// </summary>
-  private sealed record TypeWindowAsk(long Since, long? Until, int Window, long? WidthHint, long? PositionsWalked);
+  private sealed record TypeWindowAsk(long Since, long? Until, int Window, long? WidthHint, long? PositionsWalked, long? NarrowingUntil = null);
 
   /// <summary>
-  /// #2668: the seal advances up to, never past, the lowest discrepancy repair gave up on. A window that starts at the
-  /// seal and holds such a gap does not match, so it never sealed any of itself. When the gap's floor lies above the seal
-  /// and inside the window, this asks the origin for the window from the seal to the floor; that answer is compared like
-  /// any other window, and a match advances the seal to the floor (<see cref="_compareTypeLevelAsync"/>). Nothing is
-  /// sealed that a compare did not prove. Only a single-chunk answer asks, so a window is not narrowed once per chunk; a
-  /// gap at the seal, a gap at or past the window's end, and a window starting above the seal ask nothing.
+  /// #2865: narrows a window toward its first unproven position, so the seal advances through the longest fully proven
+  /// prefix of the window instead of only through a window that matched whole. A position is proven when a compare of a
+  /// window holding it, starting at or below the seal and answered in one chunk, found every roll-up equal on both sides.
+  /// The first unproven position of a window lies in a range from the seal: the whole window when it did not match
+  /// (<paramref name="provenThrough"/> null), or, after a narrowed part matched and sealed through
+  /// <paramref name="provenThrough"/>, the rest of the range the narrowed ask carried. This asks the origin for the first
+  /// part of that range from the seal; its answer is compared like any other window, a match sealing that part and a
+  /// mismatch narrowing it in turn, so the seal ends exactly at the first unproven position after at most the binary
+  /// logarithm of the window's width in asks.
   /// </summary>
+  /// <remarks>
+  /// #2668: the seal advances up to, never past, the lowest discrepancy repair gave up on. When that gap's floor lies
+  /// inside the range, the first part asked for ends at the floor, the history most likely to match; a floor at or below
+  /// the seal is the first unproven position already, and nothing is asked: the operator repairs or excludes it. Only a
+  /// single-chunk answer narrows, so a window is not narrowed once per chunk; a window starting above the seal (the history
+  /// between them has not matched in this compare) and a range of one position ask nothing, and the ledger is read only
+  /// when there is something to narrow. Each ask carries the seal (#2816), so the origin records the proven prefix.
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
   /// <docs>resilience/stream-integrity#a-seal-advances-below-a-gap</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.ProvenPrefix.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.SealBelowGap.cs</tests>
-  private async Task _askBelowTheFirstGapAsync(
+  private async Task _narrowTowardTheFirstUnprovenAsync(
       IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
-      CancellationToken cancellationToken) {
-    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
-    if (message.ChunkCount != 1 || (message.SinceSequence ?? 0) > seal) {
-      return;
+      long? provenThrough, CancellationToken cancellationToken) {
+    long from;
+    long until;
+    if (provenThrough is long proven) {
+      from = proven;
+      until = message.NarrowingUntil.GetValueOrDefault();
+    } else {
+      var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+      if (message.ChunkCount != 1 || (message.SinceSequence ?? 0) > seal) {
+        return;
+      }
+      from = seal;
+      until = message.ComputedThrough.GetValueOrDefault();
+    }
+    if (until - from <= 1) {
+      if (until - from == 1) {
+        // The first unproven position is pinned: everything below it is sealed, and it is not.
+        LogFirstUnprovenPinned(logger, message.OriginServiceName, from);
+      }
+      return;   // a window that ends at or below the seal re-checked sealed history: nothing in it to narrow.
     }
     var floor = await coordinator.IntegrityLowestUnresolvedDiscrepancyAsync(
       message.OriginServiceId, options.MaxRepairAttemptsPerBucket, cancellationToken).ConfigureAwait(false);
-    if (floor is not long gap || gap <= seal || gap >= message.ComputedThrough.GetValueOrDefault()) {
+    if (floor is long atOrBelow && atOrBelow <= from) {
       return;
     }
-    // The answer must not walk on: the window that did not match already continues the walk from where it stopped.
+    var end = floor is long gap && gap < until ? gap : from + ((until - from) / 2);
+    // The answer must not walk on: the window that did not match already continues the walk from where it stopped, and an
+    // origin that predates the echo answers the last window of the walk.
     if (await _askTypeWindowAsync(services, options, message,
-          new TypeWindowAsk(seal, gap, options.MaxAuditWindowsPerAudit, null, null), cancellationToken).ConfigureAwait(false)) {
-      LogAskedBelowGap(logger, message.OriginServiceName, seal, gap);
+          new TypeWindowAsk(from, end, options.MaxAuditWindowsPerAudit, null, null, until), cancellationToken).ConfigureAwait(false)) {
+      LogNarrowedTowardFirstUnproven(logger, message.OriginServiceName, from, end, until);
     }
   }
 
@@ -2017,6 +2072,7 @@ public sealed partial class IntegrityManifestReceptor(
         WindowNumber = ask.Window,
         WindowWidthHint = ask.WidthHint,
         AuditPositionsWalked = ask.PositionsWalked,
+        NarrowingUntil = ask.NarrowingUntil,
         ConsumerSealedThrough = sealedThrough,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
@@ -2234,10 +2290,15 @@ public sealed partial class IntegrityManifestReceptor(
               "asked for window {Window} of this audit from there")]
   static partial void LogCappedWindowContinued(ILogger logger, string originServiceName, long through, int window);
 
-  [LoggerMessage(EventId = 84, Level = LogLevel.Information,
-    Message = "Integrity seal vs origin '{OriginServiceName}': a discrepancy repair gave up on begins after sequence {Floor}; " +
-              "asked for the window from the seal at {Seal} to it, so the history below it can be sealed")]
-  static partial void LogAskedBelowGap(ILogger logger, string originServiceName, long seal, long floor);
+  [LoggerMessage(EventId = 85, Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}': the first unproven position lies in [{From}, {Until}); " +
+              "asked for [{From}, {End}) on its own, so the history below it can be sealed (#2865)")]
+  static partial void LogNarrowedTowardFirstUnproven(ILogger logger, string originServiceName, long from, long end, long until);
+
+  [LoggerMessage(EventId = 86, Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}' holds at sequence {Position}: every position below it is " +
+              "proven and it is not; it is repaired or excluded like any other difference (#2865)")]
+  static partial void LogFirstUnprovenPinned(ILogger logger, string originServiceName, long position);
 
   [LoggerMessage(EventId = 82, Level = LogLevel.Debug,
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}, " +
