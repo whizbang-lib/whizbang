@@ -77,6 +77,9 @@ public sealed class CoalescedEventsComposite
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs</tests>
   public List<long?>? InnerStreamVersions { get; init; }
 
+  /// <summary>#2832: each folded single's derivation fingerprint, parallel to <see cref="InnerPayloads"/>.</summary>
+  public List<int?>? InnerDerivationFingerprints { get; init; }
+
   IReadOnlyList<JsonElement> IRawInnerComposite.InnerPayloads => InnerPayloads;
 
   IReadOnlyList<string> IRawInnerComposite.InnerTypeNames => InnerTypeNames;

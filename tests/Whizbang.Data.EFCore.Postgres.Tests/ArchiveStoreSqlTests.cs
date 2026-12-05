@@ -238,6 +238,32 @@ public class ArchiveStoreSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2832: an archived event keeps its derivation fingerprint and a restore puts it back, so a copy of its id that
+  /// arrives after the restore is still told apart: a retry from a collision.
+  /// </summary>
+  [Test]
+  public async Task Write_ThenRestore_KeepEachEventsDerivationFingerprintAsync() {
+    await using var ctx = CreateDbContext();
+    var connection = await _openAsync(ctx);
+    var stream = Guid.CreateVersion7();
+    var ids = await _streamAsync(connection, stream, 2);
+    await using (var place = connection.CreateCommand()) {
+      place.CommandText = "UPDATE wh_event_store SET derivation_fingerprint = -9 WHERE event_id = @derived";
+      place.Parameters.AddWithValue("derived", ids[0]);
+      _ = await place.ExecuteNonQueryAsync();
+    }
+    var store = _store();
+
+    _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    _ = await store.RestoreAsync(stream);
+
+    await Assert.That(await _scalarAsync(connection, "SELECT derivation_fingerprint::bigint FROM wh_event_store WHERE event_id = @id", ids[0]))
+      .IsEqualTo(-9L).Because("a restored event is compared like a hot one, or a collision with it is lost again");
+    await Assert.That(await _scalarAsync(connection, "SELECT (derivation_fingerprint IS NULL)::int FROM wh_event_store WHERE event_id = @id", ids[1]))
+      .IsEqualTo(1L).Because("an event with a minted id was archived without one and is restored without one");
+  }
+
+  /// <summary>
   /// #2800: an archived received event keeps the version its origin appended it at, read back through the archive and
   /// put back by a restore, so archived and restored history is ordered as the hot read ordered it.
   /// </summary>

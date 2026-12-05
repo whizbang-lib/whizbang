@@ -1,8 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Dapper;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
@@ -54,9 +56,91 @@ public class DapperDerivedIdCollisionTests : PostgresTestBase {
     await Assert.That(fingerprint).IsEqualTo(7).Because("the Dapper driver's envelope carries the fingerprint to the store");
   }
 
+  [Test]
+  public async Task StoreOutboxMessagesAsync_ABackgroundCollision_IsCountedOnceAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    var id = (Guid)TrackedGuid.New();
+    await _build().StoreOutboxMessagesAsync([_event(stream, id, "Test.Deposited, Test", 7)], partitionCount: 10000);
+    var metrics = _metrics();
+    using var collisions = new CollisionObserver(metrics);
+
+    await _build(metrics).StoreOutboxMessagesAsync([_event(stream, id, "Test.Withdrawn, Test", 8)], partitionCount: 10000);
+
+    await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("outbox", 1L) });
+  }
+
+  [Test]
+  public async Task StoreInboxMessagesAsync_ACollidingDelivery_IsCountedOnceAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    var id = (Guid)TrackedGuid.New();
+    await _build().StoreInboxMessagesAsync([_received(stream, id, "Test.Deposited, Test", 7)], partitionCount: 100);
+    var metrics = _metrics();
+    using var collisions = new CollisionObserver(metrics);
+
+    await _build(metrics).StoreInboxMessagesAsync([_received(stream, id, "Test.Withdrawn, Test", 8)], partitionCount: 100);
+    _ = await _build(metrics).StoreInboxMessagesWithObservationsAsync([_received(stream, id, "Test.Withdrawn, Test", 9)], partitionCount: 100);
+
+    await Assert.That(collisions.ByStore()).IsEquivalentTo(new[] { ("inbox", 2L) });
+  }
+
+  private static WorkCoordinatorMetrics _metrics() => new(new WhizbangMetrics(
+    meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
+
+  private static InboxMessage _received(Guid streamId, Guid messageId, string type, int fingerprint) {
+    var envelope = new MessageEnvelope<JsonElement>(MessageId.From(messageId), JsonElement.Parse("{\"k\":1}"), []) {
+      DerivationFingerprint = fingerprint,
+    };
+    return new InboxMessage {
+      MessageId = messageId,
+      HandlerName = "ProbeHandler",
+      Envelope = envelope,
+      EnvelopeType = "Whizbang.Core.Observability.MessageEnvelope`1[[Test.Deposited, Test]], Whizbang.Core",
+      MessageType = type,
+      StreamId = streamId,
+      IsEvent = true,
+      Metadata = new EnvelopeMetadata { MessageId = envelope.MessageId, Hops = [] },
+    };
+  }
+
+  /// <summary>Reads the collision counter's running totals per store.</summary>
+  private sealed class CollisionObserver : IDisposable {
+    private readonly MeterListener _listener = new();
+    private readonly List<(long Value, string? Store)> _cells = [];
+
+    public CollisionObserver(WorkCoordinatorMetrics metrics) {
+      _listener.InstrumentPublished = (instrument, l) => {
+        if (ReferenceEquals(instrument.Meter, metrics.DerivedIdCollisions.Meter) && instrument.Name == "whizbang.derived_ids.collisions") {
+          l.EnableMeasurementEvents(instrument);
+        }
+      };
+      _listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+        string? store = null;
+        foreach (var tag in tags) {
+          if (tag.Key == WorkCoordinatorMetrics.STORE_TAG) {
+            store = tag.Value as string;
+          }
+        }
+        lock (_cells) { _cells.Add((value, store)); }
+      });
+      _listener.Start();
+    }
+
+    public List<(string, long)> ByStore() {
+      lock (_cells) { _cells.Clear(); }
+      _listener.RecordObservableInstruments();
+      lock (_cells) { return [.. _cells.Where(c => c.Value > 0).Select(c => (c.Store ?? "", c.Value))]; }
+    }
+
+    public void Dispose() => _listener.Dispose();
+  }
+
   private DapperWorkCoordinator _build() =>
     new(ConnectionString, new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default },
       NullLogger<DapperWorkCoordinator>.Instance);
+
+  private DapperWorkCoordinator _build(WorkCoordinatorMetrics metrics) =>
+    new(ConnectionString, new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default },
+      NullLogger<DapperWorkCoordinator>.Instance, metrics: metrics);
 
   private static OutboxMessage _event(Guid streamId, Guid messageId, string type, int fingerprint) => new() {
     MessageId = messageId,

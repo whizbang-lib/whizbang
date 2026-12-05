@@ -61,6 +61,24 @@ public class ArchiveChunkTests {
   }
 
   /// <summary>
+  /// #2832: a line carries its event's derivation fingerprint, so a restored event is compared like a hot one; a line
+  /// without one (a minted id, a line an older release wrote) reads with none and encodes to the older bytes.
+  /// </summary>
+  [Test]
+  public async Task DerivationFingerprint_RoundTrips_AndAnOlderLineReadsWithNoneAsync() {
+    ArchiveChunkLine[] lines = [_full(1) with { DerivationFingerprint = -41 }, _full(2)];
+
+    var bytes = ArchiveChunk.Encode(lines, ArchiveCompression.None, quality: 4);
+    var text = Encoding.UTF8.GetString(bytes);
+    var older = Encoding.UTF8.GetBytes(text.Replace(",\"derivation_fingerprint\":-41", "", StringComparison.Ordinal));
+
+    await Assert.That(text).Contains("\"derivation_fingerprint\":-41");
+    await Assert.That(text.Split('\n')[1]).DoesNotContain("derivation_fingerprint");
+    await Assert.That(ArchiveChunk.Decode(bytes, ArchiveCompression.None)[0].DerivationFingerprint).IsEqualTo(-41);
+    await Assert.That(ArchiveChunk.Decode(older, ArchiveCompression.None)[0].DerivationFingerprint).IsNull();
+  }
+
+  /// <summary>
   /// #2800: a line carries its event's origin stream version, and a line written before the field (format 1 as an older
   /// release wrote it) reads with none.
   /// </summary>

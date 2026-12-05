@@ -41,6 +41,9 @@ internal sealed record ArchiveChunkLine(
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public long? OriginStreamVersion { get; init; }
 
+  /// <summary>#2832: the fingerprint of the inputs the event's id was derived from.</summary>
+  public int? DerivationFingerprint { get; init; }
+
   /// <summary>The event as <see cref="IArchiveStore.ReadAsync"/> returns it.</summary>
   public ArchivedEvent ToArchivedEvent() =>
     new(EventId, StreamId, Version, EventType, EventData, Metadata) {

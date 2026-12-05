@@ -70,14 +70,114 @@ public class CompositeChildDerivationFingerprintTests {
   }
 
   [Test]
-  public async Task TryExpand_ChildrenWhoseIdsTheCompositeCarries_CarryNoFingerprintAsync() {
+  public async Task TryExpand_ChildrenWhoseIdsTheCompositeCarriesWithoutFingerprints_CarryNoneAsync() {
     var streamId = Guid.CreateVersion7();
     var composite = _carried(streamId, [(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()]);
 
     var result = CompositeInboxFanout.TryExpand(composite, _delivery(streamId), _provider());
 
     await Assert.That(result.Children.Select(c => c.Envelope.DerivationFingerprint).ToList()).IsEquivalentTo(new int?[] { null, null })
-      .Because("a carried id was derived where it was first written; this side cannot say from what, so it is deduplicated as before");
+      .Because("a composite from a build before #2832 carries no fingerprints; its children are deduplicated as before");
+  }
+
+  [Test]
+  public async Task TryExpand_CoalescedChildren_CarryTheirSinglesFingerprintsAsync() {
+    var streamId = Guid.CreateVersion7();
+    var composite = _carried(streamId, [(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()]);
+    var withFingerprints = new CoalescedEventsComposite {
+      StreamId = composite.StreamId,
+      Atomicity = composite.Atomicity,
+      InnerPayloads = composite.InnerPayloads,
+      InnerTypeNames = composite.InnerTypeNames,
+      InnerEventIds = composite.InnerEventIds,
+      InnerStreamIds = composite.InnerStreamIds,
+      InnerDerivationFingerprints = [11, null],
+    };
+
+    var result = CompositeInboxFanout.TryExpand(withFingerprints, _delivery(streamId), _provider());
+
+    await Assert.That(result.Children.Select(c => c.Envelope.DerivationFingerprint).ToList()).IsEquivalentTo(new int?[] { 11, null },
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a coalesced single keeps the fingerprint it was derived with, so its child is protected at every receiver");
+  }
+
+  [Test]
+  public async Task TryExpand_AFingerprintListOfAnotherLength_FailsTheExpansionAsync() {
+    var streamId = Guid.CreateVersion7();
+    var composite = _carried(streamId, [(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()]);
+    var desynced = new CoalescedEventsComposite {
+      StreamId = composite.StreamId,
+      Atomicity = composite.Atomicity,
+      InnerPayloads = composite.InnerPayloads,
+      InnerTypeNames = composite.InnerTypeNames,
+      InnerEventIds = composite.InnerEventIds,
+      InnerStreamIds = composite.InnerStreamIds,
+      InnerDerivationFingerprints = [11],
+    };
+
+    var result = CompositeInboxFanout.TryExpand(desynced, _delivery(streamId), _provider());
+
+    await Assert.That(result.Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Failed);
+    await Assert.That(result.Detail).Contains("InnerDerivationFingerprints");
+  }
+
+  [Test]
+  public async Task TryExpand_ARedeliveryBundle_GivesEachChildTheFingerprintItsOriginStoredAsync() {
+    var streamId = Guid.CreateVersion7();
+    var bundle = new RedeliveryComposite {
+      StreamId = streamId,
+      InnerPayloads = [JsonElement.Parse("""{"Name":"first"}""")],
+      InnerTypeNames = [WIRE_TYPE],
+      InnerEventIds = [(Guid)TrackedGuid.New()],
+      InnerStreamIds = [streamId],
+      InnerDerivationFingerprints = [-5],
+    };
+
+    var result = CompositeInboxFanout.TryExpand(bundle, _delivery(streamId), _provider());
+
+    await Assert.That(result.Children.Single().Envelope.DerivationFingerprint).IsEqualTo(-5)
+      .Because("a repaired event is the same emission; the receiver's deduplication can then tell it from a collision");
+  }
+
+  [Test]
+  public async Task TheFingerprintLists_CrossTheWire_AndAnOlderProducersBundleHasNoneAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    foreach (var (bundle, type) in new (object, Type)[] {
+        (new CoalescedEventsComposite {
+          StreamId = Guid.CreateVersion7(),
+          InnerPayloads = [JsonElement.Parse("{}")],
+          InnerTypeNames = [WIRE_TYPE],
+          InnerEventIds = [(Guid)TrackedGuid.New()],
+          InnerDerivationFingerprints = [3],
+        }, typeof(CoalescedEventsComposite)),
+        (new RedeliveryComposite {
+          StreamId = Guid.CreateVersion7(),
+          InnerPayloads = [JsonElement.Parse("{}")],
+          InnerTypeNames = [WIRE_TYPE],
+          InnerEventIds = [(Guid)TrackedGuid.New()],
+          InnerDerivationFingerprints = [3],
+        }, typeof(RedeliveryComposite)) }) {
+      var typeInfo = options.GetTypeInfo(type);
+      var json = JsonSerializer.Serialize(bundle, typeInfo);
+      var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+      var back = (IIdentityPreservingComposite)JsonSerializer.Deserialize(json, typeInfo)!;
+      await Assert.That(back.InnerDerivationFingerprints).IsEquivalentTo(new int?[] { 3 });
+      await Assert.That(node.Remove(nameof(CoalescedEventsComposite.InnerDerivationFingerprints))).IsTrue();
+      var older = (IIdentityPreservingComposite)JsonSerializer.Deserialize(node.ToJsonString(), typeInfo)!;
+      await Assert.That(older.InnerDerivationFingerprints).IsNull();
+    }
+  }
+
+  [Test]
+  public async Task OtherIdentityPreservingComposites_CarryNoFingerprintsAsync() {
+    IIdentityPreservingComposite composite = new IdentityOnly();
+
+    await Assert.That(composite.InnerDerivationFingerprints).IsNull();
+  }
+
+  private sealed class IdentityOnly : IIdentityPreservingComposite {
+    public IEnumerable<IMessage> InnerEvents => [];
+    public IReadOnlyList<Guid> InnerEventIds => [];
   }
 
   private static CoalescedEventsComposite _carried(Guid streamId, List<Guid> carriedIds) => new() {

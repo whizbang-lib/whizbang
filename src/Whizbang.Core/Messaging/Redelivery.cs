@@ -115,6 +115,9 @@ public sealed record RedeliveryEvent {
 
   /// <summary>Persisted <see cref="EventFlags"/> bits.</summary>
   public int Flags { get; init; }
+
+  /// <summary>#2832: the fingerprint of the inputs the event's id was derived from, as stored.</summary>
+  public int? DerivationFingerprint { get; init; }
 }
 
 /// <summary>

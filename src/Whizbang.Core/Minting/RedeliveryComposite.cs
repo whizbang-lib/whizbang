@@ -87,6 +87,11 @@ public interface IIdentityPreservingComposite : ICompositeEvent {
   IReadOnlyList<long?>? InnerStreamVersions => null;
 
   /// <summary>
+  /// #2832: each child's derivation fingerprint, parallel to <see cref="InnerEventIds"/>.
+  /// </summary>
+  IReadOnlyList<int?>? InnerDerivationFingerprints => null;
+
+  /// <summary>
   /// The window of origin commit sequences the bundle answers (#2143), echoed from the request; null when the origin did
   /// not say (an origin that predates the field), in which case a bundle that changed nothing marks its buckets as before.
   /// </summary>
@@ -135,6 +140,9 @@ public sealed class RedeliveryComposite
 
   /// <summary>Original origin commit sequences, parallel to <see cref="InnerEventIds"/> (null = not carried).</summary>
   public List<long?>? InnerCommitSequences { get; init; }
+
+  /// <summary>#2832: each child's derivation fingerprint, parallel to <see cref="InnerEventIds"/>.</summary>
+  public List<int?>? InnerDerivationFingerprints { get; init; }
 
   /// <summary>
   /// The stream the origin stored each child on, parallel to <see cref="InnerPayloads"/> (#1798). Null on a bundle

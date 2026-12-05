@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics.Metrics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -13,7 +12,9 @@ namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
 /// <see cref="DerivedIdCollisionRefusal"/> turns the store's derived-id collision (SQLSTATE <c>WHD01</c>, migration 927)
-/// into <see cref="DerivedIdCollisionException"/>, counts it, and lets every other failure through unchanged (#2832). The
+/// into <see cref="DerivedIdCollisionException"/> and lets every other failure through unchanged (#2832); the refusal is
+/// counted from the notice the store raises with it (<c>DerivedIdCollisionNoticesTests</c>), once, whether raised or
+/// dead-lettered. The
 /// store's wording is built in SQL, so these tests feed the translator that wording and the shapes it must survive.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/DerivedIdCollisionRefusal.cs</code-under-test>
@@ -45,27 +46,6 @@ public class DerivedIdCollisionRefusalTests {
     await Assert.That(thrown.RefusedFingerprint).IsEqualTo(2049);
     await Assert.That(thrown.Message).IsEqualTo(refusal.MessageText);
     await Assert.That(thrown.InnerException).IsSameReferenceAs(refusal);
-  }
-
-  [Test]
-  public async Task RunAsync_ACollision_IsCountedAsync() {
-    var counted = 0L;
-    using var listener = new MeterListener {
-      InstrumentPublished = (instrument, l) => {
-        if (instrument.Meter.Name == DerivedIdCollisionRefusal.METER_NAME
-            && instrument.Name == DerivedIdCollisionRefusal.COLLISIONS_INSTRUMENT_NAME) {
-          l.EnableMeasurementEvents(instrument);
-        }
-      },
-    };
-    listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref counted, value));
-    listener.Start();
-
-    await Assert.That(async () => await DerivedIdCollisionRefusal.RunAsync(
-      () => throw _refusal(_wording(STORED, "1", REFUSED, "2")))).Throws<DerivedIdCollisionException>();
-
-    await Assert.That(Interlocked.Read(ref counted)).IsEqualTo(1L)
-      .Because("a refused collision is the operator's signal that two emissions derived one id; it must be counted");
   }
 
   [Test]

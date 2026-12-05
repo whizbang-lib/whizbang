@@ -217,6 +217,22 @@ public class RedeliveryPumpAnswerBundlingTests {
 
   private static ServiceInstanceProvider _instance() => new(configuration: new ConfigurationBuilder().Build());
 
+  [Test]
+  public async Task PublishAnswer_EachChildCarriesTheDerivationFingerprintItsOriginStoredAsync() {
+    // #2832: a repaired event is the same emission the receiver may already hold, so it travels with the fingerprint the
+    // origin stored; one stored without one (a minted id, history before #2832) keeps its slot as null.
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var serializer = new CaptureSerializer();
+    var pump = _pump(new CaptureTransport(), serializer);
+
+    _ = await pump.PublishAnswerAsync(
+      [_evt(stream, 1, 1) with { DerivationFingerprint = 17 }, _evt(stream, 2, 2)], _window, TOPIC, TARGET, origin);
+
+    await Assert.That(serializer.Composites.Single().InnerDerivationFingerprints).IsEquivalentTo(new int?[] { 17, null },
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
   private static RedeliveryEvent _evt(Guid streamId, long version, long commitSequence) => new() {
     EventId = TrackedGuid.New().Value,
     StreamId = streamId,
