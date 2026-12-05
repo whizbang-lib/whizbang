@@ -27,8 +27,10 @@ public class IntegrityPairGuardDurabilityTests {
   private static readonly DateTimeOffset _t0 = new(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
 
   private sealed class Rules(string hash) : IRuleFingerprintSource {
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) =>
-      new(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION,
+    public RuleVersionSupport Supported => RuleVersionSupport.Current;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) =>
+      new(semanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION,
         new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED] = hash });
   }
 
@@ -184,12 +186,15 @@ public class IntegrityPairGuardDurabilityTests {
     await Assert.That(store.Records).IsEqualTo(1).Because("written when the state changes, not on every message");
     await Assert.That(halt.Reason).IsEqualTo(RulePairHaltReason.TypeRules);
     await Assert.That(halt.DifferingTypes).IsEquivalentTo([SHARED]);
-    await Assert.That(halt.LocalFingerprint).IsEqualTo(guard.Stamp([SHARED]).Fingerprint);
+    await Assert.That(halt.LocalFingerprint).IsEqualTo(guard.StampFor("peer", IntegrityPairSide.Origin, [SHARED]).Fingerprint);
     await Assert.That(halt.LocalSemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
     await Assert.That(halt.LocalEligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
     await Assert.That(halt.PeerFingerprint).IsEqualTo(peer.Fingerprint);
     await Assert.That(halt.PeerSemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
     await Assert.That(halt.PeerEligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
+    await Assert.That(halt.PeerSupport).IsEqualTo(RuleVersionSupport.Exactly(
+      new RuleVersion(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION)))
+      .Because("#2615: a peer that advertised no range supports exactly the version it stamped");
     await Assert.That(halt.HaltedAt).IsEqualTo(_t0);
   }
 
@@ -367,5 +372,26 @@ public class IntegrityPairGuardDurabilityTests {
 
     await Assert.That(guard.Pairs.Single(p => p.Peer == PEER).HaltedSince).IsNull()
       .Because("taking up the kept halt must not undo a resumption that happened meanwhile");
+  }
+
+  /// <summary>
+  /// #2615 (owner decision N3): a halt loaded from the store was not seen by this process, so it never decides the version
+  /// a checkpoint is stamped under; with no consumer seen since the start, a checkpoint is stamped at the floor.
+  /// </summary>
+  [Test]
+  public async Task AHaltLoadedFromTheStore_DoesNotCountAsAConsumerSeen_ForTheCheckpointsVersionAsync() {
+    var store = new HaltStore();
+    store.Open[("consumer-svc", IntegrityPairSide.Origin)] = new IntegrityPairHaltRecord("consumer-svc", IntegrityPairSide.Origin,
+      RulePairHaltReason.TypeRules, [SHARED], RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION, "fp",
+      RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION, "peer-fp", _t0, null);
+    var (guard, _) = _process(new FakeTimeProvider(_t0), TimeSpan.FromHours(2));
+
+    _ = await guard.AdmitAsync(store, PEER, IntegrityPairSide.Consumer, _matching());
+    var stamp = guard.StampBroadcast([SHARED]);
+
+    await Assert.That(guard.Pairs.Single(p => p.Peer == "consumer-svc").LastSeen).IsNull()
+      .Because("precondition: the loaded halt is known, and was not seen by this process");
+    await Assert.That(stamp.SemanticsVersion).IsEqualTo(RuleSemantics.MIN_VERSION);
+    await Assert.That(stamp.EligibilitySqlVersion).IsEqualTo(RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION);
   }
 }

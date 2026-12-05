@@ -405,7 +405,7 @@ public sealed partial class IntegrityCheckpointReceptor(
         RequesterService = requester,
         Topic = topic,
         AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([pending.EventType]),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(pending.OriginServiceName, IntegrityPairSide.Consumer, [pending.EventType]),
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
       },

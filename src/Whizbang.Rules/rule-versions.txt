@@ -1,0 +1,22 @@
+# The integrity rule versions and what answering under the version before each costs (#2615).
+# RuleVersionLedgerTests holds the code to this file. Never edit a line; append.
+#
+# Rows: <axis> <version> <class> <rules library version> <issue>
+#   axis    semantics (RuleSemantics.VERSION) or sql (RuleSemantics.ELIGIBILITY_SQL_VERSION)
+#   class   what the step from the version before costs a service that must still answer under that version:
+#           A  form only: the digest fold is unchanged; only the per-type rule text changed (no data cost)
+#           B  receiver-local: only what a receiver leaves out of its own comparison changed (no data cost)
+#           C  enumerable delta: the origin's answer changed for an indexed set of events (cost: that set in the window)
+#           D  history-wide: every digest means something else (cannot be kept; the versions before it are dropped)
+#           -  the first version of the axis
+#
+# Floors: floor <axis> <version> <approval>
+#   The oldest version this release compares under. Every version above it must be class A, B or C. Raising a floor
+#   drops versions: it needs the owner's explicit approval for each, recorded on the line.
+semantics 1 - 1.0.0 #2362
+semantics 2 D 2.0.0 #2363
+semantics 3 A 3.0.0 #2329
+sql 1 - 1.0.0 #2352
+sql 2 B 4.0.0 #2588
+floor semantics 2 owner-approved-2026-12-04-#2615-N1
+floor sql 1 owner-approved-2026-12-04-#2615-N1

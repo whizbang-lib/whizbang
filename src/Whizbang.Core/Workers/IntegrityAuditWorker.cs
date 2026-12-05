@@ -499,7 +499,7 @@ public sealed partial class IntegrityAuditWorker(
           SinceSequence = since,
           KnownOriginGeneration = knownGeneration,
           // #2362: this service's rules for the types it asks about; the origin halts the pair when its own differ.
-          RuleFingerprint = pairGuard.Stamp(consumed),
+          RuleFingerprint = pairGuard.StampFor(originName, IntegrityPairSide.Consumer, consumed),
           // #2365: the ask's id and the cycle's trace link, echoed by the origin's answer.
           RequestId = askLink.RequestId,
           TraceParent = askLink.TraceParent,

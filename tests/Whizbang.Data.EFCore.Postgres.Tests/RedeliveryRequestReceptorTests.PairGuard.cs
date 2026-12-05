@@ -105,7 +105,7 @@ public partial class RedeliveryRequestReceptorTests {
     await Assert.That(ignored.Where(m => m.Reason != "pair_halted").All(m => m.Value == 0)).IsTrue()
       .Because("no other series counted it");
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "damaged-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "damaged-svc", Topic = "inbox" });
     await Assert.That(coordinator.Requests).IsNotEmpty().Because("positive control: the same request with matching rules is served");
   }
 

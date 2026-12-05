@@ -26,4 +26,17 @@ public static class RuleSemantics {
   /// neither rule. A pair whose two sides run different versions halts its comparisons until both run the same one.
   /// </summary>
   public const int ELIGIBILITY_SQL_VERSION = 2;
+
+  /// <summary>
+  /// The oldest rule-semantics version this release can compare under (#2615): its floor. Version 1 counted cuts and
+  /// superseding keys another way across all history (a class D step in <c>rule-versions.txt</c>), so it cannot be
+  /// answered without a second fold. Raising the floor drops versions and needs the owner's approval for each.
+  /// </summary>
+  public const int MIN_VERSION = 2;
+
+  /// <summary>
+  /// The oldest SQL eligibility rule version this release can compare under (#2615). Version 2 changed only what a
+  /// receiver leaves out of its own comparison (a class B step), so version 1 is answered from the same stored digests.
+  /// </summary>
+  public const int MIN_ELIGIBILITY_SQL_VERSION = 1;
 }

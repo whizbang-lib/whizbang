@@ -28,18 +28,25 @@ public class TwoServiceCutUnderPairGuardTests : EFCoreTestBase {
   private const string SHARED_NAME = "TwoService.Contracts.OrderPlaced";
   private const string PAYLOAD = """{"k":"v"}""";
 
-  /// <summary>A service's rules for the one shared type, at a rule-semantics version a test can change mid-run.</summary>
+  /// <summary>
+  /// A service's rules for the one shared type, on exactly one rule-semantics version a test can change mid-run (a
+  /// service on a release before #2615, which advertises no range). The hash is the same in every form, so only the
+  /// version decides.
+  /// </summary>
   private sealed class Rules(int semanticsVersion) : IRuleFingerprintSource {
     public int SemanticsVersion { get; set; } = semanticsVersion;
 
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) {
+    public RuleVersionSupport Supported => new(new RuleVersionRange(SemanticsVersion, SemanticsVersion),
+      new RuleVersionRange(RuleSemantics.ELIGIBILITY_SQL_VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION));
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
       var covered = new Dictionary<string, string>(StringComparer.Ordinal);
       foreach (var name in eventTypes?.Select(RuleTypeName.Of) ?? [SHARED_NAME]) {
         if (name == SHARED_NAME) {
           covered[name] = new TypeRules(SHARED_NAME).Hash();
         }
       }
-      return new RuleSet(SemanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION, covered);
+      return new RuleSet(semanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION, covered);
     }
   }
 
@@ -102,8 +109,9 @@ public class TwoServiceCutUnderPairGuardTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AConsumerOnTheSemanticsBeforeCutsCarried_HaltsThePair_AndAPurgeThere_IsNeverRepairedAsync() {
-    var consumerRules = new Rules(RuleSemantics.VERSION - 1);
+  public async Task AConsumerOnTheSemanticsBeforeCutsCarried_SharesNoVersion_PausesThePair_AndAPurgeThere_IsNeverRepairedAsync() {
+    // #2615: semantics 1 counted cuts another way across all history (a class D step), so it is below the floor.
+    var consumerRules = new Rules(RuleSemantics.MIN_VERSION - 1);
     await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [],
       originRules: new Rules(RuleSemantics.VERSION), consumerRules: consumerRules);
     var seeded = await _purgeOneStreamAndLoseOneEventAsync(h);
@@ -116,9 +124,9 @@ public class TwoServiceCutUnderPairGuardTests : EFCoreTestBase {
       .Because("a pair that counts two ways compares, reports, requests and redelivers nothing");
     await Assert.That(await h.ConsumerHoldsAsync(seeded.Lost)).IsFalse();
     var origin = h.OriginGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
-    await Assert.That(origin.Verdict.Reason).IsEqualTo(RulePairHaltReason.SemanticsVersion);
+    await Assert.That(origin.Verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion);
     var consumer = h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
-    await Assert.That(consumer.Verdict.Reason).IsEqualTo(RulePairHaltReason.SemanticsVersion)
+    await Assert.That(consumer.Verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion)
       .Because("the origin answers a halted pair with its own rules, so the consumer halts for the same reason");
 
     // The rollout finished: the consumer runs the same semantics, and the next audits compare with nothing else done.

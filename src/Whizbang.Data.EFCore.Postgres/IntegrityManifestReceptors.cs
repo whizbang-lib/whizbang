@@ -166,9 +166,12 @@ public sealed partial class IntegrityManifestRequestReceptor(
     // #2362: answer only while the pair applies the same rules to the types it shares. A requester that sent its rules is
     // answered with this side's, so it reports the same halt; one that sent none predates them and is not answered.
     var pairGuard = IntegrityPairGuard.Resolve(services);
-    var rules = pairGuard.Stamp(eventTypes);
-    if (!(await pairGuard.AdmitAsync(coordinator, message.RequesterService, IntegrityPairSide.Origin, message.RuleFingerprint, cancellationToken)
-        .ConfigureAwait(false)).IsAgreed) {
+    var admitted = await pairGuard.AdmitAsync(coordinator, message.RequesterService, IntegrityPairSide.Origin, message.RuleFingerprint, cancellationToken)
+      .ConfigureAwait(false);
+    // #2615: answered under the version just negotiated with the requester, so a requester on an older release reads its
+    // own version; a requester that shares none is answered at this service's newest, with the range it supports.
+    var rules = pairGuard.StampFor(message.RequesterService, IntegrityPairSide.Origin, eventTypes);
+    if (!admitted.IsAgreed) {
       if (message.RuleFingerprint is not null) {
         await _publishHaltedAnswerAsync(services, coordinator, transport, serializer, options, message, rules, cancellationToken)
           .ConfigureAwait(false);
@@ -1301,7 +1304,7 @@ public sealed partial class IntegrityManifestReceptor(
         Recheck = message.Recheck,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp(types),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
       },
       Hops = [
         Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, now)
@@ -1624,7 +1627,7 @@ public sealed partial class IntegrityManifestReceptor(
         ResumeAfterStreamId = resumeAfter,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp(drillDown),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, drillDown),
       },
       Hops = [
         Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
@@ -1812,7 +1815,7 @@ public sealed partial class IntegrityManifestReceptor(
         WindowNumber = window,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp(consumed),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, consumed),
       },
       Hops = [
         Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
@@ -1891,7 +1894,7 @@ public sealed partial class IntegrityManifestReceptor(
         ToCommitSequence = toSequence,
         StateOnly = true,
         AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([eventType]),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(manifest.OriginServiceName, IntegrityPairSide.Consumer, [eventType]),
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
       },
@@ -1953,7 +1956,7 @@ public sealed partial class IntegrityManifestReceptor(
         FromCommitSequence = fromSequence,
         ToCommitSequence = toSequence,
         AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([eventType]),
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(manifest.OriginServiceName, IntegrityPairSide.Consumer, [eventType]),
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
       },

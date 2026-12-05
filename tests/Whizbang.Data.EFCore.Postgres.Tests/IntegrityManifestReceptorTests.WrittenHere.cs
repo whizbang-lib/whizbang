@@ -36,7 +36,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -60,7 +60,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -85,7 +85,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -118,7 +118,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -157,7 +157,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -183,7 +183,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],

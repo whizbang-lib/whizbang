@@ -5,7 +5,11 @@
      2026-11-27, and from then on a break that is not recorded here fails the run. Here: the pipeline behavior types and their audit behavior were removed, the partition assignment store moved to a published partition map with handover (new interface members, the old PublishAsync gone), the repair progress reading and its percent helper were replaced, schedules gained cancel-by-key and overdue claims (members added to IScheduleManager and IScheduleClaimer), and constructors and positional records of the work coordinator strategies, integrity, capability and flush types changed shape as their dependencies changed.
      #2742 (2026-12-02, pre-1.0 break under the owner's standing rule): the idle ledger re-check's claim,
      IntegrityClaimLedgerRecheckAsync, takes the re-arm (IntegrityGivenUpRearm) that lets it ask again for a row repair gave
-     up on, so the old signature is gone. -->
+     up on, so the old signature is gone.
+     #2615 (2026-12-04, pre-1.0 break under the owner's standing rule): rule versions are negotiated per service pair, so a
+     rule source says which versions it supports (IRuleFingerprintSource.Supported) and gives its rules in any of their
+     forms (RulesFor with a semantics version; the one-argument RulesFor is now an extension), and the pair guard's Stamp
+     is replaced by StampFor (one peer, under the version negotiated with it) and StampBroadcast (a checkpoint). -->
 <!-- #2518: removed on purpose before 1.0, each in changelog.d/2565.md. WhizbangIdProviderRegistry.RegisterValueMember and
      GetValueMembers only let the GraphQL id filter reach an id's Value, which a document no longer stores. StoredFormFallbacks
      .ScalarIdentifierRead counted reads of the scalar form, which is now the stored form; ObjectFormIdentifierRead counts
@@ -784,6 +788,76 @@
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>M:Whizbang.Core.Offloads.IMessageBodyKeyWrapper.UnwrapAsync(System.ReadOnlyMemory{System.Byte},System.String,System.ReadOnlyMemory{System.Byte},System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.CatalogRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.CatalogRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityPairGuard.Stamp(System.Collections.Generic.IEnumerable{System.String})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityPairGuard.Stamp(System.Collections.Generic.IEnumerable{System.String})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String},System.Int32)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String},System.Int32)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>P:Whizbang.Core.Messaging.IRuleFingerprintSource.Supported</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>P:Whizbang.Core.Messaging.IRuleFingerprintSource.Supported</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
