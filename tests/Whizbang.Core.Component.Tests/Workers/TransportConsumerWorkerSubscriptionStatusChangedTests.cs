@@ -225,7 +225,7 @@ public class TransportConsumerWorkerSubscriptionStatusChangedTests {
   }
 
   [Test]
-  public async Task SubscriptionStatusChanged_ConnectionRecovered_RaisedPendingWithAResetStateThenHealthyAsync() {
+  public async Task SubscriptionStatusChanged_ConnectionRecovered_RaisedPendingWithTheAttemptsKeptThenHealthyAsync() {
     var transport = new RecoverableStatusTransport(failFirstSubscribes: 1);
     var resilience = new SubscriptionResilienceOptions {
       InitialRetryDelay = TimeSpan.FromMilliseconds(1),
@@ -238,15 +238,15 @@ public class TransportConsumerWorkerSubscriptionStatusChangedTests {
     await worker.StartAsync(cts.Token);
     await recorder.WhenChangedToAsync(SubscriptionStatus.Healthy).WaitAsync(_guard);
     await Assert.That(worker.SubscriptionStates.Values.Single().AttemptCount).IsEqualTo(1)
-      .Because("the precondition: one failed attempt is on the counter that recovery must reset");
+      .Because("the precondition: one failed attempt is on the counter that recovery must keep (#2826)");
 
     await transport.SimulateRecoveryAsync().WaitAsync(_guard);
 
     var changes = recorder.Changes;
     await Assert.That(string.Join(",", changes.Select(c => c.Status))).IsEqualTo("Recovering,Healthy,Pending,Healthy");
     await Assert.That(changes[2].PreviousStatus).IsEqualTo(SubscriptionStatus.Healthy);
-    await Assert.That(changes[2].AttemptCountAtRaise).IsEqualTo(0)
-      .Because("recovery resets the attempt counter before the change to Pending is raised");
+    await Assert.That(changes[2].AttemptCountAtRaise).IsEqualTo(1)
+      .Because("recovery keeps the attempt counter, so its backoff is not reset (#2826)");
     await Assert.That(changes[2].HadSubscriptionAtRaise).IsFalse()
       .Because("recovery drops the old subscription before the change to Pending is raised");
 

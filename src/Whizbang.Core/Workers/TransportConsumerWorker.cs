@@ -356,7 +356,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_NoHandlerAttached_StatusStillChangesAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_HandlerDetached_NoLongerRaisedAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_SubscriptionDisconnects_RaisedRecoveringWithTheDisconnectErrorThenHealthyAsync</tests>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_ConnectionRecovered_RaisedPendingWithAResetStateThenHealthyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_ConnectionRecovered_RaisedPendingWithTheAttemptsKeptThenHealthyAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_HealthMonitorRetriesAFailedSubscription_RaisedPendingWithAResetCounterThenHealthyAsync</tests>
   public event EventHandler<SubscriptionStatusChangedEventArgs>? SubscriptionStatusChanged;
 
@@ -533,8 +533,14 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <summary>
   /// Subscribes to all destinations with retry logic.
   /// </summary>
-  private async Task _subscribeToAllDestinationsAsync(CancellationToken cancellationToken) {
-    var tasks = _states.Values.Select(state =>
+  private Task _subscribeToAllDestinationsAsync(CancellationToken cancellationToken) =>
+    _subscribeToAllDestinationsAsync(_states.Values, cancellationToken);
+
+  /// <summary>
+  /// Subscribes to the destinations of <paramref name="states"/> with retry logic.
+  /// </summary>
+  private async Task _subscribeToAllDestinationsAsync(IEnumerable<SubscriptionState> states, CancellationToken cancellationToken) {
+    var tasks = states.Select(state =>
       _subscribeWithRetryAsync(state, cancellationToken)
     );
 
@@ -582,25 +588,84 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     );
   }
 
-  /// <summary>
-  /// Handles connection recovery by re-establishing all subscriptions.
-  /// </summary>
-  private async Task _onConnectionRecoveredAsync(CancellationToken cancellationToken) {
-    _logger.LogInformation("Connection recovered, re-establishing subscriptions...");
+  private const string RECOVERY_SUPPRESSED_IN_FLIGHT = "in_flight";
+  private const string RECOVERY_SUPPRESSED_COOLDOWN = "cooldown";
 
-    // Reset all states to Pending
-    // The status is written last, so an observer of the change to Pending reads the reset state.
-    foreach (var state in _states.Values) {
-      // Taken atomically, so a reconnect racing this recovery for the same subscription cannot dispose it again (#1839).
-      state.ReleaseSubscription()?.Dispose();
-      state.ResetAttempts();
-      state.Status = SubscriptionStatus.Pending;
+  private readonly Lock _recoveryGate = new();
+  private bool _recoveryInFlight;
+  private DateTimeOffset? _lastRecoveryEnded;
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Connection recovery skipped ({Reason}): one is running or finished less than {CooldownSeconds}s ago, and it re-established every subscription")]
+  private static partial void LogConnectionRecoverySuppressed(ILogger logger, string reason, double cooldownSeconds);
+
+  /// <summary>
+  /// Handles connection recovery by replacing every live subscription (#2826).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A transport asks for it on every connection-level error, and a broker in trouble raises one on every processor, so
+  /// recovery is single-flight with a cooldown: a request while one runs, or within
+  /// <see cref="SubscriptionResilienceOptions.ConnectionRecoveryCooldown"/> after the last one finished, is skipped,
+  /// logged and counted. Rebuilding every subscription again would only add load to the broker.
+  /// </para>
+  /// <para>
+  /// A destination holding a live subscription is replaced, and one whose subscribe failed for good is tried again. One
+  /// without a subscription that has not failed is being subscribed by its own retry, whose backoff a second subscribe
+  /// loop would bypass, so it is left alone. Recovery keeps each subscription's retry attempts.
+  /// </para>
+  /// </remarks>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs</tests>
+  private async Task _onConnectionRecoveredAsync(CancellationToken cancellationToken) {
+    if (_tryBeginRecovery() is { } suppressed) {
+      LogConnectionRecoverySuppressed(_logger, suppressed, _resilienceOptions.ConnectionRecoveryCooldown.TotalSeconds);
+      _metrics?.ConnectionRecoveriesSuppressed.Add(1, new KeyValuePair<string, object?>("reason", suppressed));
+      return;
     }
 
-    // Re-subscribe to all destinations
-    await _subscribeToAllDestinationsAsync(cancellationToken);
+    try {
+      _metrics?.ConnectionRecoveries.Add(1);
+      _logger.LogInformation("Connection recovered, re-establishing subscriptions...");
 
-    _logger.LogInformation("Subscription re-establishment completed");
+      // The status is written last, so an observer of the change to Pending reads the subscription already released.
+      List<SubscriptionState> replaced = [];
+      foreach (var state in _states.Values) {
+        // Taken atomically, so a reconnect racing this recovery for the same subscription cannot dispose it again (#1839).
+        if (state.ReleaseSubscription() is { } subscription) {
+          subscription.Dispose();
+        } else if (state.Status != SubscriptionStatus.Failed) {
+          // Being subscribed by its own retry: a second subscribe loop would bypass that loop's backoff.
+          continue;
+        }
+        state.Status = SubscriptionStatus.Pending;
+        replaced.Add(state);
+      }
+
+      await _subscribeToAllDestinationsAsync(replaced, cancellationToken);
+
+      _logger.LogInformation("Subscription re-establishment completed");
+    } finally {
+      lock (_recoveryGate) {
+        _recoveryInFlight = false;
+        _lastRecoveryEnded = _timeProvider.GetUtcNow();
+      }
+    }
+  }
+
+  /// <summary>Claims the single recovery, or names why it is skipped.</summary>
+  private string? _tryBeginRecovery() {
+    lock (_recoveryGate) {
+      if (_recoveryInFlight) {
+        return RECOVERY_SUPPRESSED_IN_FLIGHT;
+      }
+      if (_lastRecoveryEnded is { } ended
+          && _timeProvider.GetUtcNow() - ended < _resilienceOptions.ConnectionRecoveryCooldown) {
+        return RECOVERY_SUPPRESSED_COOLDOWN;
+      }
+      _recoveryInFlight = true;
+      return null;
+    }
   }
 
   /// <summary>

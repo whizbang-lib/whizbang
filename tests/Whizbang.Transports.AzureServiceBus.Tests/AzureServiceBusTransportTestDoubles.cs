@@ -762,8 +762,15 @@ internal sealed class RecordingProvisioningAdminClient : IServiceBusAdminClient 
     return Task.CompletedTask;
   }
 
+  /// <summary>When set, every rule creation fails with this exception (a throttled or refused management call). Null by
+  /// default.</summary>
+  public Exception? CreateRuleException { get; set; }
+
   public Task CreateRuleAsync(string topicName, string subscriptionName, CreateRuleOptions options, CancellationToken cancellationToken = default) {
     ManagementOpCount++;
+    if (CreateRuleException is not null) {
+      return Task.FromException(CreateRuleException);
+    }
     CreatedRules.Add((topicName, subscriptionName, options));
     return Task.CompletedTask;
   }

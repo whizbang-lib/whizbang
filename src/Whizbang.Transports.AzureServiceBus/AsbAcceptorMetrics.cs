@@ -26,6 +26,10 @@ namespace Whizbang.Transports.AzureServiceBus;
 ///   <item><description><b>whizbang.transport.asb.processor_recycles</b>: a counter, per topic and
 ///   subscription, of processors recycled to release them. A steady rate is the budget doing its
 ///   job; a high one means the pool is oscillating.</description></item>
+///   <item><description><b>whizbang.transport.asb.receive_throttled</b>: a counter, per topic and
+///   subscription, of receives and session accepts the namespace refused as throttled
+///   (<c>ServiceBusy</c>, 50009). Each is answered by the throttle pause, never by a connection recovery
+///   (#2826); a steady rate means the namespace is over its throughput.</description></item>
 /// </list>
 /// </remarks>
 /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
@@ -42,6 +46,7 @@ public sealed class AsbAcceptorMetrics {
 
   private readonly ConcurrentDictionary<AzureServiceBusTransport, byte> _tracked = new();
   private readonly PassiveCounter<long> _recycles;
+  private readonly PassiveCounter<long> _receiveThrottled;
 
   /// <summary>Creates the acceptor metrics over the supplied meter factory.</summary>
   /// <param name="whizbangMetrics">Meter factory holder.</param>
@@ -59,6 +64,9 @@ public sealed class AsbAcceptorMetrics {
     _recycles = meter.CreatePassiveCounter<long>(
       name: "whizbang.transport.asb.processor_recycles",
       description: "Session processors recycled to release the receivers their concurrency decreases orphaned.");
+    _receiveThrottled = meter.CreatePassiveCounter<long>(
+      name: "whizbang.transport.asb.receive_throttled",
+      description: "Receives and session accepts the namespace refused as throttled (ServiceBusy); answered by the throttle pause.");
   }
 
   /// <summary>Includes <paramref name="transport"/>'s session processors in the gauge.</summary>
@@ -70,6 +78,13 @@ public sealed class AsbAcceptorMetrics {
   /// <summary>Counts one processor recycle on <paramref name="topic"/>/<paramref name="subscription"/>.</summary>
   internal void RecordRecycle(string topic, string subscription) =>
     _recycles.Add(1,
+      new KeyValuePair<string, object?>(TOPIC_TAG, topic),
+      new KeyValuePair<string, object?>(SUBSCRIPTION_TAG, subscription));
+
+  /// <summary>Counts one throttled receive or session accept on <paramref name="topic"/>/<paramref name="subscription"/>.</summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:ServiceBusy_IsCountedPerTopicAndSubscriptionAsync</tests>
+  internal void RecordReceiveThrottled(string topic, string subscription) =>
+    _receiveThrottled.Add(1,
       new KeyValuePair<string, object?>(TOPIC_TAG, topic),
       new KeyValuePair<string, object?>(SUBSCRIPTION_TAG, subscription));
 

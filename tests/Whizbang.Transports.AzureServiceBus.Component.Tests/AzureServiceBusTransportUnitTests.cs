@@ -19,18 +19,19 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Transports.AzureServiceBus.Tests;
 
 /// <summary>
-/// Unit tests for AzureServiceBusTransport._ensureTopicExistsViaAdminAsync code path.
-/// Uses a real ServiceBusClient with emulator connection string (no actual broker needed)
-/// and a testable admin client to verify topic auto-provisioning behavior.
+/// Unit tests for AzureServiceBusTransport's publish paths (topic auto-provisioning, session ids, batch grouping and
+/// failure results) and its option defaults.
 /// </summary>
+/// <remarks>
+/// The client is <see cref="RaisableServiceBusClient"/>, the SDK's mocking surface, so every send completes in memory.
+/// These tests once used a real client against <c>sb://localhost</c>: each send then opened an AMQP connection, and
+/// how long that took to fail depended on what the host had listening on the port, so on some hosts a test outran its
+/// timeout. The client's namespace is still <c>localhost</c>, so the transport runs in emulator mode as before.
+/// </remarks>
 [Timeout(10_000)]
 public class AzureServiceBusTransportUnitTests {
-  /// <summary>
-  /// Emulator-style connection string that creates a real ServiceBusClient without connecting.
-  /// The localhost endpoint triggers emulator detection, skipping admin verification in InitializeAsync.
-  /// </summary>
-  private const string EMULATOR_CONNECTION_STRING =
-    "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=ZmFrZWtleQ==;UseDevelopmentEmulator=true";
+  /// <summary>The emulator's namespace: it triggers emulator detection, skipping admin verification in InitializeAsync.</summary>
+  private const string EMULATOR_NAMESPACE = "localhost";
 
   /// <summary>
   /// When auto-provisioning is enabled and a topic does not exist,
@@ -40,25 +41,21 @@ public class AzureServiceBusTransportUnitTests {
   public async Task PublishAsync_WithAdminClient_EnsuresTopicExistsAsync() {
     // Arrange
     var adminClient = new TestableAdminClient();
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var envelope = _createTestEnvelope();
     var destination = new TransportDestination("test-topic");
 
-    // Act - PublishAsync will call _getOrCreateSenderAsync -> _ensureTopicExistsViaAdminAsync
-    // The actual SendMessageAsync will fail because there's no real broker, but the admin path executes first.
-    // Use a short cancellation to abort the send quickly (avoids 30s internal timeout).
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    try {
-      await transport.PublishAsync(envelope, destination, cancellationToken: cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected - no real broker to send to
-    }
+    // Act - PublishAsync calls _getOrCreateSenderAsync -> _ensureTopicExistsViaAdminAsync before the send
+    await transport.PublishAsync(envelope, destination);
 
-    // Assert - topic should have been created
+    // Assert - topic was created, then the message was sent to it
     await Assert.That(adminClient.TopicExistsCalls).Contains("test-topic");
     await Assert.That(adminClient.CreatedTopics).Contains("test-topic");
+    await Assert.That(client.CreatedSenderTopics).IsEquivalentTo(["test-topic"]);
+    await Assert.That(client.LastSender!.Sent).Count().IsEqualTo(1);
   }
 
   /// <summary>
@@ -70,23 +67,20 @@ public class AzureServiceBusTransportUnitTests {
     var adminClient = new TestableAdminClient {
       ExistingTopics = { "test-topic" }
     };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var envelope = _createTestEnvelope();
     var destination = new TransportDestination("test-topic");
 
     // Act
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    try {
-      await transport.PublishAsync(envelope, destination, cancellationToken: cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected - no real broker to send to
-    }
+    await transport.PublishAsync(envelope, destination);
 
-    // Assert - TopicExistsAsync was called but CreateTopicAsync was not
+    // Assert - TopicExistsAsync was called but CreateTopicAsync was not, and the message was sent
     await Assert.That(adminClient.TopicExistsCalls).Contains("test-topic");
     await Assert.That(adminClient.CreatedTopics).IsEmpty();
+    await Assert.That(client.LastSender!.Sent).Count().IsEqualTo(1);
   }
 
   /// <summary>
@@ -99,24 +93,21 @@ public class AzureServiceBusTransportUnitTests {
     var adminClient = new TestableAdminClient {
       SimulateRaceConditionForTopic = "test-topic"
     };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var envelope = _createTestEnvelope();
     var destination = new TransportDestination("test-topic");
 
-    // Act - should not throw from the race condition; the 409 is caught and swallowed
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    try {
-      await transport.PublishAsync(envelope, destination, cancellationToken: cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected - no real broker to send to, but topic provisioning succeeded (409 was handled)
-    }
+    // Act - does not throw: the 409 is caught and swallowed
+    await transport.PublishAsync(envelope, destination);
 
-    // Assert - TopicExistsAsync was called, CreateTopicAsync was attempted (threw 409), no crash
+    // Assert - TopicExistsAsync was called, CreateTopicAsync was attempted (threw 409), and the send went ahead
     await Assert.That(adminClient.TopicExistsCalls).Contains("test-topic");
     // CreatedTopics is empty because the 409 threw before adding to the list
     await Assert.That(adminClient.CreatedTopics).IsEmpty();
+    await Assert.That(client.LastSender!.Sent).Count().IsEqualTo(1);
   }
 
   /// <summary>
@@ -147,8 +138,9 @@ public class AzureServiceBusTransportUnitTests {
 
   private static AzureServiceBusTransport _createTransport(
     TestableAdminClient? adminClient = null,
-    AzureServiceBusOptions? options = null) {
-    var client = new ServiceBusClient(EMULATOR_CONNECTION_STRING);
+    AzureServiceBusOptions? options = null,
+    RaisableServiceBusClient? client = null) {
+    client ??= new RaisableServiceBusClient(EMULATOR_NAMESPACE);
     var jsonOptions = new JsonSerializerOptions {
       TypeInfoResolver = new DefaultJsonTypeInfoResolver()
     };
@@ -384,7 +376,8 @@ public class AzureServiceBusTransportUnitTests {
       AutoProvisionInfrastructure = true,
       EnableSessions = true
     };
-    var transport = _createTransport(adminClient, options);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, options, client);
     await transport.InitializeAsync();
 
     var envelope = _createTestEnvelope();
@@ -394,15 +387,11 @@ public class AzureServiceBusTransportUnitTests {
     };
     var destination = new TransportDestination("fifo-topic") { Metadata = metadata };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    try {
-      await transport.PublishAsync(envelope, destination, cancellationToken: cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected - no broker, but SessionId code path was exercised
-    }
+    await transport.PublishAsync(envelope, destination);
 
-    // Admin client was consulted (code path reached publish logic)
     await Assert.That(adminClient.TopicExistsCalls).Contains("fifo-topic");
+    await Assert.That(client.LastSender!.Sent.Single().SessionId).IsEqualTo(AsbSessionKey.For(streamId, envelope.MessageId.Value))
+      .Because("the stream is the session, so the stream's messages are delivered in order");
   }
 
   /// <summary>
@@ -411,7 +400,8 @@ public class AzureServiceBusTransportUnitTests {
   [Test]
   public async Task PublishAsync_WithEmptyStreamIdInMetadata_HandlesGracefullyAsync() {
     var adminClient = new TestableAdminClient { ExistingTopics = { "fifo-topic" } };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var envelope = _createTestEnvelope();
@@ -420,14 +410,11 @@ public class AzureServiceBusTransportUnitTests {
     };
     var destination = new TransportDestination("fifo-topic") { Metadata = metadata };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    try {
-      await transport.PublishAsync(envelope, destination, cancellationToken: cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected - no broker
-    }
+    await transport.PublishAsync(envelope, destination);
 
     await Assert.That(adminClient.TopicExistsCalls).Contains("fifo-topic");
+    await Assert.That(client.LastSender!.Sent.Single().SessionId).IsEqualTo(AsbSessionKey.For(null, envelope.MessageId.Value))
+      .Because("an empty stream id is no stream, so the message takes the streamless session key");
   }
 
   /// <summary>
@@ -436,20 +423,17 @@ public class AzureServiceBusTransportUnitTests {
   [Test]
   public async Task PublishAsync_WithoutStreamIdMetadata_SkipsSessionIdAsync() {
     var adminClient = new TestableAdminClient { ExistingTopics = { "regular-topic" } };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var envelope = _createTestEnvelope();
     var destination = new TransportDestination("regular-topic") { Metadata = null };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    try {
-      await transport.PublishAsync(envelope, destination, cancellationToken: cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected - no broker
-    }
+    await transport.PublishAsync(envelope, destination);
 
     await Assert.That(adminClient.TopicExistsCalls).Contains("regular-topic");
+    await Assert.That(client.LastSender!.Sent.Single().SessionId).IsEqualTo(AsbSessionKey.For(null, envelope.MessageId.Value));
   }
 
   // ========================================
@@ -464,7 +448,8 @@ public class AzureServiceBusTransportUnitTests {
   [Test]
   public async Task PublishBatchAsync_WithDifferentStreamIds_GroupsByStreamAsync() {
     var adminClient = new TestableAdminClient { ExistingTopics = { "batch-topic" } };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var stream1 = Guid.NewGuid();
@@ -476,16 +461,13 @@ public class AzureServiceBusTransportUnitTests {
     };
     var destination = new TransportDestination("batch-topic");
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      _ = await transport.PublishBatchAsync(items, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // May throw if batch send fails on no broker
-    }
+    var results = await transport.PublishBatchAsync(items, destination);
 
-    // Results may be partial (some succeed at batch creation, fail at send)
-    // The important thing is the code path was exercised without crash
     await Assert.That(adminClient.TopicExistsCalls).Contains("batch-topic");
+    await Assert.That(results.Count(r => r.Success)).IsEqualTo(3);
+    await Assert.That(client.LastSender!.SentBatchCounts.Order()).IsEquivalentTo([1, 2])
+      .Because("each stream gets a batch of its own: stream1's two messages, stream2's one");
+    await _assertEveryBatchIsOneSessionAsync(client);
   }
 
   /// <summary>
@@ -494,7 +476,8 @@ public class AzureServiceBusTransportUnitTests {
   [Test]
   public async Task PublishBatchAsync_WithNullStreamIds_GroupsTogetherAsync() {
     var adminClient = new TestableAdminClient { ExistingTopics = { "batch-topic" } };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var items = new List<BulkPublishItem> {
@@ -503,14 +486,12 @@ public class AzureServiceBusTransportUnitTests {
     };
     var destination = new TransportDestination("batch-topic");
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.PublishBatchAsync(items, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected
-    }
+    var results = await transport.PublishBatchAsync(items, destination);
 
     await Assert.That(adminClient.TopicExistsCalls).Contains("batch-topic");
+    await Assert.That(results.Count(r => r.Success)).IsEqualTo(2);
+    await Assert.That(client.LastSender!.SentBatchCounts.Sum()).IsEqualTo(2);
+    await _assertEveryBatchIsOneSessionAsync(client);
   }
 
   /// <summary>
@@ -519,7 +500,8 @@ public class AzureServiceBusTransportUnitTests {
   [Test]
   public async Task PublishBatchAsync_WithMixedStreamIds_HandlesCorrectlyAsync() {
     var adminClient = new TestableAdminClient { ExistingTopics = { "batch-topic" } };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE);
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var stream1 = Guid.NewGuid();
@@ -530,14 +512,13 @@ public class AzureServiceBusTransportUnitTests {
     };
     var destination = new TransportDestination("batch-topic");
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.PublishBatchAsync(items, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // Expected
-    }
+    var results = await transport.PublishBatchAsync(items, destination);
 
     await Assert.That(adminClient.TopicExistsCalls).Contains("batch-topic");
+    await Assert.That(results.Count(r => r.Success)).IsEqualTo(3);
+    await Assert.That(client.LastSender!.SentBatchCounts.Order()).IsEquivalentTo([1, 2])
+      .Because("the stream's two messages share a batch; the streamless one has its own");
+    await _assertEveryBatchIsOneSessionAsync(client);
   }
 
   /// <summary>
@@ -547,7 +528,10 @@ public class AzureServiceBusTransportUnitTests {
   [Test]
   public async Task PublishBatchAsync_WhenSendFails_RecordsFailureResultsAsync() {
     var adminClient = new TestableAdminClient { ExistingTopics = { "fail-topic" } };
-    var transport = _createTransport(adminClient);
+    var client = new RaisableServiceBusClient(EMULATOR_NAMESPACE) {
+      SendBatchException = new ServiceBusException("broker unreachable", ServiceBusFailureReason.ServiceCommunicationProblem)
+    };
+    var transport = _createTransport(adminClient, client: client);
     await transport.InitializeAsync();
 
     var items = new List<BulkPublishItem> {
@@ -556,22 +540,19 @@ public class AzureServiceBusTransportUnitTests {
     };
     var destination = new TransportDestination("fail-topic");
 
-    // Don't use a short timeout — let the batch actually attempt to send and fail
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-    IReadOnlyList<BulkPublishItemResult>? results = null;
-    try {
-      results = await transport.PublishBatchAsync(items, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException) {
-      // May throw at a higher level
-    }
+    var results = await transport.PublishBatchAsync(items, destination);
 
-    if (results is not null) {
-      // If we got results, the _sendAndRecordBatchAsync path was exercised
-      // Items should be marked as failed (no real broker)
-      await Assert.That(results.Count).IsGreaterThanOrEqualTo(1);
-      var hasFailure = results.Any(r => !r.Success);
-      await Assert.That(hasFailure).IsTrue()
-        .Because("Send should fail with no broker — _sendAndRecordBatchAsync error path exercised");
+    await Assert.That(results).Count().IsEqualTo(2);
+    await Assert.That(results.All(r => !r.Success)).IsTrue()
+      .Because("a failed batch send fails every item in it, so the outbox retries them");
+    await Assert.That(results.All(r => r.Error!.Contains("broker unreachable", StringComparison.Ordinal))).IsTrue();
+    await Assert.That(results.Select(r => r.MessageId)).IsEquivalentTo(items.Select(i => i.MessageId));
+  }
+
+  /// <summary>Every sent batch carries one session id: the broker rejects a batch that mixes them.</summary>
+  private static async Task _assertEveryBatchIsOneSessionAsync(RaisableServiceBusClient client) {
+    foreach (var store in client.LastSender!.BatchStores.Where(store => store.Count > 0)) {
+      await Assert.That(store.Select(message => message.SessionId).Distinct().Count()).IsEqualTo(1);
     }
   }
 
@@ -580,9 +561,8 @@ public class AzureServiceBusTransportUnitTests {
   // ========================================
 
   /// <summary>
-  /// SubscribeAsync with EnableSessions=true takes the session branch. The processor object
-  /// itself is unobservable here — creating it succeeds locally and StartProcessingAsync then
-  /// fails with no broker behind it — so what this pins is the branch's one durable side effect:
+  /// SubscribeAsync with EnableSessions=true takes the session branch. What this pins is the branch's one durable
+  /// side effect on the management plane:
   /// the admin-plane migration that gives the session processor a subscription it can actually
   /// attach to.
   /// </summary>
@@ -598,19 +578,16 @@ public class AzureServiceBusTransportUnitTests {
     var options = new AzureServiceBusOptions {
       AutoProvisionInfrastructure = true,
       EnableSessions = true,
-      DefaultSubscriptionName = "test-sub"
+      DefaultSubscriptionName = "test-sub",
+      EnableAdaptiveAcceptors = false,
+      EnableReceiveLivenessWatchdog = false,
     };
-    var transport = _createTransport(adminClient, options);
+    await using var transport = _createTransport(adminClient, options);
     await transport.InitializeAsync();
 
     var destination = new TransportDestination("session-topic") { RoutingKey = "test-sub" };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException or InvalidOperationException) {
-      // Expected - no broker, but the admin plane was already reconciled above
-    }
+    using var subscription = await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination);
 
     // ASB will not toggle RequiresSession in place, so the only way to reach a session-capable
     // subscription is delete-and-recreate. Skip it and the session processor attaches to a
@@ -637,19 +614,16 @@ public class AzureServiceBusTransportUnitTests {
     var options = new AzureServiceBusOptions {
       AutoProvisionInfrastructure = true,
       EnableSessions = false,
-      DefaultSubscriptionName = "test-sub"
+      DefaultSubscriptionName = "test-sub",
+      EnableAdaptiveAcceptors = false,
+      EnableReceiveLivenessWatchdog = false,
     };
-    var transport = _createTransport(adminClient, options);
+    await using var transport = _createTransport(adminClient, options);
     await transport.InitializeAsync();
 
     var destination = new TransportDestination("standard-topic") { RoutingKey = "test-sub" };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException or InvalidOperationException) {
-      // Expected - no broker
-    }
+    using var subscription = await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination);
 
     // The standard path must not touch the entity. Deleting a live subscription discards every
     // message sitting in it and every message published while it is gone — a data-loss migration
@@ -674,19 +648,16 @@ public class AzureServiceBusTransportUnitTests {
       AutoProvisionInfrastructure = true,
       EnableSessions = false,
       MaxDeliveryAttempts = 25,
-      DefaultSubscriptionName = "test-sub"
+      DefaultSubscriptionName = "test-sub",
+      EnableAdaptiveAcceptors = false,
+      EnableReceiveLivenessWatchdog = false,
     };
-    var transport = _createTransport(adminClient, options);
+    await using var transport = _createTransport(adminClient, options);
     await transport.InitializeAsync();
 
     var destination = new TransportDestination("delivery-topic") { RoutingKey = "test-sub" };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException or InvalidOperationException) {
-      // Expected - no broker
-    }
+    using var subscription = await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination);
 
     await Assert.That(adminClient.LastMaxDeliveryCount).IsEqualTo(25);
   }
@@ -704,19 +675,16 @@ public class AzureServiceBusTransportUnitTests {
       AutoProvisionInfrastructure = true,
       EnableSessions = true,
       MaxDeliveryAttempts = 42,
-      DefaultSubscriptionName = "test-sub"
+      DefaultSubscriptionName = "test-sub",
+      EnableAdaptiveAcceptors = false,
+      EnableReceiveLivenessWatchdog = false,
     };
-    var transport = _createTransport(adminClient, options);
+    await using var transport = _createTransport(adminClient, options);
     await transport.InitializeAsync();
 
     var destination = new TransportDestination("session-delivery-topic") { RoutingKey = "test-sub" };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException or InvalidOperationException) {
-      // Expected - no broker
-    }
+    using var subscription = await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination);
 
     await Assert.That(adminClient.LastMaxDeliveryCount).IsEqualTo(42);
   }
@@ -732,19 +700,16 @@ public class AzureServiceBusTransportUnitTests {
 
     var options = new AzureServiceBusOptions {
       AutoProvisionInfrastructure = true,
-      DefaultSubscriptionName = "test-sub"
+      DefaultSubscriptionName = "test-sub",
+      EnableAdaptiveAcceptors = false,
+      EnableReceiveLivenessWatchdog = false,
     };
-    var transport = _createTransport(adminClient, options);
+    await using var transport = _createTransport(adminClient, options);
     await transport.InitializeAsync();
 
     var destination = new TransportDestination("default-delivery-topic") { RoutingKey = "test-sub" };
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    try {
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination, cts.Token);
-    } catch (Exception ex) when (ex is ServiceBusException or TimeoutException or OperationCanceledException or TaskCanceledException or InvalidOperationException) {
-      // Expected - no broker
-    }
+    using var subscription = await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination);
 
     await Assert.That(adminClient.LastMaxDeliveryCount).IsEqualTo(10);
   }

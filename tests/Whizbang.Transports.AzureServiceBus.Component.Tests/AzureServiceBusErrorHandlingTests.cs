@@ -421,7 +421,6 @@ public class AzureServiceBusErrorHandlingTests {
   /// </summary>
   [Test]
   [Arguments(ServiceBusFailureReason.ServiceCommunicationProblem)]
-  [Arguments(ServiceBusFailureReason.ServiceBusy)]
   [Arguments(ServiceBusFailureReason.ServiceTimeout)]
   public async Task ProcessorError_ConnectionError_InvokesRecoveryHandlerAsync(ServiceBusFailureReason reason) {
     var (transport, client) = _createTransport(enableSessions: false);
@@ -433,6 +432,23 @@ public class AzureServiceBusErrorHandlingTests {
       _errorArgs(new ServiceBusException("connection error", reason)));
 
     await Assert.That(recoveryInvocations).IsEqualTo(1);
+  }
+
+  /// <summary>
+  /// Namespace throttling is not a lost connection (#2826): re-subscribing every destination cannot help a throttled
+  /// namespace and only adds load to it, so a ServiceBusy error asks for no recovery.
+  /// </summary>
+  [Test]
+  public async Task ProcessorError_ServiceBusy_DoesNotInvokeRecoveryHandlerAsync() {
+    var (transport, client) = _createTransport(enableSessions: false);
+    await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
+    var recoveryInvocations = 0;
+    transport.SetRecoveryHandler(_ => { recoveryInvocations++; return Task.CompletedTask; });
+
+    await client.LastProcessor!.RaiseErrorAsync(
+      _errorArgs(new ServiceBusException("namespace throttled", ServiceBusFailureReason.ServiceBusy)));
+
+    await Assert.That(recoveryInvocations).IsEqualTo(0);
   }
 
   /// <summary>Non-connection Service Bus errors do not trigger recovery.</summary>
@@ -1144,18 +1160,16 @@ public class AzureServiceBusErrorHandlingTests {
   }
 
   /// <summary>
-  /// ServiceBusy drives the connection-recovery handler as well as the pause — the two responses
-  /// are independent, and both fire.
+  /// ServiceBusy drives the pause and never the connection-recovery handler (#2826).
   /// </summary>
   /// <remarks>
-  /// Worth pinning explicitly because it is not the obvious design: ServiceBusy is back-pressure
-  /// rather than a broken connection, so classifying it as a connection error is a deliberate
-  /// choice. Dropping it from that list would silently remove the recovery half while every
-  /// throttle test here still passed on the pause half alone.
+  /// Pinned because the opposite was once a deliberate choice: ServiceBusy was classified as a connection error, so
+  /// every throttled receive also rebuilt every subscription, and each rebuild's management-plane calls counted against
+  /// the same throttle. Rebuilding cannot help a throttled namespace; the pause is the whole answer.
   /// </remarks>
   [Test]
   [Timeout(60000)]
-  public async Task BatchProcessorError_ServiceBusy_AlsoInvokesTheRecoveryHandlerAsync(
+  public async Task BatchProcessorError_ServiceBusy_DoesNotInvokeTheRecoveryHandlerAsync(
       CancellationToken cancellationToken) {
     var (transport, client) = _createTransport(enableSessions: false);
     await transport.SubscribeBatchAsync(
@@ -1166,13 +1180,13 @@ public class AzureServiceBusErrorHandlingTests {
     await client.LastProcessor!.RaiseErrorAsync(
       _errorArgs(new ServiceBusException("throttled", ServiceBusFailureReason.ServiceBusy)));
 
-    await Assert.That(recoveryInvocations).IsEqualTo(1)
-      .Because("ServiceBusy is classified as a connection error, so recovery runs alongside the pause");
+    await Assert.That(recoveryInvocations).IsEqualTo(0)
+      .Because("ServiceBusy is throttling, answered by the pause, not a lost connection");
   }
 
   /// <summary>
   /// The single-message subscription path takes the error handler without stop/start delegates,
-  /// so a throttle there is logged and recovered from but never pauses the accept loop.
+  /// so a throttle there is logged but never pauses the accept loop.
   /// </summary>
   /// <remarks>
   /// Pinned so the asymmetry is visible rather than assumed. The governor exists for concurrent

@@ -464,13 +464,17 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// Determines if a Service Bus exception indicates a connection-level error
   /// that warrants triggering subscription recovery.
   /// </summary>
+  /// <remarks>
+  /// <see cref="ServiceBusFailureReason.ServiceBusy"/> is not one (#2826): it is namespace throttling, which the throttle
+  /// pause answers. Rebuilding every subscription cannot help a throttled namespace, and its management-plane calls
+  /// count against the same throttle, so treating it as a lost connection kept the namespace throttled.
+  /// </remarks>
   /// <param name="ex">The processor's error.</param>
   /// <param name="connectionError">The error as a <see cref="ServiceBusException"/> when it is a connection-level one, so the caller can report its reason without casting again.</param>
   private static bool _isConnectionError(Exception ex, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ServiceBusException? connectionError) {
     connectionError = ex as ServiceBusException;
     return connectionError?.Reason is
       ServiceBusFailureReason.ServiceCommunicationProblem or
-      ServiceBusFailureReason.ServiceBusy or
       ServiceBusFailureReason.ServiceTimeout;
   }
 
@@ -495,7 +499,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// </list>
   /// <para>
   /// Every other reason is left to the SDK: the transient ones (communication problems, busy, timeouts) it retries,
-  /// and this transport already answers with connection recovery and the throttle pause; the per-message ones (lock
+  /// and this transport already answers communication problems and timeouts with connection recovery and busy with
+  /// the throttle pause; the per-message ones (lock
   /// lost, message not found, session cannot be locked) and quota exceeded clear without a new processor.
   /// </para>
   /// </remarks>
@@ -1180,8 +1185,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       var topicName = destination.Address;
       var subscriptionName = _deriveSubscriptionName(destination, topicName);
 
-      await _ensureInfrastructureExistsAsync(topicName, subscriptionName, cancellationToken);
-      await _applySubscriptionFiltersAsync(destination, topicName, subscriptionName, cancellationToken);
+      await _provisionSubscriptionAsync(destination, topicName, subscriptionName, cancellationToken);
 
       var subscription = _options.EnableSessions
         ? await _startSessionBatchSubscriptionAsync(
@@ -1830,11 +1834,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       // The Core layer sets RoutingKey="#" for "subscribe to all" which is invalid for ASB
       var subscriptionName = _deriveSubscriptionName(destination, topicName);
 
-      // Ensure infrastructure exists when auto-provisioning is enabled
-      await _ensureInfrastructureExistsAsync(topicName, subscriptionName, cancellationToken);
-
-      // Apply routing and correlation filters from metadata
-      await _applySubscriptionFiltersAsync(destination, topicName, subscriptionName, cancellationToken);
+      // Ensure infrastructure exists and converge the filters from metadata, once per entity and filter set
+      await _provisionSubscriptionAsync(destination, topicName, subscriptionName, cancellationToken);
 
       AzureServiceBusSubscription subscription;
 
@@ -2343,6 +2344,11 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     );
 
     _reportUnrecoverableProcessorFailure(args, destination, subscription);
+    _forgetProvisioningOfMissingEntity(args.Exception, destination);
+
+    if (args.Exception is ServiceBusException { Reason: ServiceBusFailureReason.ServiceBusy }) {
+      _acceptorMetrics?.RecordReceiveThrottled(destination.Address, _subscriptionOf(destination));
+    }
 
     if (_isConnectionError(args.Exception, out var connectionError)) {
       _logger.LogWarning(
@@ -2437,7 +2443,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     );
   }
 
-  private async Task _applySubscriptionFiltersAsync(
+  private async Task<bool> _applySubscriptionFiltersAsync(
     TransportDestination destination,
     string topicName,
     string subscriptionName,
@@ -2451,14 +2457,16 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       destination.Metadata == null,
       destination.Metadata != null ? string.Join(", ", destination.Metadata.Keys) : "N/A");
 
+    // Each step runs even when an earlier one failed; the result is true only when every one converged (#2826).
     // Apply routing pattern filter if RoutingPatterns metadata exists
-    await _applyRoutingPatternsFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
+    var converged = await _applyRoutingPatternsFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
 
     // Apply CorrelationFilter if specified in metadata (production without Aspire)
-    await _applyCorrelationFilterFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
+    converged &= await _applyCorrelationFilterFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
 
     // Converge an event subscription on the event types this service opts out of (#2175)
-    await _applyExcludedEventTypesFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
+    converged &= await _applyExcludedEventTypesFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
+    return converged;
   }
 
   /// <summary>
@@ -2475,7 +2483,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     Message = "Event subscription {TopicName}/{SubscriptionName} opts out of {Count} excluded event types, but this transport has no management client or AutoProvisionInfrastructure is off, so the rule is not applied and every event is still delivered")]
   private static partial void LogExcludedEventTypesNotApplied(ILogger logger, string topicName, string subscriptionName, int count);
 
-  private async Task _applyExcludedEventTypesFromMetadataAsync(
+  private async Task<bool> _applyExcludedEventTypesFromMetadataAsync(
     TransportDestination destination,
     string topicName,
     string subscriptionName,
@@ -2483,7 +2491,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   ) {
     if (destination.Metadata?.TryGetValue(TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey, out var element) != true
         || element.ValueKind != JsonValueKind.Array) {
-      return;
+      return true;
     }
 
     var subjects = new List<string>();
@@ -2497,14 +2505,14 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       if (subjects.Count > 0) {
         LogExcludedEventTypesNotApplied(_logger, topicName, subscriptionName, subjects.Count);
       }
-      return;
+      return true;
     }
 
-    await ServiceBusEntityProvisioning.ApplyExcludedEventTypesAsync(
+    return await ServiceBusEntityProvisioning.ApplyExcludedEventTypesAsync(
       _adminClient, topicName, subscriptionName, subjects, _logger, cancellationToken);
   }
 
-  private async Task _applyRoutingPatternsFromMetadataAsync(
+  private async Task<bool> _applyRoutingPatternsFromMetadataAsync(
     TransportDestination destination,
     string topicName,
     string subscriptionName,
@@ -2517,11 +2525,11 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
           topicName,
           subscriptionName);
       }
-      return;
+      return true;
     }
 
     if (routingPatternsElement.ValueKind != JsonValueKind.Array) {
-      return;
+      return true;
     }
 
     var patterns = new List<string>();
@@ -2533,12 +2541,11 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         }
       }
     }
-    if (patterns.Count > 0) {
-      await _applyRoutingPatternFilterAsync(topicName, subscriptionName, patterns, cancellationToken);
-    }
+    return patterns.Count == 0
+      || await _applyRoutingPatternFilterAsync(topicName, subscriptionName, patterns, cancellationToken);
   }
 
-  private async Task _applyCorrelationFilterFromMetadataAsync(
+  private async Task<bool> _applyCorrelationFilterFromMetadataAsync(
     TransportDestination destination,
     string topicName,
     string subscriptionName,
@@ -2546,17 +2553,17 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   ) {
     // Skip if emulator (filters provisioned by Aspire AppHost)
     if (_isEmulator) {
-      return;
+      return true;
     }
 
     if (destination.Metadata?.TryGetValue("DestinationFilter", out var destinationFilterElem) != true ||
         destinationFilterElem.ValueKind != JsonValueKind.String) {
-      return;
+      return true;
     }
 
     var destinationFilter = destinationFilterElem.GetString();
     if (string.IsNullOrWhiteSpace(destinationFilter)) {
-      return;
+      return true;
     }
 
     if (_adminClient != null) {
@@ -2570,6 +2577,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
           topicName,
           subscriptionName
         );
+        return false;
       }
     } else if (_logger.IsEnabled(LogLevel.Debug)) {
       _logger.LogDebug(
@@ -2579,6 +2587,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         subscriptionName
       );
     }
+    return true;
   }
 
   /// <summary>
@@ -2775,6 +2784,78 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   #region Infrastructure Provisioning
 
   /// <summary>
+  /// The subscriptions this transport has provisioned and converged, each with the filter metadata it converged on
+  /// (#2826). A re-subscribe of one of them (connection recovery, a reconnect, the receive-liveness watchdog) skips the
+  /// management plane: under namespace throttling every management call counts against the same throttle.
+  /// </summary>
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<(string TopicName, string SubscriptionName, string Filters), byte> _provisioned = new();
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Subscription {TopicName}/{SubscriptionName} was already provisioned by this instance; skipping the management plane")]
+  private static partial void LogProvisioningSkipped(ILogger logger, string topicName, string subscriptionName);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Subscription {TopicName}/{SubscriptionName} was reported missing; it is provisioned again on its next subscribe")]
+  private static partial void LogProvisioningForgotten(ILogger logger, string topicName, string subscriptionName);
+
+  /// <summary>
+  /// Provisions the subscription and converges its filters, unless this transport already did so for the same filter
+  /// metadata (#2826). A convergence that failed and was logged is not remembered, so the next subscribe tries again.
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#auto-provisioning</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterASuccessfulProvisioning_MakesNoAdminCallsAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterARuleConvergenceFailed_ConvergesAgainAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Subscribe_SameEntityWithDifferentFilters_ProvisionsEachAsync</tests>
+  private async Task _provisionSubscriptionAsync(
+    TransportDestination destination,
+    string topicName,
+    string subscriptionName,
+    CancellationToken cancellationToken) {
+    var key = (topicName, subscriptionName, _filterSignature(destination));
+    if (_provisioned.ContainsKey(key)) {
+      LogProvisioningSkipped(_logger, topicName, subscriptionName);
+      return;
+    }
+
+    await _ensureInfrastructureExistsAsync(topicName, subscriptionName, cancellationToken);
+    if (await _applySubscriptionFiltersAsync(destination, topicName, subscriptionName, cancellationToken)) {
+      _provisioned.TryAdd(key, 0);
+    }
+  }
+
+  private static readonly string[] _filterMetadataKeys =
+    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey];
+
+  /// <summary>The filter metadata a subscription converges on, as one comparable string.</summary>
+  private static string _filterSignature(TransportDestination destination) {
+    if (destination.Metadata is not { } metadata) {
+      return string.Empty;
+    }
+    var signature = new StringBuilder();
+    foreach (var key in _filterMetadataKeys) {
+      signature.Append(metadata.TryGetValue(key, out var value) ? value.GetRawText() : string.Empty).Append('\u001f');
+    }
+    return signature.ToString();
+  }
+
+  /// <summary>
+  /// Forgets the provisioning of an entity a processor reports missing, so the reconnect the report starts provisions
+  /// it again: a subscription deleted out of band is recreated (#2826).
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterTheEntityWasReportedMissing_ProvisionsItAgainAsync</tests>
+  private void _forgetProvisioningOfMissingEntity(Exception error, TransportDestination destination) {
+    if (error is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) {
+      return;
+    }
+    var topicName = destination.Address;
+    var subscriptionName = _deriveSubscriptionName(destination, topicName);
+    foreach (var key in _provisioned.Keys.Where(k => k.TopicName == topicName && k.SubscriptionName == subscriptionName)) {
+      _provisioned.TryRemove(key, out _);
+    }
+    LogProvisioningForgotten(_logger, topicName, subscriptionName);
+  }
+
+  /// <summary>
   /// Ensures topic and subscription exist when AutoProvisionInfrastructure is enabled.
   /// Handles race conditions gracefully by ignoring 409 Conflict errors.
   /// </summary>
@@ -2890,14 +2971,14 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusProvisioningPathTests.cs:SubscribeAsync_RoutingPatterns_AppliesSqlFilterRuleAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusProvisioningPathTests.cs:SubscribeAsync_RoutingPatternWithBareWildcard_TranslatesToPercentAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusProvisioningPathTests.cs:SubscribeAsync_RoutingPatternRuleCreationFails_ProceedsWithoutFilterAsync</tests>
-  private Task _applyRoutingPatternFilterAsync(
+  private Task<bool> _applyRoutingPatternFilterAsync(
     string topicName,
     string subscriptionName,
     IEnumerable<string> routingPatterns,
     CancellationToken cancellationToken) {
 
     if (_adminClient == null || !_options.AutoProvisionInfrastructure) {
-      return Task.CompletedTask;
+      return Task.FromResult(true);
     }
 
     // Delegates to ServiceBusEntityProvisioning — the ONE code path shared with the

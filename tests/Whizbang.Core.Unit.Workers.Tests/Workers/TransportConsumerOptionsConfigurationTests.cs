@@ -64,6 +64,7 @@ public class TransportConsumerOptionsConfigurationTests {
       ($"{ASB}:SubscriptionResilience:RetryIndefinitely", "false"),
       ($"{ASB}:SubscriptionResilience:HealthCheckInterval", "00:00:20"),
       ($"{ASB}:SubscriptionResilience:AllowPartialSubscriptions", "false"),
+      ($"{ASB}:SubscriptionResilience:ConnectionRecoveryCooldown", "00:01:30"),
       ($"{RABBIT}:MessageProcessing:MaxConcurrentMessages", "99"),
       ($"{RABBIT}:Batch:BatchSize", "99")), "AzureServiceBus");
     _builder(services).AddTransportConsumer();
@@ -84,6 +85,7 @@ public class TransportConsumerOptionsConfigurationTests {
     await Assert.That(resilience.RetryIndefinitely).IsFalse();
     await Assert.That(resilience.HealthCheckInterval).IsEqualTo(TimeSpan.FromSeconds(20));
     await Assert.That(resilience.AllowPartialSubscriptions).IsFalse();
+    await Assert.That(resilience.ConnectionRecoveryCooldown).IsEqualTo(TimeSpan.FromSeconds(90));
   }
 
   [Test]
