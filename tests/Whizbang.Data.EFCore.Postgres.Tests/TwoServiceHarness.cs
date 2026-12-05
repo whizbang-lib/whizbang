@@ -552,6 +552,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     return new TwoServiceTally(repairs, reports, _redelivered.Count, _restored.Count);
   }
 
+  /// <summary>#2615: the manifest asks the consumer's workers have sent so far.</summary>
+  public List<RequestIntegrityManifest> ManifestAskRequests() => [.. _consumerTransport.Published
+    .Where(p => p.EnvelopeType?.Contains("RequestIntegrityManifest", StringComparison.Ordinal) == true)
+    .Select(p => _payload<RequestIntegrityManifest>(p.Envelope))];
+
   /// <summary>The redelivery requests the consumer has sent so far (#2365).</summary>
   public List<RequestRedeliveryCommand> RedeliveryRequests() => [.. _consumerTransport.Published
     .Where(p => p.EnvelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true)
@@ -595,6 +600,17 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>Each event a store holds of the stream: id, version, flags, key and the origin's sequence, for a diagnosis.</summary>
+  /// <summary>
+  /// #2615: every row of one of the harness's own tables as text, in a fixed order, so a test can tell whether anything in
+  /// it changed. <paramref name="table"/> is a table name the test names, never input.
+  /// </summary>
+  public static async Task<string> DescribeTableAsync(TwoServiceStore store, string table) {
+    await using var conn = await _openAsync(store);
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = $"SELECT COALESCE(string_agg(t::text, ';' ORDER BY t::text), '') FROM {table} t";
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
   public static async Task<string> DescribeAsync(TwoServiceStore store, Guid stream) {
     await using var conn = await _openAsync(store);
     await using var cmd = conn.CreateCommand();

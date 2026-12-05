@@ -40,16 +40,19 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     }
   }
 
-  /// <summary>A service's rules for the shared type, hashed in each version's form, over the versions it supports.</summary>
+  /// <summary>
+  /// A service's rules for the shared type, hashed in each version's form, over the versions it supports; settable, so a
+  /// test can roll the service back to an older release mid-run.
+  /// </summary>
   private sealed class Rules(RuleVersionSupport supported) : IRuleFingerprintSource {
-    public RuleVersionSupport Supported => supported;
+    public RuleVersionSupport Supported { get; set; } = supported;
 
     public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
       var covered = new Dictionary<string, string>(StringComparer.Ordinal);
       if (eventTypes?.Select(RuleTypeName.Of).Contains(SHARED_NAME) != false) {
         covered[SHARED_NAME] = new TypeRules(SHARED_NAME).Hash(semanticsVersion);
       }
-      return new RuleSet(semanticsVersion, supported.EligibilitySql.Max, covered);
+      return new RuleSet(semanticsVersion, Supported.EligibilitySql.Max, covered);
     }
   }
 
@@ -142,5 +145,74 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     await Assert.That(await h.ConsumerHoldsAsync(ids[1])).IsTrue().Because("the next ask is stamped under the learned version");
     await Assert.That(h.Tally().Restored).IsEqualTo(1);
     await _assertAgreedUnderAsync(h, new RuleVersion(semantics, sql));
+  }
+
+  private static StreamIntegrityOptions _workerAudit() => new() {
+    RepairMode = IntegrityRepairMode.AutoRepairCapped,
+    AuditSettleWindowMinutes = 0,
+    RepairRequestBackoffSeconds = 0,
+    RepairDrainEnabled = false,
+    MaxAskSkipMinutes = 0,
+  };
+
+  /// <summary>Every row of a seal table, as text, in a fixed order: equal only when nothing in the table changed.</summary>
+  private static Task<string> _rowsAsync(TwoServiceStore store, string table) =>
+    TwoServiceHarness.DescribeTableAsync(store, table);
+
+  /// <summary>
+  /// #2615 (owner decision N6): a seal records that a window matched; it records no rule version, and it is never lowered
+  /// or re-checked because the pair negotiates down to an older version. Here the pair seals under the newest version,
+  /// the origin rolls back to a release on the oldest version this release supports (and before negotiation), and the
+  /// consumer's audits go on: the seal row is untouched and every ask starts at the seal. The seal tables have no column
+  /// for a rule version at all. Positive control: a real rewrite of the origin's history moves the same seal row, so a
+  /// change to it is visible here.
+  /// </summary>
+  [Test]
+  public async Task ASealReachedUnderTheNewestVersion_IsNeitherLoweredNorRechecked_WhenThePairNegotiatesDownAsync() {
+    var originRules = _thisRelease();
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [],
+      consumedEventTypes: [SHARED], originRules: originRules, consumerRules: _thisRelease());
+    var ids = await h.EmitAsync(
+      new TwoServiceEmit((Guid)TrackedGuid.New(), SHARED, 0, null, PAYLOAD),
+      new TwoServiceEmit((Guid)TrackedGuid.New(), SHARED, 0, null, PAYLOAD),
+      new TwoServiceEmit((Guid)TrackedGuid.New(), SHARED, 0, null, PAYLOAD));
+    await h.DeliverAsync(ids);
+    await h.RunConsumerAuditAsync(_workerAudit());
+    var seal = await h.SealAsync();
+    var sealRow = await _rowsAsync(h.Consumer, "wh_integrity_seals");
+    await Assert.That(seal).IsGreaterThan(0L).Because("precondition: the pair sealed under the newest version");
+    await Assert.That(h.ConsumerGuard.Pairs.Single().Verdict.Negotiated).IsEqualTo(RuleVersionSupport.Current.Max);
+
+    // The origin rolls back to a release on this release's floor that knows nothing of negotiation.
+    originRules.Supported = RuleVersionSupport.Exactly(RuleVersionSupport.Current.Min);
+    h.OriginPredatesNegotiation = true;
+    var asksBefore = h.ManifestAskRequests().Count;
+    await h.RunConsumerAuditAsync(_workerAudit());   // stamped at the version last negotiated: the origin pauses it
+    await h.RunConsumerAuditAsync(_workerAudit());   // stamped under the origin's version, learned from its answer
+
+    await Assert.That(h.ConsumerGuard.Pairs.Single().Verdict.Negotiated).IsEqualTo(RuleVersionSupport.Current.Min)
+      .Because("precondition: the pair now compares under the older version");
+    await Assert.That(h.ConsumerGuard.Pairs.Single().HaltedSince).IsNull();
+    await Assert.That(await h.SealAsync()).IsEqualTo(seal).Because("negotiating down never lowers a seal");
+    await Assert.That(await _rowsAsync(h.Consumer, "wh_integrity_seals")).IsEqualTo(sealRow)
+      .Because("the seal row is untouched: no version is written to it, nothing about it moves");
+    var asks = h.ManifestAskRequests().Skip(asksBefore).ToList();
+    await Assert.That(asks.Count).IsGreaterThan(0);
+    await Assert.That(asks.Select(a => a.SinceSequence).Distinct().ToList()).IsEquivalentTo(new[] { seal })
+      .Because("every ask after the change starts at the seal: nothing below it is compared again");
+    await Assert.That(asks.All(a => !a.Recheck)).IsTrue();
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, """
+        SELECT COUNT(*) FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name IN ('wh_integrity_seals', 'wh_integrity_consumer_seals', 'wh_digest_epochs')
+          AND (column_name LIKE '%semantics%' OR column_name LIKE '%rule%' OR column_name LIKE '%eligibility%')
+        """)).IsEqualTo(0L).Because("a seal records no rule version (owner decision N6)");
+
+    // Positive control: a real rewrite of the origin's history moves the same seal row (its generation), so a change to
+    // the row is visible here.
+    await h.RewriteOriginHistoryAsync();
+    await h.RunConsumerAuditAsync(_workerAudit());
+    await Assert.That(await _rowsAsync(h.Consumer, "wh_integrity_seals")).IsNotEqualTo(sealRow)
+      .Because("a rewrite moves the seal, and this comparison would see it");
   }
 }
