@@ -309,6 +309,20 @@ Describe 'Publish-NuGetPackage.ps1' {
     }
   }
 
+  Describe 'running the script' {
+    It 'exits 1 with no API key, before touching nuget.org' {
+      New-FakePackage -Directory $script:Dir -Id 'A' | Out-Null
+      $saved = $env:NUGET_API_KEY
+      try {
+        $env:NUGET_API_KEY = ''
+        $output = & pwsh -NoProfile -File $script:ScriptPath -PackageDirectory $script:Dir -SummaryFile '' 2>&1
+        $LASTEXITCODE | Should -Be 1
+        ($output -join "`n") | Should -Match 'No API key'
+      }
+      finally { $env:NUGET_API_KEY = $saved }
+    }
+  }
+
   Describe 'nuget-push.yml wiring' {
     BeforeAll {
       $script:Workflow = Get-Content -Raw (Join-Path $script:Root '.github' 'workflows' 'nuget-push.yml')
@@ -337,8 +351,8 @@ Describe 'Publish-NuGetPackage.ps1' {
     }
 
     It 'still attests provenance before the push' {
-      $script:Workflow.IndexOf('Attest build provenance') | Should -BeLessThan $script:Workflow.IndexOf('Publish-NuGetPackage.ps1')
-      $script:Workflow.IndexOf('NuGet Login') | Should -BeLessThan $script:Workflow.IndexOf('Publish-NuGetPackage.ps1')
+      $script:Workflow.IndexOf('Attest build provenance') | Should -BeLessThan $script:Workflow.IndexOf('pwsh ./.github/scripts/Publish-NuGetPackage.ps1')
+      $script:Workflow.IndexOf('NuGet Login') | Should -BeLessThan $script:Workflow.IndexOf('pwsh ./.github/scripts/Publish-NuGetPackage.ps1')
     }
   }
 }
