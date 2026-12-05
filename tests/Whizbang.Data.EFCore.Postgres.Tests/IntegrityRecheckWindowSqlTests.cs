@@ -216,7 +216,7 @@ public class IntegrityRecheckWindowSqlTests : EFCoreTestBase {
     var baseSeq = await _scalarAsync<long>(conn, "SELECT COALESCE(MAX(commit_sequence), 0) + 1000 FROM wh_event_store");
     Guid[] streams = [TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value];
     for (var i = 0; i < streams.Length; i++) {
-      await _ownEventAsync(conn, streams[i], type, baseSeq + i);          // inside the window
+      await _ownEventAsync(conn, streams[i], type, baseSeq + i, i == 2 ? "tenant-x" : null);   // inside the window
       await _ownEventAsync(conn, streams[i], type, baseSeq + 100 + i);    // past its end
     }
     var asked = new[] { streams[0], streams[2], TrackedGuid.New().Value };
@@ -230,17 +230,30 @@ public class IntegrityRecheckWindowSqlTests : EFCoreTestBase {
     await Assert.That(byStream.Digests.Select(d => (d.StreamId, d.DigestLo, d.DigestHi, d.EventCount, d.IdLo, d.IdHi)))
       .IsEquivalentTo(paged!.Digests.Where(d => asked.Contains(d.StreamId)).Select(d => (d.StreamId, d.DigestLo, d.DigestHi, d.EventCount, d.IdLo, d.IdHi)))
       .Because("the same fold of the same window, of the asked streams only");
-    await Assert.That(byStream.Digests.Select(d => d.StreamId)).IsEquivalentTo([streams[0], streams[2]]);
+    await Assert.That(byStream.Digests.Select(d => (d.StreamId, d.TenantScope)))
+      .IsEquivalentTo([(streams[0], (string?)null), (streams[2], "tenant-x")]);
     await Assert.That((nothingSettled!.Digests.Count, nothingSettled.ComputedThrough)).IsEqualTo((0, long.MaxValue - 1))
       .Because("nothing settled at or above the start: an empty, honest answer whose watermark stays put");
   }
 
-  private static async Task _ownEventAsync(NpgsqlConnection conn, Guid stream, string type, long sequence) {
+  [Test]
+  public async Task TheByStreamWindowFold_OfALaneWithNothingSettled_IsEmptyAndClaimsNothingAsync() {
+    var (coordinator, _, _, _, _) = await _arrangeAsync();
+
+    var folded = await ((IWorkCoordinator)coordinator).ComputeStreamDigestsWindowedForStreamsAsync(
+      null, 40, null, [TrackedGuid.New().Value], TimeSpan.Zero);
+
+    await Assert.That((folded!.Digests.Count, folded.ComputedThrough)).IsEqualTo((0, 40L))
+      .Because("a database with no event of its own has nothing settled, and the watermark stays at the start");
+  }
+
+  private static async Task _ownEventAsync(NpgsqlConnection conn, Guid stream, string type, long sequence, string? tenant = null) {
     var id = TrackedGuid.New().Value;
     await _execAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, flags, created_at)
-      VALUES ($1, $2, $2, 'TestAggregate', $3, 'null'::jsonb, $4, $4, 0, NOW() - INTERVAL '2 hours')
-      """, id, stream, type, sequence);
+      VALUES ($1, $2, $2, 'TestAggregate', $3, CASE WHEN $5::text = '' THEN 'null'::jsonb ELSE jsonb_build_object('t', $5::text) END, $4, $4, 0,
+              NOW() - INTERVAL '2 hours')
+      """, id, stream, type, sequence, tenant ?? string.Empty);
     await _execAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, '{}'::jsonb, '{}'::jsonb)", id);
   }
 
