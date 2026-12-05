@@ -166,7 +166,8 @@ public static partial class FunctionRedefinitionLineage {
         continue;
       }
       var before = parents[definition]?.Lines ?? [];
-      foreach (var fragment in _changeFragments(before, definition.Lines, finalTokens)) {
+      // A change repeated at several sites of the function (two inserts gaining the same column) is reported once.
+      foreach (var fragment in _changeFragments(before, definition.Lines, finalTokens).Distinct(StringComparer.Ordinal)) {
         lost.Add(new LostRedefinitionChange(function, definition.Migration, fragment, final.Migration));
       }
     }
