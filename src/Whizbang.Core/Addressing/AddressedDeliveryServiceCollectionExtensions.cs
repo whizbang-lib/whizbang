@@ -85,7 +85,8 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       services.GetService<IReceptorRegistry>() ?? NullReceptorRegistry.Instance,
       services.GetService<IEventMarkerResolver>(),
       services.GetService<IMessageDiscardPolicy>(),
-      services.GetService<IOptions<RoutingOptions>>()?.Value.AbsorbedNamespaces ?? new HashSet<string>(),
+      // The registration adds the options infrastructure, so the routing options always resolve (to the defaults).
+      services.GetRequiredService<IOptions<RoutingOptions>>().Value.AbsorbedNamespaces,
       [.. services.GetServices<IRuntimeEventSubscription>().Select(s => s.EventType)]));
 
   private static TimeProvider _time(IServiceProvider services) => services.GetService<TimeProvider>() ?? TimeProvider.System;
