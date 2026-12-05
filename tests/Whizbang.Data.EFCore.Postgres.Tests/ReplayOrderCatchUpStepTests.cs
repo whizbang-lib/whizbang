@@ -379,7 +379,7 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
       VALUES (@id, @sid, @sid, 'Order', @v, @type, NULL, NOW(), nextval('wh_commit_seq'), 0, @origin, NULL, @over);
       INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}'::jsonb, '{}'::jsonb);
       """;
-    cmd.Parameters.AddWithValue("id", id);
+    cmd.Parameters.AddWithValue(nameof(id), id);
     cmd.Parameters.AddWithValue("sid", streamId);
     cmd.Parameters.AddWithValue("v", version);
     cmd.Parameters.AddWithValue("type", EVENT_TYPE);
