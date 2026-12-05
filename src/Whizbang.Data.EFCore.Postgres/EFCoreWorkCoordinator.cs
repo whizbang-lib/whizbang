@@ -1108,12 +1108,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>#2377: one read per process start, of the open halts only (one per peer and side).</remarks>
+  /// <remarks>#2377: one read per process start, of the open halts only (one per peer and side). #2615: with the versions
+  /// the peer supports, when the halt kept them.</remarks>
   public Task<IReadOnlyList<IntegrityPairHaltRecord>?> IntegrityLoadPairHaltsAsync(CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<IntegrityPairHaltRecord>?>(async (cmd, schema) => {
       cmd.CommandText = $"""
         SELECT peer, side, reason, differing_types, local_semantics_version, local_eligibility_sql_version,
-               local_fingerprint, peer_semantics_version, peer_eligibility_sql_version, peer_fingerprint, halted_at, alerted_at
+               local_fingerprint, peer_semantics_version, peer_eligibility_sql_version, peer_fingerprint, halted_at, alerted_at,
+               peer_min_semantics_version, peer_max_semantics_version, peer_min_eligibility_sql_version,
+               peer_max_eligibility_sql_version
         FROM {schema}.wh_integrity_pair_halts WHERE resumed_at IS NULL ORDER BY peer, side
         """;
       var halts = new List<IntegrityPairHaltRecord>();
@@ -1124,7 +1127,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
           reader.GetFieldValue<string[]>(3), reader.GetInt32(4), reader.GetInt32(5), reader.GetString(6),
           reader.IsDBNull(7) ? null : reader.GetInt32(7), reader.IsDBNull(8) ? null : reader.GetInt32(8),
           reader.IsDBNull(9) ? null : reader.GetString(9),
-          reader.GetFieldValue<DateTimeOffset>(10), reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11)));
+          reader.GetFieldValue<DateTimeOffset>(10), reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11)) {
+          PeerSupport = _peerSupport(reader),
+        });
       }
       return halts;
     }, cancellationToken);
@@ -1136,7 +1141,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = $"""
         SELECT halted_at, alerted_at FROM {schema}.wh_integrity_pair_halt_record(
           @p_peer, @p_side, @p_reason, @p_types, @p_local_semantics, @p_local_sql, @p_local_fingerprint,
-          @p_peer_semantics, @p_peer_sql, @p_peer_fingerprint, @p_at)
+          @p_peer_semantics, @p_peer_sql, @p_peer_fingerprint, @p_at,
+          @p_peer_min_semantics, @p_peer_max_semantics, @p_peer_min_sql, @p_peer_max_sql)
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_peer", halt.Peer));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_side", (short)halt.Side));
@@ -1149,6 +1155,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter<int?>("p_peer_sql", NpgsqlTypes.NpgsqlDbType.Integer) { TypedValue = halt.PeerEligibilitySqlVersion });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter<string?>("p_peer_fingerprint", NpgsqlTypes.NpgsqlDbType.Text) { TypedValue = halt.PeerFingerprint });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", halt.HaltedAt));
+      // #2615: the versions the peer supports, so the halt says which side must upgrade.
+      var support = halt.PeerSupport;
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter<int?>("p_peer_min_semantics", NpgsqlTypes.NpgsqlDbType.Integer) { TypedValue = support?.Semantics.Min });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter<int?>("p_peer_max_semantics", NpgsqlTypes.NpgsqlDbType.Integer) { TypedValue = support?.Semantics.Max });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter<int?>("p_peer_min_sql", NpgsqlTypes.NpgsqlDbType.Integer) { TypedValue = support?.EligibilitySql.Min });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter<int?>("p_peer_max_sql", NpgsqlTypes.NpgsqlDbType.Integer) { TypedValue = support?.EligibilitySql.Max });
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);   // one row, always
       return halt with {
@@ -1157,6 +1169,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
       };
     }, cancellationToken);
   }
+
+  // #2615: the peer's version range as a halt kept it; null for a peer that sent no fingerprint, or a halt an instance
+  // before #2615 recorded. 906's recorder writes the four bounds together or none.
+  private static Whizbang.Rules.RuleVersionSupport? _peerSupport(System.Data.Common.DbDataReader reader) =>
+    reader.IsDBNull(12)
+      ? null
+      : new Whizbang.Rules.RuleVersionSupport(
+        new Whizbang.Rules.RuleVersionRange(reader.GetInt32(12), reader.GetInt32(13)),
+        new Whizbang.Rules.RuleVersionRange(reader.GetInt32(14), reader.GetInt32(15)));
 
   /// <inheritdoc />
   public Task IntegrityRecordPairHaltAlertAsync(string peer, IntegrityPairSide side, DateTimeOffset at, CancellationToken cancellationToken = default) =>

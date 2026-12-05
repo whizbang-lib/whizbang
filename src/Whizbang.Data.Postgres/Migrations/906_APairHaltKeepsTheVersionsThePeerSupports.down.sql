@@ -1,0 +1,13 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
+-- The reverse of 906_APairHaltKeepsTheVersionsThePeerSupports.sql (#2615): the 15-argument halt recorder and the
+-- peer's version range columns go. 535's 11-argument recorder is untouched and keeps working.
+
+DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_pair_halt_record(TEXT, SMALLINT, SMALLINT, TEXT[], INTEGER, INTEGER, TEXT, INTEGER, INTEGER, TEXT, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER);
+
+ALTER TABLE __SCHEMA__.wh_integrity_pair_halts
+  DROP COLUMN IF EXISTS peer_min_semantics_version,
+  DROP COLUMN IF EXISTS peer_max_semantics_version,
+  DROP COLUMN IF EXISTS peer_min_eligibility_sql_version,
+  DROP COLUMN IF EXISTS peer_max_eligibility_sql_version;
