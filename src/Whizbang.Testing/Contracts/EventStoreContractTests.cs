@@ -277,7 +277,7 @@ public abstract class EventStoreContractTests {
   [Test]
   public async Task ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync() {
     var eventStore = await CreateEventStoreAsync();
-    var streamId = Guid.NewGuid();
+    var streamId = (Guid)TrackedGuid.New();
     var ids = Enumerable.Range(0, 3).Select(_ => Guid.CreateVersion7()).OrderDescending().ToArray();
     var envelopes = ids.Select(id => _withId(_createTestEnvelope(streamId, EVENT_1_PAYLOAD), id)).ToArray();
     foreach (var envelope in envelopes) {

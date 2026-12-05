@@ -122,8 +122,8 @@ public class EventStoreHistoryProbeSqlTests : EFCoreTestBase {
     var conn = await _openAsync(context);
     var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
     var streamId = Guid.NewGuid();
-    var effect = Guid.CreateVersion7(DateTimeOffset.UtcNow.AddDays(-62));
-    var cause = Guid.CreateVersion7(DateTimeOffset.UtcNow.AddDays(-61));
+    var effect = Guid.CreateVersion7(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    var cause = Guid.CreateVersion7(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
     var handledType = TypeNameFormatter.Format(typeof(HistoryProbeContracts.HandledEvent));
     await _seedPointerAsync(conn, cause, streamId, 1, handledType);
     await _seedPointerAsync(conn, effect, streamId, 2, handledType);

@@ -41,6 +41,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Shard2")]
 public class DerivedIdCollisionCategorySqlTests : EFCoreTestBase {
   private const string TYPE = "Probe.Contracts.Deposited, Probe.Contracts";
+  // A fixed instant every run sees as still ahead: the category is a row put off to a later time.
+  private static readonly DateTimeOffset _scheduledLater = new(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
   /// <summary>An event category as its producer stores it: the outbox element's shape.</summary>
   public sealed record OutboxCategory(string Name, Func<OutboxMessage, OutboxMessage> Shape, bool ReapBody = false) {
@@ -63,7 +65,7 @@ public class DerivedIdCollisionCategorySqlTests : EFCoreTestBase {
       Flags = EventFlags.Superseding,
       Metadata = new EnvelopeMetadata { MessageId = MessageId.From(m.MessageId), Hops = [], SupersedingKey = "key-1" },
     }),
-    new("temporal (scheduled for later)", m => m with { ScheduledFor = DateTimeOffset.UtcNow.AddHours(1) }),
+    new("temporal (scheduled for later)", m => m with { ScheduledFor = _scheduledLater }),
     new("saga run-stream event (lock-in)", m => m with { MessageType = "Probe.Sagas.OrderRunInitiated, Probe.Sagas" }),
     new("upcast / versioned type (lock-in)", m => m with { MessageType = "Probe.Contracts.DepositedV2, Probe.Contracts" }),
   ];

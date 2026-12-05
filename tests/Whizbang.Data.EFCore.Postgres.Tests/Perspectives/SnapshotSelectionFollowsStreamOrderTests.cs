@@ -82,7 +82,8 @@ public class SnapshotSelectionFollowsStreamOrderTests : EFCoreTestBase {
     await using var dbContext = CreateDbContext();
     var connection = await _openAsync(dbContext);
     var streamId = Guid.NewGuid();
-    var ids = new[] { Guid.CreateVersion7(DateTimeOffset.UtcNow.AddMinutes(-1)), Guid.CreateVersion7() };
+    var minted = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    var ids = new[] { Guid.CreateVersion7(minted), Guid.CreateVersion7(minted.AddMinutes(1)) };
     var (earlierHigherId, laterLowerId) = (ids[1], ids[0]);
     await _commitAsync(connection, earlierHigherId, streamId);
     await _commitAsync(connection, laterLowerId, streamId);

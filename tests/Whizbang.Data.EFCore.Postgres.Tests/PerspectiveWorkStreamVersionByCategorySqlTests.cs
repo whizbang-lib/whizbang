@@ -139,7 +139,7 @@ public class PerspectiveWorkStreamVersionByCategorySqlTests : EFCoreTestBase {
     await using var s = await _scenarioAsync();
     var schedule = (Guid)TrackedGuid.New();
     var instance = (Guid)TrackedGuid.New();
-    var first = DateTimeOffset.UtcNow.AddHours(-1);
+    var first = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);   // a fixed instant every run sees as passed
     await s.ExecAsync("""
       INSERT INTO wh_schedules
         (schedule_id, stream_id, partition_number, recurrence_kind, interval_ms, timezone, next_fire_at, occurrence_count,

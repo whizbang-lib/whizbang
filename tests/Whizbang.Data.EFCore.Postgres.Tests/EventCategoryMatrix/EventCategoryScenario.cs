@@ -88,6 +88,9 @@ public sealed class EventCategoryScenario : IAsyncDisposable {
   /// <summary>The flag of a superseding event.</summary>
   public const int SUPERSEDING_FLAG = 128;
 
+  // A fixed instant every run sees as passed: a scheduled row due, a schedule's first occurrence fired.
+  private static readonly DateTimeOffset _dueAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
   private readonly NpgsqlConnection _conn;
   private readonly Func<WorkCoordinationDbContext> _context;
   private readonly string _prefix = ((Guid)TrackedGuid.New()).ToString("D")[..19];
@@ -180,7 +183,7 @@ public sealed class EventCategoryScenario : IAsyncDisposable {
         await QueueAsync(stream, PERSPECTIVE, ids);
         break;
       case EventCategory.ScheduledLater:
-        await EmitAsync(stream, ids, scheduledFor: DateTimeOffset.UtcNow.AddMinutes(-1));
+        await EmitAsync(stream, ids, scheduledFor: _dueAt);
         break;
       case EventCategory.Temporal:
         ids = await ScheduleAsync(stream, count);
@@ -248,7 +251,7 @@ public sealed class EventCategoryScenario : IAsyncDisposable {
   public async Task<Guid[]> ScheduleAsync(Guid stream, int count) {
     var schedule = (Guid)TrackedGuid.New();
     var instance = (Guid)TrackedGuid.New();
-    var first = DateTimeOffset.UtcNow.AddHours(-1);
+    var first = _dueAt;
     await ExecAsync("""
       INSERT INTO wh_schedules
         (schedule_id, stream_id, partition_number, recurrence_kind, interval_ms, timezone, next_fire_at, occurrence_count,

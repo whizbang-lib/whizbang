@@ -426,7 +426,8 @@ public class FanoutChildRefileSqlTests : EFCoreTestBase {
     var composite = Guid.NewGuid();
     var target = Guid.NewGuid();
     var origin = Guid.NewGuid();
-    var ids = new[] { Guid.CreateVersion7(DateTimeOffset.UtcNow.AddMinutes(-2)), Guid.CreateVersion7(DateTimeOffset.UtcNow.AddMinutes(-1)), Guid.CreateVersion7() };
+    var minted = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    var ids = new[] { Guid.CreateVersion7(minted), Guid.CreateVersion7(minted.AddMinutes(1)), Guid.CreateVersion7(minted.AddMinutes(2)) };
     // Stored on the composite's stream at versions 1..3 with ids descending; received ones carry origin versions
     // that run the other way from the stored versions.
     var (first, second, third) = received ? (ids[2], ids[1], ids[0]) : (ids[0], ids[1], ids[2]);
