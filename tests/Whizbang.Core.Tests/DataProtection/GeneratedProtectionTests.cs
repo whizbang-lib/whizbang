@@ -11,7 +11,7 @@ namespace Whizbang.Core.Tests.DataProtection;
 
 /// <summary>A protected event as an application declares it: the generator protects it with no code of the application's.</summary>
 public sealed record GeneratedProtectionRegistered(
-    [DataSubjectId] Guid CustomerId,
+    [DataSubjectId, StreamId] Guid CustomerId,
     [Protected(DataClass.PersonalData)] string FullName,
     [Protected(DataClass.Financial)] string? TaxId,
     [Protected(DataClass.PersonalData, purpose: "Marketing")] int? Score,
@@ -32,7 +32,7 @@ public class GeneratedProtectionTests {
 
     await Assert.That(ProtectedTypes.IsProtected(typeof(GeneratedProtectionRegistered))).IsTrue();
     await Assert.That(members.Select(m => m.Name)).IsEquivalentTo(["FullName", "TaxId", "Score"]);
-    await Assert.That(ProtectedTypes.SubjectIdsOf(_event)!).IsEquivalentTo([_customer]);
+    await Assert.That(ProtectedTypes.SubjectIdsOf(_event)).IsEquivalentTo([_customer]);
   }
 
   [Test]

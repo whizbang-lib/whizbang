@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
@@ -117,9 +118,82 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
   public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
     [ProtectedWithoutSubject, ProtectedSubjectId, ProtectedIdentifier, AmbiguousSubject, ProtectedOutsideMessage, SubjectIdType];
 
+  private const string I_EVENT = "global::Whizbang.Core.IEvent";
+  private const string I_COMMAND = "global::Whizbang.Core.ICommand";
+
   /// <inheritdoc />
   public override void Initialize(AnalysisContext context) {
     context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
     context.EnableConcurrentExecution();
+    context.RegisterSymbolAction(_analyzeType, SymbolKind.NamedType);
   }
+
+  private static void _analyzeType(SymbolAnalysisContext context) {
+    var type = (INamedTypeSymbol)context.Symbol;
+    var declaredProtected = ProtectedDataResolver.Members(type, ProtectedDataResolver.PROTECTED_ATTRIBUTE, declaredOnly: true);
+    var declaredSubjects = ProtectedDataResolver.Members(type, ProtectedDataResolver.SUBJECT_ID_ATTRIBUTE, declaredOnly: true);
+    if (declaredProtected.Count == 0 && declaredSubjects.Count == 0) {
+      return;
+    }
+
+    foreach (var subject in declaredSubjects) {
+      if (!ProtectedDataResolver.IsSubjectIdType(subject.Property.Type)) {
+        context.ReportDiagnostic(Diagnostic.Create(SubjectIdType, _location(subject), subject.Property.Name,
+          TypeNameUtilities.MinimallyQualified(subject.Property.Type)));
+      }
+    }
+
+    var isMessage = type.AllInterfaces.Any(static i =>
+      TypeNameUtilities.IsFullyQualifiedNamed(i, I_EVENT) || TypeNameUtilities.IsFullyQualifiedNamed(i, I_COMMAND));
+    foreach (var member in declaredProtected) {
+      _analyzeProtectedMember(context, type, member, declaredSubjects, isMessage);
+    }
+
+    if (isMessage) {
+      _analyzeSubjects(context, type, declaredProtected);
+    }
+  }
+
+  // What a protected member declared on the type may not be: a subject id, an identifier, or outside a message.
+  private static void _analyzeProtectedMember(SymbolAnalysisContext context, INamedTypeSymbol type,
+      ProtectedDataResolver.Attributed member, List<ProtectedDataResolver.Attributed> declaredSubjects, bool isMessage) {
+    if (declaredSubjects.Exists(s => s.Property.Name == member.Property.Name)) {
+      context.ReportDiagnostic(Diagnostic.Create(ProtectedSubjectId, _location(member), member.Property.Name));
+    }
+    foreach (var identifier in ProtectedDataResolver.IdentifierAttributes) {
+      if (ProtectedDataResolver.AttributeOf(type, member.Property, identifier) is { } marked) {
+        context.ReportDiagnostic(Diagnostic.Create(ProtectedIdentifier, _location(member), member.Property.Name,
+          TypeNameUtilities.SimpleName(marked.AttributeClass!).Replace("Attribute", string.Empty)));
+      }
+    }
+    if (!isMessage) {
+      context.ReportDiagnostic(Diagnostic.Create(ProtectedOutsideMessage, _location(member), member.Property.Name,
+        TypeNameUtilities.SimpleName(type)));
+    }
+  }
+
+  // The subject of each protected member the type declares, against every subject id it has, its base types' included.
+  private static void _analyzeSubjects(SymbolAnalysisContext context, INamedTypeSymbol type, List<ProtectedDataResolver.Attributed> declaredProtected) {
+    if (declaredProtected.Count == 0) {
+      return;
+    }
+    var subjects = ProtectedDataResolver.Members(type, ProtectedDataResolver.SUBJECT_ID_ATTRIBUTE);
+    if (subjects.Count == 0) {
+      context.ReportDiagnostic(Diagnostic.Create(ProtectedWithoutSubject, type.Locations.FirstOrDefault(), TypeNameUtilities.SimpleName(type)));
+      return;
+    }
+    foreach (var member in declaredProtected) {
+      if (ProtectedDataResolver.SubjectIndexOf(member.Attribute, subjects) >= 0) {
+        continue;
+      }
+      var reason = ProtectedDataResolver.SubjectOf(member.Attribute) is { } named
+        ? $"'{named}' is not a [DataSubjectId] member"
+        : $"the type has {subjects.Count} [DataSubjectId] members";
+      context.ReportDiagnostic(Diagnostic.Create(AmbiguousSubject, _location(member), member.Property.Name,
+        TypeNameUtilities.SimpleName(type), reason));
+    }
+  }
+
+  // The member's declaration: a record's positional parameter or the property. Only members declared in source are reported.
+  private static Location? _location(ProtectedDataResolver.Attributed member) => member.Property.Locations.FirstOrDefault();
 }

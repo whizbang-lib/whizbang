@@ -32,6 +32,11 @@ public static class MessageJsonContextInitializer {
     // whose stored form may be packed binary32 (#2624)
     #endregion
 
+    #region PROTECTED_TYPES
+    // This region will be replaced with ProtectedTypes.Register calls for each command or event with a [Protected]
+    // member (#2850)
+    #endregion
+
     #region REQUIRED_MEMBER_DECLARATIONS
     // This region will be replaced with DeclaredRequiredMembers.Register calls for each type a perspective model
     // shares with an event or another message: their reader tolerates a missing required member (#1874)

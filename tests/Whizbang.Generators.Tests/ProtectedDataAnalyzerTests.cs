@@ -141,11 +141,13 @@ public class ProtectedDataAnalyzerTests {
     var diagnostics = await _diagnosticsAsync("""
       public sealed record Registered(
           [DataSubjectId] string CustomerId,
-          [Protected(DataClass.PersonalData)] string Name) : IEvent;
+          [DataSubjectId] Guid[] HouseholdIds,
+          [Protected(DataClass.PersonalData, Subject = nameof(CustomerId))] string Name) : IEvent;
       """);
 
     var found = diagnostics.Where(d => d.Id == "WHIZ148").ToArray();
-    await Assert.That(found.Length).IsEqualTo(1);
-    await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains("CustomerId");
+    await Assert.That(found.Length).IsEqualTo(2);
+    await Assert.That(found.Any(d => d.GetMessage(CultureInfo.InvariantCulture).Contains("CustomerId"))).IsTrue();
+    await Assert.That(found.Any(d => d.GetMessage(CultureInfo.InvariantCulture).Contains("HouseholdIds"))).IsTrue();
   }
 }
