@@ -197,7 +197,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTERVAL, INTEGER) IS
-'561 (#2544), 663 (#2588), 800 (#2701), 801 (#2700): the next batch of received events held without a position to ask their origin for, from the origin served least recently, after its cursor; a lap that reaches the end restarts after p_lap_pause. 936 (#2862): only events the digest eligibility rule counts are asked about, and not those the origin answered unknown less than p_unknown_recheck ago (null: never asked again); the batch reads up to p_max_read rows to take p_batch_size it asks about, passes the rest, and says how many it passed of each kind. One function: the previous release's three and four argument calls resolve to it through the defaults (no p_max_read: p_batch_size rows).';
+'561 (#2544), 663 (#2588), 800 (#2701), 801 (#2700): the next batch of received events held without a position to ask their origin for, from the origin served least recently, after its cursor; a lap that reaches the end restarts after p_lap_pause. 936 (#2862): only events the digest eligibility rule counts are asked about, and not those the origin answered unknown less than p_unknown_recheck ago (null: never asked again); the batch reads up to p_max_read rows to take p_batch_size it asks about, passes the rest, and says how many it passed of each kind. One function: the three and four argument calls of the previous release resolve to it through the defaults (no p_max_read: p_batch_size rows).';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Forgets the unknown answers recorded for events the eligibility rule does not count: no comparison reads their
