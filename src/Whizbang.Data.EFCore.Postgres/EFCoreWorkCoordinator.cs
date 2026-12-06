@@ -3949,7 +3949,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = $"SELECT seal, fold_lo, fold_hi, fold_count, pinned_at FROM {BuildSchemaQualifiedName(schema, "wh_integrity_seal_pin")}(@p_origin)";
+      cmd.CommandText = "SELECT seal, fold_lo, fold_hi, fold_count, exclusion_lo, exclusion_hi, exclusion_count, pinned_at " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_seal_pin")}(@p_origin)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -3957,7 +3958,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         return (IntegritySealPin?)null;
       }
       return new IntegritySealPin(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
-        await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false));
+        reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
+        await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false));
     }, cancellationToken);
 
   /// <inheritdoc />
@@ -3966,13 +3968,16 @@ public class EFCoreWorkCoordinator<TDbContext>(
     ArgumentNullException.ThrowIfNull(pin);
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_record_seal_pin")}(@p_origin, @p_seal, @p_lo, @p_hi, @p_count, @p_at)";
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_record_seal_pin")}(@p_origin, @p_seal, @p_lo, @p_hi, @p_count, @p_xlo, @p_xhi, @p_xcount, @p_at)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", pin.Seal));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", pin.FoldLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", pin.FoldHi));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", pin.FoldCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xlo", pin.ExclusionLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xhi", pin.ExclusionHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xcount", pin.ExclusionCount));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", pin.PinnedAt));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);

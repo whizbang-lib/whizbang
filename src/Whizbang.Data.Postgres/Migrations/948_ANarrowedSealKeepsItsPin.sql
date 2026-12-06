@@ -10,10 +10,12 @@
 --              seal itself: every position below it is proven, and it is not. Until it is repaired, every audit found the
 --              same window unmatched and narrowed it again, about log2 of its width in asks to reach the same answer.
 --              wh_integrity_seal_pins keeps, per origin, the seal it was pinned at, this service's own fold of that one
---              position then (its two digest lanes and its count) and when. The origin's settled history below its head
+--              position then (its two digest lanes and its count), what its integrity exclusions (663) remove there or
+--              leave pending then, and when. The origin's settled history below its head
 --              does not change without a new generation, which lowers the seal; so while the seal and this fold are as
 --              they were, and the pin is younger than the audit's maximum skip, there is nothing to narrow. When the fold
---              moved (a repair landed, a position was filled, an event was excluded), the audit asks the pinned position
+--              moved or the exclusions there changed (a repair landed, a position was filled, an event was excluded, a mark
+--              was settled), the audit asks the pinned position
 --              alone first.
 --
 --              wh_integrity_forget_unaudited_origins (939) also forgets an origin's pin.
@@ -31,6 +33,9 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_integrity_seal_pins (
   fold_lo           BIGINT      NOT NULL,   -- this service's fold of that position, lane 0
   fold_hi           BIGINT      NOT NULL,   -- lane 1
   fold_count        BIGINT      NOT NULL,   -- the events it counts there
+  exclusion_lo      BIGINT      NOT NULL,   -- what this service's integrity exclusions remove there (#2588), lane 0
+  exclusion_hi      BIGINT      NOT NULL,   -- lane 1
+  exclusion_count   BIGINT      NOT NULL,   -- the events they remove, with the pending marks in the high 32 bits
   pinned_at         TIMESTAMPTZ NOT NULL
 );
 
@@ -43,8 +48,9 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_seal_pin');
 -- <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs:APin_IsKeptPerOrigin_TheLaterReplacingTheEarlierAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_seal_pin(p_origin UUID)
-RETURNS TABLE(seal BIGINT, fold_lo BIGINT, fold_hi BIGINT, fold_count BIGINT, pinned_at TIMESTAMPTZ) AS $$
-  SELECT p.seal, p.fold_lo, p.fold_hi, p.fold_count, p.pinned_at
+RETURNS TABLE(seal BIGINT, fold_lo BIGINT, fold_hi BIGINT, fold_count BIGINT, exclusion_lo BIGINT, exclusion_hi BIGINT,
+              exclusion_count BIGINT, pinned_at TIMESTAMPTZ) AS $$
+  SELECT p.seal, p.fold_lo, p.fold_hi, p.fold_count, p.exclusion_lo, p.exclusion_hi, p.exclusion_count, p.pinned_at
   FROM __SCHEMA__.wh_integrity_seal_pins p WHERE p.origin_service_id = p_origin;
 $$ LANGUAGE sql STABLE;
 
@@ -54,16 +60,19 @@ COMMENT ON FUNCTION __SCHEMA__.wh_integrity_seal_pin(UUID) IS
 -- <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs:APin_IsKeptPerOrigin_TheLaterReplacingTheEarlierAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_record_seal_pin(
-  p_origin UUID, p_seal BIGINT, p_fold_lo BIGINT, p_fold_hi BIGINT, p_fold_count BIGINT, p_pinned_at TIMESTAMPTZ)
+  p_origin UUID, p_seal BIGINT, p_fold_lo BIGINT, p_fold_hi BIGINT, p_fold_count BIGINT,
+  p_exclusion_lo BIGINT, p_exclusion_hi BIGINT, p_exclusion_count BIGINT, p_pinned_at TIMESTAMPTZ)
 RETURNS VOID AS $$
-  INSERT INTO __SCHEMA__.wh_integrity_seal_pins AS p (origin_service_id, seal, fold_lo, fold_hi, fold_count, pinned_at)
-  VALUES (p_origin, p_seal, p_fold_lo, p_fold_hi, p_fold_count, p_pinned_at)
+  INSERT INTO __SCHEMA__.wh_integrity_seal_pins AS p
+    (origin_service_id, seal, fold_lo, fold_hi, fold_count, exclusion_lo, exclusion_hi, exclusion_count, pinned_at)
+  VALUES (p_origin, p_seal, p_fold_lo, p_fold_hi, p_fold_count, p_exclusion_lo, p_exclusion_hi, p_exclusion_count, p_pinned_at)
   ON CONFLICT (origin_service_id) DO UPDATE SET
     seal = EXCLUDED.seal, fold_lo = EXCLUDED.fold_lo, fold_hi = EXCLUDED.fold_hi, fold_count = EXCLUDED.fold_count,
+    exclusion_lo = EXCLUDED.exclusion_lo, exclusion_hi = EXCLUDED.exclusion_hi, exclusion_count = EXCLUDED.exclusion_count,
     pinned_at = EXCLUDED.pinned_at;
 $$ LANGUAGE sql VOLATILE;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_seal_pin(UUID, BIGINT, BIGINT, BIGINT, BIGINT, TIMESTAMPTZ) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_seal_pin(UUID, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT, TIMESTAMPTZ) IS
   '948 (#2865): keeps the pin narrowing left for the origin, one per origin, the later replacing the earlier.';
 
 -- ── wh_integrity_forget_unaudited_origins: last word 939, copied whole; the pin is forgotten too ──

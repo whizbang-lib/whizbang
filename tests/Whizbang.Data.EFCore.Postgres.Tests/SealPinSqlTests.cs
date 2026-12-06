@@ -32,13 +32,13 @@ public class SealPinSqlTests : EFCoreTestBase {
 
     await Assert.That(await coordinator.IntegrityGetSealPinAsync(origin)).IsNull().Because("nothing was pinned yet");
 
-    await coordinator.IntegrityRecordSealPinAsync(origin, new IntegritySealPin(100, -7, 9, 4, _at));
-    await coordinator.IntegrityRecordSealPinAsync(other, new IntegritySealPin(5, 1, 1, 1, _at));
-    await coordinator.IntegrityRecordSealPinAsync(origin, new IntegritySealPin(300, 11, -12, 2, _at.AddMinutes(5)));
+    await coordinator.IntegrityRecordSealPinAsync(origin, new IntegritySealPin(100, -7, 9, 4, 0, 0, 0, _at));
+    await coordinator.IntegrityRecordSealPinAsync(other, new IntegritySealPin(5, 1, 1, 1, 0, 0, 0, _at));
+    await coordinator.IntegrityRecordSealPinAsync(origin, new IntegritySealPin(300, 11, -12, 2, 21, -22, (3L << 32) + 1, _at.AddMinutes(5)));
 
     await Assert.That(await coordinator.IntegrityGetSealPinAsync(origin))
-      .IsEqualTo(new IntegritySealPin(300, 11, -12, 2, _at.AddMinutes(5))).Because("one pin per origin, the later replacing the earlier");
-    await Assert.That(await coordinator.IntegrityGetSealPinAsync(other)).IsEqualTo(new IntegritySealPin(5, 1, 1, 1, _at));
+      .IsEqualTo(new IntegritySealPin(300, 11, -12, 2, 21, -22, (3L << 32) + 1, _at.AddMinutes(5))).Because("one pin per origin, the later replacing the earlier");
+    await Assert.That(await coordinator.IntegrityGetSealPinAsync(other)).IsEqualTo(new IntegritySealPin(5, 1, 1, 1, 0, 0, 0, _at));
     await Assert.That(async () => await coordinator.IntegrityRecordSealPinAsync(origin, null!)).Throws<ArgumentNullException>();
   }
 }

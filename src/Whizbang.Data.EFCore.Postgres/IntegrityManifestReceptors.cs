@@ -2062,10 +2062,10 @@ public sealed partial class IntegrityManifestReceptor(
 
   /// <summary>
   /// #2865: reads the pin narrowing left for the origin and judges it against the seal (<paramref name="from"/>), this
-  /// service's fold of the pinned position now, and the audit's maximum skip
+  /// service's fold of the pinned position and what its exclusions do there now, and the audit's maximum skip
   /// (<see cref="StreamIntegrityOptions.MaxAskSkipMinutes"/>; 0 or less never lets a pin hold). The origin's settled
   /// history below its head does not change without a new generation, which lowers the seal, so only this side can move
-  /// the answer: a repair that landed, a position filled, an event excluded.
+  /// the answer: a repair that landed, a position filled, an event excluded or a mark settled.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.SealPin.cs</tests>
@@ -2079,9 +2079,7 @@ public sealed partial class IntegrityManifestReceptor(
     var young = options.MaxAskSkipMinutes > 0
       && _clock(services).GetUtcNow() - pin.PinnedAt < TimeSpan.FromMinutes(options.MaxAskSkipMinutes);
     var now = young ? await _foldAtAsync(services, coordinator, options, message, from, cancellationToken).ConfigureAwait(false) : null;
-    return now is not null && (now.FoldLo, now.FoldHi, now.FoldCount) == (pin.FoldLo, pin.FoldHi, pin.FoldCount)
-      ? PinState.Holds
-      : PinState.Moved;
+    return now is not null && now with { PinnedAt = pin.PinnedAt } == pin ? PinState.Holds : PinState.Moved;
   }
 
   /// <summary>
@@ -2103,7 +2101,10 @@ public sealed partial class IntegrityManifestReceptor(
       hi ^= digest.DigestHi;
       count += digest.EventCount;
     }
-    return new IntegritySealPin(position, lo, hi, count, _clock(services).GetUtcNow());
+    // #2588: and what this service's exclusions do there, so a mark excluded, unexcluded or settled there moves the pin.
+    var (exclusionLo, exclusionHi, exclusionCount) = await IntegrityExclusionAdjustment
+      .FingerprintAtAsync(services, message.OriginServiceId, position, cancellationToken).ConfigureAwait(false);
+    return new IntegritySealPin(position, lo, hi, count, exclusionLo, exclusionHi, exclusionCount, _clock(services).GetUtcNow());
   }
 
   /// <summary>

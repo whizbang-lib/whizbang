@@ -31,7 +31,7 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_narrowedAnswer(coordinator, _origin5, since: 100, through: 101, narrowingUntil: 600));
 
-    await Assert.That(coordinator.SealPinsRecorded).IsEquivalentTo([new IntegritySealPin(100, 99, 98, 4, _pinNow)])
+    await Assert.That(coordinator.SealPinsRecorded).IsEquivalentTo([new IntegritySealPin(100, 99, 98, 4, 0, 0, 0, _pinNow)])
       .Because("the pin keeps the seal it stopped at and what this service holds at that one position");
     await Assert.That(coordinator.WindowedTypeUntilsSeen[^1]).IsEqualTo(101L).Because("the fold covers the one position");
     await Assert.That(_requests(transport)).IsEmpty();
@@ -40,7 +40,7 @@ public partial class IntegrityManifestReceptorTests {
   [Test]
   public async Task ManifestReceptor_AWindowStoppedAtAPinThatStillHolds_IsNotNarrowedAgainAsync() {
     var (coordinator, transport, receptor) = _consumer(seal: 100, local: [_short4], clock: new FakeTimeProvider(_pinNow));
-    coordinator.SealPin = new IntegritySealPin(100, 99, 98, 4, _pinNow.AddMinutes(-59));
+    coordinator.SealPin = new IntegritySealPin(100, 99, 98, 4, 0, 0, 0, _pinNow.AddMinutes(-59));
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_origin5], windowNumber: 1, since: 100, through: 1_100));
 
@@ -55,7 +55,7 @@ public partial class IntegrityManifestReceptorTests {
   [Arguments(99L, 98L, 4L, 60)]  // nothing moved, but the pin is as old as the maximum skip
   public async Task ManifestReceptor_APinWhosePositionMovedOrAgedOut_AsksThatPositionAloneAsync(long lo, long hi, long count, int ageMinutes) {
     var (coordinator, transport, receptor) = _consumer(seal: 100, local: [_short4], clock: new FakeTimeProvider(_pinNow));
-    coordinator.SealPin = new IntegritySealPin(100, lo, hi, count, _pinNow.AddMinutes(-ageMinutes));
+    coordinator.SealPin = new IntegritySealPin(100, lo, hi, count, 0, 0, 0, _pinNow.AddMinutes(-ageMinutes));
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_origin5], windowNumber: 1, since: 100, through: 1_100));
 
@@ -68,7 +68,7 @@ public partial class IntegrityManifestReceptorTests {
   public async Task ManifestReceptor_WithNoMaximumSkip_APinNeverHolds_AndThePositionIsAskedEveryAuditAsync() {
     var (coordinator, transport, receptor) = _consumer(
       seal: 100, local: [_short4], options: new StreamIntegrityOptions { MaxAskSkipMinutes = 0 }, clock: new FakeTimeProvider(_pinNow));
-    coordinator.SealPin = new IntegritySealPin(100, 99, 98, 4, _pinNow);
+    coordinator.SealPin = new IntegritySealPin(100, 99, 98, 4, 0, 0, 0, _pinNow);
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_origin5], windowNumber: 1, since: 100, through: 1_100));
 
@@ -79,7 +79,7 @@ public partial class IntegrityManifestReceptorTests {
   public async Task ManifestReceptor_APinAtAnotherSeal_IsIgnored_AndTheWindowIsHalvedAsync() {
     // The seal moved since (an older instance advanced it, or a rewrite lowered it): the pin says nothing of this seal.
     var (coordinator, transport, receptor) = _consumer(seal: 100, local: [_short4], clock: new FakeTimeProvider(_pinNow));
-    coordinator.SealPin = new IntegritySealPin(50, 99, 98, 4, _pinNow);
+    coordinator.SealPin = new IntegritySealPin(50, 99, 98, 4, 0, 0, 0, _pinNow);
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_origin5], windowNumber: 1, since: 100, through: 1_100));
 
@@ -93,7 +93,7 @@ public partial class IntegrityManifestReceptorTests {
     coordinator.WindowedTypeFor = (since, until) => until - since == 1
       ? null
       : new WindowedDigestResult { Digests = [_short4], ComputedThrough = until!.Value };
-    coordinator.SealPin = new IntegritySealPin(100, 99, 98, 4, _pinNow);
+    coordinator.SealPin = new IntegritySealPin(100, 99, 98, 4, 0, 0, 0, _pinNow);
 
     await receptor.HandleAsync(_cappedAnswer(coordinator, [_origin5], windowNumber: 1, since: 100, through: 1_100));
 

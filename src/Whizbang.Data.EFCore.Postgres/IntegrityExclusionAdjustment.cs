@@ -102,6 +102,36 @@ internal static class IntegrityExclusionAdjustment {
     return rows.ToDictionary(r => (r.Digest.TenantScope, r.Digest.EventType), r => r.Digest.EventCount + r.Pending);
   }
 
+  /// <summary>
+  /// #2865: what this side's exclusions do at the one position <paramref name="position"/> of an origin's lane, over every
+  /// type: the lanes and count of what they remove there, and (in the count's high 32 bits) the marks still pending, whose
+  /// buckets they leave undecided. A seal pin keeps it, so a mark excluded, unexcluded or settled at the pinned position
+  /// lets the next audit ask again. (0, 0, 0) without a store connection.
+  /// </summary>
+  /// <param name="services">The comparison's services.</param>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="position">The position.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The lanes and the count.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  internal static async Task<(long Lo, long Hi, long Count)> FingerprintAtAsync(
+      IServiceProvider services, Guid originServiceId, long position, CancellationToken cancellationToken) {
+    var database = services.GetService<PostgresArchiveConnection>();
+    if (database is null) {
+      return (0, 0, 0);
+    }
+    var rows = await new IntegrityExclusionStore(database)
+      .AdjustmentAsync(originServiceId, null, null, position, position + 1, byStream: false, cancellationToken)
+      .ConfigureAwait(false);
+    long lo = 0, hi = 0, count = 0;
+    foreach (var row in rows) {
+      lo ^= row.Digest.DigestLo;
+      hi ^= row.Digest.DigestHi;
+      count += row.Digest.EventCount + ((long)row.Pending << 32);
+    }
+    return (lo, hi, count);
+  }
+
   /// <summary>An origin's digest less what this side excluded: XOR is self-inverse, so the removal's lanes come out.</summary>
   /// <param name="origin">The origin's digest.</param>
   /// <param name="removal">The excluded events' lanes and count.</param>

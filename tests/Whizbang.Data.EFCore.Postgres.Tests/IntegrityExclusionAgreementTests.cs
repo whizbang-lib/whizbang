@@ -188,6 +188,39 @@ public class IntegrityExclusionAgreementTests : EFCoreTestBase {
     await _assertAgreedAsync(h, audit);
   }
 
+  // ── #2865: a settled mark moves a seal pin ──
+
+  [Test]
+  public async Task AMarkSettledAtThePinnedPosition_LetsTheNextAuditSealPastIt_WithoutWaitingForThePinToAgeAsync() {
+    // ids[1] is held without a position and excluded (its mark pending); ids[3] never arrived. Narrowing stops at ids[1]'s
+    // position, undecided, and pins it. The fill then settles the mark: nothing this service holds there changed, but its
+    // exclusions now remove ids[1] from the origin's answer there, so the pin must not hold.
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE],
+      configure: o => o.RepairMode = IntegrityRepairMode.ReportOnly);
+    var stream = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync(_event(stream), _event(stream), _event(stream), _event(stream));
+    await h.DeliverAsync([ids[0], ids[2]]);
+    await h.DeliverAsync([ids[1]], withSequence: false);
+    await h.CheckpointAsync();
+    _ = await _exclusions(h).ExcludeAsync(new IntegrityExclusionRequest { Reason = REASON, RequestedBy = OPERATOR, EventIds = [ids[1]] });
+    var pendingAt = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[1]));
+    var lostAt = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[3]));
+
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+    await Assert.That(await h.SealAsync()).IsEqualTo(pendingAt).Because("precondition: undecided from the pending mark on");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_integrity_seal_pins")).IsEqualTo(1L)
+      .Because("precondition: the narrowing stopped there and pinned it");
+
+    _ = await h.RunConsumerPositionFillAsync();
+    await Assert.That(await _markStateAsync(h, ids[1])).IsEqualTo(1).Because("precondition: the origin placed the mark");
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+
+    await Assert.That(await h.SealAsync()).IsEqualTo(lostAt)
+      .Because("the settled mark is proven at its position, so the seal moves on to the event that never arrived");
+  }
+
   // ── unmark ──
 
   [Test]

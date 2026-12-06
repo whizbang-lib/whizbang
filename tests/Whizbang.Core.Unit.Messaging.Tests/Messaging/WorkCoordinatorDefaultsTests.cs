@@ -1072,7 +1072,7 @@ public class WorkCoordinatorDefaultsTests {
   public async Task IntegritySealPin_WithoutProviderSupport_KeepsNoneAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
-    await coordinator.IntegrityRecordSealPinAsync(Guid.Empty, new IntegritySealPin(5, 1, 2, 3, DateTimeOffset.UnixEpoch));
+    await coordinator.IntegrityRecordSealPinAsync(Guid.Empty, new IntegritySealPin(5, 1, 2, 3, 0, 0, 0, DateTimeOffset.UnixEpoch));
     var pin = await coordinator.IntegrityGetSealPinAsync(Guid.Empty);
 
     await Assert.That(pin).IsNull()
