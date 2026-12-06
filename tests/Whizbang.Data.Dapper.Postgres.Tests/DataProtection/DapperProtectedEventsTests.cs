@@ -1,12 +1,12 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Time.Testing;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -15,14 +15,14 @@ using Whizbang.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.Data;
 using Whizbang.Core.DataProtection;
-using Whizbang.Core.Generated;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Generated;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Policies;
 using Whizbang.Core.ValueObjects;
-using Whizbang.Data.Dapper.Postgres.Tests.Generated;
 using Whizbang.Data.Dapper.Custom;
+using Whizbang.Data.Dapper.Postgres.Tests.Generated;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.DataProtection;
 using Whizbang.Testing.Containers;
