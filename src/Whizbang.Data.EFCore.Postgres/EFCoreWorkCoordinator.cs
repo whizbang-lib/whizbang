@@ -1036,8 +1036,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reported_at", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
         Value = (object?)reportedAt ?? DBNull.Value
       });
+      // #2861 (943): this service's digest of the window, per key, so each window the row joins keeps its own state.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = (object?)digests?.Select(o => o.LocalLo).ToArray() ?? DBNull.Value
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = (object?)digests?.Select(o => o.LocalHi).ToArray() ?? DBNull.Value
+      });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
-      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_origin_los,@p_origin_his,@p_deficit_events,@p_reported_at)";
+      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_origin_los,@p_origin_his,@p_deficit_events,@p_reported_at,@p_local_los,@p_local_his)";
 #pragma warning restore S2077
       await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
