@@ -48,6 +48,19 @@ public interface IDeadLetterRecoveryService {
   /// <summary>Terminal state — moves the row to HoldForReview.</summary>
   Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default);
 
+  /// <summary>
+  /// An operator's hold: moves the row to HoldForReview as <see cref="MarkHoldingAsync"/> does, and records that an
+  /// operator placed it, so nothing automatic makes the row due again (#2860). The default, for a service with no
+  /// record of who held a row, holds it as <see cref="MarkHoldingAsync"/> does.
+  /// </summary>
+  /// <param name="deadLetterId">The dead letter to hold.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <docs>operations/dead-letter-queue/operator-api</docs>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsCoverageTests.cs:IdTakingEndpoints_ActOnAWellFormedIdAsync</tests>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsTests.cs:PostHold_MarksHoldForReviewAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync</tests>
+  Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default) => MarkHoldingAsync(deadLetterId, ct);
+
   /// <summary>Terminal state — moves the row to PermanentlyFailed.</summary>
   Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default);
 

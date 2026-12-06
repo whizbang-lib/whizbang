@@ -63,6 +63,7 @@ public class DeadLetterOperatorEndpointsTests {
     public readonly List<Guid> ScheduledIds = [];
     public readonly List<DateTimeOffset> ScheduledTimes = [];
     public readonly List<Guid> HeldIds = [];
+    public readonly List<Guid> OperatorHeldIds = [];
     public readonly List<Guid> GaveUpIds = [];
     public readonly List<string> ResetGenerations = [];
     public int ResetResult { get; set; }
@@ -75,6 +76,10 @@ public class DeadLetterOperatorEndpointsTests {
     public Task<bool> RecoverAsync(Guid deadLetterId, CancellationToken ct = default) => Task.FromResult(true);
     public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default) {
       HeldIds.Add(deadLetterId);
+      return Task.CompletedTask;
+    }
+    public Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default) {
+      OperatorHeldIds.Add(deadLetterId);
       return Task.CompletedTask;
     }
     public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default) {
@@ -183,7 +188,9 @@ public class DeadLetterOperatorEndpointsTests {
     var resp = await client.PostAsync($"/whizbang/dlq/{id}/hold", content: null);
 
     await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
-    await Assert.That(svc.HeldIds).Contains(id);
+    await Assert.That(svc.OperatorHeldIds).IsEquivalentTo([id])
+      .Because("the endpoint's hold is an operator's, which nothing automatic makes due again (#2860)");
+    await Assert.That(svc.HeldIds).IsEmpty();
   }
 
   [Test]

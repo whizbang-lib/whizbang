@@ -375,6 +375,68 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
       .Because("one attempt spends the one-attempt budget the worker applies, so it was held by the budget");
   }
 
+  /// <summary>
+  /// An operator's hold is never overridden by the revival: a waiting append an operator held through the recovery
+  /// service's operator hold (the hold endpoint) stays held, while the same row held by the recovery worker is revived.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    IDeadLetterRecoveryService recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var byOperator = await _restoredAndHeldAsync(conn);
+    await recovery.MarkHeldByOperatorAsync(byOperator);
+    var byWorker = await _restoredAndHeldAsync(conn);
+    await recovery.MarkHoldingAsync(byWorker);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, byOperator)).IsEqualTo("2|0")
+      .Because("an operator held it, and nothing automatic overrides an operator's hold");
+    await Assert.That(await _deadLetterStateAsync(conn, byWorker)).IsEqualTo("0|0")
+      .Because("the control: the same row held by the recovery worker's budget is revived");
+  }
+
+  /// <summary>
+  /// The revival does not depend on the restore request surviving its retention: with the request rolled off, the
+  /// stream's ledger says when it was restored, and a waiting append held since is still revived. A stream that is not
+  /// back (archived again) is still left alone.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendWhoseRestoreRequestRolledOff_IsStillRevived_FromItsStreamsRestoreAsync() {
+    await using var conn = await _openAsync();
+    var rolledOff = await _restoredAndHeldAsync(conn);
+    var rolledOffStream = await _streamOfAsync(conn, rolledOff);
+    await _executeAsync(conn, "DELETE FROM wh_archive_restore_requests WHERE stream_id = @s", ("s", rolledOffStream));
+    var archivedAgain = await _restoredAndHeldAsync(conn);
+    var archivedAgainStream = await _streamOfAsync(conn, archivedAgain);
+    await _executeAsync(conn, "DELETE FROM wh_archive_restore_requests WHERE stream_id = @s", ("s", archivedAgainStream));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET state = 'Archived' WHERE stream_id = @s", ("s", archivedAgainStream));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, rolledOff)).IsEqualTo("0|0")
+      .Because("its stream is Active and its ledger says it was restored after the append was last tried");
+    await Assert.That(await _deadLetterStateAsync(conn, archivedAgain)).IsEqualTo("2|0")
+      .Because("its stream is not back, so nothing it waited for has happened");
+  }
+
+  /// <summary>
+  /// A stream restored by a version before the ledger kept the restore's time has none; its restore request, while it
+  /// lasts, says when, so the waiting appends such a restore left held are revived on the first cycle after an upgrade.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendRestoredBeforeTheLedgerKeptTheRestoreTime_IsRevivedFromItsRestoreRequestAsync() {
+    await using var conn = await _openAsync();
+    var deadLetter = await _restoredAndHeldAsync(conn);
+    var stream = await _streamOfAsync(conn, deadLetter);
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET restored_at = NULL WHERE stream_id = @s", ("s", stream));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("0|0");
+  }
+
   // ===== The loop guard =====
 
   [Test]
@@ -459,6 +521,13 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
         ("s", stream));
       _ = await recovery.RecoverAsync(deadLetter);
     }
+  }
+
+  private static async Task<Guid> _streamOfAsync(NpgsqlConnection conn, Guid deadLetter) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT stream_id FROM wh_dead_letters WHERE dead_letter_id = @id";
+    cmd.Parameters.AddWithValue("id", deadLetter);
+    return (Guid)(await cmd.ExecuteScalarAsync())!;
   }
 
   // A restored stream whose waiting append was then held for review as an exhausted budget leaves it.
