@@ -42,7 +42,7 @@ public class RuleVersionLedgerTests {
     await Assert.That(versions).IsEquivalentTo(Enumerable.Range(1, versions.Count))
       .Because("every version of the axis is recorded once, from 1, in order");
     await Assert.That(versions[^1]).IsEqualTo(max).Because("a new version is recorded with its class when it ships");
-    var floor = floors.Single(f => f.Axis == axis);
+    var floor = floors.Last(f => f.Axis == axis);   // #2865: a raised floor is appended; the newest line is the floor
     await Assert.That(floor.Version).IsEqualTo(min)
       .Because("the floor in code is the approved one: raising it drops versions, which needs the owner's approval");
     await Assert.That(floor.Approval).Contains("owner-approved").Because("every floor names the owner's approval");
@@ -53,7 +53,7 @@ public class RuleVersionLedgerTests {
     var (steps, floors) = await _ledgerAsync();
 
     foreach (var step in steps) {
-      var floor = floors.Single(f => f.Axis == step.Axis).Version;
+      var floor = floors.Last(f => f.Axis == step.Axis).Version;
       if (step.Version == 1) {
         await Assert.That(step.Class).IsEqualTo("-");
       } else if (step.Version > floor) {
@@ -79,8 +79,8 @@ public class RuleVersionLedgerTests {
     var (steps, floors) = await _ledgerAsync();
 
     await Assert.That(RuleVersionSupport.Current).IsEqualTo(new RuleVersionSupport(
-      new RuleVersionRange(floors.Single(f => f.Axis == "semantics").Version, steps.Where(s => s.Axis == "semantics").Max(s => s.Version)),
-      new RuleVersionRange(floors.Single(f => f.Axis == "sql").Version, steps.Where(s => s.Axis == "sql").Max(s => s.Version))));
+      new RuleVersionRange(floors.Last(f => f.Axis == "semantics").Version, steps.Where(s => s.Axis == "semantics").Max(s => s.Version)),
+      new RuleVersionRange(floors.Last(f => f.Axis == "sql").Version, steps.Where(s => s.Axis == "sql").Max(s => s.Version))));
   }
 
   [Test]

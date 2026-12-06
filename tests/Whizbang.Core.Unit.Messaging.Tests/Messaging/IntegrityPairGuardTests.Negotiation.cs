@@ -45,7 +45,7 @@ public partial class IntegrityPairGuardTests {
   /// <summary>A peer on this release, stamped at its newest, as a first message is.</summary>
   private static RuleFingerprint _newPeer() {
     var source = new VersionedRules(_shared);
-    return RuleFingerprint.From(source.RulesFor(null), RuleVersionSupport.Current, [source.RulesFor(null, 2)]);
+    return RuleFingerprint.From(source.RulesFor(null), RuleVersionSupport.Current, []);   // #2865: one semantics form
   }
 
   [Test]
@@ -61,23 +61,23 @@ public partial class IntegrityPairGuardTests {
     using var changes = new Recorder<long>(factory, "whizbang.stream_integrity.pair_rules_version_changes");
     using var gauge = new Recorder<long>(factory, "whizbang.stream_integrity.pair_rules_version");
 
-    var verdict = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(2, 1));
-    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(2, 1));
+    var verdict = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(RuleSemantics.VERSION, 1));
+    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(RuleSemantics.VERSION, 1));
 
     await Assert.That(verdict.IsAgreed).IsTrue().Because("a release before #2615 within the range is compared, not paused");
-    await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(2, 1));
+    await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(RuleSemantics.VERSION, 1));
     var (level, message) = log.Entries.Single();
     await Assert.That(level).IsEqualTo(LogLevel.Information).Because("a change of version is reported once, not per message");
-    await Assert.That(message).Contains(PEER).And.Contains("rule semantics 2, eligibility SQL 1")
-      .And.Contains(RuleVersionSupport.Current.ToString()).And.Contains("semantics 2, eligibility SQL 1");
+    await Assert.That(message).Contains(PEER).And.Contains($"rule semantics {RuleSemantics.VERSION}, eligibility SQL 1")
+      .And.Contains(RuleVersionSupport.Current.ToString()).And.Contains($"semantics {RuleSemantics.VERSION}, eligibility SQL 1");
     var counted = changes.GetMeasurementSnapshot().Single();
     await Assert.That(counted.Tags["direction"]).IsEqualTo("down");
     await Assert.That(counted.Tags["side"]).IsEqualTo("consumer");
-    await Assert.That(guard.Pairs.Single().PeerSupport).IsEqualTo(RuleVersionSupport.Exactly(new RuleVersion(2, 1)));
+    await Assert.That(guard.Pairs.Single().PeerSupport).IsEqualTo(RuleVersionSupport.Exactly(new RuleVersion(RuleSemantics.VERSION, 1)));
 
     gauge.RecordObservableInstruments();
     var gauged = gauge.GetMeasurementSnapshot().ToDictionary(m => (string)m.Tags["axis"]!, m => m.Value);
-    await Assert.That(gauged["semantics"]).IsEqualTo(2L);
+    await Assert.That(gauged["semantics"]).IsEqualTo((long)RuleSemantics.VERSION);
     await Assert.That(gauged["eligibility_sql"]).IsEqualTo(1L);
   }
 
@@ -112,14 +112,14 @@ public partial class IntegrityPairGuardTests {
   public async Task Admit_AnOldPeersSharedTypeInItsFormDiffers_IsHaltedForTheType_UnderItsVersionAsync() {
     var (guard, _, _, services) = _guard(new VersionedRules(_shared));
     await using var owned = services;
-    var differing = RuleFingerprint.From(new RuleSet(2, 1,
-      new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED] = (_shared with { Terminal = true }).Hash(2) }));
+    var differing = RuleFingerprint.From(new RuleSet(RuleSemantics.VERSION, 1,
+      new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED] = (_shared with { Terminal = true }).Hash() }));
 
     var verdict = guard.Admit(PEER, IntegrityPairSide.Origin, differing);
 
     await Assert.That(verdict.Reason).IsEqualTo(RulePairHaltReason.TypeRules);
     await Assert.That(verdict.DifferingTypes).IsEquivalentTo([SHARED]);
-    await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(2, 1));
+    await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(RuleSemantics.VERSION, 1));
   }
 
   [Test]
@@ -136,8 +136,7 @@ public partial class IntegrityPairGuardTests {
     await Assert.That(stamp.MaxSemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
     await Assert.That(stamp.MinEligibilitySqlVersion).IsEqualTo(RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION);
     await Assert.That(stamp.MaxEligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
-    await Assert.That(stamp.Forms.Select(f => f.SemanticsVersion)).IsEquivalentTo([2]);
-    await Assert.That(stamp.Forms.Single().Hashes.Single()).IsEqualTo(_shared.Hash(2));
+    await Assert.That(stamp.Forms).IsEmpty().Because("#2865: with the floor at the newest version there is no other form");
     await Assert.That(() => guard.StampFor(null!, IntegrityPairSide.Consumer, null)).Throws<ArgumentNullException>();
   }
 
@@ -146,17 +145,16 @@ public partial class IntegrityPairGuardTests {
   public async Task StampFor_AfterNegotiatingAnOlderVersion_IsStampedUnderIt_InItsForm_ForThatPairOnlyAsync() {
     var (guard, _, _, services) = _guard(new VersionedRules(_shared));
     await using var owned = services;
-    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(2, 1));
+    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(RuleSemantics.VERSION, 1));
 
     var stamp = guard.StampFor(PEER, IntegrityPairSide.Consumer, [SHARED]);
     var otherSide = guard.StampFor(PEER, IntegrityPairSide.Origin, [SHARED]);
 
-    await Assert.That(stamp.SemanticsVersion).IsEqualTo(2);
-    await Assert.That(stamp.EligibilitySqlVersion).IsEqualTo(1);
-    await Assert.That(stamp.Types.Single().Hash).IsEqualTo(_shared.Hash(2)).Because("the old peer reads its own form");
-    await Assert.That(stamp.Forms.Single().SemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
-    await Assert.That(stamp.Forms.Single().Hashes.Single()).IsEqualTo(_shared.Hash());
-    await Assert.That(otherSide.SemanticsVersion).IsEqualTo(RuleSemantics.VERSION).Because("each pair keeps its own version");
+    await Assert.That(stamp.SemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
+    await Assert.That(stamp.EligibilitySqlVersion).IsEqualTo(1).Because("the old peer runs the older SQL rule");
+    await Assert.That(stamp.Types.Single().Hash).IsEqualTo(_shared.Hash());
+    await Assert.That(otherSide.EligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION)
+      .Because("each pair keeps its own version");
   }
 
   [Test]
@@ -180,7 +178,7 @@ public partial class IntegrityPairGuardTests {
     await Assert.That(stamp.SemanticsVersion).IsEqualTo(RuleSemantics.MIN_VERSION);
     await Assert.That(stamp.EligibilitySqlVersion).IsEqualTo(RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION);
     await Assert.That(stamp.Types.Single().Hash).IsEqualTo(_shared.Hash(RuleSemantics.MIN_VERSION));
-    await Assert.That(stamp.Forms.Single().SemanticsVersion).IsEqualTo(RuleSemantics.VERSION);
+    await Assert.That(stamp.Forms).IsEmpty().Because("#2865: the floor is the newest semantics version, so there is no other form");
   }
 
   /// <summary>N3: the oldest version negotiated with a recent consumer, axis by axis; one gone past the lookback is not.</summary>
@@ -212,12 +210,12 @@ public partial class IntegrityPairGuardTests {
   public async Task StampBroadcast_TakesEachAxisMinimum_FromDifferentConsumersAsync() {
     var (guard, _, _, services) = _guard(new VersionedRules(_shared));
     await using var owned = services;
-    _ = guard.Admit(CONSUMER_A, IntegrityPairSide.Origin, _oldPeer(2, RuleSemantics.ELIGIBILITY_SQL_VERSION));
+    _ = guard.Admit(CONSUMER_A, IntegrityPairSide.Origin, _oldPeer(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION));
     _ = guard.Admit(CONSUMER_B, IntegrityPairSide.Origin, _oldPeer(RuleSemantics.VERSION, 1));
 
     var stamp = guard.StampBroadcast(null);
 
-    await Assert.That((stamp.SemanticsVersion, stamp.EligibilitySqlVersion)).IsEqualTo((2, 1));
+    await Assert.That((stamp.SemanticsVersion, stamp.EligibilitySqlVersion)).IsEqualTo((RuleSemantics.VERSION, 1));
   }
 
   /// <summary>A peer that upgrades past this pair's semantics version moves the pair up.</summary>
@@ -228,7 +226,7 @@ public partial class IntegrityPairGuardTests {
     using var changes = new Recorder<long>(services.GetRequiredService<IMeterFactory>(),
       "whizbang.stream_integrity.pair_rules_version_changes");
 
-    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(2, 1));
+    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _oldPeer(RuleSemantics.VERSION, 1));
     var upgraded = guard.Admit(PEER, IntegrityPairSide.Consumer, _newPeer());
 
     await Assert.That(upgraded.Negotiated).IsEqualTo(RuleVersionSupport.Current.Max);

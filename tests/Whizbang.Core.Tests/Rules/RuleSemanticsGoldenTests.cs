@@ -55,11 +55,9 @@ public class RuleSemanticsGoldenTests {
     var text = string.Join('\n',
       $"semantics={RuleSemantics.VERSION}",
       $"sql={RuleSemantics.ELIGIBILITY_SQL_VERSION}",
-      // #2615: the versions this release still compares under, and the frozen older form of the reference type.
+      // #2615: the versions this release still compares under. #2865: with the floor at 4, no older form is hashed.
       $"min_semantics={RuleSemantics.MIN_VERSION}",
       $"min_sql={RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION}",
-      $"canonical_v2={reference.Canonical(2)}",
-      $"type_hash_v2={reference.Hash(2)}",
       $"digest_eligible={EligibilitySql.DIGEST_ELIGIBLE}",
       $"integrity_counted={EligibilitySql.INTEGRITY_COUNTED}",
       $"exempt_types={EligibilitySql.DIGEST_EXEMPT_TYPES}",

@@ -13,7 +13,10 @@ namespace Whizbang.Core.Tests.Messaging.Compat;
 
 /// <summary>
 /// #2615 (owner decision N7): a peer on v0.4521.0, the stable release that runs rule semantics 2 and eligibility SQL 1
-/// and knows nothing of negotiation, is understood by this release and understands it. Its side runs the frozen code
+/// and knows nothing of negotiation, is understood by this release and understands it. #2865 (owner decision
+/// 2026-12-06): rule semantics 4 dropped versions 2 and 3, so the pair no longer compares: each side reads the other's
+/// message and pauses (this release as sharing no version, the old code as a semantics version mismatch), and nothing
+/// is compared, repaired or redelivered until the peer runs version 4. Its side runs the frozen code
 /// of that tag (<see cref="OldRuleSet"/>, <see cref="OldRuleFingerprint"/>); its message is a fixture that tag's own
 /// types serialized.
 /// </summary>
@@ -93,33 +96,34 @@ public class V0_4521_0CompatibilityTests {
   }
 
   [Test]
-  public async Task AMessageFromTheOldRelease_IsUnderstood_AndAgreesUnderItsVersionAsync() {
+  public async Task AMessageFromTheOldRelease_IsUnderstood_AndPausesThePairAsync() {
     var guard = _guard();
 
     var verdict = guard.Admit(PEER, IntegrityPairSide.Consumer, _readFixture());
 
-    await Assert.That(verdict.IsAgreed).IsTrue().Because("the old release runs a version this release still compares under");
-    await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(2, 1));
+    await Assert.That(verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion)
+      .Because("the old release runs rule semantics 2, which this release no longer compares under (#2865)");
+    await Assert.That(verdict.Negotiated).IsNull();
+    await Assert.That(IntegrityPairGuard.IsRulesVersionPause(verdict.Reason)).IsTrue().Because("a pause, not a halt to alert on");
   }
 
   [Test]
-  public async Task OurStamp_ToThatPeer_IsReadByTheOldCode_AndAgreesAsync() {
+  public async Task OurStamp_ToThatPeer_IsReadByTheOldCode_WhichHaltsTheComparisonAsync() {
     var guard = _guard();
     _ = guard.Admit(PEER, IntegrityPairSide.Origin, _readFixture());
 
     var read = _asTheOldPeerReadsIt(guard.StampFor(PEER, IntegrityPairSide.Origin, _types.Select(t => t.TypeName)));
 
-    var verdict = _oldPeersOwnRules().CompareWith(read.ToRuleSet());
-    await Assert.That(verdict.IsAgreed).IsTrue()
-      .Because("stamped under the old peer's version and form, the old code agrees, though the message carries more fields");
+    await Assert.That(_oldPeersOwnRules().CompareWith(read.ToRuleSet()).Reason).IsEqualTo(OldRulePairHaltReason.SemanticsVersion)
+      .Because("the old code reads the message, though it carries more fields, and halts: it compares nothing either");
   }
 
   [Test]
-  public async Task OurCheckpoint_WithNoConsumerSeen_IsReadByTheOldCode_AndAgreesAsync() {
+  public async Task OurCheckpoint_WithNoConsumerSeen_IsReadByTheOldCode_WhichHaltsItAsync() {
     var read = _asTheOldPeerReadsIt(_guard().StampBroadcast(null));
 
-    await Assert.That(_oldPeersOwnRules().CompareWith(read.ToRuleSet()).IsAgreed).IsTrue()
-      .Because("a checkpoint is stamped at the floor until a consumer is seen, and the floor is the stable release's version");
+    await Assert.That(_oldPeersOwnRules().CompareWith(read.ToRuleSet()).Reason).IsEqualTo(OldRulePairHaltReason.SemanticsVersion)
+      .Because("a checkpoint is stamped at the floor, now version 4, which the stable release does not run");
   }
 
   /// <summary>Positive control: the old code halts a message stamped at this release's newest, so the tests above could fail.</summary>
