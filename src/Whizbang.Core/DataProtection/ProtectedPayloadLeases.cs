@@ -24,6 +24,18 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// <summary>Leases for a service with no key store: any protected payload fails.</summary>
   public static ProtectedPayloadLeases None { get; } = new(null, new AesGcmFieldCipher());
 
+  /// <summary>
+  /// The leases <paramref name="services"/> registers (every service gets them from <c>AddWhizbang</c>), or
+  /// <see cref="None"/> for a container built without them, so a protected payload there fails instead of being written or
+  /// read in plaintext.
+  /// </summary>
+  /// <param name="services">The container or scope to resolve from.</param>
+  /// <returns>The registered leases, or <see cref="None"/>.</returns>
+  public static ProtectedPayloadLeases From(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    return services.GetService(typeof(ProtectedPayloadLeases)) as ProtectedPayloadLeases ?? None;
+  }
+
   private readonly ISubjectKeyCache? _cache = cache;
   private readonly IFieldCipher _cipher = cipher ?? throw new ArgumentNullException(nameof(cipher));
 

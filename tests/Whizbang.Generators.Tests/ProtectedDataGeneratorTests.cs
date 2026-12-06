@@ -42,6 +42,24 @@ public class ProtectedDataGeneratorTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task Generator_AProtectedAttributeWithNoDataClass_StillGenerates_WithAnEmptyClass_AndTheCompilerOrKeyRefusesItAsync() {
+    // No argument is a compile error (CS7036) and a null one fails when its key is created (SubjectKeyRef refuses an empty
+    // class); the generator must not throw on either while the code is being edited.
+    var result = GeneratorTestHelper.RunGenerator<MessageJsonContextGenerator>(HEADER + """
+      public sealed record CustomerRenamed(
+          [DataSubjectId] Guid CustomerId,
+          [Protected] string FullName,
+          [Protected(null!)] string? Email) : IEvent;
+      """);
+    var context = GeneratorTestHelper.GetGeneratedSource(result, "MessageJsonContext.g.cs");
+
+    await Assert.That(context).IsNotNull();
+    await Assert.That(context!).Contains("new global::Whizbang.Core.DataProtection.ProtectedMember(\"FullName\", \"\", null, 0)");
+    await Assert.That(context!).Contains("new global::Whizbang.Core.DataProtection.ProtectedMember(\"Email\", \"\", null, 0)");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task Generator_APositionalProtectedEvent_AttachesTheConverterToEachProtectedMember_AndRegistersTheTypeAsync() {
     var (context, initializer) = await _generateAsync("""
       public sealed record CustomerRegistered(

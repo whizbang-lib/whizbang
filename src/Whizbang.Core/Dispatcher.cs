@@ -885,7 +885,7 @@ public abstract partial class Dispatcher(
   private readonly IEnvelopeSerializer? _envelopeSerializer = envelopeSerializer ?? serviceProvider.GetService<IEnvelopeSerializer>();
   // #2850: resolves the keys of a protected payload before the runtime-typed path serializes it.
   private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads =
-    serviceProvider.GetService<DataProtection.ProtectedPayloadLeases>() ?? DataProtection.ProtectedPayloadLeases.None;
+    DataProtection.ProtectedPayloadLeases.From(serviceProvider);
   // Resolve from service provider if not injected (for backwards compatibility with generated code)
   private readonly IEnvelopeRegistry? _envelopeRegistry = envelopeRegistry ?? serviceProvider.GetService<IEnvelopeRegistry>();
   // Ephemeral-mode resolver: stamps EventFlags.Ephemeral for [Ephemeral] events so the emit chain

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Whizbang.Core.Attributes;
@@ -25,6 +26,17 @@ public class ProtectedPayloadLeasesTests {
     var store = new FakeSubjectKeyStore();
     var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider());
     return (new ProtectedPayloadLeases(cache, new AesGcmFieldCipher()), store);
+  }
+
+  [Test]
+  public async Task From_AServiceWithLeasesRegistered_GetsThem_AndOneWithNone_GetsTheRefusingLeasesAsync() {
+    var (leases, _) = _leases();
+    await using var registered = new ServiceCollection().AddSingleton(leases).BuildServiceProvider();
+    await using var bare = new ServiceCollection().BuildServiceProvider();
+
+    await Assert.That(ProtectedPayloadLeases.From(registered)).IsSameReferenceAs(leases);
+    await Assert.That(ProtectedPayloadLeases.From(bare)).IsSameReferenceAs(ProtectedPayloadLeases.None);
+    await Assert.That(() => ProtectedPayloadLeases.From(null!)).Throws<ArgumentNullException>();
   }
 
   [Test]
