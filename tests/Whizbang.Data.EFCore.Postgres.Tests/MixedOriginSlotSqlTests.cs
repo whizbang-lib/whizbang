@@ -100,6 +100,31 @@ public class MixedOriginSlotSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ANewCopyAfterACutCarriedItsKey_IsNotCountedAgain_AndLaterCutsOfItMoveNothingAsync() {
+    // The cut removes the lane's only copy and carries the key's count at its place. A newer copy of the same lane then
+    // arrives: the origin counts the key once (its oldest copy's place), so this lane must too, not once for the carried
+    // copy and once for the new one.
+    await using var conn = await _openAsync();
+    var stream = (Guid)TrackedGuid.New();
+    var origin = (Guid)TrackedGuid.New();
+    var older = await _receiveAsync(conn, origin, stream, "k-1", 1);
+    _ = await _receiveAsync(conn, origin, stream, "k-2", 2);
+    await _archiveThroughAsync(conn, stream, older);
+    await Assert.That(await _laneCountAsync(conn, origin)).IsEqualTo(2L).Because("precondition: the carried key and k-2");
+
+    _ = await _receiveAsync(conn, origin, stream, "k-1", 3);
+
+    await Assert.That(await _laneCountAsync(conn, origin)).IsEqualTo(2L)
+      .Because("the key the cut carried is counted once, at its first copy's place; the new copy adds nothing");
+    await Assert.That(await _healAsync(conn)).IsEqualTo(0L).Because("a recompute counts it the same way");
+
+    await _archiveWholeAsync(conn, stream);
+    await Assert.That(await _laneCountAsync(conn, origin)).IsEqualTo(2L)
+      .Because("a cut of the new copy carries nothing more for the key: it was carried already; k-2 is carried with it");
+    await Assert.That(await _healAsync(conn)).IsEqualTo(0L);
+  }
+
+  [Test]
   public async Task TheUpgrade_RecountsTheStreamsOfMixedLaneKeys_AndBumpsTheGenerationOnce_WhenThisServicesLaneIsAmongThemAsync() {
     await using var conn = await _openAsync();
     var mixed = (Guid)TrackedGuid.New();
@@ -162,6 +187,21 @@ public class MixedOriginSlotSqlTests : EFCoreTestBase {
     cmd.CommandText = "SELECT COALESCE(SUM(event_count), 0) FROM compute_type_digests_epoch(@o, NULL, NOW(), 0)";
     cmd.Parameters.Add(new NpgsqlParameter("o", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)lane ?? DBNull.Value });
     return Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+  }
+
+  private static async Task _archiveThroughAsync(NpgsqlConnection conn, Guid stream, Guid through) {
+    var status = await _textAsync(conn, "SELECT archive_status FROM wh_archive_stream(@s, @v, 'test://archive')",
+      ("s", stream), ("v", await _scalarAsync(conn, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", through))));
+    if (status != "archived") {
+      throw new InvalidOperationException($"the setup's archive did not run: {status}");
+    }
+  }
+
+  private static async Task _archiveWholeAsync(NpgsqlConnection conn, Guid stream) {
+    var status = await _textAsync(conn, "SELECT archive_status FROM wh_archive_stream(@s, NULL, 'test://archive')", ("s", stream));
+    if (status != "archived") {
+      throw new InvalidOperationException($"the setup's archive did not run: {status}");
+    }
   }
 
   private static Task<long> _healAsync(NpgsqlConnection conn) =>
