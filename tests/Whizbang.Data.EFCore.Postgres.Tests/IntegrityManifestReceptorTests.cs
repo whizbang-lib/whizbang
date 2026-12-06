@@ -1823,7 +1823,7 @@ public partial class IntegrityManifestReceptorTests {
     var sp = _provider(coordinator, transport,
       new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = true },
       dispatcher, tracker: tracker);
-    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UtcNow, "origin.requests");
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UnixEpoch, "origin.requests");
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
 
