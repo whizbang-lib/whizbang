@@ -55,7 +55,7 @@ internal sealed partial class StorageProviderStartupReport(IServiceProvider serv
   public Task StartAsync(CancellationToken cancellationToken) {
     var logger = (ILogger?)services.GetService<ILogger<StorageProviderStartupReport>>() ?? NullLogger.Instance;
     var configuration = services.GetService<IConfiguration>();
-    var loaded = ServiceRegistrationCallbacks.StorageProviders;
+    var loaded = ServiceRegistrationCallbacks.GetStorageProviders();
     foreach (var (provider, package, keys) in KnownPackages) {
       if (!loaded.Contains(provider) && NamedAccount(configuration, keys) is { } key) {
         LogPackageNotLoaded(logger, key, package);

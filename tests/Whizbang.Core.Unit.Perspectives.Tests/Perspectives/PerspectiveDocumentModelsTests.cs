@@ -22,7 +22,7 @@ public class PerspectiveDocumentModelsTests {
 
     PerspectiveDocumentModels.Register(table, typeof(First));
 
-    await Assert.That(PerspectiveDocumentModels.Registered.Single(m => m.Table == table).Model).IsEqualTo(typeof(First));
+    await Assert.That(PerspectiveDocumentModels.GetRegistered().Single(m => m.Table == table).Model).IsEqualTo(typeof(First));
   }
 
   [Test]
@@ -32,7 +32,7 @@ public class PerspectiveDocumentModelsTests {
     PerspectiveDocumentModels.Register(table, typeof(First));
     PerspectiveDocumentModels.Register(table, typeof(Second));
 
-    var registered = PerspectiveDocumentModels.Registered.Where(m => m.Table == table).ToList();
+    var registered = PerspectiveDocumentModels.GetRegistered().Where(m => m.Table == table).ToList();
     await Assert.That(registered.Count).IsEqualTo(1)
       .Because("two perspectives of one model share its table, and a table has one document type");
     await Assert.That(registered[0].Model).IsEqualTo(typeof(Second));

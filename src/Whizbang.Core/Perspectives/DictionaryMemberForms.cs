@@ -101,8 +101,9 @@ public static class DictionaryMemberForms {
     return _byMemberType.TryGetValue(memberType, out form);
   }
 
-  /// <summary>Every registered form, once each.</summary>
-  public static IReadOnlyCollection<DictionaryMemberForm> Registered => [.. _byMemberType.Values.Distinct()];
+  /// <summary>Every registered form, once each, as a new snapshot on each call.</summary>
+  /// <returns>A snapshot of the registered forms.</returns>
+  public static IReadOnlyCollection<DictionaryMemberForm> GetRegistered() => [.. _byMemberType.Values.Distinct()];
 
   /// <summary>Resolves a registered dictionary type to its stored form on the persistence profile.</summary>
   private sealed class Resolver : IJsonTypeInfoResolver {
