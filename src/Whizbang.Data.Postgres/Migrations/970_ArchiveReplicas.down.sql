@@ -9,6 +9,8 @@
 
 DROP TRIGGER IF EXISTS wh_archive_manifest_records_home_copy_trg ON __SCHEMA__.wh_archive_manifest;
 DROP TRIGGER IF EXISTS wh_archive_object_copies_queue_deletions_trg ON __SCHEMA__.wh_archive_object_copies;
+DROP TRIGGER IF EXISTS wh_archive_manifest_moves_home_copy_trg ON __SCHEMA__.wh_archive_manifest;
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_move_archive_home_copy();
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_record_archive_home_copies();
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_queue_archive_copy_deletions();
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_backfill_archive_object_copies();

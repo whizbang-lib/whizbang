@@ -18,6 +18,9 @@
 --                                 its home location's copy. A release that knows nothing of replicas writes only the
 --                                 manifest row, so an instance of the previous release writing during a rolling
 --                                 deploy leaves records this release reads.
+--                _wh_move_archive_home_copy   row trigger on wh_archive_manifest: when a row's location or path
+--                                 changes (a hand repair, 353's backfill of a legacy row, a merge), its home copy follows,
+--                                 and a row with no location has no home copy, so the record alone decides where its home is.
 --                _wh_queue_archive_copy_deletions  statement trigger on wh_archive_object_copies: a copy removed
 --                                 with its object (a restore, a delete, a purge by cascade) queues its deletion in
 --                                 its own location. A copy removed while its object is still named is never queued:
@@ -42,7 +45,8 @@
 -- Dependencies: 268 (wh_archive_manifest), 269 (wh_archive_object_deletions), 353 (wh_archive_locations,
 --               _wh_merge_archive_location), 553 (wh_archive_location_id normalizes)
 -- Objects: wh_archive_object_copies, idx_archive_object_copies_location, wh_archive_locations,
---          _wh_record_archive_home_copies, wh_archive_manifest_records_home_copy_trg, _wh_queue_archive_copy_deletions,
+--          _wh_record_archive_home_copies, wh_archive_manifest_records_home_copy_trg, _wh_move_archive_home_copy,
+--          wh_archive_manifest_moves_home_copy_trg, _wh_queue_archive_copy_deletions,
 --          wh_archive_object_copies_queue_deletions_trg, wh_backfill_archive_object_copies, _wh_merge_archive_location,
 --          wh_register_archive_replica, wh_finish_archive_replica_backfill
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
@@ -100,6 +104,33 @@ CREATE TRIGGER wh_archive_manifest_records_home_copy_trg
   AFTER INSERT ON __SCHEMA__.wh_archive_manifest
   REFERENCING NEW TABLE AS added
   FOR EACH STATEMENT EXECUTE FUNCTION __SCHEMA__._wh_record_archive_home_copies();
+
+-- <docs>fundamentals/events/archive-store#replica-records</docs>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchiveReplicaSqlTests.cs:AnObjectWhoseHomeChanges_MovesItsHomeCopy_AndHasNoneWithoutALocation_QueuingNothingAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_move_archive_home_copy() RETURNS TRIGGER AS $$
+BEGIN
+  -- The object is still listed, so removing its old home copy queues no deletion.
+  IF OLD.location_id IS NOT NULL THEN
+    DELETE FROM __SCHEMA__.wh_archive_object_copies
+    WHERE stream_id = OLD.stream_id AND first_version = OLD.first_version AND location_id = OLD.location_id;
+  END IF;
+  IF NEW.location_id IS NOT NULL AND NEW.relative_path IS NOT NULL THEN
+    INSERT INTO __SCHEMA__.wh_archive_object_copies (stream_id, first_version, location_id, relative_path, sha256)
+    VALUES (NEW.stream_id, NEW.first_version, NEW.location_id, NEW.relative_path, NEW.sha256)
+    ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_move_archive_home_copy() IS
+'970 (#2870): row trigger on wh_archive_manifest: a row whose location or path changes has its home copy moved to the new location, or removed when it has none. Queues no deletion; the object is still listed.';
+
+DROP TRIGGER IF EXISTS wh_archive_manifest_moves_home_copy_trg ON __SCHEMA__.wh_archive_manifest;
+CREATE TRIGGER wh_archive_manifest_moves_home_copy_trg
+  AFTER UPDATE OF location_id, relative_path ON __SCHEMA__.wh_archive_manifest
+  FOR EACH ROW WHEN (OLD.location_id IS DISTINCT FROM NEW.location_id OR OLD.relative_path IS DISTINCT FROM NEW.relative_path)
+  EXECUTE FUNCTION __SCHEMA__._wh_move_archive_home_copy();
 
 -- <docs>fundamentals/events/archive-store#archive-replicas</docs>
 -- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchiveReplicaSqlTests.cs:RemovingAnObject_QueuesItsDeletionInEveryLocationThatHoldsACopy_InTheSameTransactionAsync</tests>

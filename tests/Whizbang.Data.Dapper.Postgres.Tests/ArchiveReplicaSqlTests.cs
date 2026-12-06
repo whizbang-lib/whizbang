@@ -104,6 +104,28 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AnObjectWhoseHomeChanges_MovesItsHomeCopy_AndHasNoneWithoutALocation_QueuingNothingAsync() {
+    var stream = await _archivedStreamAsync();
+    await using var connection = await _openAsync();
+    var first = await _locationAsync(connection, "first");
+    var second = await _locationAsync(connection, "second");
+    var replica = await _locationAsync(connection, "replica");
+    await _manifestRowAsync(connection, stream, 1, first, "a");
+    await connection.ExecuteAsync(
+      "INSERT INTO wh_archive_object_copies (stream_id, first_version, location_id, relative_path, sha256) VALUES (@stream, 1, @replica, 'a', @sha)",
+      new { stream, replica, sha = SHA });
+
+    await connection.ExecuteAsync("UPDATE wh_archive_manifest SET location_id = @second WHERE stream_id = @stream", new { stream, second });
+    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{second}|a|{SHA}|true", $"1|{replica}|a|{SHA}|true"])
+      .Because("the record says where the object's home is; its home copy follows, and a replica's copy stays");
+
+    await connection.ExecuteAsync("UPDATE wh_archive_manifest SET location_id = NULL WHERE stream_id = @stream", new { stream });
+    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{replica}|a|{SHA}|true"]);
+    await connection.ExecuteAsync("DELETE FROM wh_archive_locations WHERE location_id IN (@first, @second)", new { first, second });
+    await Assert.That(await _queuedAsync(connection, stream)).IsEmpty().Because("the object is still listed: nothing is deleted");
+  }
+
+  [Test]
   public async Task Backfill_RecordsEveryExistingObjectsHomeCopy_FromItsArchiveTime_AndRunsOnceAsync() {
     var stream = await _archivedStreamAsync();
     await using var connection = await _openAsync();
