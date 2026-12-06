@@ -22,19 +22,28 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <param name="ephemeralModeResolver">Resolves an event type's ephemeral mode, as the direct append does; null for none.</param>
 /// <docs>fundamentals/events/closing-the-books</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CloseBooksSqlTests.cs</tests>
-public sealed class EFCoreDirectAppendRowBuilder(JsonSerializerOptions jsonOptions, IEphemeralModeResolver? ephemeralModeResolver)
+public sealed class EFCoreDirectAppendRowBuilder(
+    JsonSerializerOptions jsonOptions, IEphemeralModeResolver? ephemeralModeResolver,
+    Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null)
     : IDirectAppendRowBuilder {
   private readonly JsonSerializerOptions _jsonOptions = jsonOptions ?? throw new ArgumentNullException(nameof(jsonOptions));
+  // #2850: resolves the keys of a protected payload before it is written; none refuses such a payload.
+  private readonly Whizbang.Core.DataProtection.ProtectedPayloadLeases _protectedPayloads =
+    protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
 
   /// <inheritdoc />
   public ValueTask<DirectAppendRow> BuildAsync<TMessage>(TMessage payload, CancellationToken cancellationToken = default) where TMessage : notnull {
     var envelope = EFCoreEventStoreRows.MinimalEnvelope(payload);
     var metadata = EFCoreEventStoreRows.MetadataOf(envelope);
+    string payloadJson;
+    using (_protectedPayloads.EnterForWrite(payload)) {
+      payloadJson = JsonSerializer.Serialize(payload, (JsonTypeInfo<TMessage>)_jsonOptions.GetTypeInfo(typeof(TMessage)));
+    }
     return ValueTask.FromResult(new DirectAppendRow(
       envelope.MessageId.Value,
       TypeNameFormatter.FormatClrTypeName(typeof(TMessage)),
       TypeNameFormatter.Format(typeof(TMessage)),
-      JsonSerializer.Serialize(payload, (JsonTypeInfo<TMessage>)_jsonOptions.GetTypeInfo(typeof(TMessage))),
+      payloadJson,
       JsonSerializer.Serialize(metadata, (JsonTypeInfo<EnvelopeMetadata>)_jsonOptions.GetTypeInfo(typeof(EnvelopeMetadata))),
       Scope: null,
       DirectAppendKind.Of(payload, ephemeralModeResolver)));
@@ -65,6 +74,8 @@ internal static class EFCoreEventStoreRows {
       Hops = envelope.Hops?.ToList() ?? [],
       // #1729: wh_append_event stamps a superseding event's key from the metadata it stores, and (#2124) its group.
       SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(envelope.Payload),
-      SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(envelope.Payload)
+      SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(envelope.Payload),
+      // #2850: wh_append_event copies a protected event's subjects ("ds") to the row.
+      SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(envelope.Payload)
     };
 }

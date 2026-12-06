@@ -460,6 +460,8 @@ public static partial class CompositeInboxFanout {
           // stored unkeyed, never reaped again, and the newest of its key by version.
           SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(payloads[i], wireTypeName, jsonOptions),
           SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payloads[i], wireTypeName),
+          // #2850: and the subjects of a protected child.
+          SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payloads[i], wireTypeName),
         },
         MessageType = wireTypeName,
         SourceServiceId = sourceServiceId,
@@ -579,6 +581,8 @@ public static partial class CompositeInboxFanout {
         // #2350: a superseding child keeps its key and group, as the dispatch path stamps them on a direct delivery.
         SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(inner),
         SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(inner),
+        // #2850: and the subjects of a protected child.
+        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(inner),
       },
       MessageType = messageTypeName,
       SourceServiceId = sourceServiceId,

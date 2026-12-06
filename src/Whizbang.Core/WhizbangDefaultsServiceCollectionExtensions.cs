@@ -41,10 +41,13 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // invocation path reads this pipeline, and an empty one (neither registered) is skipped without any per-message work.
     services.TryAddSingleton(sp => new Security.ReceptorInterceptorPipeline(
       sp.GetServices<Security.IReceptorInterceptor>(), sp.GetServices<Security.IReceptorAdmissionRecorder>()));
+    // #2850: the field cipher, the pipeline's key leases (none until a key store is registered) and the startup check
+    // that fails start for protected types with no key store.
+    DataProtection.DataProtectionServiceCollectionExtensions.AddProtectedPayloadDefaults(services);
     services.TryAddSingleton<Messaging.IEnvelopeSerializer>(sp =>
-      new Messaging.EnvelopeSerializer(sp.GetService<System.Text.Json.JsonSerializerOptions>()));
+      new Messaging.EnvelopeSerializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
     services.TryAddSingleton<Messaging.ILifecycleMessageDeserializer>(sp =>
-      new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>()));
+      new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
     // The perspective worker's completion default is the batched strategy sized from its retry
     // options, not the instant one: the instant strategy exists for tests and is never the default.
     services.TryAddSingleton<Workers.IPerspectiveCompletionStrategy>(sp => {

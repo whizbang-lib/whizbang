@@ -2066,6 +2066,11 @@ public partial class PerspectiveWorker(
     // Deserialize raw events into typed envelopes (AOT-safe). A row that cannot be read fails (#1983).
     var eventTypes = _eventTypeProvider.GetEventTypes();
     var rowErrors = new Dictionary<Guid, Exception>();
+    // #2850: the keys every protected row of the batch needs, resolved in one call and held for the read, so the store's own
+    // per-row entry finds each one cached.
+    await using var keys = await (scope.ServiceProvider.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>()
+      ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None)
+      .PrefetchForStreamEventsAsync(rowsToParse, eventTypes, cancellationToken).ConfigureAwait(false);
     var typedEvents = _deserializeDrainRows(eventStore, rowsToParse, eventTypes, rowErrors);
     await _failUnreadableDrainRowsAsync(
       rowsToParse, typedEvents, eventTypes, rowErrors,

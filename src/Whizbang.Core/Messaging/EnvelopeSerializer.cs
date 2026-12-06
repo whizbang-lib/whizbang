@@ -19,8 +19,12 @@ namespace Whizbang.Core.Messaging;
 /// <param name="jsonOptions">The host's JSON serializer options. Every call uses them with every registered
 /// context behind their resolver, so a host whose options chain only some contexts still writes and
 /// reads what the transport can (#939). If null, the registry alone.</param>
-public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null) : IEnvelopeSerializer {
+/// <param name="protectedPayloads">Resolves the keys of a payload with protected members (#2850); without it such a payload
+/// is refused, never written in plaintext.</param>
+public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null)
+  : IEnvelopeSerializer {
   private readonly JsonSerializerOptions? _hostOptions = jsonOptions;
+  private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads = protectedPayloads ?? DataProtection.ProtectedPayloadLeases.None;
 
   private JsonSerializerOptions _jsonOptions() => Serialization.JsonContextRegistry.WithCompleteChain(_hostOptions);
 
@@ -60,7 +64,11 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
     var payloadTypeInfo = _jsonOptions().GetTypeInfo(payloadType);
 
     // Serialize the payload to JsonElement
-    var payloadJson = JsonSerializer.SerializeToElement(payload, payloadTypeInfo);
+    // #2850: a protected payload is sealed under its keys, resolved here for every path that stores or sends an envelope.
+    JsonElement payloadJson;
+    using (_protectedPayloads.EnterForWrite(payload)) {
+      payloadJson = JsonSerializer.SerializeToElement(payload, payloadTypeInfo);
+    }
 
     // Create the JsonElement envelope with proper property structure
     var jsonEnvelope = new MessageEnvelope<JsonElement> {
@@ -120,6 +128,7 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
         "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
       );
 
+    using var keys = _protectedPayloads.EnterForRead(jsonTypeInfo.Type, jsonElement);
     var message = jsonElement.Deserialize(jsonTypeInfo)
       ?? throw new InvalidOperationException(
         $"Deserialization of type '{messageTypeName}' returned null. " +

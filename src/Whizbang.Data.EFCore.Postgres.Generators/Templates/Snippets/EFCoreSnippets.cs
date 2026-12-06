@@ -183,7 +183,9 @@ __PHYSICAL_FIELD_CONFIGS__
         // #1546: an appended event's kind is the one the dispatch path stamps, [Ephemeral] on a type included.
         sp.GetService<global::Whizbang.Core.IEphemeralModeResolver>(),
         // #2528: the time-ordering check for appended event ids, with the configured severity.
-        sp.GetService<global::Whizbang.Core.Validation.GuidOrderingValidator>()
+        sp.GetService<global::Whizbang.Core.Validation.GuidOrderingValidator>(),
+        // #2850: the keys of protected payloads, resolved before each is written or read.
+        sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>()
       );
     });
     services.AddScoped<global::Whizbang.Core.Messaging.IWorkCoordinator, global::Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator<__DBCONTEXT_FQN__>>();

@@ -883,6 +883,9 @@ public abstract partial class Dispatcher(
   private readonly ITrackedEventTypeRegistry? _trackedEventTypeRegistry = trackedEventTypeRegistry ?? serviceProvider.GetService<ITrackedEventTypeRegistry>();
   // Resolve from service provider if not injected (for backwards compatibility with generated code)
   private readonly IEnvelopeSerializer? _envelopeSerializer = envelopeSerializer ?? serviceProvider.GetService<IEnvelopeSerializer>();
+  // #2850: resolves the keys of a protected payload before the runtime-typed path serializes it.
+  private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads =
+    serviceProvider.GetService<DataProtection.ProtectedPayloadLeases>() ?? DataProtection.ProtectedPayloadLeases.None;
   // Resolve from service provider if not injected (for backwards compatibility with generated code)
   private readonly IEnvelopeRegistry? _envelopeRegistry = envelopeRegistry ?? serviceProvider.GetService<IEnvelopeRegistry>();
   // Ephemeral-mode resolver: stamps EventFlags.Ephemeral for [Ephemeral] events so the emit chain
@@ -5152,7 +5155,13 @@ public abstract partial class Dispatcher(
       // Serialize and create envelope
       // Marked as the typed path marks a copy: handled here only when the decision ran it here, deferred
       // when its local handling waits for the schedule (#1410 follow-up)
-      var jsonEnvelope = _serializeToJsonEnvelope(eventData, eventType, messageId, _outboxCopyDispatchContext());
+      // #2850: a protected payload is sealed under its keys, resolved (created on first use) before it is serialized.
+      MessageEnvelope<JsonElement> jsonEnvelope;
+      await using (var keys = await _protectedPayloads.AcquireForWriteAsync(eventData).ConfigureAwait(false)) {
+        using (keys.Enter()) {
+          jsonEnvelope = _serializeToJsonEnvelope(eventData, eventType, messageId, _outboxCopyDispatchContext());
+        }
+      }
       // Priority step 1: a cascade emission is declared like any other send; the ambient parent supplies inheritance,
       // and an explicit number on the options is kept.
       _stampExplicitPriority(jsonEnvelope, priority);
@@ -5311,7 +5320,9 @@ public abstract partial class Dispatcher(
         EphemeralTtlSeconds = Whizbang.Core.Messaging.EphemeralTtlDeriver.Derive(eventData, ephemeralModeResolver),
         // #1729: the key the emit chain stamps on a superseding event, and (#2124) the group it supersedes within.
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(eventData),
-        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(eventData)
+        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(eventData),
+        // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(eventData)
       },
 #pragma warning disable RS0030 // versioned on purpose: an envelope type a receiver resolves the envelope from (#2267)
       EnvelopeType = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(TypeNameFormatter.AssemblyQualifiedName(eventType)),
@@ -6654,7 +6665,9 @@ public abstract partial class Dispatcher(
         EphemeralTtlSeconds = Whizbang.Core.Messaging.EphemeralTtlDeriver.Derive(payload, _ephemeralModeResolver),
         // #1729: the key the emit chain stamps on a superseding event, and (#2124) the group it supersedes within.
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(payload),
-        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload)
+        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload),
+        // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload)
       },
       EnvelopeType = serialized.EnvelopeType,
       StreamId = streamId,

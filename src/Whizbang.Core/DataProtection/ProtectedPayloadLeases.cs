@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Core.DataProtection;
 
@@ -78,6 +79,87 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache = null, IFiel
     return await AcquireForReadAsync([(type, document.RootElement)], cancellationToken).ConfigureAwait(false);
   }
 
+  /// <summary>
+  /// Enters the keys writing <paramref name="payload"/> needs for the synchronous serializer call that follows: the entry
+  /// the envelope serializer and the event stores use. A cache hit completes at once; a miss waits for the key store.
+  /// </summary>
+  /// <param name="payload">The typed payload about to be serialized.</param>
+  /// <returns>Dispose it right after the serializer call; for a payload with nothing protected it does nothing.</returns>
+  public IDisposable EnterForWrite(object? payload) =>
+    payload is null || !ProtectedTypes.IsProtected(payload.GetType())
+      ? NoScope.Instance
+      : _entered(AcquireForWriteAsync(payload));
+
+  /// <summary>Enters the keys reading one stored or received payload needs, for the synchronous deserializer call that follows.</summary>
+  /// <param name="type">The payload's type, or null when unresolved.</param>
+  /// <param name="payloadJson">The payload's JSON text.</param>
+  /// <returns>Dispose it right after the deserializer call.</returns>
+  public IDisposable EnterForRead(Type? type, string payloadJson) =>
+    type is null || !ProtectedTypes.IsProtected(type) ? NoScope.Instance : _entered(AcquireForReadAsync(type, payloadJson));
+
+  /// <summary>Enters the keys reading one stored or received payload needs, for the synchronous deserializer call that follows.</summary>
+  /// <param name="type">The payload's type, or null when unresolved.</param>
+  /// <param name="payload">The payload as JSON.</param>
+  /// <returns>Dispose it right after the deserializer call.</returns>
+  public IDisposable EnterForRead(Type? type, JsonElement payload) =>
+    type is null || !ProtectedTypes.IsProtected(type) ? NoScope.Instance : _entered(AcquireForReadAsync([(type, payload)]));
+
+  /// <summary>
+  /// Resolves, in one call, the keys reading a batch of fetched stream events needs: the perspective drain's prefetch, so
+  /// the event store's own per-row entry finds every key cached.
+  /// </summary>
+  /// <param name="rows">The fetched rows.</param>
+  /// <param name="eventTypes">The event types the reader knows, which resolve each row's stored type name.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The lease; enter it around the deserialization and dispose it after.</returns>
+  public async ValueTask<ProtectedPayloadLease> AcquireForStreamEventsAsync(
+    IReadOnlyList<Messaging.StreamEventData> rows, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(rows);
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    var typeMap = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
+    var parsed = new List<JsonDocument>();
+    try {
+      var payloads = new List<(Type?, JsonElement)>();
+      foreach (var row in rows) {
+        // Only a protected type's body is parsed: its subject ids are read from it.
+        if (EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out var type) && ProtectedTypes.IsProtected(type)) {
+          var document = JsonDocument.Parse(row.EventData);
+          parsed.Add(document);
+          payloads.Add((type, document.RootElement));
+        }
+      }
+      return await AcquireForReadAsync(payloads, cancellationToken).ConfigureAwait(false);
+    } finally {
+      foreach (var document in parsed) {
+        document.Dispose();
+      }
+    }
+  }
+
+  /// <summary>
+  /// The perspective drain's prefetch: <see cref="AcquireForStreamEventsAsync"/> when a key store is registered, and nothing
+  /// otherwise, so a protected row with no key store fails on its own when it is read, not the batch it arrived in.
+  /// </summary>
+  /// <param name="rows">The fetched rows.</param>
+  /// <param name="eventTypes">The event types the reader knows.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The lease to hold while the rows are read.</returns>
+  public ValueTask<ProtectedPayloadLease> PrefetchForStreamEventsAsync(
+      IReadOnlyList<Messaging.StreamEventData> rows, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) =>
+    _cache is null || !ProtectedTypes.Any
+      ? ValueTask.FromResult(ProtectedPayloadLease.None)
+      : AcquireForStreamEventsAsync(rows, eventTypes, cancellationToken);
+
+  // A lease entered for the synchronous serializer call that follows. The pipeline's serializers are synchronous, so a key
+  // that is not cached is waited for here; the dispatcher and the drain resolve keys ahead, so this is usually a cache hit,
+  // which completes at once.
+  private static EnteredLease _entered(ValueTask<ProtectedPayloadLease> pending) {
+#pragma warning disable VSTHRD002, S4462 // a synchronous serializer cannot await: a cache hit has completed already
+    var lease = pending.AsTask().GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002, S4462
+    return new EnteredLease(lease, lease.Enter());
+  }
+
   // The cache, or the refusal naming the protected type when the service registers no key store.
   private ISubjectKeyCache _cacheFor(Type type) =>
     _cache ?? throw new ProtectedDataException(
@@ -92,7 +174,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache = null, IFiel
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedPayloadLeasesTests.cs</tests>
-public sealed class ProtectedPayloadLease : IAsyncDisposable {
+public sealed class ProtectedPayloadLease : IAsyncDisposable, IDisposable {
   /// <summary>The lease of a payload with nothing protected: entering and disposing it do nothing.</summary>
   public static ProtectedPayloadLease None { get; } = new(null, null);
 
@@ -111,11 +193,23 @@ public sealed class ProtectedPayloadLease : IAsyncDisposable {
   /// <inheritdoc />
   public ValueTask DisposeAsync() => _lease?.DisposeAsync() ?? ValueTask.CompletedTask;
 
-  private sealed class NoScope : IDisposable {
-    public static readonly NoScope Instance = new();
+  /// <inheritdoc />
+  public void Dispose() => _lease?.Dispose();
+}
 
-    public void Dispose() {
-      // Nothing was entered.
-    }
+/// <summary>A lease entered for one synchronous serializer call; disposing exits the scope, then releases the hold.</summary>
+internal sealed class EnteredLease(ProtectedPayloadLease lease, IDisposable scope) : IDisposable {
+  public void Dispose() {
+    scope.Dispose();
+    lease.Dispose();
+  }
+}
+
+/// <summary>The scope of a payload with nothing protected.</summary>
+internal sealed class NoScope : IDisposable {
+  public static readonly NoScope Instance = new();
+
+  public void Dispose() {
+    // Nothing was entered.
   }
 }
