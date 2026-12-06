@@ -194,7 +194,7 @@ public class InMemoryConsumerDirectoryStoreTests {
     await Assert.That(async () => await store.RegisterInstanceKeepSetAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
     await Assert.That(async () => await store.RecordEntryAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
     // Without a liveness test every registered instance is live (one process).
-    var single = new InMemoryConsumerDirectoryStore(TimeProvider.System);
+    var single = new InMemoryConsumerDirectoryStore(new FakeTimeProvider());
     await single.RegisterInstanceKeepSetAsync(_instance(_a, 1, "A, X"), CancellationToken.None);
     await Assert.That((await single.BuildServiceKeepSetAsync("orders", _dwell, CancellationToken.None)).KeepSet.Types).IsEquivalentTo(["A, X"]);
   }

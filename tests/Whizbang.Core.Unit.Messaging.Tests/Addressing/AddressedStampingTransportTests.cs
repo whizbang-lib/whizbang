@@ -219,7 +219,7 @@ public class AddressedStampingTransportTests {
   public async Task TheSender_AddressesEachMessage_OnTheControlTopic_InItsSendersSessionAsync() {
     var inner = new RecordingTransport();
     var sender = new AddressedDeliveryTransportSender(inner, new EnvelopeSerializer(),
-      new ServiceInstanceProvider(Guid.NewGuid(), "orders", "host", 1), TimeProvider.System);
+      new ServiceInstanceProvider(Guid.NewGuid(), "orders", "host", 1), new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
 
     await sender.SendAsync(new AddressedDeliveryHello { StreamId = AddressedDeliveryControlTopic.StreamFor("orders"), Sender = "orders", KeepSetHash = "h" },
       CancellationToken.None);

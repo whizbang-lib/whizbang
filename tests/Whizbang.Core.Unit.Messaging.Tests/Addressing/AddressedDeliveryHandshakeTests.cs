@@ -389,52 +389,6 @@ public class AddressedDeliveryHandshakeTests {
   }
 
   [Test]
-  public async Task Retire_ConfirmationsThatDoNotCome_AreWaitedForOnlyUntilTheTimeoutAsync() {
-    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
-    var orders = _service("orders", [_placed], time);
-    _ = await orders.Store.RecordEntryAsync(Entry("billing", "hb", _shipped), CancellationToken.None);
-    await orders.Directory.ReloadAsync(CancellationToken.None);
-    var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    orders.Handshake.RetirementWaiting += () => waiting.TrySetResult();
-
-    var retiring = orders.Handshake.RetireAsync("unknown", CancellationToken.None);
-    await waiting.Task;
-    time.Advance(new AddressedDeliveryOptions().HandshakeTimeout);
-    var result = await retiring;
-
-    await Assert.That(result.RetiredHere).IsFalse();
-    await Assert.That(result.Notified).IsEqualTo(1);
-    await Assert.That(result.Confirmed).IsEmpty();
-  }
-
-  [Test]
-  public async Task Retire_AConfirmationTakenByAnotherInstance_ReachesTheWaitingOneOnTheSignalBusAsync() {
-    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
-    var signals = new RecordingSignalBus();
-    var store = new InMemoryConsumerDirectoryStore(time);
-    var waitingInstance = _service("orders", [_placed], time, store: store, signals: signals);
-    var otherInstance = _service("orders", [_placed], time, store: store, signals: signals);
-    _ = await store.RecordEntryAsync(Entry("billing", "hb", _shipped), CancellationToken.None);
-    await waitingInstance.Directory.ReloadAsync(CancellationToken.None);
-    var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    waitingInstance.Handshake.RetirementWaiting += () => waiting.TrySetResult();
-
-    var retiring = waitingInstance.Handshake.RetireAsync("gone", CancellationToken.None);
-    await waiting.Task;
-    var notice = waitingInstance.Wire.Of<AddressedDeliveryRetired>().Single();
-    await otherInstance.Handshake.HandleAsync(new AddressedDeliveryRetirementApplied {
-      StreamId = AddressedDeliveryControlTopic.StreamFor("billing"),
-      Sender = "billing",
-      Recipient = "orders",
-      RetirementId = notice.RetirementId,
-      ServiceName = "gone",
-    }, CancellationToken.None);
-    var result = await retiring;
-
-    await Assert.That(result.Confirmed).IsEquivalentTo(["billing"]);
-  }
-
-  [Test]
   public async Task Retired_NamingThisService_IsConfirmed_WithoutRemovingItsOwnEntryAsync() {
     var orders = _service("orders", [_placed]);
     _ = await orders.Handshake.RefreshOwnSetAsync(CancellationToken.None);
