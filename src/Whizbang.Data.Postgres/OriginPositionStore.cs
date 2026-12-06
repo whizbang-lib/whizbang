@@ -171,8 +171,22 @@ public sealed class OriginPositionStore {
   /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>One lookup per distinct id looked up.</returns>
-  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) =>
-    PositionsOfAsync(eventIds, catalog: null, cancellationToken);
+  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
+    var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
+    var lookups = new List<OriginPositionLookup>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
+        reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
+        reader.IsDBNull(5) ? null : reader.GetGuid(5)));
+    }
+    return lookups;
+  }
 
   /// <summary>
   /// The origin's side: what it can say about each asked event (<c>wh_origin_positions_of</c>), and, for an asked id it
@@ -189,26 +203,13 @@ public sealed class OriginPositionStore {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.cs:PositionsOf_AnswersALegacyChildId_WithTheChildsPositionAsync</tests>
   public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
       CancellationToken cancellationToken) {
-    ArgumentNullException.ThrowIfNull(eventIds);
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    var lookups = new List<OriginPositionLookup>();
-    await using (var command = new NpgsqlCommand(
-      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection)) {
-      var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
-      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
-      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
-          reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-          reader.IsDBNull(5) ? null : reader.GetGuid(5)));
-      }
-    }
+    var lookups = await PositionsOfAsync(eventIds, cancellationToken).ConfigureAwait(false);
     var unknown = lookups.Where(l => l.State == "unknown").Select(l => l.EventId).ToArray();
     if (catalog is null || unknown.Length == 0) {
       return lookups;
     }
     var matches = LegacyCompositeChildIds.Match(unknown,
-      await _legacyCandidatesAsync(connection, unknown, cancellationToken).ConfigureAwait(false),
+      await _legacyCandidatesAsync(unknown, cancellationToken).ConfigureAwait(false),
       LegacyCompositeChildIds.LegacyTypeNames(catalog));
     return [.. lookups.Select(l => matches.TryGetValue(l.EventId, out var child)
       ? new OriginPositionLookup(l.EventId, child.State, child.CommitSequence, child.TenantScope, child.EventType, child.StreamId)
@@ -216,8 +217,8 @@ public sealed class OriginPositionStore {
   }
 
   // #2868: the events this service wrote under each unknown id's composite, before the legacy boundary.
-  private async Task<List<LegacyChildCandidate>> _legacyCandidatesAsync(NpgsqlConnection connection, Guid[] unknown,
-      CancellationToken cancellationToken) {
+  private async Task<List<LegacyChildCandidate>> _legacyCandidatesAsync(Guid[] unknown, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
       $"SELECT event_id, causation_id, event_type, state, commit_sequence, tenant_scope, stream_id FROM {_prefix}wh_legacy_composite_child_candidates($1, $2)",
       connection);

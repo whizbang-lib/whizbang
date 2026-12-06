@@ -89,12 +89,15 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
     var composite = TrackedGuid.New().Value;
     var stream = TrackedGuid.New().Value;
     var copy = await _writeAsync(conn, _originCopy(composite, 1), composite, stream, 1);
+    _ = await _writeAsync(conn, _originCopy(composite, 2), composite, stream, 2, stamped: false, scoped: false);
+    _ = await _writeAsync(conn, _originCopy(composite, 3), composite, stream, 3, body: false);
     await _execAsync(conn, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     var store = new OriginPositionStore(_connection());
     var asked = _legacy(composite, 1);
     var never = TrackedGuid.New().Value;
 
-    var answer = await store.PositionsOfAsync([asked, copy, never], new Catalog(typeof(string)), CancellationToken.None);
+    var answer = await store.PositionsOfAsync([asked, copy, never, _legacy(composite, 2), _legacy(composite, 3)],
+      new Catalog(typeof(string)), CancellationToken.None);
     var allKnown = await store.PositionsOfAsync([copy], new Catalog(typeof(string)), CancellationToken.None);
     var withoutCatalog = await store.PositionsOfAsync([asked], CancellationToken.None);
 
@@ -104,6 +107,11 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
       .Because("the asked id is the child's pre-#2266 id, so it is answered with the origin's copy of that child");
     await Assert.That(answer.Single(l => l.EventId == copy).CommitSequence).IsEqualTo(sequence);
     await Assert.That(answer.Single(l => l.EventId == never).State).IsEqualTo("unknown");
+    await Assert.That(answer.Single(l => l.EventId == _legacy(composite, 2)))
+      .IsEqualTo(new OriginPositionLookup(_legacy(composite, 2), "unstamped", null, null, STORED, stream))
+      .Because("a copy not stamped yet is answered so, and asked again");
+    await Assert.That(answer.Single(l => l.EventId == _legacy(composite, 3)).State).IsEqualTo("unknown")
+      .Because("a copy with no stored first hop names no composite, so nothing can be recomputed from it");
     await Assert.That(allKnown.Single().State).IsEqualTo("positioned");
     await Assert.That(withoutCatalog.Single().State).IsEqualTo("unknown").Because("without the types nothing can be recomputed");
   }
@@ -135,13 +143,15 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
     });
 
   private static async Task<Guid> _writeAsync(NpgsqlConnection conn, Guid id, Guid composite, Guid stream, int version,
-      Guid? origin = null, string createdAt = "NOW() - INTERVAL '1 hour'") {
+      Guid? origin = null, string createdAt = "NOW() - INTERVAL '1 hour'", bool stamped = true, bool scoped = true, bool body = true) {
+    var scope = scoped ? "jsonb_build_object('t', 'tenant-a')" : "NULL";
+    var sequence = stamped ? "nextval('wh_commit_seq')" : "NULL";
+    var bodyRow = body ? "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}'::jsonb, @meta::jsonb);" : string.Empty;
     await _execAsync(conn, $"""
       INSERT INTO wh_event_store
         (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, created_at, origin_service_id)
-      VALUES (@id, @stream, @stream, 'Thing', @type, jsonb_build_object('t', 'tenant-a'), @version, nextval('wh_commit_seq'),
-              {createdAt}, @origin);
-      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{"{}"}'::jsonb, @meta::jsonb);
+      VALUES (@id, @stream, @stream, 'Thing', @type, {scope}, @version, {sequence}, {createdAt}, @origin);
+      {bodyRow}
       """, ("id", id), ("stream", stream), ("type", STORED), ("version", version), ("origin", (object?)origin ?? DBNull.Value),
       ("meta", _metadata(composite)));
     return id;

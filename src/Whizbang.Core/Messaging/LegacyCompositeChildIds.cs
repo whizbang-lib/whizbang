@@ -94,7 +94,7 @@ internal static class LegacyCompositeChildIds {
       .GroupBy(c => c.CausationId!.Value);
     foreach (var composite in children) {
       var saturated = 0;
-      foreach (var child in composite.OrderBy(c => c.CommitSequence ?? long.MaxValue).ThenBy(c => c.EventId)) {
+      foreach (var child in composite.OrderBy(c => c.CommitSequence ?? long.MaxValue)) {
         var field = _ordinalField(child.EventId);
         var ordinal = field < SATURATED_ORDINAL ? field : SATURATED_ORDINAL + saturated++;
         if (legacyTypeName(child.EventType) is { } name) {
