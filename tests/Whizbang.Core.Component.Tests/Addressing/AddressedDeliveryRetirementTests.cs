@@ -21,8 +21,8 @@ namespace Whizbang.Core.Tests.Addressing;
 /// </summary>
 [Category("Addressing")]
 public class AddressedDeliveryRetirementTests {
-  private const string _placed = "Whizbang.Core.Tests.Addressing.RetirementProbePlaced, Whizbang.Core.Component.Tests";
-  private const string _shipped = "Whizbang.Core.Tests.Addressing.RetirementProbeShipped, Whizbang.Core.Component.Tests";
+  private const string PLACED = "Whizbang.Core.Tests.Addressing.RetirementProbePlaced, Whizbang.Core.Component.Tests";
+  private const string SHIPPED = "Whizbang.Core.Tests.Addressing.RetirementProbeShipped, Whizbang.Core.Component.Tests";
 
   /// <summary>Records what a service sends; delivers nothing.</summary>
   private sealed class Recorder : IAddressedDeliverySender {
@@ -54,7 +54,7 @@ public class AddressedDeliveryRetirementTests {
     var directory = new ConsumerDirectory(store, options, time, NullMessageTypeCatalog.Instance, metrics, NullLogger<ConsumerDirectory>.Instance);
     var wire = new Recorder();
     var handshake = new AddressedDeliveryHandshake(directory, store, wire, new ServiceInstanceProvider(Guid.NewGuid(), name, "host", 1),
-      () => KeepSet.Create([_placed], []), signals, options, time, metrics, NullLogger<AddressedDeliveryHandshake>.Instance);
+      () => KeepSet.Create([PLACED], []), signals, options, time, metrics, NullLogger<AddressedDeliveryHandshake>.Instance);
     return new Svc { Handshake = handshake, Directory = directory, Wire = wire };
   }
 
@@ -66,7 +66,7 @@ public class AddressedDeliveryRetirementTests {
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     var store = new InMemoryConsumerDirectoryStore(time);
     var orders = _service("orders", time, store, NullSignalBus.Instance);
-    _ = await store.RecordEntryAsync(_entry("billing", "hb", _shipped), CancellationToken.None);
+    _ = await store.RecordEntryAsync(_entry("billing", "hb", SHIPPED), CancellationToken.None);
     await orders.Directory.ReloadAsync(CancellationToken.None);
     var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     orders.Handshake.RetirementWaiting += () => waiting.TrySetResult();
@@ -88,7 +88,7 @@ public class AddressedDeliveryRetirementTests {
     var store = new InMemoryConsumerDirectoryStore(time);
     var waitingInstance = _service("orders", time, store, signals);
     var otherInstance = _service("orders", time, store, signals);
-    _ = await store.RecordEntryAsync(_entry("billing", "hb", _shipped), CancellationToken.None);
+    _ = await store.RecordEntryAsync(_entry("billing", "hb", SHIPPED), CancellationToken.None);
     await waitingInstance.Directory.ReloadAsync(CancellationToken.None);
     var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     waitingInstance.Handshake.RetirementWaiting += () => waiting.TrySetResult();
@@ -97,8 +97,13 @@ public class AddressedDeliveryRetirementTests {
     await waiting.Task;
     var notice = waitingInstance.Wire.Of<AddressedDeliveryRetired>().Single();
     await otherInstance.Handshake.HandleAsync(new AddressedDeliveryRetirementApplied {
-      StreamId = AddressedDeliveryControlTopic.StreamFor("billing"), Sender = "billing", Recipient = "orders",
-      RetirementId = notice.RetirementId, ServiceName = "gone", ProtocolMin = 1, ProtocolMax = 1,
+      StreamId = AddressedDeliveryControlTopic.StreamFor("billing"),
+      Sender = "billing",
+      Recipient = "orders",
+      RetirementId = notice.RetirementId,
+      ServiceName = "gone",
+      ProtocolMin = 1,
+      ProtocolMax = 1,
     }, CancellationToken.None);
     var result = await retiring;
 
@@ -110,7 +115,7 @@ public class AddressedDeliveryRetirementTests {
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     var store = new InMemoryConsumerDirectoryStore(time);
     var orders = _service("orders", time, store, NullSignalBus.Instance);
-    _ = await store.RecordEntryAsync(_entry("billing", "hb", _shipped), CancellationToken.None);
+    _ = await store.RecordEntryAsync(_entry("billing", "hb", SHIPPED), CancellationToken.None);
     await orders.Directory.ReloadAsync(CancellationToken.None);
     var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     orders.Handshake.RetirementWaiting += () => waiting.TrySetResult();
