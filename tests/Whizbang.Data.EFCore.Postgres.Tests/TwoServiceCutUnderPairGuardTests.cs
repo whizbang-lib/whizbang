@@ -91,8 +91,8 @@ public class TwoServiceCutUnderPairGuardTests : EFCoreTestBase {
         .Because("the purge carried its digest, so the compare reads no loss in the purged stream and nothing returns");
     }
     await Assert.That(h.Tally().Restored).IsEqualTo(1).Because("only the lost event is stored again");
-    await Assert.That(h.ConsumerGuard.Pairs.All(p => p.HaltedSince is null)).IsTrue();
-    await Assert.That(h.OriginGuard.Pairs.All(p => p.HaltedSince is null)).IsTrue();
+    await Assert.That(h.ConsumerGuard.GetPairs().All(p => p.HaltedSince is null)).IsTrue();
+    await Assert.That(h.OriginGuard.GetPairs().All(p => p.HaltedSince is null)).IsTrue();
   }
 
   [Test]
@@ -123,9 +123,9 @@ public class TwoServiceCutUnderPairGuardTests : EFCoreTestBase {
     await Assert.That(h.Tally()).IsEqualTo(new TwoServiceTally(0, 0, 0, 0))
       .Because("a pair that counts two ways compares, reports, requests and redelivers nothing");
     await Assert.That(await h.ConsumerHoldsAsync(seeded.Lost)).IsFalse();
-    var origin = h.OriginGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
+    var origin = h.OriginGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
     await Assert.That(origin.Verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion);
-    var consumer = h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
+    var consumer = h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
     await Assert.That(consumer.Verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion)
       .Because("the origin answers a halted pair with its own rules, so the consumer halts for the same reason");
 

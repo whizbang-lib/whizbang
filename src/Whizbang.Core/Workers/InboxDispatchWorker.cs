@@ -997,7 +997,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     try {
       var claims = await coordinator.GetIntegrityDomainClaimsAsync(ct).ConfigureAwait(false);
       var ownership = new IntegrityDomainOwnership(claims);
-      if (ownership.Owners.Count == 0) {
+      if (ownership.GetOwners().Count == 0) {
         return null;
       }
       var ownedDomains = scopeProvider.GetOptionsValue<RoutingOptions>()?.OwnedDomains ?? new HashSet<string>();

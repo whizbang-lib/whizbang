@@ -113,11 +113,9 @@ public static class ServiceRegistrationCallbacks {
       }
     }
 
-    public (string? Assembly, TCallback Callback)[] Entries {
-      get {
-        lock (gate) {
-          return [.. _entries];
-        }
+    public (string? Assembly, TCallback Callback)[] GetEntries() {
+      lock (gate) {
+        return [.. _entries];
       }
     }
 
@@ -151,7 +149,7 @@ public static class ServiceRegistrationCallbacks {
 
   /// <summary>Test-only: snapshot the accumulated dispatcher registrations for save/restore.</summary>
   internal static IReadOnlyList<Action<IServiceCollection>> SnapshotDispatcherRegistrations() =>
-    [.. _dispatcher.Entries.Select(e => e.Callback)];
+    [.. _dispatcher.GetEntries().Select(e => e.Callback)];
 
   /// <summary>Test-only: restore a previously snapshotted dispatcher registration set.</summary>
   internal static void RestoreDispatcherRegistrations(IReadOnlyList<Action<IServiceCollection>> snapshot) =>
@@ -191,7 +189,7 @@ public static class ServiceRegistrationCallbacks {
 
   /// <summary>Test-only: snapshot the accumulated catalog registrations for save/restore.</summary>
   internal static IReadOnlyList<Action<IServiceCollection>> SnapshotMessageTypeCatalogRegistrations() =>
-    [.. _messageTypeCatalog.Entries.Select(e => e.Callback)];
+    [.. _messageTypeCatalog.GetEntries().Select(e => e.Callback)];
 
   /// <summary>Test-only: restore a previously snapshotted registration set.</summary>
   internal static void RestoreMessageTypeCatalogRegistrations(IReadOnlyList<Action<IServiceCollection>> snapshot) =>
@@ -218,7 +216,7 @@ public static class ServiceRegistrationCallbacks {
     services.AddSingleton<IMessageTypeCatalog>(sp => {
       var scope = sp.GetService<ServiceAssemblyScope>() ?? ServiceAssemblyScope.Unscoped;
       var probe = new ServiceCollection();
-      foreach (var (_, register) in _messageTypeCatalog.Entries.Where(e => scope.Includes(e.Assembly))) {
+      foreach (var (_, register) in _messageTypeCatalog.GetEntries().Where(e => scope.Includes(e.Assembly))) {
         register(probe);
       }
       using var probeProvider = probe.BuildServiceProvider();
@@ -273,14 +271,13 @@ public static class ServiceRegistrationCallbacks {
     }
   }
 
-  /// <summary>The storage providers whose packages are loaded, by name, in order.</summary>
+  /// <summary>The storage providers whose packages are loaded, by name, in order, as a new snapshot on each call.</summary>
+  /// <returns>A snapshot of the loaded storage provider names.</returns>
   /// <docs>fundamentals/storage/azure-blob#startup-report</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Configuration/StorageProviderTurnkeyTests.cs</tests>
-  public static IReadOnlyList<string> StorageProviders {
-    get {
-      lock (_lock) {
-        return [.. _storageProviders.Keys.Order(StringComparer.Ordinal)];
-      }
+  public static IReadOnlyList<string> GetStorageProviders() {
+    lock (_lock) {
+      return [.. _storageProviders.Keys.Order(StringComparer.Ordinal)];
     }
   }
 
@@ -466,14 +463,14 @@ public static class ServiceRegistrationCallbacks {
   /// <summary>Every included callback, in the order the slots have always been replayed.</summary>
   private static List<(Delegate Key, Action<IServiceCollection> Run)> _steps(ServiceAssemblyScope scope, ServiceRegistrationOptions options) {
     var steps = new List<(Delegate Key, Action<IServiceCollection> Run)>();
-    foreach (var (_, callback) in _lensServices.Entries.Where(e => scope.Includes(e.Assembly))) {
+    foreach (var (_, callback) in _lensServices.GetEntries().Where(e => scope.Includes(e.Assembly))) {
       steps.Add((callback, services => callback(services, options)));
     }
-    foreach (var (_, callback) in _perspectiveServices.Entries.Where(e => scope.Includes(e.Assembly))) {
+    foreach (var (_, callback) in _perspectiveServices.GetEntries().Where(e => scope.Includes(e.Assembly))) {
       steps.Add((callback, services => callback(services, options)));
     }
     foreach (var slot in (AccumulatedCallbacks<Action<IServiceCollection>>[])[_dispatcher, _rawReceptors, _pinnedIdRegistry, _collectiveApplyRegistry, _perspectiveFanOutRegistry]) {
-      foreach (var (_, callback) in slot.Entries.Where(e => scope.Includes(e.Assembly))) {
+      foreach (var (_, callback) in slot.GetEntries().Where(e => scope.Includes(e.Assembly))) {
         steps.Add((callback, callback));
       }
     }
@@ -514,14 +511,14 @@ public static class ServiceRegistrationCallbacks {
   /// </summary>
   internal static IDisposable ReplaceForTesting() {
     lock (_lock) {
-      var lens = _lensServices.Entries;
-      var perspective = _perspectiveServices.Entries;
-      var dispatcher = _dispatcher.Entries;
-      var raw = _rawReceptors.Entries;
-      var pinned = _pinnedIdRegistry.Entries;
-      var collective = _collectiveApplyRegistry.Entries;
-      var fanOut = _perspectiveFanOutRegistry.Entries;
-      var catalog = _messageTypeCatalog.Entries;
+      var lens = _lensServices.GetEntries();
+      var perspective = _perspectiveServices.GetEntries();
+      var dispatcher = _dispatcher.GetEntries();
+      var raw = _rawReceptors.GetEntries();
+      var pinned = _pinnedIdRegistry.GetEntries();
+      var collective = _collectiveApplyRegistry.GetEntries();
+      var fanOut = _perspectiveFanOutRegistry.GetEntries();
+      var catalog = _messageTypeCatalog.GetEntries();
       Reset();
       return new SlotRestore(() => {
         _lensServices.Restore(lens);

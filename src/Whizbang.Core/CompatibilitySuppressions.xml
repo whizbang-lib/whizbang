@@ -25,6 +25,12 @@
      because a held child's stored first hop wins over the namespace's owner, so MisattributedOrigin.ForBundle returns a
      lookup by child id and wire type (and takes the held children's first-hop origins), and CompositeInboxFanout.TryExpand
      takes that lookup. Upgrade note in changelog.d/2867.md. -->
+<!-- #2869 (2026-12-06, pre-1.0 break under the owner's standing rule): properties that built a new collection on every
+     read became Get methods, so a caller can see that each call takes a snapshot (SonarCloud S2365):
+     IntegrityDomainOwnership.Owners and ConflictedDomains, IntegrityPairGuard.Pairs and
+     IWhizbangRunController.HaltedReasons (and WhizbangRunController's) are now GetOwners(), GetConflictedDomains(),
+     GetPairs() and GetHaltedReasons(); PerspectiveDocumentModels.Registered became GetRegistered(), and
+     IReleasesHeldRoles.HeldRoles became GetHeldRoles(). -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
@@ -839,6 +845,76 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityDomainOwnership.get_ConflictedDomains</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityDomainOwnership.get_ConflictedDomains</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityDomainOwnership.get_Owners</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityDomainOwnership.get_Owners</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityPairGuard.get_Pairs</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntegrityPairGuard.get_Pairs</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IWhizbangRunController.get_HaltedReasons</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IWhizbangRunController.get_HaltedReasons</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.WhizbangRunController.get_HaltedReasons</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.WhizbangRunController.get_HaltedReasons</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.IRuleFingerprintSource.RulesFor(System.Collections.Generic.IEnumerable{System.String},System.Int32)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
@@ -862,6 +938,48 @@
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>P:Whizbang.Core.Messaging.IRuleFingerprintSource.Supported</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IWhizbangRunController.GetHaltedReasons</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IWhizbangRunController.GetHaltedReasons</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.PerspectiveDocumentModels.get_Registered</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.PerspectiveDocumentModels.get_Registered</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IReleasesHeldRoles.get_HeldRoles</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IReleasesHeldRoles.get_HeldRoles</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

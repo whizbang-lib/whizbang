@@ -237,7 +237,7 @@ public class DictionaryMemberFormTests {
     await Assert.That(DictionaryMemberForms.TryGet(typeof(IReadOnlyDictionary<string, int>), out var form)).IsTrue();
     await Assert.That(form).IsSameReferenceAs(DictionaryMemberForm<string, int>.Instance);
     await Assert.That(DictionaryMemberForms.TryGet(typeof(SortedDictionary<string, int>), out _)).IsFalse();
-    await Assert.That(DictionaryMemberForms.Registered.Count(f => f.KeyType == typeof(string) && f.ValueType == typeof(int))).IsEqualTo(1);
+    await Assert.That(DictionaryMemberForms.GetRegistered().Count(f => f.KeyType == typeof(string) && f.ValueType == typeof(int))).IsEqualTo(1);
     await Assert.That(() => DictionaryMemberForms.TryGet(null!, out _)).Throws<ArgumentNullException>();
   }
 

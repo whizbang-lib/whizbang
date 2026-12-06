@@ -73,7 +73,7 @@ public static class MisattributedOrigin {
       IReadOnlyDictionary<Guid, Guid>? firstHopOrigins = null) {
     ArgumentNullException.ThrowIfNull(ownership);
     ArgumentNullException.ThrowIfNull(localOwnedDomains);
-    if (ownership.Owners.Count == 0) {
+    if (ownership.GetOwners().Count == 0) {
       return null;
     }
     var firstHops = firstHopOrigins ?? new Dictionary<Guid, Guid>();

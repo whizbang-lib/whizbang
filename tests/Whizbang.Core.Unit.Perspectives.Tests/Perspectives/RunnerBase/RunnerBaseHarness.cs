@@ -343,9 +343,44 @@ internal sealed class RbEvents() : ForwardingEventStoreDecorator(new InMemoryEve
       streams.Where(s => !BatchOmits.Contains(s.StreamId)).ToDictionary(s => s.StreamId, s => (IReadOnlyList<MessageEnvelope<IEvent>>)_after(s.StreamId, s.FromEventId, eventTypes)));
   }
 
-  public override async IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
+  /// <summary>
+  /// When set, a read observes cancellation only through the token its enumerator is given, as a query's async enumerable
+  /// does, and cancels this source once its first event is read, as a caller canceled mid-read (#2869).
+  /// </summary>
+  public CancellationTokenSource? CancelAfterTheFirstEvent { get; set; }
+
+  /// <summary>The events a read yielded after <see cref="CancelAfterTheFirstEvent"/> was canceled.</summary>
+  public int ReadAfterCancellation { get; private set; }
+
+  public override IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
       Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes,
+      CancellationToken cancellationToken = default) =>
+    CancelAfterTheFirstEvent is { } source
+      ? _observingOnlyTheEnumeratorToken(_readPolymorphicAsync(streamId, fromEventId, eventTypes), source, CancellationToken.None)
+      : _readPolymorphicAsync(streamId, fromEventId, eventTypes);
+
+  public override IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicThroughArchiveAsync(
+      Guid streamId, Guid? fromEventId, long afterVersion, IReadOnlyList<Type> eventTypes,
+      CancellationToken cancellationToken = default) =>
+    CancelAfterTheFirstEvent is { } source
+      ? _observingOnlyTheEnumeratorToken(_readThroughArchiveAsync(streamId, fromEventId, eventTypes), source, CancellationToken.None)
+      : _readThroughArchiveAsync(streamId, fromEventId, eventTypes);
+
+  private async IAsyncEnumerable<MessageEnvelope<IEvent>> _observingOnlyTheEnumeratorToken(
+      IAsyncEnumerable<MessageEnvelope<IEvent>> events, CancellationTokenSource source,
       [EnumeratorCancellation] CancellationToken cancellationToken = default) {
+    await foreach (var envelope in events.WithCancellation(cancellationToken)) {
+      cancellationToken.ThrowIfCancellationRequested();
+      if (source.IsCancellationRequested) {
+        ReadAfterCancellation++;
+      }
+      yield return envelope;
+      await source.CancelAsync();
+    }
+  }
+
+  private async IAsyncEnumerable<MessageEnvelope<IEvent>> _readPolymorphicAsync(
+      Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes) {
     StreamReads.Add(streamId);
     BeforeRead?.Invoke(streamId);
     foreach (var envelope in _after(streamId, fromEventId, eventTypes)) {
@@ -354,9 +389,8 @@ internal sealed class RbEvents() : ForwardingEventStoreDecorator(new InMemoryEve
     await Task.CompletedTask;
   }
 
-  public override async IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicThroughArchiveAsync(
-      Guid streamId, Guid? fromEventId, long afterVersion, IReadOnlyList<Type> eventTypes,
-      [EnumeratorCancellation] CancellationToken cancellationToken = default) {
+  private async IAsyncEnumerable<MessageEnvelope<IEvent>> _readThroughArchiveAsync(
+      Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes) {
     ThroughArchiveReads++;
     foreach (var envelope in Archived) {
       yield return envelope;

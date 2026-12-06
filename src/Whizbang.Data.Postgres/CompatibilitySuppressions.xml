@@ -6,6 +6,8 @@
 <!-- #2752 (2026-12-02, pre-1.0 break under the owner's standing rule): IMaintenanceStep.RunAsync takes the
      MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
      old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
+<!-- #2869 (2026-12-06, pre-1.0 break under the owner's standing rule): PgRoleElector.HeldRoles, a property that took a
+     new snapshot on every read (SonarCloud S2365), is now the GetHeldRoles() method of IReleasesHeldRoles. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -185,6 +187,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Postgres.SupersedingHistoryReconcileStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.Notifications.PgRoleElector.get_HeldRoles</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.Notifications.PgRoleElector.get_HeldRoles</Target>
     <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

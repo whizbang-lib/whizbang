@@ -442,6 +442,60 @@ public class PartitionAssignerWorkerTests {
   }
 
   [Test]
+  public async Task Tick_WhenThePublishedMapIsGone_PublishesItAgainAtOnce_AndAsksForTheSwitchAgainAsync() {
+    // #2873: the map this tenure published was removed under it (its tables reset). Waiting for a membership change or
+    // the backstop would leave every claimer with no valid map for minutes, so the next tick publishes again.
+    var (worker, store, _, _) = _create(new PartitionAssignerOptions { OwnershipByMap = true });
+    store.SwitchAnswer = "open";
+    var grant = new FakeDutyGrant(7);
+    _ = await worker.TickAsync(grant, CancellationToken.None);
+    store.Published = null;
+    var evaluations = new List<PartitionAssignerEvaluation>();
+    worker.OnEvaluated += evaluations.Add;
+
+    var continues = await worker.TickAsync(grant, CancellationToken.None);
+
+    await Assert.That(continues).IsTrue();
+    await Assert.That(store.Publishes).Count().IsEqualTo(2).Because("the map is published again on the tick that finds it gone");
+    await Assert.That(evaluations.Single().Publishes).IsTrue();
+    await Assert.That(store.Published).IsNotNull();
+    await Assert.That(worker.LastPublished).IsEqualTo(store.Published!.Assignment);
+    await Assert.That(store.SwitchRequests).Count().IsEqualTo(2)
+      .Because("the switch may have been reset with the map, so the tenure asks for it again");
+  }
+
+  [Test]
+  public async Task Tick_WhenThePublishedMapIsNoLongerThisTenures_PublishesAgain_AndAFenceEndsTheTenureAsync() {
+    // #2873: a published map of another revision or epoch is not the one this tenure holds. Publishing again is fenced
+    // by the role epoch, so a deposed assigner's tenure ends and a current one restores its map.
+    var (worker, store, _, _) = _create();
+    var grant = new FakeDutyGrant(7);
+    _ = await worker.TickAsync(grant, CancellationToken.None);
+    var mine = store.Published!.Assignment;
+    store.Published = new PartitionAssignmentRead(mine with { Revision = mine.Revision + 5 }, TimeSpan.FromSeconds(90));
+    _ = await worker.TickAsync(grant, CancellationToken.None);
+    store.Published = new PartitionAssignmentRead(mine with { Epoch = 9 }, TimeSpan.FromSeconds(90));
+    store.RefusePublish = true;
+
+    var continues = await worker.TickAsync(grant, CancellationToken.None);
+
+    await Assert.That(store.Publishes).Count().IsEqualTo(2).Because("a map of another revision is replaced by this tenure's");
+    await Assert.That(continues).IsFalse().Because("a newer epoch's map means another assigner holds the role");
+  }
+
+  [Test]
+  public async Task Tick_WhileThePublishedMapStands_PublishesNothingAsync() {
+    var (worker, store, _, _) = _create();
+    var grant = new FakeDutyGrant(7);
+    _ = await worker.TickAsync(grant, CancellationToken.None);
+
+    _ = await worker.TickAsync(grant, CancellationToken.None);
+    _ = await worker.TickAsync(grant, CancellationToken.None);
+
+    await Assert.That(store.Publishes).Count().IsEqualTo(1);
+  }
+
+  [Test]
   public async Task Tick_WithAGrantWithoutAnEpoch_IsRefusedAsync() {
     var (worker, _, _, _) = _create();
 

@@ -73,7 +73,7 @@ public partial class IntegrityPairGuardTests {
     var counted = changes.GetMeasurementSnapshot().Single();
     await Assert.That(counted.Tags["direction"]).IsEqualTo("down");
     await Assert.That(counted.Tags["side"]).IsEqualTo("consumer");
-    await Assert.That(guard.Pairs.Single().PeerSupport).IsEqualTo(RuleVersionSupport.Exactly(new RuleVersion(RuleSemantics.VERSION, 1)));
+    await Assert.That(guard.GetPairs().Single().PeerSupport).IsEqualTo(RuleVersionSupport.Exactly(new RuleVersion(RuleSemantics.VERSION, 1)));
 
     gauge.RecordObservableInstruments();
     var gauged = gauge.GetMeasurementSnapshot().ToDictionary(m => (string)m.Tags["axis"]!, m => m.Value);

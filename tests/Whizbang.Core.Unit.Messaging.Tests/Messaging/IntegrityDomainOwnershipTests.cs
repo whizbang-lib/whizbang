@@ -65,8 +65,8 @@ public class IntegrityDomainOwnershipTests {
 
     await Assert.That(ownership.FindOwner("App.Contracts.Orders.OrderPlaced, App.Contracts")).IsNull()
       .Because("a contested domain has no owner, and a parent claim must not stand in for it");
-    await Assert.That(ownership.ConflictedDomains).IsEquivalentTo(["app.contracts.orders"]);
-    await Assert.That(ownership.Owners.Select(o => o.Domain)).IsEquivalentTo(["app.contracts"]);
+    await Assert.That(ownership.GetConflictedDomains()).IsEquivalentTo(["app.contracts.orders"]);
+    await Assert.That(ownership.GetOwners().Select(o => o.Domain)).IsEquivalentTo(["app.contracts"]);
   }
 
   [Test]
@@ -76,7 +76,7 @@ public class IntegrityDomainOwnershipTests {
       _claim("app.contracts.orders.", _orders, "orders-svc"),
     ]);
 
-    await Assert.That(ownership.ConflictedDomains).IsEmpty();
+    await Assert.That(ownership.GetConflictedDomains()).IsEmpty();
     await Assert.That(ownership.FindOwner("App.Contracts.Orders.OrderPlaced, App.Contracts")!.OwnerServiceId).IsEqualTo(_orders);
   }
 
@@ -161,7 +161,7 @@ public class IntegrityDomainOwnershipTests {
 
   [Test]
   public async Task Empty_HasNoOwners_AndFindsNothingAsync() {
-    await Assert.That(IntegrityDomainOwnership.Empty.Owners).IsEmpty();
+    await Assert.That(IntegrityDomainOwnership.Empty.GetOwners()).IsEmpty();
     await Assert.That(IntegrityDomainOwnership.Empty.FindOwner("App.Contracts.Orders.OrderPlaced, App.Contracts")).IsNull();
   }
 
@@ -191,9 +191,9 @@ public class IntegrityDomainOwnershipTests {
       _claim("app.contested", _archive, "archive-svc"),
     ]);
 
-    await Assert.That(ownership.Owners).IsEmpty()
+    await Assert.That(ownership.GetOwners()).IsEmpty()
       .Because("a blank declaration claims nothing, and a contested domain stays contested whoever else claims it");
-    await Assert.That(ownership.ConflictedDomains).IsEquivalentTo(["app.contested"]);
+    await Assert.That(ownership.GetConflictedDomains()).IsEquivalentTo(["app.contested"]);
   }
 
   [Test]

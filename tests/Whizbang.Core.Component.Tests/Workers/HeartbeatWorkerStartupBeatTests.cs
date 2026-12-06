@@ -80,7 +80,7 @@ public class HeartbeatWorkerStartupBeatTests {
     await Assert.That(fixture.Coordinator.StartupRequests.Count).IsEqualTo(1)
       .Because("an evicted instance learns it from its first refused beat and stops asking");
     await Assert.That(fixture.Coordinator.FullBeats).IsEqualTo(0);
-    var exit = fixture.Exit.Requests.Single();
+    var exit = fixture.Exit.GetRequests().Single();
     await Assert.That(exit.Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.ClusterEviction)
       .Because("#2126: an instance evicted while it is still starting exits, code 3, so its host restarts it");
     await Assert.That(exit.Reason).Contains("while it was still starting");
@@ -95,7 +95,7 @@ public class HeartbeatWorkerStartupBeatTests {
     await fixture.Worker.ExecuteTask!.WaitAsync(_deadline, cancellationToken);
 
     await Assert.That(fixture.Coordinator.FullBeats).IsEqualTo(1).Because("a refused beat is never retried");
-    var exit = fixture.Exit.Requests.Single();
+    var exit = fixture.Exit.GetRequests().Single();
     await Assert.That(exit.Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.ClusterEviction);
     await Assert.That(Whizbang.Core.RunControl.ExitCauses.ExitCodeOf(exit.Cause)).IsEqualTo(3);
     await Assert.That(exit.Reason).IsEqualTo(

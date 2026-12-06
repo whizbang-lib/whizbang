@@ -90,6 +90,49 @@ public sealed class TenureFillTests {
     await Assert.That(TenureFill.WorkOf(null)).IsEmpty();
   }
 
+  /// <summary>
+  /// #2873: a claim that carries no epoch for a stream (the service's ownership by map is off, as after its coordination
+  /// tables were reset under a running host) leaves nothing on that stream fenced by an epoch from an earlier claim: not
+  /// the work it fetches next, not its cursor, and not its perspective writes, though work fetched before is in flight.
+  /// </summary>
+  [Test]
+  public async Task RecordClaim_OfAStreamClaimedWithNoEpoch_LeavesNothingOnItFencedByAnEarlierClaimAsync() {
+    var tenures = _ledger();
+    var perspective = new Guid("00000000-0000-0000-0000-0000000000c1");
+    var outbox = new Guid("00000000-0000-0000-0000-0000000000c2");
+    var inbox = new Guid("00000000-0000-0000-0000-0000000000c3");
+    var inFlight = new Guid("00000000-0000-0000-0000-0000000000c4");
+    tenures.RecordFetchedPerspective(inFlight, _known);
+
+    var batch = new WorkBatch {
+      OutboxWork = [],
+      InboxWork = [],
+      PerspectiveWork = [],
+      PerspectiveStreamIds = [_known],
+      OutboxStreamIds = [_outboxStream],
+      InboxStreamIds = [_inboxStream],
+    };
+    tenures.RecordClaim(new Dictionary<Guid, long> { [_outboxStream] = 7, [_inboxStream] = 7 },
+      new Dictionary<Guid, int> { [_outboxStream] = 43, [_inboxStream] = 44 });
+    var returned = TenureFill.RecordClaim(tenures, batch);
+    tenures.RecordFetchedPerspective(perspective, _known);
+    tenures.RecordFetched(outbox, _outboxStream);
+    tenures.RecordFetched(inbox, _inboxStream);
+
+    await Assert.That(returned).IsSameReferenceAs(batch);
+    await Assert.That(tenures.OfStream(_known).HasValue).IsFalse().Because("off map mode no claim carries an epoch");
+    await Assert.That(tenures.OfWork(perspective).HasValue).IsFalse();
+    await Assert.That(tenures.OfWork(outbox).HasValue).IsFalse().Because("an outbox stream claimed off map is fenced by nothing");
+    await Assert.That(tenures.OfWork(inbox).HasValue).IsFalse().Because("an inbox stream claimed off map is fenced by nothing");
+    await Assert.That(tenures.OfPerspectiveWrite(_known).HasValue).IsFalse()
+      .Because("off map nothing is fenced, so work in flight from an earlier claim no longer holds the stream's writes");
+    await Assert.That(tenures.OfWork(_knownWork)).IsEqualTo(new PartitionTenure(42, 7))
+      .Because("work fetched under the earlier claim keeps the tenure it was fetched under");
+  }
+
+  private static readonly Guid _outboxStream = new("00000000-0000-0000-0000-0000000000d1");
+  private static readonly Guid _inboxStream = new("00000000-0000-0000-0000-0000000000d2");
+
   private static PartitionTenures _ledger() {
     var tenures = new PartitionTenures();
     tenures.RecordClaim(new Dictionary<Guid, long> { [_known] = 7 }, new Dictionary<Guid, int> { [_known] = 42 });

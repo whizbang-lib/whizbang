@@ -279,7 +279,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     }
     var matrix = _inputs.Matrix;
     var floor = _inputs.Configuration.Mode;
-    if (matrix.Capabilities.FirstOrDefault(c => matrix.Outcome(canonical, c) < matrix.Outcome(floor, c)) is { } looser) {
+    if (matrix.GetCapabilities().FirstOrDefault(c => matrix.Outcome(canonical, c) < matrix.Outcome(floor, c)) is { } looser) {
       // The configured mode is the floor: a runtime request may only go tighter than it, capability by capability.
       var refused = OperatingModeDiagnostics.LoosenRefused + ": " + canonical + " sets " + looser + " looser than the configured mode ("
         + floor + "), which is the floor a runtime request cannot go below";
@@ -535,10 +535,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   private string? _floorLooserThan(string mode) {
     var matrix = _inputs.Matrix;
     var configured = _inputs.Configuration.Mode;
-    if (matrix.Capabilities.Any(c => matrix.Outcome(mode, c) < matrix.Outcome(configured, c))) {
+    if (matrix.GetCapabilities().Any(c => matrix.Outcome(mode, c) < matrix.Outcome(configured, c))) {
       return "the configured mode (" + configured + ")";
     }
-    return _inputs.Fence is { Isolates: true } && matrix.Capabilities.Any(c => matrix.Outcome(mode, c) < matrix.Outcome(OperatingModes.ISOLATED, c))
+    return _inputs.Fence is { Isolates: true } && matrix.GetCapabilities().Any(c => matrix.Outcome(mode, c) < matrix.Outcome(OperatingModes.ISOLATED, c))
       ? "the environment fence (" + OperatingModes.ISOLATED + ")"
       : null;
   }

@@ -32,7 +32,10 @@ public readonly record struct PartitionLeaveStatus(int Owned, int OtherLiveCandi
 /// <para>
 /// A work id keeps the tenure it was fetched under even when a later claim records a newer one for its stream, so work
 /// fetched under an epoch is written under that epoch: a partition that moves away and back cannot make it current
-/// again. Off map mode no claim carries an epoch, nothing is recorded, and nothing is fenced.
+/// again. Off map mode no claim carries an epoch, nothing is recorded, and nothing is fenced: a stream claimed with no
+/// epoch (the service's ownership by map is off, as after its coordination tables were reset under a running instance)
+/// keeps no tenure from an earlier claim, so neither the work fetched on it next nor its perspective writes are fenced by
+/// an epoch no ownership row holds any more (#2873).
 /// </para>
 /// <para>
 /// Bounded: entries go into the current generation, and once it holds <c>capacity</c> entries it becomes the previous
@@ -49,6 +52,8 @@ public sealed class PartitionTenures {
 
   private readonly int _capacity;
   private readonly Lock _gate = new();
+  // #2873: what a stream claimed with no epoch is recorded as. No real tenure has a negative partition or this epoch.
+  private static readonly PartitionTenure _unfenced = new(-1, long.MinValue);
   private Dictionary<Guid, PartitionTenure> _streams = [];
   private Dictionary<Guid, PartitionTenure> _previousStreams = [];
   private Dictionary<Guid, PartitionTenure> _work = [];
@@ -69,14 +74,30 @@ public sealed class PartitionTenures {
   /// <summary>Records the tenures a claim returned: each stream's epoch, with its partition.</summary>
   /// <param name="epochs">The claim's epochs by stream (<see cref="WorkBatch.StreamEpochs"/>).</param>
   /// <param name="partitions">The claim's partitions by stream (<see cref="WorkBatch.StreamPartitions"/>).</param>
-  public void RecordClaim(IReadOnlyDictionary<Guid, long> epochs, IReadOnlyDictionary<Guid, int> partitions) {
+  public void RecordClaim(IReadOnlyDictionary<Guid, long> epochs, IReadOnlyDictionary<Guid, int> partitions) =>
+    RecordClaim(epochs, partitions, []);
+
+  /// <summary>
+  /// Records the tenures a claim returned, and that every other stream it claimed was claimed with no epoch (#2873): the
+  /// service's ownership by map was off for that claim, so nothing on those streams is fenced, by this claim or by one
+  /// before it, until a claim records a tenure for them again.
+  /// </summary>
+  /// <param name="epochs">The claim's epochs by stream (<see cref="WorkBatch.StreamEpochs"/>).</param>
+  /// <param name="partitions">The claim's partitions by stream (<see cref="WorkBatch.StreamPartitions"/>).</param>
+  /// <param name="claimedStreams">Every stream the claim returned, with an epoch or without.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/PartitionTenuresTests.cs:AStreamClaimedWithNoEpoch_KeepsNoTenureFromAnEarlierClaim_UntilAClaimRecordsOneAsync</tests>
+  public void RecordClaim(IReadOnlyDictionary<Guid, long> epochs, IReadOnlyDictionary<Guid, int> partitions, IEnumerable<Guid> claimedStreams) {
     ArgumentNullException.ThrowIfNull(epochs);
     ArgumentNullException.ThrowIfNull(partitions);
+    ArgumentNullException.ThrowIfNull(claimedStreams);
     lock (_gate) {
       foreach (var (stream, epoch) in epochs) {
         if (partitions.TryGetValue(stream, out var partition)) {
           _put(ref _streams, ref _previousStreams, stream, new PartitionTenure(partition, epoch));
         }
+      }
+      foreach (var stream in claimedStreams.Where(s => !epochs.ContainsKey(s))) {
+        _put(ref _streams, ref _previousStreams, stream, _unfenced);
       }
     }
   }
@@ -86,7 +107,7 @@ public sealed class PartitionTenures {
   /// <param name="streamId">Its stream.</param>
   public void RecordFetched(Guid workId, Guid? streamId) {
     lock (_gate) {
-      if (streamId is { } stream && _read(_streams, _previousStreams, stream) is { } tenure) {
+      if (streamId is { } stream && _claimed(stream) is { } tenure) {
         _put(ref _work, ref _previousWork, workId, tenure);
       }
     }
@@ -101,7 +122,7 @@ public sealed class PartitionTenures {
   /// <param name="streamId">Its stream.</param>
   public void RecordFetchedPerspective(Guid workId, Guid? streamId) {
     lock (_gate) {
-      if (streamId is not { } stream || _read(_streams, _previousStreams, stream) is not { } tenure) {
+      if (streamId is not { } stream || _claimed(stream) is not { } tenure) {
         return;
       }
       _put(ref _work, ref _previousWork, workId, tenure);
@@ -134,6 +155,10 @@ public sealed class PartitionTenures {
   /// <returns>Its tenure, or null.</returns>
   public PartitionTenure? OfPerspectiveWrite(Guid streamId) {
     lock (_gate) {
+      // #2873: a stream last claimed with no epoch (ownership by map off) is fenced by nothing, whatever is in flight.
+      if (_read(_streams, _previousStreams, streamId) == _unfenced) {
+        return null;
+      }
       // The oldest epoch with work in flight: while work claimed under it is, the stream's writes are judged by it.
       return _writes.TryGetValue(streamId, out var held) ? new PartitionTenure(held.Partition, held.InFlight.Keys.First()) : null;
     }
@@ -144,7 +169,7 @@ public sealed class PartitionTenures {
   /// <returns>Its tenure, or null.</returns>
   public PartitionTenure? OfStream(Guid streamId) {
     lock (_gate) {
-      return _read(_streams, _previousStreams, streamId);
+      return _claimed(streamId);
     }
   }
 
@@ -199,6 +224,10 @@ public sealed class PartitionTenures {
       }
     }
   }
+
+  // The tenure a stream was last claimed under; none when it was last claimed with no epoch (#2873).
+  private PartitionTenure? _claimed(Guid stream) =>
+    _read(_streams, _previousStreams, stream) is { } tenure && tenure != _unfenced ? tenure : null;
 
   // One piece of the stream's perspective work ended.
   // Every piece of perspective work recorded is counted on its stream under its epoch, so both entries exist here.
