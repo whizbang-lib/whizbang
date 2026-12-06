@@ -54,6 +54,38 @@ public class LegacyCompositeChildIdsTests {
     await Assert.That(() => LegacyCompositeChildIds.LegacyTypeNames(null!)).Throws<ArgumentNullException>();
   }
 
+  /// <summary>
+  /// #2868: the asker sends its own rendering of the types it asks about, version and all, so a child it derived under
+  /// another build of the contract assembly is recomputed with the name it actually hashed.
+  /// </summary>
+  [Test]
+  public async Task Renderings_AreTheOriginsOwnAndTheAskersForTheStoredName_EachOnceAsync() {
+    var own = LegacyCompositeChildIds.LegacyTypeName(typeof(string));
+    var askers = own.Replace("Version=", "Version=9.", StringComparison.Ordinal);
+
+    var both = LegacyCompositeChildIds.Renderings(new Catalog(typeof(string)), [askers, own, "App.Contracts.Other, App.Contracts, Version=1.0.0.0"]);
+    var askersOnly = LegacyCompositeChildIds.Renderings(catalog: null, [askers]);
+    var ownOnly = LegacyCompositeChildIds.Renderings(new Catalog(typeof(string)), askerRenderings: null);
+
+    await Assert.That(both(STORED)).IsEquivalentTo([own, askers]).Because("each distinct rendering of the stored name, once");
+    await Assert.That(askersOnly(STORED)).IsEquivalentTo([askers]);
+    await Assert.That(ownOnly(STORED)).IsEquivalentTo([own]);
+    await Assert.That(ownOnly("App.Contracts.Unknown, App.Contracts")).IsEmpty();
+  }
+
+  [Test]
+  public async Task Match_AnAskedIdDerivedUnderTheAskersBuild_NamesTheOriginsCopyAsync() {
+    var askers = LegacyCompositeChildIds.LegacyTypeName(typeof(string)).Replace("Version=", "Version=9.", StringComparison.Ordinal);
+    var copy = _candidate(_origin(2), STORED, 31);
+    var asked = _byHand(_composite, 2, askers);
+
+    var withTheAskers = LegacyCompositeChildIds.Match([asked], [copy], LegacyCompositeChildIds.Renderings(new Catalog(typeof(string)), [askers]));
+    var withoutIt = LegacyCompositeChildIds.Match([asked], [copy], _names);
+
+    await Assert.That(withTheAskers[asked]).IsEqualTo(copy);
+    await Assert.That(withoutIt).IsEmpty().Because("the origin's own build renders another version, which hashes another id");
+  }
+
   // ── matching an asked id to the origin's copy ─────────────────────────
 
   [Test]
@@ -116,11 +148,11 @@ public class LegacyCompositeChildIdsTests {
 
   // ── fixture ───────────────────────────────────────────────────────────
 
-  private static string? _names(string stored) =>
+  private static IReadOnlyList<string> _names(string stored) =>
     stored switch {
-      STORED => LegacyCompositeChildIds.LegacyTypeName(typeof(string)),
-      "System.Int32, System.Private.CoreLib" => LegacyCompositeChildIds.LegacyTypeName(typeof(int)),
-      _ => null,
+      STORED => [LegacyCompositeChildIds.LegacyTypeName(typeof(string))],
+      "System.Int32, System.Private.CoreLib" => [LegacyCompositeChildIds.LegacyTypeName(typeof(int))],
+      _ => [],
     };
 
   // The id a receiver's typed expansion derived for the child at the ordinal before #2266.

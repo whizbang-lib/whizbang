@@ -630,6 +630,48 @@ public class InboxDispatchWorkerCompositeCommitTests {
     await h.Worker.StopAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// #2867: a bundle its writer answered about its own events (every answer since #2032 says so) names the child's writer
+  /// as surely as a first hop does. Its children keep the bundle's origin and carried sequence whatever service owns their
+  /// namespace, are stored marked AnsweredByWriter, so the correction counts their first hop, and are reconciled.
+  /// </summary>
+  [Test]
+  public async Task Redelivery_AWritersOwnAnswer_KeepsItsOriginForEveryChild_MarkedAsync() {
+    var writer = (Guid)TrackedGuid.New();
+    var owner = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    var bundle = _redelivery(writer, eventId);
+    using var h = _harness(new RedeliveryComposite {
+      StreamId = bundle.StreamId,
+      OriginServiceId = writer,
+      InnerEventIds = bundle.InnerEventIds,
+      InnerTypeNames = bundle.InnerTypeNames,
+      InnerPayloads = bundle.InnerPayloads,
+      InnerStreamIds = bundle.InnerStreamIds,
+      InnerCommitSequences = bundle.InnerCommitSequences,
+      AnsweredByWriter = true,
+    }, integrityOptions: _autoRepair);
+    h.Coordinator.Claims = [new IntegrityDomainClaim { Domain = "contracts", OwnerServiceId = owner, OwnerServiceName = "orders-service" }];
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+    var (reconciledOrigin, _) = await h.Coordinator.Reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var child = commit.NewInboxMessages!.Single();
+    await Assert.That(child.SourceServiceId).IsEqualTo(writer)
+      .Because("the answering origin wrote the child, so the namespace's owner is not asked");
+    await Assert.That(child.SourceCommitSequence).IsEqualTo(1L).Because("the carried sequence is the writer's own position");
+    await Assert.That((child.Flags & EventFlags.AnsweredByWriter) != 0).IsTrue()
+      .Because("the stored row keeps the writer's claim, which the correction then counts");
+    await Assert.That(reconciledOrigin).IsEqualTo(writer);
+    await Assert.That(h.Coordinator.FirstHopsAsked).IsEmpty().Because("a writer's answer needs no other evidence");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
   [Test]
   public async Task Redelivery_WithoutTheIntegrityMeter_StillStoresTheChildUnderTheOwnerAsync() {
     var answering = (Guid)TrackedGuid.New();

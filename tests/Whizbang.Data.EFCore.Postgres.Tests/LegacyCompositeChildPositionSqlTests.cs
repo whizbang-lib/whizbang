@@ -4,12 +4,17 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
+using Whizbang.Core.Transports;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
 
@@ -29,6 +34,14 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
   private const string STORED = "System.String, System.Private.CoreLib";
   private static readonly Guid _received = Guid.Parse("0b000000-0000-0000-0000-0000000000b1");
+
+  // The receiver's own build's rendering, version and all.
+#pragma warning disable RS0030 // the versioned name is exactly what the pre-#2266 receiver hashed
+  private static readonly string _versioned = typeof(string).AssemblyQualifiedName!;
+#pragma warning restore RS0030
+
+  // A receiver on another build of the contract assembly rendered another version.
+  private static readonly string _anotherBuild = _versioned.Replace("Version=", "Version=9.", StringComparison.Ordinal);
 
   [Test]
   public async Task Candidates_AreTheEventsWrittenHereUnderTheAskedComposite_BeforeTheBoundaryAsync() {
@@ -116,16 +129,67 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
     await Assert.That(withoutCatalog.Single().State).IsEqualTo("unknown").Because("without the types nothing can be recomputed");
   }
 
+  /// <summary>
+  /// #2868: a receiver on another build of the contract assembly hashed another version, which the origin cannot render;
+  /// the asker sends its own rendering, and the origin recomputes with it, with or without a catalog of its own.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_WithTheAskersRendering_PlacesAChildItDerivedUnderAnotherBuildAsync() {
+    await using var conn = await _openAsync();
+    var composite = TrackedGuid.New().Value;
+    var copy = await _writeAsync(conn, _originCopy(composite, 0), composite, TrackedGuid.New().Value, 1);
+    await _execAsync(conn, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+    var store = new OriginPositionStore(_connection());
+    var asked = _legacy(composite, 0, _anotherBuild);
+
+    var withIt = await store.PositionsOfAsync([asked], catalog: null, [_anotherBuild], CancellationToken.None);
+    var withoutIt = await store.PositionsOfAsync([asked], new Catalog(typeof(string)), askerRenderings: null, CancellationToken.None);
+
+    await Assert.That(withIt.Single().State).IsEqualTo("positioned");
+    await Assert.That(withIt.Single().CommitSequence).IsEqualTo(await _sequenceAsync(conn, copy));
+    await Assert.That(withoutIt.Single().State).IsEqualTo("unknown").Because("the origin's own build renders another version");
+  }
+
+  [Test]
+  public async Task TheRequestReceptor_RecomputesWithTheAskersRenderings_AndAnswersTheLegacyIdAsync() {
+    await using var conn = await _openAsync();
+    var composite = TrackedGuid.New().Value;
+    var copy = await _writeAsync(conn, _originCopy(composite, 0), composite, TrackedGuid.New().Value, 1);
+    await _execAsync(conn, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+    var transport = new IntegrityWireTransport();
+    var json = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
+    await using var services = new ServiceCollection()
+      .AddSingleton(_connection())
+      .AddSingleton<ITransport>(transport)
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(json))
+      .AddScoped<IWorkCoordinator>(_ => new EFCoreWorkCoordinator<WorkCoordinationDbContext>(CreateDbContext(), json))
+      .BuildServiceProvider();
+    var asked = _legacy(composite, 0, _anotherBuild);
+
+    await new RequestOriginPositionsReceptor(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<RequestOriginPositionsReceptor>.Instance)
+      .HandleAsync(new RequestOriginPositions {
+        RequesterService = "consumer-svc",
+        Topic = "consumer.inbox",
+        EventIds = [asked],
+        TypeRenderings = [_anotherBuild],
+      });
+
+    var (envelope, _, _) = transport.Published.Single();
+    var answer = (OriginPositionsAnswer)JsonSerializer.Deserialize(
+      ((Whizbang.Core.Observability.MessageEnvelope<JsonElement>)envelope).Payload.GetRawText(), json.GetTypeInfo(typeof(OriginPositionsAnswer)))!;
+    await Assert.That(answer.Positions.Single().EventId).IsEqualTo(asked);
+    await Assert.That(answer.Positions.Single().CommitSequence).IsEqualTo(await _sequenceAsync(conn, copy));
+  }
+
   // ── fixture ───────────────────────────────────────────────────────────
 
   // The origin's own id for the child at the ordinal: the composite's prefix and the ordinal, another rendering's hash.
   private static Guid _originCopy(Guid composite, int ordinal) => CompositeChildIdentity.ForChild(composite, ordinal, STORED);
 
   // The id a receiver's typed expansion derived before #2266: its versioned assembly-qualified name, hashed as written.
-  private static Guid _legacy(Guid composite, int ordinal) {
-#pragma warning disable RS0030 // the versioned name is exactly what the pre-#2266 receiver hashed
-    var name = typeof(string).AssemblyQualifiedName!;
-#pragma warning restore RS0030
+  private static Guid _legacy(Guid composite, int ordinal) => _legacy(composite, ordinal, _versioned);
+
+  private static Guid _legacy(Guid composite, int ordinal, string name) {
     var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"whizbang.composite-child.v2\n{composite:N}\n{ordinal}\n{name}"));
     var id = new byte[16];
     composite.TryWriteBytes(id, bigEndian: true, out _);

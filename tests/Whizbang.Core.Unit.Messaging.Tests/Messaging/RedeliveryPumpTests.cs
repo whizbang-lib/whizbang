@@ -101,6 +101,23 @@ public class RedeliveryPumpTests {
     await Assert.That(StreamIdentity.FromHops(serializer.Captured[1])).IsEqualTo(streamB);
   }
 
+  /// <summary>#2867: a pump answering with only what its service wrote says so on every bundle; a bundle says nothing by default.</summary>
+  [Test]
+  public async Task Publish_ForAWritersOwnAnswer_MarksEveryBundleAnsweredByWriterAsync() {
+    var transport = new CaptureTransport();
+    var serializer = new CaptureSerializer();
+    var pump = new RedeliveryPump(transport: transport, envelopeSerializer: serializer, instanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()), compositeFactory: new CompositeFactory()) {
+      AnsweredByWriter = true,
+    };
+
+    await pump.PublishAsync([_evt(TrackedGuid.New().Value, TrackedGuid.New().Value, 1), _evt(TrackedGuid.New().Value, TrackedGuid.New().Value, 1)],
+      topic: "repair-topic", target: "svc-x");
+
+    await Assert.That(serializer.Captured.Select(c => c.Payload.AnsweredByWriter)).IsEquivalentTo([true, true]);
+    await Assert.That(new RedeliveryComposite().AnsweredByWriter).IsFalse()
+      .Because("a bundle from an origin that predates the field makes no claim, and its children follow ownership");
+  }
+
   /// <summary>A pump answering an operator's request marks every bundle, so a report-only receiver applies it (#1028).</summary>
   [Test]
   public async Task Publish_ForAnOperatorRequest_MarksEveryBundleOperatorRequestedAsync() {

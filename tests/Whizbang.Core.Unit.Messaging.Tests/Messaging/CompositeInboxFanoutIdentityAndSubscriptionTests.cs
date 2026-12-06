@@ -195,6 +195,32 @@ public class CompositeInboxFanoutIdentityAndSubscriptionTests {
   }
 
   [Test]
+  public async Task TryExpand_ABundleItsWriterAnswered_MarksEveryChildAnsweredByWriterAsync() {
+    var streamId = Guid.CreateVersion7();
+    var composite = new RedeliveryComposite {
+      StreamId = streamId,
+      OriginServiceId = Guid.CreateVersion7(),
+      InnerPayloads = [JsonSerializer.Deserialize<JsonElement>("{\"v\":1}")],
+      InnerTypeNames = ["Contracts.Job.RowAddedEvent, Contracts"],
+      InnerEventIds = [Guid.CreateVersion7()],
+      AnsweredByWriter = true,
+    };
+
+    var marked = CompositeInboxFanout.TryExpand(composite, _source(streamId), _scope()).Children.Single();
+    var unmarked = CompositeInboxFanout.TryExpand(new RedeliveryComposite {
+      StreamId = streamId,
+      OriginServiceId = composite.OriginServiceId,
+      InnerPayloads = composite.InnerPayloads,
+      InnerTypeNames = composite.InnerTypeNames,
+      InnerEventIds = [Guid.CreateVersion7()],
+    }, _source(streamId), _scope()).Children.Single();
+
+    await Assert.That((marked.Flags & (EventFlags.AnsweredByWriter | EventFlags.NoRebroadcast)) == (EventFlags.AnsweredByWriter | EventFlags.NoRebroadcast)).IsTrue()
+      .Because("the stored child keeps its writer's claim beside the fan-out mark (#2867)");
+    await Assert.That((unmarked.Flags & EventFlags.AnsweredByWriter) != 0).IsFalse();
+  }
+
+  [Test]
   public async Task TryExpand_RedeliveryBundle_WithoutAnOwnerLookup_KeepsTheBundlesOriginAsync() {
     var streamId = Guid.CreateVersion7();
     var answering = Guid.CreateVersion7();
