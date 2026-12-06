@@ -23,7 +23,7 @@ public class ProtectedPayloadLeasesTests {
   private static (ProtectedPayloadLeases Leases, FakeSubjectKeyStore Store) _leases() {
     var store = new FakeSubjectKeyStore();
     var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System);
-    return (new ProtectedPayloadLeases(cache), store);
+    return (new ProtectedPayloadLeases(cache, new AesGcmFieldCipher()), store);
   }
 
   [Test]
@@ -119,6 +119,11 @@ public class ProtectedPayloadLeasesTests {
   public async Task Read_ABatchWithAProtectedPayload_AndNoKeyStore_FailsAsync() {
     await Assert.That(async () => await ProtectedPayloadLeases.None.AcquireForReadAsync([(typeof(Patient), JsonElement.Parse("{}"))]))
       .Throws<ProtectedDataException>();
+  }
+
+  [Test]
+  public async Task Constructor_RefusesANullCipherAsync() {
+    await Assert.That(() => new ProtectedPayloadLeases(null, null!)).Throws<ArgumentNullException>();
   }
 
   [Test]

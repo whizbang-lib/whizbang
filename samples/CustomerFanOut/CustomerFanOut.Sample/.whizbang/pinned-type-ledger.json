@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "pinnedId": "6f1d2c8a-3b4e-4a5f-9c7d-1e2f3a4b5c63",
+      "clrTypeName": "CustomerFanOut.Sample.Events.CustomerDeleted",
+      "kind": "event",
+      "assembly": "CustomerFanOut.Sample",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6f1d2c8a-3b4e-4a5f-9c7d-1e2f3a4b5c62",
+      "clrTypeName": "CustomerFanOut.Sample.Events.CustomerRenamed",
+      "kind": "event",
+      "assembly": "CustomerFanOut.Sample",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6f1d2c8a-3b4e-4a5f-9c7d-1e2f3a4b5c61",
+      "clrTypeName": "CustomerFanOut.Sample.Events.OrderPlaced",
+      "kind": "event",
+      "assembly": "CustomerFanOut.Sample",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6f1d2c8a-3b4e-4a5f-9c7d-1e2f3a4b5c60",
+      "clrTypeName": "CustomerFanOut.Sample.Perspectives.OrderSummaryProjection",
+      "kind": "perspective",
+      "assembly": "CustomerFanOut.Sample",
+      "formerNames": []
+    }
+  ]
+}

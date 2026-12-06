@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "pinnedId": "38cd57e4-14ef-44d9-8b1e-20db881034f8",
+      "clrTypeName": "SagaClosingTheBooks.Sample.Projections.ImportCatalogRunProjection",
+      "kind": "perspective",
+      "assembly": "SagaClosingTheBooks.Sample",
+      "formerNames": []
+    }
+  ]
+}

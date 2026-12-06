@@ -38,7 +38,7 @@ public class GeneratedProtectionTests {
   [Test]
   public async Task TheGeneratedContext_SealsProtectedMembers_AndOpensThemUnderTheLeaseAsync() {
     var store = new FakeSubjectKeyStore();
-    var leases = new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System));
+    var leases = new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System), new AesGcmFieldCipher());
     var options = JsonContextRegistry.CreateCombinedOptions();
     var typeInfo = options.GetTypeInfo(typeof(GeneratedProtectionRegistered));
 

@@ -25,7 +25,7 @@ public class ProtectedPayloadEntryPointTests {
 
   private static (ProtectedPayloadLeases Leases, FakeSubjectKeyStore Store) _leases() {
     var store = new FakeSubjectKeyStore();
-    return (new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System)), store);
+    return (new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System), new AesGcmFieldCipher()), store);
   }
 
   [Test]

@@ -16,15 +16,16 @@ namespace Whizbang.Core.DataProtection;
 /// read as if erased.
 /// </remarks>
 /// <param name="cache">The key cache, or <see langword="null"/> when the service registers no key store.</param>
-/// <param name="cipher">The cipher protected values are sealed with; the built-in AES-GCM cipher when null.</param>
+/// <param name="cipher">The cipher protected values are sealed with (the registered <see cref="IFieldCipher"/>, by default
+/// <see cref="AesGcmFieldCipher"/>).</param>
 /// <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedPayloadLeasesTests.cs</tests>
-public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache = null, IFieldCipher? cipher = null) {
+public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher cipher) {
   /// <summary>Leases for a service with no key store: any protected payload fails.</summary>
-  public static ProtectedPayloadLeases None { get; } = new();
+  public static ProtectedPayloadLeases None { get; } = new(null, new AesGcmFieldCipher());
 
   private readonly ISubjectKeyCache? _cache = cache;
-  private readonly IFieldCipher _cipher = cipher ?? new AesGcmFieldCipher();
+  private readonly IFieldCipher _cipher = cipher ?? throw new ArgumentNullException(nameof(cipher));
 
   /// <summary>Resolves, creating where needed, the keys writing <paramref name="payload"/> needs.</summary>
   /// <param name="payload">The typed payload about to be serialized.</param>

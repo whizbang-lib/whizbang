@@ -67,7 +67,7 @@ public class DapperProtectedEventsTests : PostgresTestBase {
     });
     await keyStore.EnsureSchemaAsync();
     var cache = new SubjectKeyCache(keyStore, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System);
-    var leases = new ProtectedPayloadLeases(cache);
+    var leases = new ProtectedPayloadLeases(cache, new AesGcmFieldCipher());
     var patient = Guid.CreateVersion7();
     var admitted = new DapperProtectedPatientAdmitted(patient, "influenza", "INS-77", "B4");
     var eventStore = _eventStore(leases);
