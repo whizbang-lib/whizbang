@@ -30,6 +30,11 @@ public static partial class MigrationObjectExtractor {
   [GeneratedRegex(@"^\s*--\s*Objects:\s*(?<list>.+?)\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
   private static partial Regex _objectsHeader();
 
+  // A line continuing the header: a comment indented past "--" by at least two spaces, as a wrapped header is written.
+  // The next header ("-- Constants: ..."), a blank line or a line of code ends it.
+  [GeneratedRegex(@"^\s*--\s{2,}(?<more>\S.*?)\s*$")]
+  private static partial Regex _objectsContinuation();
+
   [GeneratedRegex(
     @"CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(?:FUNCTION|TABLE|VIEW|INDEX|TRIGGER)\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:__SCHEMA__\s*\.\s*|""?[A-Za-z_]\w*""?\s*\.\s*)?""?(?<name>[A-Za-z_]\w*)""?",
     RegexOptions.IgnoreCase)]
@@ -48,7 +53,8 @@ public static partial class MigrationObjectExtractor {
   /// <summary>
   /// Extracts the object names <paramref name="sql"/> defines. An explicit
   /// <c>-- Objects: name1, name2</c> (or <c>-- Objects: none</c>) header replaces parsing
-  /// entirely; otherwise <c>CREATE [OR REPLACE] FUNCTION | TABLE | VIEW | INDEX | TRIGGER</c>, <c>ALTER TABLE</c>,
+  /// entirely, and a header may wrap onto following comment lines indented past <c>--</c> by at least two spaces, each
+  /// of which lists more objects until the next header, a blank line or code; otherwise <c>CREATE [OR REPLACE] FUNCTION | TABLE | VIEW | INDEX | TRIGGER</c>, <c>ALTER TABLE</c>,
   /// and <c>DROP …</c> statements are recognized. Names are normalized: any schema qualifier
   /// (including the <c>__SCHEMA__.</c> placeholder) is stripped and the bare name lower-cased.
   /// </summary>
@@ -61,6 +67,7 @@ public static partial class MigrationObjectExtractor {
       if (string.Equals(list, "none", StringComparison.OrdinalIgnoreCase)) {
         return new MigrationObjectSet([], ExplicitOverride: true);
       }
+      list += _continuation(sql, header.Groups["list"].Index);
       var declared = list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Select(n => n.ToLowerInvariant())
         .Distinct()
@@ -68,6 +75,28 @@ public static partial class MigrationObjectExtractor {
       return new MigrationObjectSet(declared, ExplicitOverride: true);
     }
 
+    return _parsed(sql);
+  }
+
+  // A header that wraps onto following lines (#2862): every object it names, not only the first line's. Each continuation
+  // line is joined with a comma, so a line that ends without one still separates its last name from the next line's first.
+  private static string _continuation(string sql, int listStart) {
+    var more = new System.Text.StringBuilder();
+    var lineEnd = sql.IndexOf('\n', listStart);
+    if (lineEnd < 0) {
+      return string.Empty;
+    }
+    foreach (var line in sql[(lineEnd + 1)..].Split('\n')) {
+      var match = _objectsContinuation().Match(line);
+      if (!match.Success) {
+        break;
+      }
+      more.Append(',').Append(match.Groups["more"].Value);
+    }
+    return more.ToString();
+  }
+
+  private static MigrationObjectSet _parsed(string sql) {
     var names = new List<string>();
     var seen = new HashSet<string>(StringComparer.Ordinal);
     foreach (Match m in _createStatement().Matches(sql).Concat(_dropStatement().Matches(sql)).Concat(_alterStatement().Matches(sql))) {
