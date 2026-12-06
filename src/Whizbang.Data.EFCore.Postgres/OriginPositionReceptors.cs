@@ -53,6 +53,8 @@ public sealed partial class RequestOriginPositionsReceptor(
         .Select(l => new OriginPosition(l.EventId, l.CommitSequence!.Value) {
           // #2588: the bucket it is counted in, for an asker that excluded it.
           TenantScope = l.TenantScope, EventType = l.EventType, StreamId = l.StreamId,
+          // #2865: where it counts a superseding event's key in its own lane.
+          SlotPlace = l.SlotPlace,
         })],
       NotYetStamped = [.. lookups.Where(l => l.State == "unstamped").Select(l => l.EventId)],
       Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
@@ -119,6 +121,12 @@ public sealed partial class OriginPositionsAnswerReceptor(
     var store = new OriginPositionStore(database);
     message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    // #2865: the places the origin counts superseding keys at; a copy counted elsewhere here moves there.
+    List<(Guid EventId, long Place)> places = [.. message.Positions.Where(p => p.SlotPlace is not null).Select(p => (p.EventId, p.SlotPlace!.Value))];
+    if (places.Count > 0) {
+      var moved = await store.ApplyPlacesAsync(message.OriginServiceId, places, now, cancellationToken).ConfigureAwait(false);
+      LogPlacesApplied(logger, moved, places.Count, message.OriginServiceName, message.OriginServiceId);
+    }
     var metrics = services.GetService<StreamIntegrityMetrics>();
     if (metrics is not null) {
       var origin = new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString());
@@ -192,6 +200,11 @@ public sealed partial class OriginPositionsAnswerReceptor(
               "perspective reads still has a body (reaped past its retention), so nothing can be replayed and the cursor " +
               "stays where it is (first: perspective {PerspectiveName}, stream {StreamId}, from event {TriggerEventId}) (#2591)")]
   static partial void LogRewindsSkipped(ILogger logger, int count, string perspectiveName, Guid streamId, Guid triggerEventId);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Information,
+    Message = "Moved {Moved} of {Answered} superseding key(s) to the place '{OriginServiceName}' ({OriginServiceId}) counts " +
+              "them at; the sealed epochs of both places were refolded (#2865)")]
+  static partial void LogPlacesApplied(ILogger logger, int moved, int answered, string? originServiceName, Guid originServiceId);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Information,
     Message = "The answer from '{OriginServiceName}' ({OriginServiceId}) named {Count} event(s) excluded from integrity: their " +

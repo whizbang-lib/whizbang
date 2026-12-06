@@ -121,15 +121,9 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
     var exclusions = new IntegrityExclusionStore(services.GetRequiredService<PostgresArchiveConnection>());
-    var exclusionsCaughtUp = false;
+    var sources = new AskSources(exclusions, store, options, clock);
     while (batches < budget) {
-      OriginPositionAsk? ask = null;
-      if (!exclusionsCaughtUp) {
-        ask = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
-        exclusionsCaughtUp = ask is null;
-      }
-      ask ??= await store.AskAsync(options.BatchSize, options.LapPause, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken)
-        .ConfigureAwait(false);
+      var ask = await sources.NextAsync(cancellationToken).ConfigureAwait(false);
       if (ask is null) {
         return new OriginPositionFillCycle(batches, requested, CAUGHT_UP);
       }
@@ -163,6 +157,38 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       LogAsked(_logger, ask.EventIds.Count, origin.Name, ask.OriginServiceId, ask.LapEnded);
     }
     return new OriginPositionFillCycle(batches, requested, BUDGET);
+  }
+
+  /// <summary>
+  /// The batches one cycle asks for, in order: the pending exclusions first (#2588), then the copies counted at an
+  /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the held rows the walk
+  /// reaches. A source that answers nothing is not asked again in the cycle.
+  /// </summary>
+  private sealed class AskSources(
+      IntegrityExclusionStore exclusions, OriginPositionStore store, OriginPositionFillOptions options, TimeProvider clock) {
+    private bool _exclusionsCaughtUp;
+    private bool _placesCaughtUp;
+
+    public async Task<OriginPositionAsk?> NextAsync(CancellationToken cancellationToken) {
+      if (!_exclusionsCaughtUp) {
+        var exclusion = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken)
+          .ConfigureAwait(false);
+        if (exclusion is not null) {
+          return exclusion;
+        }
+        _exclusionsCaughtUp = true;
+      }
+      if (!_placesCaughtUp) {
+        var places = await store.AskPlacesAsync(options.BatchSize, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken)
+          .ConfigureAwait(false);
+        if (places is not null) {
+          return places;
+        }
+        _placesCaughtUp = true;
+      }
+      return await store.AskAsync(options.BatchSize, options.LapPause, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken)
+        .ConfigureAwait(false);
+    }
   }
 
   // #2817: the base budget, or the catch-up budget (never smaller) once one origin's backlog reaches the mark. The batch

@@ -53,6 +53,14 @@ public sealed record OriginPosition(Guid EventId, long CommitSequence) {
   /// <summary>#2588: the stream the origin stores the event in; null from an older origin.</summary>
   /// <docs>resilience/integrity-exclusions#where-the-origin-holds-it</docs>
   public Guid? StreamId { get; init; }
+
+  /// <summary>
+  /// #2865: for a superseding event, the place the origin counts its key at in its own lane (its first copy's place, or
+  /// the place a cut carried it at). An asker whose copy counts the key at another place moves it there. Null for any
+  /// other event, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  public long? SlotPlace { get; init; }
 }
 
 /// <summary>
