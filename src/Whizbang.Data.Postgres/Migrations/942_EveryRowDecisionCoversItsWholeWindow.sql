@@ -306,6 +306,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_forget_undecided_within_windo
 -- whether it was still open. Each row is found by its primary key.
 -- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.FollowUps.cs:ForgetUndecided_RemovesOnlyARowRecordedInsideTheWindow_AndCountsItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorIntegrityLedgerDegradationTests.cs:IntegrityForgetUndecidedWithinWindow_WithTheLedgerUnavailable_ReturnsNullAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_forget_undecided_within_window(
   p_origin_service_id UUID,
   p_since             BIGINT,

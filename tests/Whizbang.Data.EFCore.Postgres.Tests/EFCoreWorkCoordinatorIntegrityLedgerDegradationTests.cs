@@ -392,6 +392,28 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task IntegrityForgetUndecidedWithinWindow_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_forget_undecided_within_window");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityForgetUndecidedWithinWindowAsync(_originId, 0, 300, [_key()]);
+
+    await Assert.That(ages).IsNull().Because("null tells the comparison to forget its undecided keys as before");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityForgetUndecidedWithinWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityForgetUndecidedWithinWindowAsync(
+        _originId, 0, 300, [_key()], stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityRecordBundleAnswer_MismatchedArrays_AreRefusedAsync() {
     await using var ctx = CreateDbContext();
 
