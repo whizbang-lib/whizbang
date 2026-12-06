@@ -437,6 +437,38 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("0|0");
   }
 
+  /// <summary>
+  /// The restore respects an operator's hold too: a waiting append an operator held while its stream was archived stays
+  /// held for review when the restore makes the others due. The restore still releases it from the request's hold (and
+  /// starts its budget), so the operator's retry is picked up by the recovery worker and lands.
+  /// </summary>
+  [Test]
+  public async Task ARestore_LeavesAWaitingAppendAnOperatorHeld_Held_AndTheOperatorsRetryLandsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    IDeadLetterRecoveryService recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var deadLetter = await _onlyDeadLetterIdAsync(conn, stream);
+    await recovery.MarkHeldByOperatorAsync(deadLetter);
+    var control = await _streamWithAWaitingAppendAsync(conn);
+    var controlLetter = await _onlyDeadLetterIdAsync(conn, control);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("2|0")
+      .Because("an operator held it, so the restore leaves it held for review, no longer held by the request");
+    await Assert.That(await _deadLetterStateAsync(conn, controlLetter)).IsEqualTo("0|0")
+      .Because("the control: a waiting append nobody held is made due by its restore");
+    await Assert.That((await recovery.FetchDueAsync(100)).Any(e => e.DeadLetterId == deadLetter)).IsFalse();
+
+    await recovery.ScheduleNextAttemptAsync(deadLetter, DateTimeOffset.UtcNow.AddMinutes(-1));
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.DeadLetterId == deadLetter);
+    await Assert.That(due.RecoveryAttempts).IsEqualTo(0).Because("the restore it waited for started its budget");
+    await Assert.That(await recovery.RecoverAsync(deadLetter)).IsTrue();
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L])
+      .Because("the operator's retry lands on the restored stream");
+  }
+
   // ===== The loop guard =====
 
   [Test]
