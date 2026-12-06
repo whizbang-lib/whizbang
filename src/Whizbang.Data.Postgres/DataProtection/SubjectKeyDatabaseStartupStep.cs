@@ -25,7 +25,11 @@ public sealed class SubjectKeyDatabaseStartupStep(PostgresSubjectKeyStore store,
   public StartupStepDescriptor Descriptor { get; } = new() { Name = STEP_NAME, Blocking = true };
 
   /// <inheritdoc />
-  public ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) => throw new NotImplementedException(_describe());
-
-  private string _describe() => $"{_store}{_serviceDatabase}";
+  public async ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) {
+    if (_serviceDatabase is not null) {
+      await _store.VerifySeparateFromAsync(_serviceDatabase.Open, cancellationToken).ConfigureAwait(false);
+    }
+    await _store.EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+    return new StartupStepReport(StartupStepOutcome.Completed);
+  }
 }

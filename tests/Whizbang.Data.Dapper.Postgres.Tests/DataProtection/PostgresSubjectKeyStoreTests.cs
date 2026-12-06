@@ -128,10 +128,11 @@ public class PostgresSubjectKeyStoreTests : PostgresTestBase {
       financial = new(subject, DataClass.Financial);
     await store.GetOrCreateManyAsync([personal, marketing, financial]);
 
-    var preview = await store.DestroyAsync(subject, DataClass.PersonalData, dryRun: true);
+    ISubjectKeyStore keys = store;
+    var preview = await keys.DestroyAsync(subject, DataClass.PersonalData, dryRun: true);
     await Assert.That(await _rowsAsync()).IsEqualTo(3).Because("a dry run changes nothing");
-    var removed = await store.DestroyAsync(subject, DataClass.PersonalData);
-    var again = await store.DestroyAsync(subject, DataClass.PersonalData);
+    var removed = await keys.DestroyAsync(subject, DataClass.PersonalData);
+    var again = await keys.DestroyAsync(subject, DataClass.PersonalData);
 
     await Assert.That(preview).IsEquivalentTo(removed);
     await Assert.That(removed).IsEquivalentTo([personal, marketing]);

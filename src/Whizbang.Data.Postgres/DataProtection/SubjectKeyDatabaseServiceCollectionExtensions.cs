@@ -1,7 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Whizbang.Core.DataProtection;
+using Whizbang.Core.Startup;
 
 namespace Whizbang.Data.Postgres.DataProtection;
 
@@ -18,6 +22,23 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
   /// <param name="services">The service collection.</param>
   /// <param name="configure">Sets options in code; wins over configuration.</param>
   /// <returns>The service collection.</returns>
-  public static IServiceCollection AddWhizbangSubjectKeyDatabase(this IServiceCollection services, Action<SubjectKeyDatabaseOptions>? configure = null) =>
-    throw new NotImplementedException();
+  public static IServiceCollection AddWhizbangSubjectKeyDatabase(this IServiceCollection services, Action<SubjectKeyDatabaseOptions>? configure = null) {
+    ArgumentNullException.ThrowIfNull(services);
+    services.TryAddSingleton(sp => {
+      var options = new SubjectKeyDatabaseOptions();
+      if (sp.GetService<IConfiguration>()?.GetSection(SubjectKeyDatabaseOptions.SECTION) is { } section) {
+        options.ConnectionString = section["ConnectionString"] ?? options.ConnectionString;
+        options.Schema = section["Schema"] ?? options.Schema;
+        options.KeyEncryptionKey = section["KeyEncryptionKey"] ?? options.KeyEncryptionKey;
+        options.KeyEncryptionKeyId = section["KeyEncryptionKeyId"] ?? options.KeyEncryptionKeyId;
+      }
+      configure?.Invoke(options);
+      return options;
+    });
+    services.TryAddSingleton(sp => new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>()));
+    services.AddWhizbangSubjectKeyStore(sp => sp.GetRequiredService<PostgresSubjectKeyStore>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, SubjectKeyDatabaseStartupStep>(sp =>
+      new SubjectKeyDatabaseStartupStep(sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetService<PostgresArchiveConnection>())));
+    return services;
+  }
 }

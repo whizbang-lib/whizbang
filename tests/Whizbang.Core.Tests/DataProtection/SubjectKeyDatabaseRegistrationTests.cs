@@ -38,7 +38,7 @@ public class SubjectKeyDatabaseRegistrationTests {
     var options = provider.GetRequiredService<SubjectKeyDatabaseOptions>();
 
     await Assert.That(SubjectKeyDatabaseOptions.SECTION).IsEqualTo("Whizbang:DataProtection:KeyDatabase");
-    await Assert.That(options.ConnectionString).IsEqualTo("Host=keys.invalid;Database=keys");
+    await Assert.That(options.ConnectionString!.Reveal()).IsEqualTo("Host=keys.invalid;Database=keys");
     await Assert.That(options.Schema).IsEqualTo("vault");
     await Assert.That(options.KeyEncryptionKeyId).IsEqualTo("kek-7");
     await Assert.That(provider.GetRequiredService<PostgresSubjectKeyStore>().Schema).IsEqualTo("vault");
@@ -59,7 +59,7 @@ public class SubjectKeyDatabaseRegistrationTests {
 
     var options = provider.GetRequiredService<SubjectKeyDatabaseOptions>();
 
-    await Assert.That(options.ConnectionString).IsEqualTo("Host=code.invalid;Database=keys");
+    await Assert.That(options.ConnectionString!.Reveal()).IsEqualTo("Host=code.invalid;Database=keys");
     await Assert.That(options.Schema).IsEqualTo("public");
     await Assert.That(provider.GetRequiredService<PostgresSubjectKeyStore>()).IsNotNull();
   }
@@ -92,5 +92,13 @@ public class SubjectKeyDatabaseRegistrationTests {
     await Assert.That(provider.GetRequiredService<PostgresSubjectKeyStore>()).IsNotNull();
     await Assert.That(() => ((IServiceCollection)null!).AddWhizbangSubjectKeyDatabase()).Throws<ArgumentNullException>();
     await Assert.That(() => new PostgresSubjectKeyStore(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TheRefusal_CarriesItsMessageAndCauseAsync() {
+    var cause = new InvalidOperationException("cause");
+
+    await Assert.That(new SubjectKeyDatabaseRefusedException().Message).IsNotNull();
+    await Assert.That(new SubjectKeyDatabaseRefusedException("same", cause).InnerException).IsSameReferenceAs(cause);
   }
 }

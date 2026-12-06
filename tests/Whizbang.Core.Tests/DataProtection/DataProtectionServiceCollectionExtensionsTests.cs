@@ -1,7 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Startup;
@@ -78,5 +80,20 @@ public class DataProtectionServiceCollectionExtensionsTests {
     await Assert.That(provider.GetRequiredService<IFieldCipher>()).IsSameReferenceAs(own);
     await Assert.That(() => ((IServiceCollection)null!).AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore())).Throws<ArgumentNullException>();
     await Assert.That(() => new ServiceCollection().AddWhizbangSubjectKeyStore(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TheCacheTtl_IsReadFromConfiguration_OrDefaultsAsync() {
+    var configured = new ServiceCollection();
+    configured.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+      .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DataProtection:KeyCache:Ttl"] = "00:00:42" }).Build());
+    configured.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
+    var bare = new ServiceCollection();
+    bare.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
+    await using var withTtl = configured.BuildServiceProvider();
+    await using var withoutConfiguration = bare.BuildServiceProvider();
+
+    await Assert.That(withTtl.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.Ttl).IsEqualTo(TimeSpan.FromSeconds(42));
+    await Assert.That(withoutConfiguration.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.Ttl).IsEqualTo(TimeSpan.FromMinutes(5));
   }
 }

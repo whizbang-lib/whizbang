@@ -29,7 +29,17 @@ public sealed class SubjectKeyStoreStartupStep(ISubjectKeyStore? store) : IStart
   public StartupStepDescriptor Descriptor { get; } = new() { Name = STEP_NAME, Blocking = true };
 
   /// <inheritdoc />
-  public ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) => throw new NotImplementedException(_describe());
-
-  private string _describe() => $"{_store}{_protectedTypes}";
+  public ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) {
+    var protectedTypes = _protectedTypes();
+    if (protectedTypes.Count == 0) {
+      return ValueTask.FromResult(new StartupStepReport(StartupStepOutcome.Skipped, "No message type has protected members."));
+    }
+    if (_store is null) {
+      throw new ProtectedDataException(
+        $"{string.Join(", ", protectedTypes.Select(TypeNameFormatter.DisplayName))} "
+        + "have protected members, but no subject key store is registered. Register one (for example "
+        + "AddWhizbangSubjectKeyDatabase) so their keys can be resolved; the instance does not become ready without it.");
+    }
+    return ValueTask.FromResult(new StartupStepReport(StartupStepOutcome.Completed));
+  }
 }

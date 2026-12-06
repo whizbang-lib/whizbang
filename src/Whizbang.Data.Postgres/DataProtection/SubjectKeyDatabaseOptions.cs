@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Offloads;
 
 namespace Whizbang.Data.Postgres.DataProtection;
@@ -21,7 +22,7 @@ public sealed class SubjectKeyDatabaseOptions {
   /// must not reach the database that holds the service's event store or perspectives: the store refuses to start when it
   /// does.
   /// </summary>
-  public string? ConnectionString { get; set; }
+  public SensitiveString? ConnectionString { get; set; }
 
   /// <summary>The schema <c>wh_subjects</c> lives in (<c>Whizbang:DataProtection:KeyDatabase:Schema</c>, default <c>public</c>).</summary>
   public string Schema { get; set; } = "public";
@@ -31,7 +32,7 @@ public sealed class SubjectKeyDatabaseOptions {
   /// (<c>Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey</c>), from a secret store, never from source. Used when no
   /// <see cref="KeyWrapper"/> is set.
   /// </summary>
-  public string? KeyEncryptionKey { get; set; }
+  public SensitiveString? KeyEncryptionKey { get; set; }
 
   /// <summary>
   /// The id recorded with every key wrapped under <see cref="KeyEncryptionKey"/>
