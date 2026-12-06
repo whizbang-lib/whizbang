@@ -24,13 +24,13 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
   private const string CATEGORY = "Whizbang.DataProtection";
 
   /// <summary>
-  /// WHIZ133: Error. A command or event has a <c>[Protected]</c> member but no <c>[DataSubjectId]</c> member, on itself or a
+  /// WHIZ149: Error. A command or event has a <c>[Protected]</c> member but no <c>[DataSubjectId]</c> member, on itself or a
   /// base type, so there is no subject to hold the member's key.
   /// </summary>
-  /// <docs>operations/diagnostics/whiz133</docs>
-  /// <tests>tests/Whizbang.Generators.Tests/ProtectedDataAnalyzerTests.cs:AProtectedMember_WithNoSubjectId_ReportsWHIZ133Async</tests>
+  /// <docs>operations/diagnostics/whiz149</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ProtectedDataAnalyzerTests.cs:AProtectedMember_WithNoSubjectId_ReportsWHIZ149Async</tests>
   public static readonly DiagnosticDescriptor ProtectedWithoutSubject = new(
-    id: "WHIZ133",
+    id: "WHIZ149",
     title: "Protected member has no data subject",
     messageFormat: "'{0}' has protected members but no [DataSubjectId] member. A protected value is encrypted under its "
       + "subject's key: mark the member that identifies the subject with [DataSubjectId].",

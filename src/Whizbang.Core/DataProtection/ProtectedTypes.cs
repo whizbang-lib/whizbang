@@ -165,7 +165,7 @@ public static class ProtectedTypes {
 
   /// <summary>
   /// The subject at <paramref name="index"/>, or <see langword="null"/> when it is unset or the index names no subject (a
-  /// declaration the analyzer refuses, WHIZ133 or WHIZ146, whose error was suppressed).
+  /// declaration the analyzer refuses, WHIZ149 or WHIZ146, whose error was suppressed).
   /// </summary>
   internal static Guid? SubjectAt(Guid?[] subjects, int index) =>
     index >= 0 && index < subjects.Length ? subjects[index] : null;

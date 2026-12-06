@@ -11,7 +11,7 @@ namespace Whizbang.Generators.Utilities;
 /// <summary>
 /// Resolves a type's subject-scoped data protection declaration (<c>[DataSubjectId]</c>, <c>[Protected]</c>, #2850) at
 /// compile time: the single source of truth shared by the JSON context generator (which attaches the converters and
-/// registers the type) and <see cref="ProtectedDataAnalyzer"/> (which reports WHIZ133 and WHIZ144 to WHIZ148), so the two
+/// registers the type) and <see cref="ProtectedDataAnalyzer"/> (which reports WHIZ144 to WHIZ149), so the two
 /// never disagree. An attribute is read from the property or from the primary-constructor parameter of the same name, so a
 /// protected member is never missed because the attribute landed on the parameter.
 /// </summary>

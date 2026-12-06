@@ -35,7 +35,7 @@ public class ProtectedTypesTests {
         new ProtectedMember("PayerName", DataClass.PersonalData, null, 0),
         new ProtectedMember("PayeeName", DataClass.PersonalData, null, 1),
       ]);
-    // As the generator registers a declaration the analyzer refuses (WHIZ133, WHIZ146): the member's subject is unknown.
+    // As the generator registers a declaration the analyzer refuses (WHIZ149, WHIZ146): the member's subject is unknown.
     ProtectedTypes.Register(typeof(UnknownSubject), static _ => [], [], [new ProtectedMember("Secret", DataClass.Other, null, -1)]);
   }
 

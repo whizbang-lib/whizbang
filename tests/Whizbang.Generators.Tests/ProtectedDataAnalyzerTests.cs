@@ -11,7 +11,7 @@ using TUnit.Core;
 namespace Whizbang.Generators.Tests;
 
 /// <summary>
-/// Tests for <see cref="ProtectedDataAnalyzer"/> (#2850): WHIZ133, a protected member with no subject; WHIZ144, a subject
+/// Tests for <see cref="ProtectedDataAnalyzer"/> (#2850): WHIZ149, a protected member with no subject; WHIZ144, a subject
 /// id that is itself protected; WHIZ145, a protected value used as an identifier or key; WHIZ146, a protected member whose
 /// subject is ambiguous or unknown; WHIZ147, a protected member outside a command or event; WHIZ148, a subject id of a
 /// type that cannot name a subject. Every one is an error.
@@ -53,12 +53,12 @@ public class ProtectedDataAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
-  public async Task AProtectedMember_WithNoSubjectId_ReportsWHIZ133Async() {
+  public async Task AProtectedMember_WithNoSubjectId_ReportsWHIZ149Async() {
     var diagnostics = await _diagnosticsAsync("""
       public sealed record PatientAdmitted([Protected(DataClass.Health)] string Diagnosis) : IEvent;
       """);
 
-    var found = diagnostics.Where(d => d.Id == "WHIZ133").ToArray();
+    var found = diagnostics.Where(d => d.Id == "WHIZ149").ToArray();
     await Assert.That(found.Length).IsEqualTo(1);
     await Assert.That(found[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
     await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains("PatientAdmitted");

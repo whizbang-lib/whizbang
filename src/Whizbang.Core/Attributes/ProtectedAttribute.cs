@@ -10,7 +10,7 @@ namespace Whizbang.Core.Attributes;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The subject is the type's <see cref="DataSubjectIdAttribute"/> member (WHIZ133 when it has none). The attribute targets
+/// The subject is the type's <see cref="DataSubjectIdAttribute"/> member (WHIZ149 when it has none). The attribute targets
 /// a property, a field or a record's primary-constructor parameter, and the generator reads both, so a protected member is
 /// never left unencrypted because the attribute landed on the parameter rather than the property.
 /// </para>
