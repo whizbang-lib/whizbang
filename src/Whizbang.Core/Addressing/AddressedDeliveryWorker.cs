@@ -44,6 +44,8 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   private readonly ILogger _logger;
   private readonly WakeSignal _change = new();
   private readonly TaskCompletionSource _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+  private readonly SemaphoreSlim _gate = new(1, 1);
+  private readonly IDisposable _obedience;
   private ISubscription? _subscription;
 
   /// <summary>Creates the worker.</summary>
@@ -65,6 +67,7 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     _holdsTheRole = holdsTheRole ?? throw new ArgumentNullException(nameof(holdsTheRole));
     _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     RunPermit = runPermit ?? throw new ArgumentNullException(nameof(runPermit));
+    _obedience = RunPermit.Obey((_, _) => ApplyAsync());
   }
 
   /// <summary>The instance's run permit, which the subscription obeys (#2045).</summary>
@@ -101,9 +104,16 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     var changed = wakes.Add(_change);
     try {
       try {
-        _subscription = await _transport.SubscribeBatchAsync(
+        await _gate.WaitAsync(stoppingToken).ConfigureAwait(false);
+        try {
+          _subscription = await _transport.SubscribeBatchAsync(
           HandleBatchAsync, AddressedDeliveryControlTopic.SubscribeDestination(_instance.ServiceName),
           new TransportBatchOptions { BatchSize = 10, SlideMs = 20, MaxWaitMs = 200 }, stoppingToken).ConfigureAwait(false);
+        } finally {
+          _gate.Release();
+        }
+        // The permit may have closed while it subscribed: the subscription receives only while it is open.
+        await ApplyAsync().ConfigureAwait(false);
       } catch (Exception ex) when (ex is not OperationCanceledException) {
         // A hello waiting for the subscription must not wait forever.
         _subscribed.TrySetException(ex);
@@ -173,9 +183,29 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     }
   }
 
+  /// <summary>Pauses the subscription while the run permit is closed and resumes it when it reopens (#2045).</summary>
+  /// <returns>A task.</returns>
+  public async Task ApplyAsync() {
+    await _gate.WaitAsync().ConfigureAwait(false);
+    try {
+      if (_subscription is not { } subscription) {
+        return;
+      }
+      if (RunPermit.IsRunning) {
+        await subscription.ResumeAsync().ConfigureAwait(false);
+      } else {
+        await subscription.PauseAsync().ConfigureAwait(false);
+      }
+    } finally {
+      _gate.Release();
+    }
+  }
+
   /// <inheritdoc />
   public override void Dispose() {
+    _obedience.Dispose();
     _subscription?.Dispose();
+    _gate.Dispose();
     base.Dispose();
   }
 

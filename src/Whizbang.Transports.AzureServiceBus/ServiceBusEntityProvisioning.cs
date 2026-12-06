@@ -3,9 +3,9 @@
 
 using System.Linq;
 using Azure;
-using Whizbang.Core.Addressing;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Extensions.Logging;
+using Whizbang.Core.Addressing;
 
 namespace Whizbang.Transports.AzureServiceBus;
 
