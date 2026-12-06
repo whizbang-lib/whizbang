@@ -1,0 +1,96 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Security.Cryptography;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Whizbang.Core.DataProtection;
+using Whizbang.Core.Offloads;
+using Whizbang.Core.Startup;
+using Whizbang.Data.Postgres.DataProtection;
+
+namespace Whizbang.Core.Tests.DataProtection;
+
+/// <summary>
+/// Tests for the turnkey registration of the separate-database key store: configuration binding, code overrides, and the
+/// refusals that keep it from starting without a database or a key encryption key. No connection is opened.
+/// </summary>
+/// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/SubjectKeyDatabaseServiceCollectionExtensions.cs</code-under-test>
+public class SubjectKeyDatabaseRegistrationTests {
+  private static readonly string _kek = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+
+  private static ServiceProvider _provider(Dictionary<string, string?> settings, Action<SubjectKeyDatabaseOptions>? configure = null) {
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+    services.AddWhizbangSubjectKeyDatabase(configure);
+    return services.BuildServiceProvider();
+  }
+
+  [Test]
+  public async Task Configuration_SetsTheConnectionSchemaAndKey_UnderItsSectionAsync() {
+    await using var provider = _provider(new() {
+      ["Whizbang:DataProtection:KeyDatabase:ConnectionString"] = "Host=keys.invalid;Database=keys",
+      ["Whizbang:DataProtection:KeyDatabase:Schema"] = "vault",
+      ["Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey"] = _kek,
+      ["Whizbang:DataProtection:KeyDatabase:KeyEncryptionKeyId"] = "kek-7",
+    });
+
+    var options = provider.GetRequiredService<SubjectKeyDatabaseOptions>();
+
+    await Assert.That(SubjectKeyDatabaseOptions.SECTION).IsEqualTo("Whizbang:DataProtection:KeyDatabase");
+    await Assert.That(options.ConnectionString).IsEqualTo("Host=keys.invalid;Database=keys");
+    await Assert.That(options.Schema).IsEqualTo("vault");
+    await Assert.That(options.KeyEncryptionKeyId).IsEqualTo("kek-7");
+    await Assert.That(provider.GetRequiredService<PostgresSubjectKeyStore>().Schema).IsEqualTo("vault");
+    await Assert.That(provider.GetRequiredService<ISubjectKeyStore>()).IsNotNull();
+    await Assert.That(provider.GetRequiredService<ISubjectKeyCache>()).IsNotNull();
+    await Assert.That(provider.GetServices<IStartupStep>().OfType<SubjectKeyDatabaseStartupStep>().Count()).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Code_WinsOverConfiguration_AndAWrapperNeedsNoKeyAsync() {
+    var wrapper = new LocalAesKeyWrapper("vault-key", RandomNumberGenerator.GetBytes(32));
+    await using var provider = _provider(new() {
+      ["Whizbang:DataProtection:KeyDatabase:ConnectionString"] = "Host=config.invalid;Database=keys",
+    }, options => {
+      options.ConnectionString = "Host=code.invalid;Database=keys";
+      options.KeyWrapper = wrapper;
+    });
+
+    var options = provider.GetRequiredService<SubjectKeyDatabaseOptions>();
+
+    await Assert.That(options.ConnectionString).IsEqualTo("Host=code.invalid;Database=keys");
+    await Assert.That(options.Schema).IsEqualTo("public");
+    await Assert.That(provider.GetRequiredService<PostgresSubjectKeyStore>()).IsNotNull();
+  }
+
+  [Test]
+  public async Task NoConnectionString_OrNoKeyEncryptionKey_RefusesToBuildTheStoreAsync() {
+    await using var noDatabase = _provider(new() { ["Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey"] = _kek });
+    await using var noKey = _provider(new() { ["Whizbang:DataProtection:KeyDatabase:ConnectionString"] = "Host=keys.invalid" });
+    await using var shortKey = _provider(new() {
+      ["Whizbang:DataProtection:KeyDatabase:ConnectionString"] = "Host=keys.invalid",
+      ["Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey"] = Convert.ToBase64String(new byte[8]),
+    });
+
+    await Assert.That(() => noDatabase.GetRequiredService<PostgresSubjectKeyStore>()).Throws<InvalidOperationException>()
+      .WithMessageContaining("ConnectionString");
+    await Assert.That(() => noKey.GetRequiredService<PostgresSubjectKeyStore>()).Throws<InvalidOperationException>()
+      .WithMessageContaining("KeyEncryptionKey");
+    await Assert.That(() => shortKey.GetRequiredService<PostgresSubjectKeyStore>()).Throws<ArgumentException>();
+  }
+
+  [Test]
+  public async Task WithoutConfiguration_CodeAloneConfiguresIt_AndNullArgumentsAreRefusedAsync() {
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectKeyDatabase(options => {
+      options.ConnectionString = "Host=code.invalid";
+      options.KeyEncryptionKey = _kek;
+    });
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<PostgresSubjectKeyStore>()).IsNotNull();
+    await Assert.That(() => ((IServiceCollection)null!).AddWhizbangSubjectKeyDatabase()).Throws<ArgumentNullException>();
+    await Assert.That(() => new PostgresSubjectKeyStore(null!)).Throws<ArgumentNullException>();
+  }
+}
