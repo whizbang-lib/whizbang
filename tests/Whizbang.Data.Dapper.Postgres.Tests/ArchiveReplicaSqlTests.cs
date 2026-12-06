@@ -199,14 +199,16 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
     var stream = await _archivedStreamAsync();
     await _manifestRowAsync(connection, stream, 1, await _locationAsync(connection, "primary"), "a");
 
-    var added = await connection.QuerySingleAsync<(long Id, bool Backfilling, bool Paused, bool Created)>(sql, new { container = "LATER " });
-    await Assert.That(added.Backfilling).IsTrue().Because("a replica added after archiving ran has every earlier object to fill");
-    await Assert.That(added.Paused).IsFalse();
-    var again = await connection.QuerySingleAsync<(long Id, bool Backfilling, bool Paused, bool Created)>(sql, new { container = "later" });
-    await Assert.That(again.Id).IsEqualTo(added.Id).Because("registration finds the location by its normalized form");
-    await Assert.That(again.Created).IsFalse();
+    var (addedId, addedBackfilling, addedPaused, _) =
+      await connection.QuerySingleAsync<(long Id, bool Backfilling, bool Paused, bool Created)>(sql, new { container = "LATER " });
+    await Assert.That(addedBackfilling).IsTrue().Because("a replica added after archiving ran has every earlier object to fill");
+    await Assert.That(addedPaused).IsFalse();
+    var (againId, _, _, againCreated) =
+      await connection.QuerySingleAsync<(long Id, bool Backfilling, bool Paused, bool Created)>(sql, new { container = "later" });
+    await Assert.That(againId).IsEqualTo(addedId).Because("registration finds the location by its normalized form");
+    await Assert.That(againCreated).IsFalse();
     await Assert.That(await connection.ExecuteScalarAsync<bool>(
-      "SELECT replica_state_changed_at IS NOT NULL FROM wh_archive_locations WHERE location_id = @id", new { id = added.Id })).IsTrue();
+      "SELECT replica_state_changed_at IS NOT NULL FROM wh_archive_locations WHERE location_id = @id", new { id = addedId })).IsTrue();
   }
 
   [Test]
