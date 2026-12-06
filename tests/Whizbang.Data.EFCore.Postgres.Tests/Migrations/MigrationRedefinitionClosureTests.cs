@@ -91,6 +91,58 @@ public class MigrationRedefinitionClosureTests {
   }
 
   [Test]
+  public async Task Extract_ObjectsHeaderContinuedOnFollowingLines_YieldsEveryListedObjectAsync() {
+    // A long header wraps onto indented comment lines. Reading only its first line left every object named after the wrap
+    // out of the redefinition closure and the duplicate-overload sweep.
+    var set = MigrationObjectExtractor.Extract("""
+      -- Objects: fn_first, wh_first_table,
+      --          fn_wrapped, wh_wrapped_table,
+      --          fn_last
+      -- Constants: the tokens in this file are substituted,
+      --            not_an_object
+      CREATE OR REPLACE FUNCTION __SCHEMA__.something_parsed() RETURNS INT AS $$ SELECT 1 $$ LANGUAGE sql;
+      """);
+
+    await Assert.That(set.ExplicitOverride).IsTrue();
+    await Assert.That(set.Objects).IsEquivalentTo(["fn_first", "wh_first_table", "fn_wrapped", "wh_wrapped_table", "fn_last"])
+      .Because("the header continues on each indented comment line after it, and ends at the next header line");
+  }
+
+  [Test]
+  public async Task Extract_ObjectsHeader_EndsAtABlankOrUnindentedLineAsync() {
+    var blank = MigrationObjectExtractor.Extract("""
+      -- Objects: fn_one,
+
+      --          fn_after_a_blank_line
+      """);
+    var code = MigrationObjectExtractor.Extract("""
+      -- Objects: fn_one
+      SELECT 1; --  fn_in_a_trailing_comment
+      """);
+
+    var lastLine = MigrationObjectExtractor.Extract("-- Objects: fn_alone");
+
+    await Assert.That(blank.Objects).IsEquivalentTo(["fn_one"]);
+    await Assert.That(code.Objects).IsEquivalentTo(["fn_one"]);
+    await Assert.That(lastLine.Objects).IsEquivalentTo(["fn_alone"]).Because("a header on the file's last line has nothing after it");
+  }
+
+  [Test]
+  public async Task Expand_OfTheShippedMigrations_ReachesALaterRedefinerNamedOnAWrappedHeaderLineAsync() {
+    // 801 names wh_origin_position_ask on the third line of its header, and 936 redefines it: a replay of 801 must re-run
+    // 936 after it, and the duplicate-overload sweep must count the function as the framework's.
+    var migrations = new PostgresMigrationProvider().GetMigrations()
+      .Select(m => (m.Name, (IReadOnlyCollection<string>)MigrationObjectExtractor.Extract(m.Sql).Objects))
+      .ToList();
+    var cut = migrations.Single(m => m.Name.StartsWith("801_", StringComparison.Ordinal));
+
+    var closure = MigrationRedefinitionClosure.Expand(migrations, [cut.Name]);
+
+    await Assert.That(cut.Item2).Contains("wh_origin_position_ask");
+    await Assert.That(closure.Any(n => n.StartsWith("936_", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
   public async Task Extract_ObjectsNone_EmptyExplicitSetAsync() {
     var set = MigrationObjectExtractor.Extract("""
       -- Objects: none
