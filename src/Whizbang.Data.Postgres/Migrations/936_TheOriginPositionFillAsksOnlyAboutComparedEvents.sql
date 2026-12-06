@@ -26,8 +26,11 @@
 --                                 the origin's held rows and consumed them all. It also returns what it passed:
 --                                 passed_unknown (counted, answered unknown within the recheck interval) and
 --                                 passed_ineligible (not counted by the rule), so the cycle can say why it asked nothing.
---                                 The four and three argument forms an instance of the previous release calls read
---                                 p_batch_size rows, as before, and return their three columns; they ask by the rule too.
+--                                 It is one function with defaults, not three overloads: a call an instance of the
+--                                 previous release makes (three or four arguments, reading three named columns) resolves
+--                                 to it, and with no p_max_read a batch reads p_batch_size rows, as before. A framework
+--                                 function with more than one overload sends every start down the duplicate-overload
+--                                 sweep, so 800's two forms become this one.
 --                the records      _wh_drop_ineligible_position_unknowns forgets the unknown answers recorded for events
 --                                 the rule does not count; this file runs it once. They were asked only because the walk
 --                                 asked about every held row, and are never asked again.
@@ -48,7 +51,7 @@
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule, version 2) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
--- ── wh_origin_position_ask: last word 801, copied whole (every form); 936 asks by the rule and reads past what it skips ──
+-- ── wh_origin_position_ask: last word 801, copied whole; 936 asks by the rule, reads past what it skips, one function ──
 SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_ask');
 -- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Ask_AsksOnlyEventsADigestCounts_AndPassesTheRestUnaskedAsync</tests>
@@ -58,17 +61,21 @@ SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_ask');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Ask_ServesTheOriginServedLeastRecently_AndLeavesOutUnknownAnswersAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_AnUnknownAnswerOlderThanTheRecheck_IsAskedOnceMore_AndWaitsTheIntervalAgainAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACutWithTheGateOff_RecordsWhatItCarriesUnplaced_TheAskAsksForIt_AndTheFillPlacesItInItsClosedWindowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Ask_OnALargeStore_ReadsOnlyItsBatchOfTheHeldIndexAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_WithoutARecheck_NeverAsksAnUnknownAnswerAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACarriedEventAnsweredUnknown_IsAskedAgainAfterTheRecheckInterval_ButNeverByThePreviousReleasesFormAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/DuplicateOverloadSweepTests.cs:Initialize_OnACleanDatabase_DoesNotTriggerTheSweepAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
   p_batch_size INTEGER,
   p_lap_pause INTERVAL,
   p_now TIMESTAMPTZ,
-  p_unknown_recheck INTERVAL,
-  p_max_read INTEGER
+  p_unknown_recheck INTERVAL DEFAULT NULL,
+  p_max_read INTEGER DEFAULT NULL
 ) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], lap_ended BOOLEAN, passed_unknown INTEGER, passed_ineligible INTEGER) AS $$
 #variable_conflict use_column
 DECLARE
   v_batch INTEGER := GREATEST(p_batch_size, 1);
-  v_bound INTEGER := GREATEST(p_batch_size, p_max_read, 1);
+  v_bound INTEGER := GREATEST(p_batch_size, COALESCE(p_max_read, p_batch_size), 1);
   v_origin UUID;
   v_after_at TIMESTAMPTZ;
   v_after_id UUID;
@@ -190,40 +197,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTERVAL, INTEGER) IS
-'561 (#2544), 663 (#2588), 800 (#2701), 801 (#2700): the next batch of received events held without a position to ask their origin for, from the origin served least recently, after its cursor; a lap that reaches the end restarts after p_lap_pause. 936 (#2862): only events the digest eligibility rule counts are asked about, and not those the origin answered unknown less than p_unknown_recheck ago (null: never asked again); the batch reads up to p_max_read rows to take p_batch_size it asks about, passes the rest, and says how many it passed of each kind.';
-
--- The form an instance of the previous release (801) calls: a batch reads p_batch_size rows, as before, by the rule.
--- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Ask_OnALargeStore_ReadsOnlyItsBatchOfTheHeldIndexAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutWaitsForOriginPositionSqlTests.cs:ACarriedEventAnsweredUnknown_IsAskedAgainAfterTheRecheckInterval_ButNeverByThePreviousReleasesFormAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
-  p_batch_size INTEGER,
-  p_lap_pause INTERVAL,
-  p_now TIMESTAMPTZ,
-  p_unknown_recheck INTERVAL
-) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], lap_ended BOOLEAN) AS $$
-  SELECT a.origin_service_id, a.event_ids, a.lap_ended
-  FROM __SCHEMA__.wh_origin_position_ask(p_batch_size, p_lap_pause, p_now, p_unknown_recheck, p_batch_size) a;
-$$ LANGUAGE sql;
-
-COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTERVAL) IS
-'800 (#2701): wh_origin_position_ask with a recheck. 936 (#2862): the form the previous release calls, reading p_batch_size rows per batch and asking by the eligibility rule, through the five argument form.';
-
--- The form an instance of the release before 800 calls: an unknown answer is never asked again.
--- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownRecheck.cs:Ask_WithoutARecheck_NeverAsksAnUnknownAnswerAgainAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Ask_AsksOnlyEventsADigestCounts_AndPassesTheRestUnaskedAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_position_ask(
-  p_batch_size INTEGER,
-  p_lap_pause INTERVAL,
-  p_now TIMESTAMPTZ
-) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], lap_ended BOOLEAN) AS $$
-  SELECT a.origin_service_id, a.event_ids, a.lap_ended
-  FROM __SCHEMA__.wh_origin_position_ask(p_batch_size, p_lap_pause, p_now, NULL::INTERVAL, p_batch_size) a;
-$$ LANGUAGE sql;
-
-COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ) IS
-'800 (#2701): wh_origin_position_ask without a recheck (an unknown answer is never asked again). 936 (#2862): asks by the eligibility rule, through the five argument form.';
+'561 (#2544), 663 (#2588), 800 (#2701), 801 (#2700): the next batch of received events held without a position to ask their origin for, from the origin served least recently, after its cursor; a lap that reaches the end restarts after p_lap_pause. 936 (#2862): only events the digest eligibility rule counts are asked about, and not those the origin answered unknown less than p_unknown_recheck ago (null: never asked again); the batch reads up to p_max_read rows to take p_batch_size it asks about, passes the rest, and says how many it passed of each kind. One function: the previous release's three and four argument calls resolve to it through the defaults (no p_max_read: p_batch_size rows).';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Forgets the unknown answers recorded for events the eligibility rule does not count: no comparison reads their
