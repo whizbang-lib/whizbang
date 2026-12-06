@@ -145,6 +145,48 @@ internal static class AzureBlobStorageConfiguration {
       options.AccessTier = AzureBlobArchiveOptions.Online(new AccessTier(accessTier))
         ?? throw TierRefused(sectionName, accessTier, AzureBlobArchiveOptions.RefusalFor(new AccessTier(accessTier))!);
     }
+    // #2870: the replica repair step's budget, and the replicas themselves, by index, so the new section's entry i
+    // overrides the earlier section's entry i key by key.
+    options.RepairMaxObjectsPerRun = _int(section, sectionName, nameof(AzureBlobArchiveOptions.RepairMaxObjectsPerRun), options.RepairMaxObjectsPerRun);
+    options.RepairMaxBytesPerRun = _long(section, sectionName, nameof(AzureBlobArchiveOptions.RepairMaxBytesPerRun), options.RepairMaxBytesPerRun);
+    foreach (var replica in section.GetSection(REPLICAS).GetChildren()) {
+      var key = $"{sectionName}:{REPLICAS}:{replica.Key}";
+      if (!int.TryParse(replica.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var index)) {
+        throw new InvalidOperationException($"{key}: {REPLICAS} is a list; its entries are numbered from 0.");
+      }
+      while (options.Replicas.Count <= index) {
+        options.Replicas.Add(new AzureBlobArchiveReplicaOptions());
+      }
+      _bindReplica(replica, key, options.Replicas[index]);
+    }
+  }
+
+  private const string REPLICAS = nameof(AzureBlobArchiveOptions.Replicas);
+
+  // One replica's location: its account, container, connection name and tier, and whether it is required.
+  private static void _bindReplica(IConfiguration section, string sectionName, AzureBlobArchiveReplicaOptions replica) {
+    if (_uri(section, sectionName, SERVICE_URI) is { } uri) {
+      replica.ServiceUri = uri;
+    }
+    ConfigurationValueBinder.BindSensitive(section, CONNECTION_STRING, value => replica.ConnectionString = value);
+    var containerName = section[nameof(AzureBlobArchiveReplicaOptions.ContainerName)];
+    if (!string.IsNullOrWhiteSpace(containerName)) {
+      replica.ContainerName = containerName;
+    }
+    if (_logicalName(section, sectionName) is { } connectionName) {
+      replica.ConnectionName = connectionName;
+    }
+    var required = section[nameof(AzureBlobArchiveReplicaOptions.Required)];
+    if (!string.IsNullOrWhiteSpace(required)) {
+      replica.Required = bool.TryParse(required.Trim(), out var value)
+        ? value
+        : throw new InvalidOperationException($"{sectionName}:{nameof(AzureBlobArchiveReplicaOptions.Required)} is '{required}'; it is true or false.");
+    }
+    var accessTier = section[nameof(AzureBlobArchiveReplicaOptions.AccessTier)];
+    if (!string.IsNullOrWhiteSpace(accessTier)) {
+      replica.AccessTier = AzureBlobArchiveOptions.Online(new AccessTier(accessTier))
+        ?? throw TierRefused(sectionName, accessTier, AzureBlobArchiveOptions.RefusalFor(new AccessTier(accessTier))!);
+    }
   }
 
   /// <summary>
@@ -203,6 +245,11 @@ internal static class AzureBlobStorageConfiguration {
         options.ArchiveReason = $"{AzureBlobStorageOptions.ARCHIVE_SECTION} names no account";
       } else {
         options.ArchiveReason = $"azure-blob, account from {reason}";
+        // #2870: a replica that names no account of its own is in the archive's.
+        foreach (var replica in archive.Replicas.Where(r => !r.NamesAccount)) {
+          replica.ServiceUri = archive.ServiceUri;
+          replica.ConnectionString = archive.ConnectionString;
+        }
       }
     }
     if (options.Offloads is { } offloads) {
@@ -299,6 +346,14 @@ internal static class AzureBlobStorageConfiguration {
       return current;
     }
     return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : throw _unreadable(sectionName, key, text);
+  }
+
+  private static long _long(IConfiguration section, string sectionName, string key, long current) {
+    var text = section[key];
+    if (string.IsNullOrWhiteSpace(text)) {
+      return current;
+    }
+    return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : throw _unreadable(sectionName, key, text);
   }
 
   private static InvalidOperationException _unreadable(string sectionName, string key, string value) =>

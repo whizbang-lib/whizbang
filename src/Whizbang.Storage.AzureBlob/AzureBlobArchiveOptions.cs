@@ -173,6 +173,49 @@ public sealed class AzureBlobArchiveOptions {
     MaxEventsPerChunk = MaxEventsPerChunk,
     LocationMismatch = LocationMismatch,
     DeleteAfter = DeleteAfter,
+    RepairMaxObjectsPerRun = RepairMaxObjectsPerRun,
+    RepairMaxBytesPerRun = RepairMaxBytesPerRun,
+  };
+
+  /// <summary>
+  /// The other locations the archive is written to, as replicas of this one (#2870), bound from
+  /// <c>Whizbang:Storage:AzureBlob:Archive:Replicas</c> in order. Empty (the default) is a single location, exactly as
+  /// before. Reads fall back to them in this order.
+  /// </summary>
+  /// <docs>fundamentals/storage/azure-blob#archive-replicas</docs>
+  /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobArchiveReplicaConfigurationTests.cs:Replicas_AreBoundInOrder_EachAFullLocation_RequiredUnlessTheySayOtherwiseAsync</tests>
+  public IList<AzureBlobArchiveReplicaOptions> Replicas { get; } = [];
+
+  /// <summary>
+  /// The most objects one run of the replica repair step copies (#2870); see
+  /// <see cref="ArchiveObjectStoreSettings.RepairMaxObjectsPerRun"/>.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
+  /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobArchiveReplicaConfigurationTests.cs:RepairBudget_BindsIntoTheArchivesSettings_AndARefusedValueFailsTheStartAsync</tests>
+  public int RepairMaxObjectsPerRun { get; set; } = ArchiveObjectStoreSettings.DEFAULT_REPAIR_MAX_OBJECTS_PER_RUN;
+
+  /// <summary>
+  /// The most bytes one run of the replica repair step copies (#2870); see
+  /// <see cref="ArchiveObjectStoreSettings.RepairMaxBytesPerRun"/>.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
+  /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobArchiveReplicaConfigurationTests.cs:RepairBudget_BindsIntoTheArchivesSettings_AndARefusedValueFailsTheStartAsync</tests>
+  public long RepairMaxBytesPerRun { get; set; } = ArchiveObjectStoreSettings.DEFAULT_REPAIR_MAX_BYTES_PER_RUN;
+
+  /// <summary>
+  /// The options a replica's store is built with: this archive's settings, with the replica's container, connection
+  /// name and access tier where it names them.
+  /// </summary>
+  internal AzureBlobArchiveOptions ForReplica(AzureBlobArchiveReplicaOptions replica) => new() {
+    ContainerName = replica.ContainerName ?? ContainerName,
+    ConnectionName = replica.ConnectionName ?? ConnectionName,
+    AccessTier = replica.AccessTier ?? AccessTier,
+    CompressionLevel = CompressionLevel,
+    MaxEventsPerChunk = MaxEventsPerChunk,
+    LocationMismatch = LocationMismatch,
+    DeleteAfter = DeleteAfter,
+    RepairMaxObjectsPerRun = RepairMaxObjectsPerRun,
+    RepairMaxBytesPerRun = RepairMaxBytesPerRun,
   };
 
   /// <summary>
