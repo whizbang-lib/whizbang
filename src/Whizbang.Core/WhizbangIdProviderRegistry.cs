@@ -75,36 +75,6 @@ public static class WhizbangIdProviderRegistry {
   }
 
   /// <summary>
-  /// Test seam: removes every DI registration callback and hands them back so the caller can
-  /// restore them.
-  /// </summary>
-  /// <remarks>
-  /// The callback list is process-global and append-only, and every assembly carrying a
-  /// <c>[WhizbangId]</c> struct fills it from a module initializer before any other code runs.
-  /// That makes the "nothing registered" answer in <see cref="InvokeDICallbacks"/> — the one a
-  /// host with no id types gets, and the only thing that keeps <c>AddWhizbang</c> from adding a
-  /// base provider nobody asked for — unreachable in any process that has one. Callers must
-  /// restore with <see cref="RestoreDICallbacksForTests"/> in a finally, and must serialize
-  /// against anything else that touches this registry.
-  /// </remarks>
-  internal static Action<IServiceCollection, IWhizbangIdProvider>[] TakeDICallbacksForTests() {
-    lock (_lock) {
-      var taken = _diRegistrations.ToArray();
-      _diRegistrations.Clear();
-      return taken;
-    }
-  }
-
-  /// <summary>Puts back the callbacks taken by <see cref="TakeDICallbacksForTests"/>.</summary>
-  internal static void RestoreDICallbacksForTests(Action<IServiceCollection, IWhizbangIdProvider>[] callbacks) {
-    ArgumentNullException.ThrowIfNull(callbacks);
-    lock (_lock) {
-      _diRegistrations.Clear();
-      _diRegistrations.AddRange(callbacks);
-    }
-  }
-
-  /// <summary>
   /// Creates a strongly-typed provider for the specified WhizbangId type.
   /// </summary>
   /// <typeparam name="TId">The WhizbangId struct type</typeparam>
@@ -276,32 +246,46 @@ public static class WhizbangIdProviderRegistry {
   /// </para>
   /// </remarks>
   internal static void InvokeDICallbacks(IServiceCollection services) {
+    lock (_lock) {
+      InvokeDICallbacks(services, _diRegistrations);
+    }
+  }
+
+  /// <summary>
+  /// The body of <see cref="InvokeDICallbacks(IServiceCollection)"/>, over the registrations it is handed.
+  /// </summary>
+  /// <remarks>
+  /// The process-wide list is never empty in a process that declares a <c>[WhizbangId]</c> struct, so the
+  /// "nothing registered" answer is reached through this overload. Tests pass their own list rather than
+  /// emptying the shared one, which every host and every other test reads.
+  /// </remarks>
+  /// <param name="services">The service collection to register providers with.</param>
+  /// <param name="registrations">The DI registration callbacks to run.</param>
+  /// <tests>tests/Whizbang.Core.Tests/WhizbangIdProviderRegistryCoverageTests.cs:InvokeDICallbacks_WithNoRegistrationsAtAll_RegistersNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/WhizbangIdProviderRegistryCoverageTests.cs:InvokeDICallbacks_WithARegistration_AddsTheBaseProviderAndRunsItAsync</tests>
+  internal static void InvokeDICallbacks(
+      IServiceCollection services,
+      IReadOnlyList<Action<IServiceCollection, IWhizbangIdProvider>> registrations) {
     ArgumentNullException.ThrowIfNull(services);
 
-    lock (_lock) {
-      // If no DI registrations, nothing to do
-      if (_diRegistrations.Count == 0) {
-        return;
-      }
+    // If no DI registrations, nothing to do
+    if (registrations.Count == 0) {
+      return;
+    }
 
-      // Check if base provider is already registered (user called AddWhizbangIdProviders manually)
-      var existingDescriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IWhizbangIdProvider));
-      IWhizbangIdProvider baseProvider;
+    // Check if base provider is already registered (user called AddWhizbangIdProviders manually).
+    // RegisterAllWithDI is idempotent; skip re-registration to avoid duplicate service descriptors.
+    if (services.Any(d => d.ServiceType == typeof(IWhizbangIdProvider))) {
+      return;
+    }
 
-      if (existingDescriptor != null) {
-        // Base provider already registered - this is fine, RegisterAllWithDI is idempotent
-        // Skip re-registration to avoid duplicate service descriptors
-        return;
-      }
+    // Use default Uuid7 provider
+    IWhizbangIdProvider baseProvider = new Uuid7IdProvider();
+    services.AddSingleton(baseProvider);
 
-      // Use default Uuid7 provider
-      baseProvider = new Uuid7IdProvider();
-      services.AddSingleton(baseProvider);
-
-      // Register all typed providers
-      foreach (var registration in _diRegistrations) {
-        registration(services, baseProvider);
-      }
+    // Register all typed providers
+    foreach (var registration in registrations) {
+      registration(services, baseProvider);
     }
   }
 }

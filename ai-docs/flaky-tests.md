@@ -67,6 +67,16 @@ stream" whenever a parallel test registered sagas in between. The fix:
   runs under `[NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]` and puts the prior value back
   (`using var _ = new ProcessWideSagaNamespace();`).
 
+### Never empty a process-wide registry to reach a branch
+
+A key serializes only the tests that carry that same key: different keys run side by side. So a test that
+empties a registry every host reads (and puts it back in a `finally`) breaks whichever test under another key
+reads it in between. `WhizbangIdProviderRegistryCoverageTests` emptied the WhizbangId DI callback list to reach
+`InvokeDICallbacks`'s "nothing registered" guard; `AddWhizbangIdProviders_WithCustomProvider_UsesCustomProviderAsync`
+(key `WhizbangIdProvider`) then built a container with no typed providers and failed with "No service for type
+IWhizbangIdProvider`1[RegistryTestId1]". The fix: the method's body takes the registrations as an argument, and
+the tests hand it their own list, so nothing shared is ever emptied.
+
 ### When to Use `[NotInParallel]`
 - Tests that modify static state
 - Tests that assert on exact counts from shared resources

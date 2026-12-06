@@ -15,8 +15,9 @@ This document explains the performance-critical patterns that MUST be followed w
 5. [Early Null Returns](#early-null-returns)
 6. [Static Methods Where Possible](#static-methods-where-possible)
 7. [Keeping Output Cached Across Edits](#keeping-output-cached-across-edits)
-8. [Timing Benchmark](#timing-benchmark)
-9. [Performance Impact Summary](#performance-impact-summary)
+8. [Generated Code Must Not Scale One Type](#generated-code-must-not-scale-one-type)
+9. [Timing Benchmark](#timing-benchmark)
+10. [Performance Impact Summary](#performance-impact-summary)
 
 ---
 
@@ -508,6 +509,53 @@ names the model that lacks value equality. `WithTrackingName("...")` on a step m
 
 ---
 
+## Generated Code Must Not Scale One Type
+
+### The Rule
+
+A .NET type holds at most **65,535 methods**. Past that the assembly still compiles, but it fails to load at runtime
+with `TypeLoadException` ("contains more methods than the current implementation allows"), so every host that loads
+it crashes at startup. Generated code that emits members **per discovered type** into one class must therefore be
+bounded, and the class to watch is often one the compiler creates: every non-capturing lambda in a class lands in
+that class's single closure class `<>c`, whichever partial file it was written in.
+
+#2840: `MessageJsonContext` emitted a getter and a `ShouldSerialize` lambda per envelope field for every message type.
+A contracts assembly with 1,375 message types reached 61,332 methods in `MessageJsonContext/<>c`, and two new envelope
+fields pushed it to 66,830. A 5,000-type synthetic set had 160,023.
+
+### How
+
+1. **Write what is the same for every type once, as a generic method.** `MessageEnvelope<T>` metadata is built by one
+   `CreateMessageEnvelope<TMessage>(options)`; its lambdas live in one generic closure class, so a new envelope field
+   costs a constant number of methods, never one per message type.
+2. **Share predicates as method groups.** `ShouldSerializeWhenNotNull`, `ShouldSerializeNever` and
+   `ShouldSerializeWhenNotDefault<T>` are written once per context; a property assigns the method group instead of a
+   lambda of its own.
+3. **Spread what must be per type across nested classes of bounded size.** Each type's factories go into a
+   `MessageTypeMetadataN` nested static class that takes types until a method budget (`METADATA_CLASS_METHOD_BUDGET`)
+   is reached, so each class and its `<>c` stay small however many types the assembly carries.
+4. **Dispatch per class, not in one method.** Each metadata class has a `TryCreate(type, context, options)` holding the
+   type checks for its own types and their envelopes; `GetTypeInfoInternal` calls one per class. Checks written inline
+   for every type made that one method's stack frame overflow a 1 MB thread stack (the Windows default) for 5,000 types.
+5. **Mark every generated nested class `[CompilerGenerated]`.** Tools that scan IL tell a context's own code from a
+   caller's by walking `DeclaringType` while the type is `[CompilerGenerated]` until they reach the
+   `JsonSerializerContext`, as they did through the closure class; a plain nested class stops the walk.
+6. **Name every framework type fully qualified.** The context is generated inside the consumer's namespace, so a
+   consumer type with a framework type's simple name captures an unqualified reference (#2843). The generated context
+   imports no framework namespace, so an unqualified name does not compile.
+
+### Enforcement
+
+`MessageJsonContextMethodLimitTests` compiles 5,000 synthetic message types, counts the `MethodDefinition` rows of
+every `TypeDefinition` with `System.Reflection.Metadata`, and fails if any type reaches half the limit; it also pins
+the generated methods one message type costs, so a per-message envelope accessor fails it. It also round-trips every envelope
+on a 1 MB-stack thread and checks every nested type reads as a compiler-generated helper of the context.
+`MessageJsonContextQualifiedNameTests` walks the semantic model of the whole generated output and fails on any framework
+type named without qualification, and compiles messages beside look-alike framework types. A generator that emits
+per-type members into one class needs the same kind of test.
+
+---
+
 ## Timing Benchmark
 
 Timing is not a test (tests are deterministic), so it is a tool: `benchmarks/Whizbang.BuildCost.Benchmarks` builds a
@@ -581,6 +629,7 @@ Before claiming generator work complete:
 - [ ] Transform has early null returns
 - [ ] Semantic operations pass `CancellationToken`
 - [ ] Methods are `static` where possible
+- [ ] Generated members that scale with discovered types are spread across bounded classes, and what is the same for every type is generic or shared, so no type (closure classes included) approaches 65,535 methods
 - [ ] Tested incremental build performance (should be ~0ms when nothing changes)
 
 ---
