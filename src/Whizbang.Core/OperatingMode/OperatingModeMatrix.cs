@@ -125,11 +125,11 @@ public sealed class OperatingModeMatrix {
     new([], new Dictionary<string, OperatingModeDefinition>(StringComparer.OrdinalIgnoreCase));
 
   /// <summary>Every capability the matrix knows: the built-in ones and the declared ones.</summary>
-  public IReadOnlyList<string> Capabilities =>
+  public IReadOnlyList<string> GetCapabilities() =>
     [.. OperatingCapabilities.BuiltIn, .. _declared.Keys.Where(k => !OperatingCapabilities.BuiltIn.Contains(k, StringComparer.OrdinalIgnoreCase))];
 
   /// <summary>The modes an operator may select: Normal, Isolated, ReadOnly and every configured custom mode.</summary>
-  public IReadOnlyList<string> SelectableModes =>
+  public IReadOnlyList<string> GetSelectableModes() =>
     [OperatingModes.NORMAL, OperatingModes.ISOLATED, OperatingModes.READ_ONLY,
       .. _modes.Keys.Where(m => !OperatingModes.BuiltIn.Contains(m, StringComparer.OrdinalIgnoreCase)).Order(StringComparer.Ordinal)];
 
@@ -245,5 +245,5 @@ public sealed class OperatingModeMatrix {
 
   private string _unknown(string mode, string why) =>
     OperatingModeDiagnostics.UnknownMode + ": mode '" + mode + "' " + why + ". The modes that exist: "
-    + string.Join(", ", SelectableModes) + ".";
+    + string.Join(", ", GetSelectableModes()) + ".";
 }

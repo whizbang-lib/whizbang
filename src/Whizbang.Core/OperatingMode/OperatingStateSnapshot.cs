@@ -210,10 +210,10 @@ public sealed class OperatingStateSnapshot {
   /// <summary>Every capability the matrix knows, with its outcome.</summary>
   /// <returns>Capability name to outcome.</returns>
   public IReadOnlyDictionary<string, CapabilityOutcome> Outcomes() =>
-    _matrix.Capabilities.ToDictionary(c => c, Outcome, StringComparer.OrdinalIgnoreCase);
+    _matrix.GetCapabilities().ToDictionary(c => c, Outcome, StringComparer.OrdinalIgnoreCase);
 
   private IEnumerable<string> _capabilities(OperatingStateSnapshot next) =>
-    _matrix.Capabilities.Union(next._matrix.Capabilities, StringComparer.OrdinalIgnoreCase);
+    _matrix.GetCapabilities().Union(next._matrix.GetCapabilities(), StringComparer.OrdinalIgnoreCase);
 
   private static int _sourcePrecedence(OperatingStateSource source) => source switch {
     OperatingStateSource.Fence => 3,

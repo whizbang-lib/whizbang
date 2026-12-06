@@ -124,7 +124,7 @@ public class IntegrityPairGuardDurabilityTests {
     var (after, log) = _process(time, TimeSpan.FromHours(2));   // the service restarted
     _ = await after.AdmitAsync(store, PEER, IntegrityPairSide.Consumer, _differing());
 
-    await Assert.That(after.Pairs.Single().HaltedSince).IsEqualTo(_t0)
+    await Assert.That(after.GetPairs().Single().HaltedSince).IsEqualTo(_t0)
       .Because("the halt began before the restart, so the clock that drives the alert keeps running from then");
     await Assert.That(log.Entries.Any(e => e.Level == LogLevel.Critical)).IsFalse().Because("90 minutes is under two hours");
     await Assert.That(log.Entries.Any(e => e.Level == LogLevel.Error)).IsFalse()
@@ -152,7 +152,7 @@ public class IntegrityPairGuardDurabilityTests {
 
     await Assert.That(log.Entries.Any(e => e.Level == LogLevel.Critical)).IsFalse()
       .Because("the alert went out before the restart; a restart is not a reason to page again");
-    await Assert.That(after.Pairs.Single().Alerted).IsTrue();
+    await Assert.That(after.GetPairs().Single().Alerted).IsTrue();
   }
 
   [Test]
@@ -226,7 +226,7 @@ public class IntegrityPairGuardDurabilityTests {
 
     _ = await guard.AdmitAsync(store, PEER, IntegrityPairSide.Origin, _differing());
 
-    await Assert.That(guard.Pairs.Single(p => p.Peer == PEER).HaltedSince).IsEqualTo(_t0.AddMinutes(-40))
+    await Assert.That(guard.GetPairs().Single(p => p.Peer == PEER).HaltedSince).IsEqualTo(_t0.AddMinutes(-40))
       .Because("another instance of this service halted the pair first; one service has one halt");
   }
 
@@ -244,7 +244,7 @@ public class IntegrityPairGuardDurabilityTests {
     _ = await guard.AdmitAsync(store, "billing-svc", IntegrityPairSide.Consumer, _matching());
 
     await Assert.That(store.Loads - loadsBefore).IsEqualTo(1).Because("one read per process");
-    await Assert.That(guard.Pairs.Single(p => p.Peer == PEER).HaltedSince).IsNull()
+    await Assert.That(guard.GetPairs().Single(p => p.Peer == PEER).HaltedSince).IsNull()
       .Because("a verdict this process reached itself is newer than the kept copy");
   }
 
@@ -302,7 +302,7 @@ public class IntegrityPairGuardDurabilityTests {
     var verdict = await guard.AdmitAsync(null, PEER, IntegrityPairSide.Origin, _differing());
 
     await Assert.That(verdict.IsAgreed).IsFalse();
-    await Assert.That(guard.Pairs.Single().HaltedSince).IsEqualTo(_t0);
+    await Assert.That(guard.GetPairs().Single().HaltedSince).IsEqualTo(_t0);
   }
 
   [Test]
@@ -344,7 +344,7 @@ public class IntegrityPairGuardDurabilityTests {
     time.Advance(TimeSpan.FromMinutes(1));
     _ = await guard.AdmitAsync(store, PEER, IntegrityPairSide.Origin, _differing());
 
-    await Assert.That(guard.Pairs.Single(p => p.Peer == PEER).Alerted).IsTrue();
+    await Assert.That(guard.GetPairs().Single(p => p.Peer == PEER).Alerted).IsTrue();
     await Assert.That(log.Entries.Any(e => e.Level == LogLevel.Critical)).IsFalse()
       .Because("one service has one halt, and its alert already went out");
   }
@@ -358,7 +358,7 @@ public class IntegrityPairGuardDurabilityTests {
 
     await Assert.That(log.Entries.Count(e => e.Level == LogLevel.Critical)).IsEqualTo(1);
     await Assert.That(store.Open[(PEER, IntegrityPairSide.Consumer)].AlertedAt).IsEqualTo(_t0);
-    await Assert.That(guard.Pairs.Single().Alerted).IsTrue();
+    await Assert.That(guard.GetPairs().Single().Alerted).IsTrue();
   }
 
   [Test]
@@ -370,7 +370,7 @@ public class IntegrityPairGuardDurabilityTests {
 
     _ = await guard.AdmitAsync(store, PEER, IntegrityPairSide.Origin, _differing());
 
-    await Assert.That(guard.Pairs.Single(p => p.Peer == PEER).HaltedSince).IsNull()
+    await Assert.That(guard.GetPairs().Single(p => p.Peer == PEER).HaltedSince).IsNull()
       .Because("taking up the kept halt must not undo a resumption that happened meanwhile");
   }
 
@@ -389,7 +389,7 @@ public class IntegrityPairGuardDurabilityTests {
     _ = await guard.AdmitAsync(store, PEER, IntegrityPairSide.Consumer, _matching());
     var stamp = guard.StampBroadcast([SHARED]);
 
-    await Assert.That(guard.Pairs.Single(p => p.Peer == "consumer-svc").LastSeen).IsNull()
+    await Assert.That(guard.GetPairs().Single(p => p.Peer == "consumer-svc").LastSeen).IsNull()
       .Because("precondition: the loaded halt is known, and was not seen by this process");
     await Assert.That(stamp.SemanticsVersion).IsEqualTo(RuleSemantics.MIN_VERSION);
     await Assert.That(stamp.EligibilitySqlVersion).IsEqualTo(RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION);

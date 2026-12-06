@@ -41,7 +41,7 @@ public interface IWhizbangRunController {
   RunHaltReason? HaltedFor { get; }
 
   /// <summary>Every reason that holds the permit closed; empty while the instance runs.</summary>
-  IReadOnlyCollection<RunHaltReason> HaltedReasons { get; }
+  IReadOnlyCollection<RunHaltReason> GetHaltedReasons();
 
   /// <summary>Halts the instance for <paramref name="reason"/>. Returns once the settled phase is written.</summary>
   /// <param name="reason">Why.</param>
