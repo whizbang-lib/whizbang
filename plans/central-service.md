@@ -1,6 +1,6 @@
 # Central service, minimal 1.0 version: the shared subject key store
 
-Status: **reviewed** (owner answers 2026-12-06; two sub-questions open under Questions). Prerequisite S0 of `plans/subject-data-protection.md`.
+Status: **reviewed** (owner answers 2026-12-06; no open questions). Prerequisite S0 of `plans/subject-data-protection.md`.
 Issues: #2852 (this work), #2850 (subject-scoped data protection), #1474 (the central service in general).
 
 ## Goal
@@ -77,15 +77,16 @@ operating mode, feature flags and configuration (#1474, owner 2026-12-05).
   minutes) naming the calling service, and publishes its public keys at a well-known endpoint so tokens can
   be verified without a call back. The signing key is wrapped by the backend's KEK like any other key and
   rotates with an overlap window (old keys stay published until their last token expires).
-- **Enrollment:** each service gets a **service credential** (an id plus a secret, or a public key the
-  service holds the private half of) that an operator registers through a Whizbang CLI command and an
+- **Enrollment:** each service gets a **service credential**: a key pair whose private half stays with the
+  service (decided 2026-12-06) that an operator registers through a Whizbang CLI command and an
   operator endpoint. The client exchanges the credential for an access token at `/whizbang/central/token`
-  and refreshes before expiry. Credentials are stored hashed (secret) or as public keys, never in plaintext,
-  and can be revoked, which stops new tokens immediately; access tokens die within their lifetime.
+  by presenting a short-lived assertion signed with its private key, and refreshes before expiry. Only public
+  keys are stored, and a credential can be revoked, which stops new tokens immediately; access tokens die within their lifetime.
 - **Pluggable token source:** the client gets tokens through `ICentralTokenSource`. The default is the
-  Whizbang credential exchange above; a deployment that already has workload identity can plug in a source
-  over `TokenCredential`, and the server then accepts that issuer as well. Recommended preference between the
-  two is a review question.
+  Whizbang credential exchange above. **Cloud identity tokens are accepted too** (decided 2026-12-06): the
+  server is configured with trusted external issuers (for example Entra workload identity, used through a
+  `TokenCredential` source on the client), and each external identity is mapped to an enrolled service and
+  its grants. An external token for an identity with no mapping is refused.
 - **Transport:** TLS required; mTLS works underneath without code from us.
 - **Authorization per operation:** each service credential carries grants (`keys:read`, `keys:create`,
   `keys:destroy`, `keys:describe`), set at enrollment and carried in the token. Destroy is expected to be granted narrowly (the service
@@ -150,8 +151,11 @@ Data-protection S1 depends on C1.
 ## Questions for review
 
 1. Decided 2026-12-06: HTTP/2 with JSON.
-2. Decided 2026-12-06: Whizbang-issued service tokens. Open: credential form (shared secret or key pair; key
-   pair recommended, nothing secret crosses the wire), and whether a `TokenCredential` source is accepted too.
+2. Decided 2026-12-06: Whizbang-issued service tokens; credentials are **key pairs** (the service holds the
+   private key and proves possession with a signed assertion; only the public key is enrolled, so nothing
+   secret crosses the wire or sits in the central database); **cloud identity tokens are accepted too**
+   (a configured external issuer, for example workload identity through `TokenCredential`, mapped to an
+   enrolled service and its grants).
 3. Decided 2026-12-06: library plus a sample host; no container image in 1.0.
 4. Decided 2026-12-06: key access is infrastructure, allowed whenever the service still processes anything;
    destroy follows the mode's rules for writes.
