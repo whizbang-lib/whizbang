@@ -1996,32 +1996,35 @@ public sealed partial class IntegrityManifestReceptor(
   private async Task _narrowTowardTheFirstUnprovenAsync(
       IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
       long? provenThrough, CancellationToken cancellationToken) {
-    long from;
-    long until;
-    if (provenThrough is long proven) {
-      from = proven;
-      until = message.NarrowingUntil.GetValueOrDefault();
-    } else {
-      var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
-      if (message.ChunkCount != 1 || (message.SinceSequence ?? 0) > seal) {
-        return;
-      }
-      from = seal;
-      until = message.ComputedThrough.GetValueOrDefault();
+    if (await _rangeToNarrowAsync(coordinator, message, provenThrough, cancellationToken).ConfigureAwait(false)
+        is not (long from, long until)) {
+      return;
     }
     if (until - from <= 1) {
+      // One position left: it is the first unproven one. None: a window that ends at or below the seal re-checked sealed
+      // history, and there is nothing in it to narrow.
       if (until - from == 1) {
-        // The first unproven position is pinned: everything below it is sealed, and it is not.
-        LogFirstUnprovenPinned(logger, message.OriginServiceName, from);
+        await _pinAsync(services, coordinator, options, message, from, cancellationToken).ConfigureAwait(false);
       }
-      return;   // a window that ends at or below the seal re-checked sealed history: nothing in it to narrow.
+      return;
     }
     var floor = await coordinator.IntegrityLowestUnresolvedDiscrepancyAsync(
       message.OriginServiceId, options.MaxRepairAttemptsPerBucket, cancellationToken).ConfigureAwait(false);
     if (floor is long atOrBelow && atOrBelow <= from) {
       return;
     }
+    var pinned = provenThrough is null
+      ? await _pinAtAsync(services, coordinator, options, message, from, cancellationToken).ConfigureAwait(false)
+      : PinState.None;
+    if (pinned == PinState.Holds) {
+      LogPinHolds(logger, message.OriginServiceName, from);
+      return;
+    }
+    // A pin whose position moved is asked alone first: a match seals it, and the rest of the window narrows from there.
     var end = floor is long gap && gap < until ? gap : from + ((until - from) / 2);
+    if (pinned == PinState.Moved) {
+      end = from + 1;
+    }
     // The answer must not walk on: the window that did not match already continues the walk from where it stopped, and an
     // origin that predates the echo answers the last window of the walk.
     if (await _askTypeWindowAsync(services, options, message,
@@ -2029,6 +2032,94 @@ public sealed partial class IntegrityManifestReceptor(
       LogNarrowedTowardFirstUnproven(logger, message.OriginServiceName, from, end, until);
     }
   }
+
+  /// <summary>
+  /// #2865: the range the first unproven position lies in, from the seal: after a narrowed part matched and sealed through
+  /// <paramref name="provenThrough"/>, the rest of the range the part carried; otherwise the window that did not match, when
+  /// it came in one chunk and starts at or below the seal. Null when there is nothing to narrow.
+  /// </summary>
+  private static async Task<(long From, long Until)?> _rangeToNarrowAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message, long? provenThrough, CancellationToken cancellationToken) {
+    if (provenThrough is long proven) {
+      return (proven, message.NarrowingUntil.GetValueOrDefault());
+    }
+    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    if (message.ChunkCount != 1 || (message.SinceSequence ?? 0) > seal) {
+      return null;
+    }
+    return (seal, message.ComputedThrough.GetValueOrDefault());
+  }
+
+  /// <summary>#2865: whether the pin narrowing left at the seal still says all there is to say.</summary>
+  private enum PinState {
+    /// <summary>No pin at the seal: narrow as usual.</summary>
+    None,
+    /// <summary>The seal and this service's fold of the pinned position are as they were, and the pin is young.</summary>
+    Holds,
+    /// <summary>A pin at the seal, but the fold moved or the pin aged out: ask the pinned position alone first.</summary>
+    Moved,
+  }
+
+  /// <summary>
+  /// #2865: reads the pin narrowing left for the origin and judges it against the seal (<paramref name="from"/>), this
+  /// service's fold of the pinned position now, and the audit's maximum skip
+  /// (<see cref="StreamIntegrityOptions.MaxAskSkipMinutes"/>; 0 or less never lets a pin hold). The origin's settled
+  /// history below its head does not change without a new generation, which lowers the seal, so only this side can move
+  /// the answer: a repair that landed, a position filled, an event excluded.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.SealPin.cs</tests>
+  private static async Task<PinState> _pinAtAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      long from, CancellationToken cancellationToken) {
+    var pin = await coordinator.IntegrityGetSealPinAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    if (pin is null || pin.Seal != from) {
+      return PinState.None;
+    }
+    var young = options.MaxAskSkipMinutes > 0
+      && _clock(services).GetUtcNow() - pin.PinnedAt < TimeSpan.FromMinutes(options.MaxAskSkipMinutes);
+    var now = young ? await _foldAtAsync(services, coordinator, options, message, from, cancellationToken).ConfigureAwait(false) : null;
+    return now is not null && (now.FoldLo, now.FoldHi, now.FoldCount) == (pin.FoldLo, pin.FoldHi, pin.FoldCount)
+      ? PinState.Holds
+      : PinState.Moved;
+  }
+
+  /// <summary>
+  /// #2865: this service's fold of the one position <paramref name="position"/> of the origin's lane, over the whole
+  /// consumed surface, as a pin; null when the engine cannot fold a window.
+  /// </summary>
+  private static async Task<IntegritySealPin?> _foldAtAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      long position, CancellationToken cancellationToken) {
+    var folded = await coordinator.ComputeTypeDigestsWindowedAsync(
+      message.OriginServiceId, ConsumedMessageTypes.EventTypeNames(services), position, position + 1,
+      TimeSpan.FromMinutes(options.AuditSettleWindowMinutes), cancellationToken).ConfigureAwait(false);
+    if (folded is null) {
+      return null;
+    }
+    long lo = 0, hi = 0, count = 0;
+    foreach (var digest in folded.Digests) {
+      lo ^= digest.DigestLo;
+      hi ^= digest.DigestHi;
+      count += digest.EventCount;
+    }
+    return new IntegritySealPin(position, lo, hi, count, _clock(services).GetUtcNow());
+  }
+
+  /// <summary>
+  /// #2865: the first unproven position is pinned: everything below it is sealed, and it is not. Logged, and kept with this
+  /// service's fold of it, so the next audit narrows again only when something there moved.
+  /// </summary>
+  private async Task _pinAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      long position, CancellationToken cancellationToken) {
+    LogFirstUnprovenPinned(logger, message.OriginServiceName, position);
+    if (await _foldAtAsync(services, coordinator, options, message, position, cancellationToken).ConfigureAwait(false) is { } pin) {
+      await coordinator.IntegrityRecordSealPinAsync(message.OriginServiceId, pin, cancellationToken).ConfigureAwait(false);
+    }
+  }
+
+  private static TimeProvider _clock(IServiceProvider services) => services.GetService<TimeProvider>() ?? TimeProvider.System;
 
   /// <summary>
   /// The type-level ask the scheduled audit makes, over the whole consumed surface, for the window <paramref name="ask"/>
@@ -2299,6 +2390,11 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "Integrity seal vs origin '{OriginServiceName}' holds at sequence {Position}: every position below it is " +
               "proven and it is not; it is repaired or excluded like any other difference (#2865)")]
   static partial void LogFirstUnprovenPinned(ILogger logger, string originServiceName, long position);
+
+  [LoggerMessage(EventId = 87, Level = LogLevel.Debug,
+    Message = "Integrity seal vs origin '{OriginServiceName}' still holds at sequence {Position}: nothing this service holds " +
+              "there changed since it was pinned, so the window is not narrowed again (#2865)")]
+  static partial void LogPinHolds(ILogger logger, string originServiceName, long position);
 
   [LoggerMessage(EventId = 82, Level = LogLevel.Debug,
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}, " +

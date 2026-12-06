@@ -3945,6 +3945,40 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>One primary-key read of <c>wh_integrity_seal_pins</c> (<c>wh_integrity_seal_pin</c>, migration 948).</remarks>
+  public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT seal, fold_lo, fold_hi, fold_count, pinned_at FROM {BuildSchemaQualifiedName(schema, "wh_integrity_seal_pin")}(@p_origin)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        return (IntegritySealPin?)null;
+      }
+      return new IntegritySealPin(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
+        await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false));
+    }, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>One upsert of <c>wh_integrity_seal_pins</c> (<c>wh_integrity_record_seal_pin</c>, migration 948).</remarks>
+  public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(pin);
+    return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_record_seal_pin")}(@p_origin, @p_seal, @p_lo, @p_hi, @p_count, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", pin.Seal));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", pin.FoldLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", pin.FoldHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", pin.FoldCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", pin.PinnedAt));
+      return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
   public Task<IntegrityAskDecision> IntegrityDecideOriginAskAsync(
       Guid originServiceId, DateTimeOffset now, TimeSpan maxSkip, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {

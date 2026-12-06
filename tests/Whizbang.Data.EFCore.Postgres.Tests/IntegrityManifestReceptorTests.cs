@@ -2027,7 +2027,7 @@ public partial class IntegrityManifestReceptorTests {
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor) _consumer(
       long seal, IReadOnlyList<StreamDigest> local, bool originTopicKnown = true, bool withTracker = true,
       bool withInstanceProvider = true, Whizbang.Core.Routing.RoutingOptions? routing = null,
-      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null) {
+      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null, TimeProvider? clock = null) {
     var coordinator = new AuditCoordinator {
       Seal = seal,
       WindowedTypeResult = new WindowedDigestResult { Digests = local, ComputedThrough = 1_100 },
@@ -2038,7 +2038,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     }
     var sp = _provider(coordinator, transport, options, tracker: withTracker ? tracker : null, routing: routing,
-      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
+      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider, clock: clock);
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor);
@@ -3168,8 +3168,11 @@ public partial class IntegrityManifestReceptorTests {
       StreamIntegrityOptions? options = null, CaptureDispatcher? dispatcher = null,
       IntegrityGapTracker? tracker = null, IIntegrityRepairLedger? ledger = null,
       Whizbang.Core.Routing.RoutingOptions? routing = null, IConsumerRegistry? consumers = null,
-      StreamIntegrityMetrics? metrics = null, bool withInstanceProvider = true) {
+      StreamIntegrityMetrics? metrics = null, bool withInstanceProvider = true, TimeProvider? clock = null) {
     var services = new ServiceCollection();
+    if (clock is not null) {
+      services.AddSingleton(clock);
+    }
     if (metrics is not null) {
       services.AddSingleton(metrics);
     }
@@ -3343,6 +3346,19 @@ public partial class IntegrityManifestReceptorTests {
 
     public Task IntegrityRecordCompareOutcomeAsync(Guid originServiceId, bool fullMatch, CancellationToken cancellationToken = default) {
       CompareOutcomes.Add((originServiceId, fullMatch));
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#2865: the pin narrowing left, and each pin recorded, in order.</summary>
+    public IntegritySealPin? SealPin { get; set; }
+    public List<IntegritySealPin> SealPinsRecorded { get; } = [];
+
+    public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+      Task.FromResult(SealPin);
+
+    public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
+      SealPinsRecorded.Add(pin);
+      SealPin = pin;
       return Task.CompletedTask;
     }
 

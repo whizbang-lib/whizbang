@@ -160,7 +160,7 @@ public sealed partial class UnauditedSealReportStep : IMaintenanceStep {
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Information,
     Message = "Integrity state for origin {OriginServiceId} forgotten: this service does not audit it and has not heard " +
-              "from it since {LastHeardAt} (more than {RetentionDays} days); its seal at {SealedThrough}, drill cursors, " +
+              "from it since {LastHeardAt} (more than {RetentionDays} days); its seal at {SealedThrough}, seal pin, drill cursors, " +
               "pending checkpoint gaps and known-origin row were removed. If it returns, its audit starts fresh (#2866)")]
   static partial void LogForgotten(ILogger logger, Guid originServiceId, DateTimeOffset lastHeardAt, long sealedThrough, double retentionDays);
 }

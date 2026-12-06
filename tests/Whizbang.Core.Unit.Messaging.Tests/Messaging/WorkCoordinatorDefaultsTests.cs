@@ -1069,6 +1069,17 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegritySealPin_WithoutProviderSupport_KeepsNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await coordinator.IntegrityRecordSealPinAsync(Guid.Empty, new IntegritySealPin(5, 1, 2, 3, DateTimeOffset.UnixEpoch));
+    var pin = await coordinator.IntegrityGetSealPinAsync(Guid.Empty);
+
+    await Assert.That(pin).IsNull()
+      .Because("an engine that keeps no pin narrows a window that did not match from the seal on every audit, as before");
+  }
+
+  [Test]
   public async Task IntegrityHealTypeLanesThroughAsync_WithoutProviderSupport_HealsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

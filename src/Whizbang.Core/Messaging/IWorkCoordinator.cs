@@ -3663,6 +3663,30 @@ public interface IWorkCoordinator {
     Task.FromResult<long?>(null);
 
   /// <summary>
+  /// #2865: the pin narrowing last left for the origin (<see cref="IntegritySealPin"/>), or null when none is kept. Default
+  /// null (no store): every audit narrows a window that did not match from the seal again.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The pin, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs</tests>
+  Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegritySealPin?>(null);
+
+  /// <summary>
+  /// #2865: keeps the pin narrowing left for the origin, one per origin, the later replacing the earlier. Default: keeps
+  /// nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="pin">The pin.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs</tests>
+  Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
   /// #2699: forgets every type-lane ledger row (the empty stream) of the origin that a type-level comparison proved
   /// healed: a row whose recorded window ends at or below <paramref name="through"/>, or that has no window. Called only
   /// when the comparison proved the whole consumed surface through <paramref name="through"/>: a window that started at
