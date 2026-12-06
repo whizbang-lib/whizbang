@@ -46,6 +46,9 @@ internal static class PgSignalWire {
   /// <summary>A message was parked on a lock (#2714); the payload is its stream.</summary>
   internal const string LOCK_WAITERS_CHANNEL = "wh_lock_waiters";
 
+  /// <summary>A service confirmed an addressed-delivery retirement (#2847); the payload is the retirement and the service.</summary>
+  internal const string ADDRESSED_RETIREMENT_CONFIRMED_CHANNEL = "wh_addressed_retirement_confirmed";
+
   /// <summary>One signal type's channel and its rebuild from a payload.</summary>
   /// <param name="SignalType">The signal type.</param>
   /// <param name="Channel">The channel it travels on.</param>
@@ -61,6 +64,7 @@ internal static class PgSignalWire {
     _payload<Whizbang.Core.OperatingMode.OperatingStateChangedSignal>(OPERATING_STATE_CHANNEL),
     _payload<Whizbang.Core.Locks.LockReleasedSignal>(LOCK_RELEASED_CHANNEL),
     _payload<Whizbang.Core.Locks.LockWaiterParkedSignal>(LOCK_WAITERS_CHANNEL),
+    _payload<Whizbang.Core.Addressing.AddressedRetirementConfirmedSignal>(ADDRESSED_RETIREMENT_CONFIRMED_CHANNEL),
   ];
 
   /// <summary>The binding for <paramref name="signalType"/>, or null when it travels on the bus's own channels.</summary>
