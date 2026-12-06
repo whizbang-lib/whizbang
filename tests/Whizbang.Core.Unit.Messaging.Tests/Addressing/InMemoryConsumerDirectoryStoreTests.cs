@@ -95,6 +95,21 @@ public class InMemoryConsumerDirectoryStoreTests {
   }
 
   [Test]
+  public async Task Build_AZeroDwell_KeepsWhatALiveInstanceKeeps_AndDropsTheRestAtOnceAsync() {
+    var (store, time, live) = _build();
+    await store.RegisterInstanceKeepSetAsync(_instance(_a, 1, "A, X"), CancellationToken.None);
+    await store.RegisterInstanceKeepSetAsync(_instance(_b, 1, "B, X"), CancellationToken.None);
+    var both = await store.BuildServiceKeepSetAsync("orders", TimeSpan.Zero, CancellationToken.None);
+    _ = live.Remove(_b);
+    time.Advance(TimeSpan.FromSeconds(1));
+
+    var one = await store.BuildServiceKeepSetAsync("orders", TimeSpan.Zero, CancellationToken.None);
+
+    await Assert.That(both.KeepSet.Types).IsEquivalentTo(["A, X", "B, X"]).Because("a member kept at this rebuild never leaves in it");
+    await Assert.That(one.KeepSet.Types).IsEquivalentTo(["A, X"]);
+  }
+
+  [Test]
   public async Task Build_NamespacesAreMembers_AndNoLiveInstanceBuildsAnEmptySetAtLevelZeroAsync() {
     var (store, _, live) = _build();
     await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(_a, "orders", KeepSet.Create(["A, X"], ["archive.ns"]), 1), CancellationToken.None);

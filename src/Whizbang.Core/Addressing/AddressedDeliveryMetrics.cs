@@ -1,6 +1,5 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Diagnostics.Metrics;
 using Whizbang.Core.Observability;
@@ -115,11 +114,11 @@ public sealed class AddressedDeliveryMetrics {
 
   /// <summary>Counts one sent handshake message.</summary>
   /// <param name="message">The message.</param>
-  public void CountSent(IAddressedDeliveryMessage message) => throw new NotImplementedException();
+  public void CountSent(IAddressedDeliveryMessage message) => Interlocked.Increment(ref _sent[Array.IndexOf(_kinds, KindOf(message))]);
 
   /// <summary>Counts one received handshake message.</summary>
   /// <param name="outcome">One of the <c>OUTCOME_</c> values.</param>
-  public void CountReceived(string outcome) => throw new NotImplementedException();
+  public void CountReceived(string outcome) => Interlocked.Increment(ref _received[Array.IndexOf(_outcomes, outcome)]);
 
   /// <summary>Received handshake messages with <paramref name="outcome"/> so far.</summary>
   /// <param name="outcome">One of the <c>OUTCOME_</c> values.</param>
@@ -127,7 +126,7 @@ public sealed class AddressedDeliveryMetrics {
   public long ReceivedCount(string outcome) => Interlocked.Read(ref _received[Array.IndexOf(_outcomes, outcome)]);
 
   /// <summary>Counts one exchange the drift net redid.</summary>
-  public void CountDrift() => throw new NotImplementedException();
+  public void CountDrift() => Interlocked.Increment(ref _drift);
 
   private static IEnumerable<Measurement<long>> _observe(long[] counts, string[] tags, string tag) {
     for (var i = 0; i < tags.Length; i++) {

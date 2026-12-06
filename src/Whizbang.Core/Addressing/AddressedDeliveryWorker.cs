@@ -1,6 +1,5 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
@@ -93,15 +92,21 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     using var wakes = new WakeSet(_time, stoppingToken);
     var changed = wakes.Add(_change);
     try {
-      _subscription = await _transport.SubscribeBatchAsync(
-        HandleBatchAsync, AddressedDeliveryControlTopic.SubscribeDestination(_instance.ServiceName),
-        new TransportBatchOptions { BatchSize = 10, SlideMs = 20, MaxWaitMs = 200 }, stoppingToken).ConfigureAwait(false);
+      try {
+        _subscription = await _transport.SubscribeBatchAsync(
+          HandleBatchAsync, AddressedDeliveryControlTopic.SubscribeDestination(_instance.ServiceName),
+          new TransportBatchOptions { BatchSize = 10, SlideMs = 20, MaxWaitMs = 200 }, stoppingToken).ConfigureAwait(false);
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        // A hello waiting for the subscription must not wait forever.
+        _subscribed.TrySetException(ex);
+        throw;
+      }
       _subscribed.TrySetResult();
       LogSubscribed(_logger, _instance.ServiceName);
       var announce = _announcesAtStart();
       while (true) {
         _change.Consume();
-        var timeout = Timeout.InfiniteTimeSpan;
+        TimeSpan timeout;
         try {
           var pass = await RunOnceAsync(announce, stoppingToken).ConfigureAwait(false);
           announce = false;
@@ -123,6 +128,7 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       // stopping while subscribing is the normal way out
     } finally {
+      _subscribed.TrySetCanceled(stoppingToken);
       _runtimeRegistry.RuntimeRegistrationsChanged -= _change.Set;
     }
   }
@@ -133,7 +139,13 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What the pass did.</returns>
   public async Task<AddressedDeliveryPass> RunOnceAsync(bool announce, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var set = await _handshake.RefreshOwnSetAsync(cancellationToken).ConfigureAwait(false);
+    if (announce) {
+      await _handshake.AnnounceAsync(to: null, cancellationToken).ConfigureAwait(false);
+    }
+    var pass = new AddressedDeliveryPass(set, announce, _holdsTheRole() ? set.ShrinkDueIn : null);
+    Passed?.Invoke(pass);
+    return pass;
   }
 
   /// <summary>Handles one batch from the control topic: each message read as the handshake type its envelope names and
@@ -143,7 +155,14 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task.</returns>
   internal async Task HandleBatchAsync(IReadOnlyList<TransportMessage> batch, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    foreach (var message in batch) {
+      if (_read(message) is { } payload) {
+        await _handshake.HandleAsync(payload, cancellationToken).ConfigureAwait(false);
+      } else {
+        _metrics.CountReceived(AddressedDeliveryMetrics.OUTCOME_UNREADABLE);
+        LogUnreadable(_logger, message.EnvelopeType ?? "(none)");
+      }
+    }
   }
 
   /// <inheritdoc />
@@ -211,6 +230,11 @@ internal sealed class AddressedDeliveryHelloOnAcquisition(AddressedDeliveryWorke
   public string Role => StartupDuties.MAINTAINER;
 
   public async ValueTask OnAcquiredAsync(IDutyGrant grant, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    if (!options.Value.Enabled) {
+      return;
+    }
+    // Replies arrive on the subscription, so the hello waits for it.
+    await worker.Subscribed.WaitAsync(cancellationToken).ConfigureAwait(false);
+    await handshake.AnnounceAsync(to: null, cancellationToken).ConfigureAwait(false);
   }
 }

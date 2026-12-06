@@ -1,6 +1,5 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -54,8 +53,13 @@ public static class AddressedDeliveryEndpoints {
       http.RequestAborted).ConfigureAwait(false);
   }
 
-  private static Task _handleRetireAsync(HttpContext http) {
-    http.Response.StatusCode = StatusCodes.Status501NotImplemented;
-    return Task.CompletedTask;
+  private static async Task _handleRetireAsync(HttpContext http) {
+    // A RequestDelegate reads its route value itself: a delegate with bound parameters is reflection (not AOT-safe).
+    var service = (string)http.Request.RouteValues["service"]!;
+    var retirement = await http.RequestServices.GetRequiredService<IAddressedDeliveryFleet>().RetireAsync(service, http.RequestAborted)
+      .ConfigureAwait(false);
+    http.Response.ContentType = "application/json";
+    await JsonSerializer.SerializeAsync(http.Response.Body, retirement, AddressedDeliveryJsonContext.Default.AddressedDeliveryRetirement,
+      http.RequestAborted).ConfigureAwait(false);
   }
 }

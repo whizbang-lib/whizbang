@@ -64,12 +64,16 @@ internal sealed class AddressedStampingTransport : ITransport, ITransportWithRec
   public Task<IReadOnlyList<BulkPublishItemResult>> PublishBatchAsync(
       IReadOnlyList<BulkPublishItem> items, TransportDestination destination, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(items);
-    if (_directory.State == ConsumerDirectoryState.Disabled) {
+    if (_directory.State == ConsumerDirectoryState.Disabled || _isAddressed(destination.Metadata)) {
       return Inner.PublishBatchAsync(items, destination, cancellationToken);
     }
     var stamped = new BulkPublishItem[items.Count];
     for (var i = 0; i < items.Count; i++) {
       var item = items[i];
+      if (_isAddressed(item.PerItemMetadata)) {
+        stamped[i] = item;
+        continue;
+      }
       var stamp = _directory.Stamp(item.EnvelopeType, item.Envelope);
       stamped[i] = item with { PerItemMetadata = _merge(item.PerItemMetadata, stamp.Properties!) };
     }
@@ -110,11 +114,19 @@ internal sealed class AddressedStampingTransport : ITransport, ITransportWithRec
   }
 
   private TransportDestination _stamped(TransportDestination destination, string? envelopeType, IMessageEnvelope? envelope) {
+    if (_isAddressed(destination.Metadata)) {
+      return destination;
+    }
     var stamp = _directory.Stamp(envelopeType, envelope);
     return stamp.Properties is { } properties
       ? destination with { Metadata = _merge(destination.Metadata, properties) }
       : destination;
   }
+
+  /// <summary>Whether the caller already addressed the message (the handshake addresses its own replies): its stamps
+  /// stand, since a broadcast flag laid over a reply would deliver it to every service.</summary>
+  private static bool _isAddressed(IReadOnlyDictionary<string, JsonElement>? metadata) =>
+    metadata?.ContainsKey(AddressedDeliveryHeaders.MARKER) == true;
 
   private static IReadOnlyDictionary<string, JsonElement> _merge(
       IReadOnlyDictionary<string, JsonElement>? metadata, IReadOnlyDictionary<string, JsonElement> stamps) =>

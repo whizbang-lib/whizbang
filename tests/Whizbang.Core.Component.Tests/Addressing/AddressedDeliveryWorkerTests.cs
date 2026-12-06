@@ -166,13 +166,14 @@ public class AddressedDeliveryWorkerTests {
   [Test]
   public async Task HostedLoop_APendingShrink_RebuildsWhenItIsDue_OnTheRoleHolderOnlyAsync(CancellationToken cancellationToken) {
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
-    var live = new HashSet<Guid>();
-    var store = new InMemoryConsumerDirectoryStore(time, live.Contains);
+    var dead = new HashSet<Guid>();
+    var store = new InMemoryConsumerDirectoryStore(time, id => !dead.Contains(id));
     var gone = Guid.NewGuid();
-    live.Add(gone);
     await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(gone, "orders", KeepSet.Create(["Old.Type, Asm"], []), 1), cancellationToken);
     _ = await store.BuildServiceKeepSetAsync("orders", TimeSpan.FromMinutes(15), cancellationToken);
-    live.Clear();
+    // The instance that kept Old.Type stops; a minute later the service's set is rebuilt without it.
+    dead.Add(gone);
+    time.Advance(TimeSpan.FromMinutes(1));
     using var holder = _build(new InProcessTransport(), "orders", () => KeepSet.Create([_probe], []), store: store);
     using var other = _build(new InProcessTransport(), "orders", () => KeepSet.Create([_probe], []), store: store, holdsTheRole: false);
 
@@ -186,13 +187,14 @@ public class AddressedDeliveryWorkerTests {
   [Test]
   public async Task HostedLoop_AShrinkComingDue_IsRebuiltByTheLoopAsync(CancellationToken cancellationToken) {
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
-    var live = new HashSet<Guid>();
-    var store = new InMemoryConsumerDirectoryStore(time, id => live.Contains(id));
+    var dead = new HashSet<Guid>();
+    var store = new InMemoryConsumerDirectoryStore(time, id => !dead.Contains(id));
     var gone = Guid.NewGuid();
-    live.Add(gone);
     await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(gone, "orders", KeepSet.Create(["Old.Type, Asm"], []), 1), cancellationToken);
     _ = await store.BuildServiceKeepSetAsync("orders", TimeSpan.FromMinutes(15), cancellationToken);
-    live.Clear();
+    // The instance that kept Old.Type stops; a minute later the service's set is rebuilt without it.
+    dead.Add(gone);
+    time.Advance(TimeSpan.FromMinutes(1));
     using var orders = _buildOn(time, store);
     var (passes, waiting) = _watch(orders.Worker);
 

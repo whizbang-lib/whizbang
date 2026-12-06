@@ -104,6 +104,7 @@ public class ConsumerDirectoryTests {
   public async Task Directory_APeerThatNeverAnswers_HoldsTheWarmUpOnlyUntilTheTimeout_AndKeepsItsRecipientsAsync() {
     var (_, store, time) = Directory();
     _ = await store.RecordEntryAsync(Entry("billing", "hb", Wire<AddressedOrderPlaced>()), CancellationToken.None);
+    time.Advance(TimeSpan.FromSeconds(10));
     var restarted = _restarted(store, time);
     await restarted.ReloadAsync(CancellationToken.None);
 

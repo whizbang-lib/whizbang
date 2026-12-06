@@ -31,8 +31,12 @@ public class AddressedDeliveryHandshakeTests {
     public List<IAddressedDeliveryMessage> Sent { get; } = [];
     public List<Svc> Peers { get; } = [];
     public bool Deliver { get; set; } = true;
+    public Exception? Fail { get; set; }
 
     public async Task SendAsync(IAddressedDeliveryMessage message, CancellationToken cancellationToken) {
+      if (Fail is { } fail) {
+        throw fail;
+      }
       Sent.Add(message);
       if (Deliver) {
         foreach (var peer in Peers.ToList()) {

@@ -133,6 +133,8 @@ public sealed partial class IntegrityCheckpointWorker(
       OwnedDomains = [.. ownedDomains.Select(OwnedNamespaceMatcher.NormalizeDomain).Distinct(StringComparer.OrdinalIgnoreCase)],
       // #2362: the origin's rules for the counted types; a consumer whose rules differ verifies nothing from it.
       RuleFingerprint = IntegrityPairGuard.Resolve(scope.ServiceProvider).StampBroadcast(buckets.Select(b => b.EventType)),
+      // #2847: the addressed-delivery drift net rides the checkpoint (C18); additive, outside every integrity rule.
+      DirectoryHash = scope.ServiceProvider.GetService<Addressing.IAddressedDeliveryFleet>()?.OwnKeepSetHash,
     };
 
     // ROUTING: the checkpoint rides the ORIGIN'S OWN event topics — the topics its consumers

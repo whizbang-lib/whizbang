@@ -1,6 +1,5 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
@@ -182,7 +181,8 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
   /// still held) was heard since.</summary>
   private bool _warmUpEnded(DateTimeOffset now) {
     lock (_gate) {
-      var ended = false;
+      var ended = now - _startedAt >= _options.HandshakeTimeout
+        || _heldAtStart!.All(service => !_heardAt.TryGetValue(service, out var heard) || heard >= _startedAt);
       if (ended) {
         Volatile.Write(ref _warm, true);
       }
@@ -211,13 +211,14 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
 
   /// <summary>Every entry held, as last loaded.</summary>
   /// <returns>The entries.</returns>
-  public IReadOnlyList<ConsumerDirectoryEntry> Entries() => throw new NotImplementedException();
+  public IReadOnlyList<ConsumerDirectoryEntry> Entries() => Volatile.Read(ref _snapshot).Entries;
 
   /// <summary>The hash of the set held for <paramref name="serviceName"/> (any form of its name), or null when none is
   /// held. An in-memory read: the drift net asks it for every checkpoint.</summary>
   /// <param name="serviceName">The service.</param>
   /// <returns>The hash, or null.</returns>
-  public string? HashOf(string serviceName) => throw new NotImplementedException();
+  public string? HashOf(string serviceName) =>
+    Volatile.Read(ref _snapshot).Hashes.GetValueOrDefault(CommandInboxNaming.NormalizeServiceName(serviceName));
 
   /// <inheritdoc />
   public IReadOnlyList<string> RecipientsOf(string payloadTypeName) {

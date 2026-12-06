@@ -1,12 +1,12 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Async;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -35,7 +35,11 @@ public static class AddressedDeliveryProtocol {
   /// <param name="max">The sender's newest version.</param>
   /// <returns>The version, or 0.</returns>
   public static int Negotiate(int min, int max) {
-    throw new NotImplementedException();
+    if (min == 0 && max == 0) {
+      (min, max) = (1, 1);
+    }
+    var high = Math.Min(max, MAX);
+    return min > max || high < Math.Max(min, MIN) ? 0 : high;
   }
 }
 
@@ -70,7 +74,11 @@ public static class AddressedDeliveryControlTopic {
   /// <param name="serviceName">The subscribing service.</param>
   /// <returns>The destination.</returns>
   public static TransportDestination SubscribeDestination(string serviceName) {
-    throw new NotImplementedException();
+    ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+    return new TransportDestination(NAME, "#", new Dictionary<string, JsonElement> {
+      ["SubscriberName"] = JsonElementHelper.FromString(serviceName),
+      [TransportSubscriptionBuilder.AddressedRecipientMetadataKey] = JsonElementHelper.FromString(CommandInboxNaming.NormalizeServiceName(serviceName)),
+    });
   }
 
   /// <summary>The handshake message types, by the name the wire carries.</summary>
@@ -148,7 +156,17 @@ internal interface IAddressedDeliverySender {
 internal sealed class AddressedDeliveryTransportSender(
     ITransport transport, IEnvelopeSerializer serializer, IServiceInstanceProvider instance, TimeProvider time) : IAddressedDeliverySender {
   public async Task SendAsync(IAddressedDeliveryMessage message, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(message);
+    var envelope = new MessageEnvelope<IAddressedDeliveryMessage> {
+      MessageId = new MessageId(TrackedGuid.New()),
+      Payload = message,
+      Hops = [ControlPlaneHop.Create(message.GetType(), instance, time.GetUtcNow())],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+    };
+    var serialized = serializer.SerializeEnvelope(envelope);
+    // No lifetime: a hello waits in a stopped service's subscription and is answered when it returns.
+    await transport.PublishAsync(serialized.JsonEnvelope, AddressedDeliveryControlTopic.PublishDestination(message), serialized.EnvelopeType,
+      cancellationToken: cancellationToken).ConfigureAwait(false);
   }
 }
 
@@ -257,7 +275,34 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The service's set.</returns>
   public async Task<ServiceKeepSet> RefreshOwnSetAsync(CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    ServiceKeepSet built;
+    try {
+      var set = _keepSet();
+      if (!string.Equals(set.Fingerprint, _registered, StringComparison.Ordinal)) {
+        await _store.RegisterInstanceKeepSetAsync(
+          new InstanceKeepSet(_instance.InstanceId, _instance.ServiceName, set, AddressedDeliveryProtocol.MAX), cancellationToken).ConfigureAwait(false);
+        _registered = set.Fingerprint;
+        LogKeepSetRegistered(_logger, _instance.ServiceName, set.Types.Count, set.Namespaces.Count, set.Fingerprint);
+      }
+      built = await _store.BuildServiceKeepSetAsync(_instance.ServiceName, _options.ShrinkDwell, cancellationToken).ConfigureAwait(false);
+      Volatile.Write(ref _own, built);
+      var own = FitToCap(built);
+      if (await _store.RecordEntryAsync(_entryOf(_instance.ServiceName, own, AddressedDeliveryProtocol.MAX), cancellationToken).ConfigureAwait(false)) {
+        await _changedAsync(cancellationToken).ConfigureAwait(false);
+      } else {
+        // Nothing new for the other instances, but this one loads what its database holds (a start, a restart).
+        await _directory.ReloadAsync(cancellationToken).ConfigureAwait(false);
+      }
+    } finally {
+      _refreshGate.Release();
+    }
+    if (built.Changed && built.Generation > 1) {
+      LogTypesChanged(_logger, _instance.ServiceName, built.Generation, built.KeepSet.Types.Count, built.KeepSet.Namespaces.Count);
+      await _sendAsync(new AddressedDeliveryKeepSet { StreamId = _stream, Sender = _instance.ServiceName, KeepSet = FitToCap(built) },
+        cancellationToken).ConfigureAwait(false);
+    }
+    return built;
   }
 
   /// <summary>Says hello: to every service (<paramref name="to"/> null, a start), or to one peer (redoing an exchange).
@@ -266,7 +311,18 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task.</returns>
   public async Task AnnounceAsync(string? to, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var own = await _ownAsync(cancellationToken).ConfigureAwait(false);
+    await _sendAsync(new AddressedDeliveryHello {
+      StreamId = _stream,
+      Sender = _instance.ServiceName,
+      Recipient = to,
+      KeepSetHash = own.KeepSet.Fingerprint,
+      Generation = own.Generation,
+      Held = [.. _directory.Entries()
+        .Where(e => e.Kind == ConsumerDirectoryKinds.CONSUMED && !_isSelf(e.ServiceName))
+        .Select(e => new HeldKeepSetHash(e.ServiceName, e.KeepSetHash))],
+    }, cancellationToken).ConfigureAwait(false);
+    LogHello(_logger, _instance.ServiceName, to ?? "every service", own.KeepSet.Fingerprint);
   }
 
   /// <summary>Handles one message from the control topic: ignores one for another service, its own echo and one whose
@@ -275,17 +331,88 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task.</returns>
   public async Task HandleAsync(IAddressedDeliveryMessage message, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(message);
+    if (_isSelf(message.Sender)) {
+      _metrics.CountReceived(AddressedDeliveryMetrics.OUTCOME_OWN);
+      return;
+    }
+    if (message.Recipient is { } to && !_isSelf(to)) {
+      _metrics.CountReceived(AddressedDeliveryMetrics.OUTCOME_NOT_ADDRESSED);
+      return;
+    }
+    var level = AddressedDeliveryProtocol.Negotiate(message.ProtocolMin, message.ProtocolMax);
+    if (level == 0) {
+      _metrics.CountReceived(AddressedDeliveryMetrics.OUTCOME_INCOMPATIBLE);
+      LogIncompatible(_logger, message.Sender, message.ProtocolMin, message.ProtocolMax, AddressedDeliveryProtocol.MIN, AddressedDeliveryProtocol.MAX);
+      return;
+    }
+    _metrics.CountReceived(AddressedDeliveryMetrics.OUTCOME_HANDLED);
+    switch (message) {
+      case AddressedDeliveryHello hello:
+        await _onHelloAsync(hello, level, cancellationToken).ConfigureAwait(false);
+        break;
+      case AddressedDeliveryHere here:
+        await _onHereAsync(here, level, cancellationToken).ConfigureAwait(false);
+        break;
+      case AddressedDeliveryKeepSet keepSet:
+        await _onKeepSetAsync(keepSet, level, cancellationToken).ConfigureAwait(false);
+        break;
+      case AddressedDeliveryRetired retired:
+        await _onRetiredAsync(retired, cancellationToken).ConfigureAwait(false);
+        break;
+      default:
+        await _onRetirementAppliedAsync((AddressedDeliveryRetirementApplied)message, cancellationToken).ConfigureAwait(false);
+        break;
+    }
   }
 
   /// <inheritdoc />
   public async Task ObservePeerHashAsync(string serviceName, string? keepSetHash, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    if (string.IsNullOrEmpty(keepSetHash) || _isSelf(serviceName)
+        || string.Equals(_directory.HashOf(serviceName), keepSetHash, StringComparison.Ordinal)) {
+      return;
+    }
+    var held = _directory.HashOf(serviceName) ?? "none";
+    if (await _redoAsync(serviceName, cancellationToken).ConfigureAwait(false)) {
+      _metrics.CountDrift();
+      LogDrift(_logger, serviceName, keepSetHash, held);
+    }
   }
 
   /// <inheritdoc />
   public async Task<AddressedDeliveryRetirement> RetireAsync(string serviceName, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+    var retiredHere = await _store.RetireAsync(serviceName, cancellationToken).ConfigureAwait(false);
+    if (retiredHere) {
+      _metrics.EntriesRetired.Add(1);
+      await _changedAsync(cancellationToken).ConfigureAwait(false);
+    }
+    var target = CommandInboxNaming.NormalizeServiceName(serviceName);
+    var expected = _directory.Entries().Select(e => e.ServiceName)
+      .Where(s => !_isSelf(s) && !string.Equals(CommandInboxNaming.NormalizeServiceName(s), target, StringComparison.Ordinal))
+      .Distinct(StringComparer.Ordinal).Count();
+    var retirement = new Retirement(expected);
+    var id = (Guid)TrackedGuid.New();
+    _retirements[id] = retirement;
+    try {
+      await _sendAsync(new AddressedDeliveryRetired { StreamId = _stream, Sender = _instance.ServiceName, RetirementId = id, ServiceName = serviceName },
+        cancellationToken).ConfigureAwait(false);
+      if (!retirement.All.Task.IsCompleted) {
+        // Every confirmation, or the handshake timeout, whichever comes first.
+        using var wakes = new WakeSet(_time, cancellationToken);
+        _ = wakes.Add(retirement.All.Task);
+        wakes.StartTimeout(_options.HandshakeTimeout);
+        RetirementWaiting?.Invoke();
+        if ((await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
+          cancellationToken.ThrowIfCancellationRequested();
+        }
+      }
+    } finally {
+      _ = _retirements.TryRemove(id, out _);
+    }
+    var confirmed = retirement.Confirmed();
+    LogRetired(_logger, serviceName, retiredHere, confirmed.Count, expected);
+    return new AddressedDeliveryRetirement(serviceName, retiredHere, expected, confirmed);
   }
 
   /// <summary>
@@ -293,7 +420,32 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   /// most types is sent whole in their place and the set is marked incomplete (C10); its hash still names the set.
   /// </summary>
   internal AddressedKeepSet FitToCap(ServiceKeepSet set) {
-    throw new NotImplementedException();
+    var types = set.KeepSet.Types.ToList();
+    var namespaces = new SortedSet<string>(set.KeepSet.Namespaces, StringComparer.Ordinal);
+    var complete = true;
+    while (_estimate(types, namespaces) > _options.MaxKeepSetBytes) {
+      var largest = types.Select(KeepSetEnumerator.NamespaceOf)
+        .Where(ns => ns is not null)
+        .GroupBy(ns => ns!, StringComparer.Ordinal)
+        .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
+        .FirstOrDefault();
+      if (largest is null) {
+        break;   // nothing left to coarsen: the set goes as it is
+      }
+      namespaces.Add(largest.Key);
+      types.RemoveAll(t => string.Equals(KeepSetEnumerator.NamespaceOf(t), largest.Key, StringComparison.Ordinal));
+      complete = false;
+    }
+    if (!complete) {
+      LogCoarsened(_logger, set.ServiceName, _options.MaxKeepSetBytes, namespaces.Count);
+    }
+    return new AddressedKeepSet {
+      Hash = set.KeepSet.Fingerprint,
+      Generation = set.Generation,
+      Types = types,
+      Namespaces = [.. namespaces],
+      Complete = complete,
+    };
   }
 
   /// <inheritdoc />
@@ -450,7 +602,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
     private readonly Lock _gate = new();
     private readonly SortedSet<string> _confirmed = new(StringComparer.Ordinal);
 
-    public TaskCompletionSource All { get; } = NewAll(expected);
+    public TaskCompletionSource All { get; } = _newAll(expected);
 
     public void Add(string service) {
       lock (_gate) {
@@ -466,7 +618,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
       }
     }
 
-    private static TaskCompletionSource NewAll(int expected) {
+    private static TaskCompletionSource _newAll(int expected) {
       var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       if (expected == 0) {
         all.TrySetResult();
