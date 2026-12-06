@@ -31,6 +31,15 @@ public sealed record RequestOriginPositions : ICommand, IControlPlaneMessage {
 
   /// <summary>This request's id, echoed on its answer so a log line ties the two.</summary>
   public Guid? RequestId { get; init; }
+
+  /// <summary>
+  /// #2868: the asker's own rendering of the asked events' types, assembly version included, as its build renders them.
+  /// Before #2266 a composite child's id hashed that rendering, so an origin on another build of the contract assembly
+  /// recomputes the asker's id for a child with it. Null from an asker that predates the field or has no catalog; an
+  /// origin that predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  public IReadOnlyList<string>? TypeRenderings { get; init; }
 }
 
 /// <summary>One event's position at its origin (#2544).</summary>

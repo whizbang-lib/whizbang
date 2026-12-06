@@ -59,6 +59,21 @@ internal static class LegacyCompositeChildIds {
   }
 
   /// <summary>
+  /// For a stored type name, every rendering a pre-#2266 child id may have hashed (#2868): this service's own
+  /// (<see cref="LegacyTypeNames"/>, when it has a catalog) and each the asker sent of that type (its own build's, which
+  /// may carry another version of the contract assembly), each once.
+  /// </summary>
+  /// <param name="catalog">This service's message types, or null.</param>
+  /// <param name="askerRenderings">The asker's renderings of the types it asked about, or null.</param>
+  /// <returns>The lookup; an empty list for a type neither renders.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:Renderings_AreTheOriginsOwnAndTheAskersForTheStoredName_EachOnceAsync</tests>
+  internal static Func<string, IReadOnlyList<string>> Renderings(IMessageTypeCatalog? catalog, IReadOnlyList<string>? askerRenderings) {
+    var own = catalog is null ? null : LegacyTypeNames(catalog);
+    var askers = (askerRenderings ?? []).ToLookup(EventTypeMatchingHelper.NormalizeTypeName, StringComparer.Ordinal);
+    return stored => [.. new[] { own?.Invoke(stored) }.OfType<string>().Concat(askers[stored]).Distinct(StringComparer.Ordinal)];
+  }
+
+  /// <summary>
   /// The candidate each asked id names by its pre-#2266 derivation. A candidate counts only when its first hop's cause is
   /// a composite whose first 80 bits it shares; its ordinal is the one its own id carries, or past the 12-bit field's
   /// saturation its rank among the composite's saturated children in commit order. Two candidates that recompute one id
@@ -66,11 +81,11 @@ internal static class LegacyCompositeChildIds {
   /// </summary>
   /// <param name="asked">The ids asked about.</param>
   /// <param name="candidates">The events the origin wrote under the asked ids' composites.</param>
-  /// <param name="legacyTypeName">The legacy rendering of a stored type name, or null when unknown.</param>
+  /// <param name="legacyTypeName">The legacy renderings of a stored type name (<see cref="Renderings"/>).</param>
   /// <returns>Per asked id that matched, the candidate it names.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs</tests>
   internal static Dictionary<Guid, LegacyChildCandidate> Match(
-      IEnumerable<Guid> asked, IEnumerable<LegacyChildCandidate> candidates, Func<string, string?> legacyTypeName) {
+      IEnumerable<Guid> asked, IEnumerable<LegacyChildCandidate> candidates, Func<string, IReadOnlyList<string>> legacyTypeName) {
     ArgumentNullException.ThrowIfNull(asked);
     ArgumentNullException.ThrowIfNull(candidates);
     ArgumentNullException.ThrowIfNull(legacyTypeName);
@@ -86,7 +101,7 @@ internal static class LegacyCompositeChildIds {
 
   // Every candidate's recomputed pre-#2266 id, per composite; null where two candidates recompute one id.
   private static Dictionary<Guid, LegacyChildCandidate?> _byLegacyId(
-      IEnumerable<LegacyChildCandidate> candidates, Func<string, string?> legacyTypeName) {
+      IEnumerable<LegacyChildCandidate> candidates, Func<string, IReadOnlyList<string>> legacyTypeName) {
     var byLegacyId = new Dictionary<Guid, LegacyChildCandidate?>();
     var children = candidates
       .DistinctBy(c => c.EventId)
@@ -97,9 +112,10 @@ internal static class LegacyCompositeChildIds {
       foreach (var child in composite.OrderBy(c => c.CommitSequence ?? long.MaxValue)) {
         var field = _ordinalField(child.EventId);
         var ordinal = field < SATURATED_ORDINAL ? field : SATURATED_ORDINAL + saturated++;
-        if (legacyTypeName(child.EventType) is { } name) {
+        foreach (var name in legacyTypeName(child.EventType)) {
           var legacyId = CompositeChildIdentity.LegacyForChild(composite.Key, ordinal, name);
-          byLegacyId[legacyId] = byLegacyId.ContainsKey(legacyId) ? null : child;
+          // Another candidate recomputing the same id makes it ambiguous; the same one under a second rendering does not.
+          byLegacyId[legacyId] = byLegacyId.TryGetValue(legacyId, out var prior) && !ReferenceEquals(prior, child) ? null : child;
         }
       }
     }
