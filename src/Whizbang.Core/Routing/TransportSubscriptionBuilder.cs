@@ -400,19 +400,23 @@ public static class TransportSubscriptionBuilderExtensions {
 
     services.TryAddSingleton<BrokerFilteringOptions>();
     services.TryAddSingleton(sp => new TransportBrokerFiltering(sp));
-    services.AddSingleton(sp => new TransportSubscriptionBuilder(
-        sp.GetRequiredService<IOptions<RoutingOptions>>(),
-        sp.GetRequiredService<EventSubscriptionDiscovery>(),
-        serviceName,
-        sp.GetService<IInboxRoutingStrategy>(),
-        sp.GetRequiredService<Messaging.IReceptorRegistryQuery>(),
-        sp.GetService<IMessageTypeCatalog>(),
-        sp.GetService<ILogger<TransportSubscriptionBuilder>>()) {
-      RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
-      BrokerFiltering = sp.GetRequiredService<TransportBrokerFiltering>().For(sp.GetService<IBrokerExclusionSupport>()?.TransportName),
-      ExclusionSupport = sp.GetService<IBrokerExclusionSupport>(),
-      FilteringStatus = sp.GetService<BrokerFilteringStatus>(),
-      HookedTagAttributes = TransportConsumerBuilderExtensions.HookedTagAttributesOf(sp),
+    services.AddSingleton(sp => {
+      // #2835: the registered transport's own broker filtering, from its own configuration section.
+      var exclusionSupport = sp.GetService<IBrokerExclusionSupport>();
+      return new TransportSubscriptionBuilder(
+          sp.GetRequiredService<IOptions<RoutingOptions>>(),
+          sp.GetRequiredService<EventSubscriptionDiscovery>(),
+          serviceName,
+          sp.GetService<IInboxRoutingStrategy>(),
+          sp.GetRequiredService<Messaging.IReceptorRegistryQuery>(),
+          sp.GetService<IMessageTypeCatalog>(),
+          sp.GetService<ILogger<TransportSubscriptionBuilder>>()) {
+        RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
+        BrokerFiltering = sp.GetRequiredService<TransportBrokerFiltering>().For(exclusionSupport?.TransportName),
+        ExclusionSupport = exclusionSupport,
+        FilteringStatus = sp.GetService<BrokerFilteringStatus>(),
+        HookedTagAttributes = TransportConsumerBuilderExtensions.HookedTagAttributesOf(sp),
+      };
     });
 
     TryAddTopologyManifest(services, _ => serviceName);

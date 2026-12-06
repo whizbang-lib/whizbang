@@ -437,6 +437,35 @@ public class BrokerFilteringTests {
     await Assert.That(thrown!.Message).Contains("FilterTooLong");
   }
 
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task AddTransportSubscriptionBuilder_UsesTheRegisteredTransportsOwnSectionAsync(bool supportRegistered) {
+    // The builder registration resolves broker filtering the way the transport consumer does: from the section of the
+    // transport whose exclusion support is registered, and from the code values when none is.
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:Transports:AzureServiceBus:BrokerFiltering:Mode"] = "ReceiveEverything",
+    }).Build());
+    services.AddLogging();
+    services.AddWhizbang().WithRouting(r => r.ExcludeEventType<NoisyEvent>());
+    services.AddTransportSubscriptionBuilder(SERVICE);
+    services.AddSingleton<IEventNamespaceRegistry>(new FixedEventNamespaces([FIXTURE_TOPIC]));
+    services.AddSingleton<IReceptorRegistryQuery>(new NothingConsumed());
+    var support = new FakeSupport(reason: null, "AzureServiceBus");
+    if (supportRegistered) {
+      services.AddSingleton<IBrokerExclusionSupport>(support);
+    }
+
+    var builder = services.BuildServiceProvider().GetRequiredService<TransportSubscriptionBuilder>();
+
+    await Assert.That(builder.ExclusionSupport).IsEqualTo(supportRegistered ? support : null);
+    await Assert.That(builder.BrokerFiltering!.Mode)
+      .IsEqualTo(supportRegistered ? BrokerFilteringMode.ReceiveEverything : BrokerFilteringMode.Exclude);
+    await Assert.That(_modeOf(_fixture(builder)))
+      .IsEqualTo(supportRegistered ? "ReceiveEverything" : "Exclude");
+  }
+
   // ========================================
   // HELPERS
   // ========================================

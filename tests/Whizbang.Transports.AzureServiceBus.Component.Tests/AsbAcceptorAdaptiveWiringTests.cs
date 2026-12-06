@@ -234,4 +234,21 @@ public class AsbAcceptorAdaptiveWiringTests {
 
     await transport.DisposeAsync();
   }
+
+  [Test]
+  public async Task Dispose_WhileTheEvaluationLoopWaitsForItsNextTick_EndsTheLoopAsync(CancellationToken cancellationToken) {
+    // Stopping disposes the loop's timer, which ends the pending wait with false: the loop's own exit. A loop that
+    // ignored that outcome would spin on it forever, and DisposeAsync, which waits for the loop, would never return.
+    var (transport, _, time, _) = _createTransport();
+    await transport.InitializeAsync(cancellationToken);
+    await _subscribeBatchAsync(transport);
+    time.Advance(_window);
+
+    await transport.DisposeAsync().AsTask().WaitAsync(cancellationToken);
+
+    await Assert.That(transport.AcceptorEvaluationLoop).IsNotNull()
+      .Because("precondition: the governed session subscription started the evaluation loop");
+    await Assert.That(transport.AcceptorEvaluationLoop!.IsCompletedSuccessfully).IsTrue()
+      .Because("the evaluation loop ended on its own exit when the transport stopped");
+  }
 }
