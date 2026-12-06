@@ -40,6 +40,10 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
   private readonly ITimer _hardMaxTimer;
   private bool _disposed;
 
+  // Stub for #2871.
+  private readonly Dictionary<string, int> _failureLog = [];
+  internal int DistinctFailuresTracked => _failureLog.Count;
+
   /// <summary>
   /// Event fired after a batch has been successfully flushed via the callback.
   /// Useful for synchronization in tests and production monitoring.
@@ -63,8 +67,21 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
   public TransportBatchCollector(
       TransportBatchOptions options,
       Func<IReadOnlyList<T>, Task> flushCallback,
-      TimeProvider? timeProvider = null) {
+      TimeProvider? timeProvider = null)
+    : this(options, flushCallback, timeProvider, logger: null, metrics: null) {
+  }
+
+  /// <summary>Stub for #2871: reports nothing yet.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3427:Method overloads with default parameter values should not overlap", Justification = "Stub.")]
+  public TransportBatchCollector(
+      TransportBatchOptions options,
+      Func<IReadOnlyList<T>, Task> flushCallback,
+      TimeProvider? timeProvider,
+      Microsoft.Extensions.Logging.ILogger? logger,
+      Observability.TransportMetrics? metrics) {
     ArgumentNullException.ThrowIfNull(options);
+    _ = logger;
+    _ = metrics;
     ArgumentNullException.ThrowIfNull(flushCallback);
 
     _options = options;

@@ -52,9 +52,18 @@ public class InProcessTransport : ITransport {
   /// <docs>messaging/transports/transports</docs>
   /// <tests>tests/Whizbang.Transports.Component.Tests/SubscribeBatchTests.cs:SubscribeBatchAsync_SlideWindowFlushesPartialBatchAsync</tests>
   /// <tests>tests/Whizbang.Transports.Component.Tests/SubscribeBatchTests.cs:SubscribeBatchAsync_BatchHandlerError_DoesNotLoseMessagesAsync</tests>
-  public InProcessTransport(TimeProvider timeProvider) {
+  public InProcessTransport(TimeProvider timeProvider) : this(timeProvider, logger: null, metrics: null) {
+  }
+
+  /// <summary>Stub for #2871: reports nothing yet.</summary>
+  public InProcessTransport(
+      TimeProvider timeProvider,
+      Microsoft.Extensions.Logging.ILogger<InProcessTransport>? logger,
+      TransportMetrics? metrics) {
     ArgumentNullException.ThrowIfNull(timeProvider);
     _timeProvider = timeProvider;
+    _ = logger;
+    _ = metrics;
   }
 
   /// <inheritdoc />

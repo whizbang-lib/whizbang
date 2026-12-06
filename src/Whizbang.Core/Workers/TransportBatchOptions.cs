@@ -56,4 +56,25 @@ public sealed class TransportBatchOptions {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorTests.cs:Enqueue_FlushesOnHardMaxTimeoutAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorTests.cs:Enqueue_SlidingWindowResetsOnNewMessageAsync</tests>
   public int MaxWaitMs { get; set; } = 1000;
+
+  /// <summary>
+  /// Upper bound, in milliseconds, of the delay before a failed batch is retried. A batch whose flush fails is kept and
+  /// retried after <see cref="SlideMs"/>, then after twice the previous delay on each consecutive failure, never longer
+  /// than this. A successful flush resets the delay. Messages that arrive while a retry is scheduled wait for it, so
+  /// they neither shorten the delay nor start a flush of their own.
+  /// Default: 30000ms (30 seconds)
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#failed-flushes-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorFailureTests.cs:RepeatedFailures_BackOffExponentially_UpToTheCapAsync</tests>
+  public int MaxRetryDelayMs { get; set; } = 30_000;
+
+  /// <summary>
+  /// How often, in milliseconds, the same flush failure is logged. Each distinct failure (its exception type, SQLSTATE
+  /// and message) is logged the first time it happens and then at most once per interval, with the number of identical
+  /// failures that were not logged in between.
+  /// Default: 60000ms (1 minute)
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#failed-flushes-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorFailureTests.cs:TheSameFailure_IsLoggedOncePerInterval_WithTheCountNotLoggedAsync</tests>
+  public int FailureLogIntervalMs { get; set; } = 60_000;
 }
