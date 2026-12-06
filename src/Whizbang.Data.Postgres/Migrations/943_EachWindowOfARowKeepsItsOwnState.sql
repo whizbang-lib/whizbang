@@ -126,7 +126,8 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_window_digests')
 -- window, the window digest when the stamped window is the whole window; 942: the windows the row joins with each one's
 -- deficit, a whole-history row keeping its whole history). 943: each window also keeps the origin's and this service's
 -- digests the comparison reported for it (p_origin_los/his, p_local_los/his) and whether it is given up on; the stamped
--- window replaces the windows it contains, with no mark.
+-- window replaces the windows it contains or shares its start with, unmarked, and the windows are kept in order of their
+-- first sequence.
 -- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 -- <docs>resilience/stream-integrity#each-window-keeps-its-own-state</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:Stamp_ABucketThatDivergesInTwoWindows_KeepsOneWindowCoveringBothAsync</tests>
@@ -181,12 +182,23 @@ BEGIN
     FOR UPDATE OF l
   ),
   calc AS (
-    SELECT c.*,
-           -- The windows the stamped one does not contain (one flag per window the row holds).
-           (SELECT array_agg(NOT (x.f >= p_window_from AND x.u <= p_window_until) ORDER BY x.o)
-            FROM unnest(c.pf, c.pu) WITH ORDINALITY AS x(f, u, o)) AS keep,
+    SELECT c.*, np.*,
            NOT c.whole AND c.deficit IS NOT NULL AND (c.fresh OR c.covers OR c.pf IS NOT NULL) AS parts_known
     FROM cur c
+    -- The windows the row keeps (those the stamped one neither contains nor starts with) and the stamped window, in
+    -- order of their first sequence, so every window array of the row is in that order and no two windows start alike.
+    CROSS JOIN LATERAL (
+      SELECT array_agg(w.f ORDER BY w.f) AS nf, array_agg(w.u ORDER BY w.f) AS nu, array_agg(w.d ORDER BY w.f) AS nd,
+             array_agg(w.olo ORDER BY w.f) AS nolo, array_agg(w.ohi ORDER BY w.f) AS nohi,
+             array_agg(w.llo ORDER BY w.f) AS nllo, array_agg(w.lhi ORDER BY w.f) AS nlhi,
+             array_agg(w.m ORDER BY w.f) AS nm
+      FROM (SELECT x.f, x.u, x.d, x.olo, x.ohi, x.llo, x.lhi, x.m
+            FROM unnest(c.pf, c.pu, c.pd, c.polo, c.pohi, c.pllo, c.plhi, c.pm) AS x(f, u, d, olo, ohi, llo, lhi, m)
+            WHERE x.f IS NOT NULL
+              AND NOT (x.f >= p_window_from AND x.u <= p_window_until) AND x.f <> p_window_from
+            UNION ALL
+            SELECT p_window_from, p_window_until, c.deficit, c.lo, c.hi, c.llo, c.lhi, NULL::timestamptz) w
+    ) np
   )
   UPDATE __SCHEMA__.wh_integrity_ledger l
   SET window_from          = CASE WHEN c.whole THEN NULL WHEN c.fresh THEN p_window_from
@@ -196,27 +208,15 @@ BEGIN
       window_lo            = CASE WHEN NOT c.whole AND (c.fresh OR c.covers) THEN c.lo END,
       window_hi            = CASE WHEN NOT c.whole AND (c.fresh OR c.covers) THEN c.hi END,
       missing_event_id     = CASE WHEN NOT c.whole AND (c.fresh OR c.covers) THEN l.missing_event_id END,
-      window_parts_from    = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.pf, c.keep), ARRAY[]::bigint[]) || p_window_from END,
-      window_parts_until   = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.pu, c.keep), ARRAY[]::bigint[]) || p_window_until END,
-      window_parts_deficit = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.pd, c.keep), ARRAY[]::bigint[]) || c.deficit END,
-      window_parts_origin_lo = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.polo, c.keep), ARRAY[]::bigint[]) || c.lo END,
-      window_parts_origin_hi = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.pohi, c.keep), ARRAY[]::bigint[]) || c.hi END,
-      window_parts_local_lo  = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.pllo, c.keep), ARRAY[]::bigint[]) || c.llo END,
-      window_parts_local_hi  = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(c.plhi, c.keep), ARRAY[]::bigint[]) || c.lhi END,
-      window_parts_unhealable_at = CASE WHEN c.parts_known
-                                  THEN COALESCE(__SCHEMA__._wh_integrity_parts_keep(
-                                         COALESCE(c.pm, array_fill(NULL::timestamptz, ARRAY[COALESCE(cardinality(c.pf), 0)])),
-                                         c.keep), ARRAY[]::timestamptz[]) || NULL::timestamptz END,
-      deficit_events       = CASE WHEN c.parts_known
-                                  THEN COALESCE((SELECT sum(x)::bigint FROM unnest(__SCHEMA__._wh_integrity_parts_keep(c.pd, c.keep)) AS x), 0)
-                                       + c.deficit
+      window_parts_from          = CASE WHEN c.parts_known THEN c.nf END,
+      window_parts_until         = CASE WHEN c.parts_known THEN c.nu END,
+      window_parts_deficit       = CASE WHEN c.parts_known THEN c.nd END,
+      window_parts_origin_lo     = CASE WHEN c.parts_known THEN c.nolo END,
+      window_parts_origin_hi     = CASE WHEN c.parts_known THEN c.nohi END,
+      window_parts_local_lo      = CASE WHEN c.parts_known THEN c.nllo END,
+      window_parts_local_hi      = CASE WHEN c.parts_known THEN c.nlhi END,
+      window_parts_unhealable_at = CASE WHEN c.parts_known THEN c.nm END,
+      deficit_events       = CASE WHEN c.parts_known THEN (SELECT sum(x)::bigint FROM unnest(c.nd) AS x)
                                   ELSE l.deficit_events END
   FROM calc c
   WHERE l.origin_service_id = p_origin_service_id
@@ -454,9 +454,13 @@ BEGIN
         missing_event_id = NULL,
         -- 942 (#2861): the windows the slice proved leave the row, and with them their share of the deficit. 943: and
         -- their own state; a row every window of which it still holds is given up on is given up on.
-        window_parts_from       = __SCHEMA__._wh_integrity_parts_keep(l.window_parts_from, __SCHEMA__._wh_integrity_parts_after(l.window_parts_until, p_through)),
-        window_parts_until      = __SCHEMA__._wh_integrity_parts_keep(l.window_parts_until, __SCHEMA__._wh_integrity_parts_after(l.window_parts_until, p_through)),
-        window_parts_deficit    = __SCHEMA__._wh_integrity_parts_keep(l.window_parts_deficit, __SCHEMA__._wh_integrity_parts_after(l.window_parts_until, p_through)),
+        window_parts_from    = (SELECT array_agg(x.f ORDER BY x.f) FROM unnest(l.window_parts_from, l.window_parts_until)
+                                  AS x(f, u) WHERE x.u > p_through),
+        window_parts_until   = (SELECT array_agg(x.u ORDER BY x.f) FROM unnest(l.window_parts_from, l.window_parts_until)
+                                  AS x(f, u) WHERE x.u > p_through),
+        window_parts_deficit = (SELECT array_agg(x.d ORDER BY x.f)
+                                FROM unnest(l.window_parts_from, l.window_parts_until, l.window_parts_deficit)
+                                  AS x(f, u, d) WHERE x.u > p_through),
         window_parts_origin_lo  = __SCHEMA__._wh_integrity_parts_keep(l.window_parts_origin_lo, __SCHEMA__._wh_integrity_parts_after(l.window_parts_until, p_through)),
         window_parts_origin_hi  = __SCHEMA__._wh_integrity_parts_keep(l.window_parts_origin_hi, __SCHEMA__._wh_integrity_parts_after(l.window_parts_until, p_through)),
         window_parts_local_lo   = __SCHEMA__._wh_integrity_parts_keep(l.window_parts_local_lo, __SCHEMA__._wh_integrity_parts_after(l.window_parts_until, p_through)),

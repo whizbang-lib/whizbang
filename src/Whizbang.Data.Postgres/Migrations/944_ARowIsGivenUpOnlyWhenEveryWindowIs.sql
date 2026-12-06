@@ -540,10 +540,11 @@ BEGIN
   -- 944 (#2861): a row whose window joins several comparisons keeps each window's origin digest (943). Each window of a
   -- bucket the bundle carried whole with every event present is folded over itself; a window whose fold equals its
   -- origin digest had closed before the answer came and leaves the row, and a row every window of which closed is
-  -- removed as healed. The row's window, deficit and window digest are then those of the windows left. Locked in
-  -- primary key order and judged on the row as locked.
+  -- removed as healed. The row's window, deficit and window digest are then those of the windows left. Only a row still
+  -- open: the lock above took every such row of the bundle in primary key order, so this takes no lock of its own (a
+  -- row already given up on is healed by the re-check, window by window).
   WITH cand AS MATERIALIZED (
-    SELECT l.tenant_scope, l.event_type, l.stream_id, l.unhealable_at IS NULL AS was_open,
+    SELECT l.tenant_scope, l.event_type, l.stream_id, true AS was_open,
            (SELECT array_agg(NOT COALESCE(__SCHEMA__._wh_integrity_window_matches_origin(
                      p_origin_service_id, l.tenant_scope, l.event_type, l.stream_id, x.f, x.u, x.olo, x.ohi), false)
                    ORDER BY x.o)
@@ -559,15 +560,15 @@ BEGIN
       ON l.origin_service_id = p_origin_service_id
      AND l.tenant_scope = k.tenant AND l.event_type = k.etype AND l.stream_id = k.sid
     WHERE l.window_from IS NOT NULL AND l.window_until IS NOT NULL AND l.window_lo IS NULL
+      AND l.unhealable_at IS NULL
       AND COALESCE(cardinality(l.window_parts_from), 0) > 0
-    ORDER BY l.tenant_scope, l.event_type, l.stream_id
-    FOR UPDATE OF l
   ),
   closed AS (
     DELETE FROM __SCHEMA__.wh_integrity_ledger l
     USING cand c
     WHERE l.origin_service_id = p_origin_service_id
       AND l.tenant_scope = c.tenant_scope AND l.event_type = c.event_type AND l.stream_id = c.stream_id
+      AND l.unhealable_at IS NULL
       AND NOT (true = ANY(c.keep))
     RETURNING l.tenant_scope AS tenant, l.event_type AS etype, l.stream_id AS sid, c.was_open
   ),
