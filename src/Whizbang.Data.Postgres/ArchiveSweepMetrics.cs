@@ -49,8 +49,36 @@ public sealed class ArchiveSweepMetrics {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchivedCarriedEventsTests.cs:Step_ReportsTheObjectsLeftToRead_AndNothingBeforeItMeasuredAsync</tests>
   public ObservableGauge<long> PositionIndexObjectsRemaining { get; }
 
+  /// <summary>
+  /// Reads that fell back from one location to the next because a copy was missing or failed its check (#2870), tagged
+  /// <c>container</c> with the location that failed.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#reading-across-replicas</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Read_AnObjectMissingFromThePrimary_FallsBackToAReplica_CountsIt_AndRepairPutsItBackAsync</tests>
+  public PassiveCounter<long> ReplicaReadFallbacks { get; }
+
+  /// <summary>Objects each configured location still lacks, as the last repair run measured them (#2870), tagged <c>container</c> and <c>endpoint</c>.</summary>
+  /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Metrics_ReportEachLocationsProgress_AfterARepairRunAsync</tests>
+  public ObservableGauge<long> ReplicaObjectsRemaining { get; }
+
+  /// <summary>Bytes of the objects each configured location still lacks (#2870).</summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Metrics_ReportEachLocationsProgress_AfterARepairRunAsync</tests>
+  public ObservableGauge<long> ReplicaBytesRemaining { get; }
+
+  /// <summary>Objects each configured location holds a verified copy of (#2870).</summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Metrics_ReportEachLocationsProgress_AfterARepairRunAsync</tests>
+  public ObservableGauge<long> ReplicaObjectsDone { get; }
+
+  /// <summary>Bytes of the objects each configured location holds a verified copy of (#2870).</summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Metrics_ReportEachLocationsProgress_AfterARepairRunAsync</tests>
+  public ObservableGauge<long> ReplicaBytesDone { get; }
+
   // -1 until a cycle measured it; read and written whole.
   private long _objectsRemaining = -1;
+
+  // The last repair run's progress, swapped whole; empty until one measured it.
+  private IReadOnlyList<Whizbang.Core.Archival.ArchiveReplicaProgress> _replicaProgress = [];
 
   /// <summary>Creates the metrics on the host's meter factory.</summary>
   /// <param name="whizbangMetrics">The host's metrics root.</param>
@@ -67,6 +95,34 @@ public sealed class ArchiveSweepMetrics {
     PositionIndexObjectsRemaining = meter.CreateObservableGauge(
       "whizbang.archive.position_index.remaining", _remaining, unit: "{object}",
       description: "Archived objects still to read for their events' positions or the received events a cut carried without one");
+    ReplicaReadFallbacks = meter.CreatePassiveCounter<long>(
+      "whizbang.archive.replica.read_fallbacks",
+      description: "Archive reads that fell back to the next location because a copy was missing or failed its check, tagged by the container that failed");
+    ReplicaObjectsRemaining = meter.CreateObservableGauge(
+      "whizbang.archive.replica.objects_remaining", () => _replica(p => p.ObjectsRemaining), unit: "{object}",
+      description: "Archived objects a configured archive location still lacks, as the last repair run measured them");
+    ReplicaBytesRemaining = meter.CreateObservableGauge(
+      "whizbang.archive.replica.bytes_remaining", () => _replica(p => p.BytesRemaining), unit: "By",
+      description: "Bytes of the archived objects a configured archive location still lacks");
+    ReplicaObjectsDone = meter.CreateObservableGauge(
+      "whizbang.archive.replica.objects_done", () => _replica(p => p.ObjectsDone), unit: "{object}",
+      description: "Archived objects a configured archive location holds a verified copy of");
+    ReplicaBytesDone = meter.CreateObservableGauge(
+      "whizbang.archive.replica.bytes_done", () => _replica(p => p.BytesDone), unit: "By",
+      description: "Bytes of the archived objects a configured archive location holds a verified copy of");
+  }
+
+  /// <summary>Records each configured location's progress, reported on the replica gauges (#2870).</summary>
+  /// <param name="progress">The progress the last repair run measured.</param>
+  internal void RecordReplicaProgress(IReadOnlyList<Whizbang.Core.Archival.ArchiveReplicaProgress> progress) =>
+    Volatile.Write(ref _replicaProgress, progress);
+
+  private IEnumerable<Measurement<long>> _replica(Func<Whizbang.Core.Archival.ArchiveReplicaProgress, long> value) {
+    foreach (var place in Volatile.Read(ref _replicaProgress)) {
+      yield return new Measurement<long>(value(place),
+        new KeyValuePair<string, object?>("container", place.Location.Container),
+        new KeyValuePair<string, object?>("endpoint", place.Location.Endpoint));
+    }
   }
 
   /// <summary>Records what the read-back's last cycle left to read, reported on <see cref="PositionIndexObjectsRemaining"/>.</summary>

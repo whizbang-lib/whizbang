@@ -109,6 +109,8 @@ public sealed class RunPermitAuditTests {
     // Registers the offloaded-body key re-wrap receptor (#2792) and returns; the command it handles reaches it through
     // the inbox pipeline or a local dispatch, so it holds no work of its own for a stand-down, pause or stop to reach.
     "OffloadedBodyKeyRewrapReceptorRegistrar",
+    // Registers the archive replica backfill receptor (#2870) and returns, for the same reason.
+    "ArchiveReplicaBackfillReceptorRegistrar",
     // Operator-driven or fleet-wide recovery: it returns dead letters to the queues for every instance; this instance
     // takes them back only through the claim worker and the consumer, which obey the permit.
     // The operating mode's locks (#2714): opens and releases holdings as the operating state changes and hands parked

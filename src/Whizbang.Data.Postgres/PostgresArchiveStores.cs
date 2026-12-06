@@ -25,6 +25,7 @@ internal static class PostgresArchiveStores {
       return new PostgresObjectArchiveStore(
         database,
         objects,
+        ArchiveObjectStoreSelection.ResolveReplicas(services),
         services.GetService<ILogger<PostgresObjectArchiveStore>>(),
         services.GetService<TimeProvider>(),
         services.GetService<WhizbangMetrics>() is { } metrics ? new ArchiveSweepMetrics(metrics) : null);
