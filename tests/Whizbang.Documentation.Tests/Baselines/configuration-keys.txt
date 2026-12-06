@@ -7,6 +7,11 @@ ConnectionPool:MinPoolSize
 ConnectionPool:Timeout
 ConnectionStrings:*
 ServiceName
+Whizbang:AddressedDelivery:ChangeDebounceSeconds
+Whizbang:AddressedDelivery:Enabled
+Whizbang:AddressedDelivery:HandshakeTimeoutSeconds
+Whizbang:AddressedDelivery:MaxKeepSetBytes
+Whizbang:AddressedDelivery:ShrinkDwellMinutes
 Whizbang:Application:DeployNumber
 Whizbang:Application:Version
 Whizbang:Archive:AzureBlob:AccessTier

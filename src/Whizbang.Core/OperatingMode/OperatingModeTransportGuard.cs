@@ -269,14 +269,19 @@ public static class TransportRegistration {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentNullException.ThrowIfNull(factory);
     services.AddWhizbangOperatingState();
-    services.AddSingleton<ITransport>(sp => new OperatingModeTransportGuard(factory(sp), sp.GetRequiredService<IOperatingState>()));
+    // #2847: the stamping decorator sits directly under the guard, so every publish path is stamped (C7), and the
+    // consumer directory it reads is registered with it.
+    Addressing.AddressedDeliveryServiceCollectionExtensions.AddWhizbangAddressedDelivery(services);
+    services.AddSingleton<ITransport>(sp => new OperatingModeTransportGuard(
+      new Addressing.AddressedStampingTransport(factory(sp), sp.GetRequiredService<Addressing.ConsumerDirectory>()),
+      sp.GetRequiredService<IOperatingState>()));
     // #2713: every service with a transport is on the operating-mode control topic, with no application wiring: fleet
     // requests go out on it, this instance's events are published on it, and the service subscribes to it.
     services.TryAddSingleton(static sp => new Fleet.OperatingModeControlTopicChannel(
       sp.GetRequiredService<ITransport>(),
       sp.GetService<Messaging.IEnvelopeSerializer>() ?? new Messaging.EnvelopeSerializer(),
       _identityOf(sp),
-      _instanceOf(sp),
+      InstanceOf(sp),
       sp.GetService<TimeProvider>() ?? TimeProvider.System,
       sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicChannel>()));
     services.TryAddSingleton<Fleet.IOperatingModeControlChannel>(static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicChannel>());
@@ -304,7 +309,7 @@ public static class TransportRegistration {
   /// The instance a control-topic message's hop names: the registered provider, or, when the application registers none,
   /// one naming the same unnamed service its operating-mode events report, so the channel always holds one.
   /// </summary>
-  private static IServiceInstanceProvider _instanceOf(IServiceProvider sp) {
+  internal static IServiceInstanceProvider InstanceOf(IServiceProvider sp) {
     if (sp.GetService<IServiceInstanceProvider>() is { } provider) {
       return provider;
     }
