@@ -313,6 +313,19 @@ public class AddressedDeliveryHandshakeTests {
   }
 
   [Test]
+  public async Task Checkpoint_ARedoThatCannotBeSent_IsLogged_AndTheCheckpointGoesOnAsync() {
+    // The checkpoint that carried the hash must not fail because the broker refused the redo; the next one asks again.
+    var orders = _service("orders", [_placed]);
+    _ = await orders.Handshake.RefreshOwnSetAsync(CancellationToken.None);
+    orders.Wire.Fail = new InvalidOperationException("the broker is unreachable");
+
+    await orders.Handshake.ObservePeerHashAsync("billing", "hb", CancellationToken.None);
+
+    await Assert.That(orders.Wire.Sent).IsEmpty();
+    await Assert.That(orders.Metrics.DriftDetectedCount).IsEqualTo(0).Because("no exchange was redone");
+  }
+
+  [Test]
   public async Task AMessageForAnotherService_ItsOwnEcho_AndANonOverlappingProtocol_AreIgnoredAsync() {
     var orders = _service("orders", [_placed]);
 
