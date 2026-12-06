@@ -16,8 +16,11 @@ DROP FUNCTION IF EXISTS __SCHEMA__.wh_register_archive_replica(TEXT, TEXT, TEXT,
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_finish_archive_replica_backfill(BIGINT);
 -- RECLAIM: not required: one row per archived object per location, on a table that holds no event bodies.
 DROP TABLE IF EXISTS __SCHEMA__.wh_archive_object_copies;
+-- RECLAIM: not required: two booleans and a timestamp per archive location, a table of a handful of rows.
 ALTER TABLE __SCHEMA__.wh_archive_locations DROP COLUMN IF EXISTS backfilling;
+-- RECLAIM: not required: see above.
 ALTER TABLE __SCHEMA__.wh_archive_locations DROP COLUMN IF EXISTS backfill_paused;
+-- RECLAIM: not required: see above.
 ALTER TABLE __SCHEMA__.wh_archive_locations DROP COLUMN IF EXISTS replica_state_changed_at;
 
 -- <docs>fundamentals/events/archive-store#repointing-an-environment</docs>
