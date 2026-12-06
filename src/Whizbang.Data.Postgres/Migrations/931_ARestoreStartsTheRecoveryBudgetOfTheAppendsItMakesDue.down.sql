@@ -3,9 +3,12 @@
 
 -- The reverse of 931_ARestoreStartsTheRecoveryBudgetOfTheAppendsItMakesDue.sql (#2860): _wh_complete_archive_restore goes
 -- back to its 900 definition, which leaves a dead letter's recovery attempts as they are, and the revival of waiting
--- appends held by a budget spent before their restore is dropped. A dead letter already given a fresh budget keeps it.
+-- appends held by a budget spent before their restore is dropped, with the operator's hold and the two columns that say
+-- who held a dead letter and when a stream was restored. A dead letter already given a fresh budget keeps it. The hold
+-- endpoint of a version before 931 holds through mark_dead_letter_holding and never calls the operator's hold.
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_revive_restored_awaiting_dead_letters(INTEGER, INTEGER, INTEGER, TIMESTAMPTZ);
+DROP FUNCTION IF EXISTS __SCHEMA__.mark_dead_letter_held_by_operator(UUID);
 
 -- ── _wh_complete_archive_restore: its last word before 931 (900), whole ──
 SELECT __SCHEMA__.drop_all_overloads('_wh_complete_archive_restore');
@@ -56,3 +59,9 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._wh_complete_archive_restore(UUID) IS
   'Completes a restore of a stream (#1738): its restore request Restored, its AwaitingRestore dead letters due for the '
   'recovery worker, its snapshots'' archive marks cleared. Called by wh_restore_archived_stream. 900 (#2802): only the newest dead letter of each waiting append is made due.';
+
+-- RECLAIM: not required: a boolean with a constant default, one byte per dead letter, on a table whose rows the
+--          retention purge removes.
+ALTER TABLE __SCHEMA__.wh_dead_letters DROP COLUMN IF EXISTS held_by_operator;
+-- RECLAIM: not required: a nullable timestamp, set only on a stream that was restored.
+ALTER TABLE __SCHEMA__.wh_stream_lifecycle DROP COLUMN IF EXISTS restored_at;

@@ -44,9 +44,10 @@ namespace Whizbang.Data.Postgres;
 /// <para>
 /// Before it claims, each cycle also makes due again, with a fresh budget, up to <see cref="REVIVE_BATCH_SIZE"/> waiting
 /// appends an earlier version held for review because a recovery budget spent before their restore ran out
-/// (<c>wh_revive_restored_awaiting_dead_letters</c>, #2860): their stream is restored and open, they were not tried since,
-/// and the loop guard's limit has not been reached, so they land after an upgrade with no operator step. A restore of
-/// this version starts the budget of each dead letter it makes due itself.
+/// (<c>wh_revive_restored_awaiting_dead_letters</c>, #2860): their stream is restored and open (by the stream ledger's
+/// restore time, so a restore request rolled off under its retention does not stop it), they were not tried since, an
+/// operator did not hold them, and the loop guard's limit has not been reached, so they land after an upgrade with no
+/// operator step. A restore of this version starts the budget of each dead letter it makes due itself.
 /// </para>
 /// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. It resolves the
@@ -66,6 +67,7 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendHeldBecauseItsBudgetWasSpentBeforeItsRestore_IsDueAgainOnTheNextCycle_AndLandsAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:OnlyAWaitingAppendHeldByABudgetSpentBeforeItsRestore_IsDueAgain_OnceAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:WithTheHostsRecoveryOptions_TheBudgetTheWorkerAppliesDecidesWhatIsHeldByTheBudgetAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendWhoseRestoreRequestRolledOff_IsStillRevived_FromItsStreamsRestoreAsync</tests>
 public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// <summary>
   /// The most requests one cycle restores. A restore copies a whole stream back, so a burst of requests drains over a few

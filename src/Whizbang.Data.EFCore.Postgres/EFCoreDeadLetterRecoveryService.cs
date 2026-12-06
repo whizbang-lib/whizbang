@@ -125,6 +125,11 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
   public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default) => _recovery.MarkHoldingAsync(deadLetterId, ct);
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync</tests>
+  public Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default) =>
+    _recovery.MarkHeldByOperatorAsync(deadLetterId, ct);
+
+  /// <inheritdoc />
   public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default) =>
     _recovery.MarkPermanentlyFailedAsync(deadLetterId, ct);
 
