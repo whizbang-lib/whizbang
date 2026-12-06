@@ -266,4 +266,113 @@ public class PartitionAssignerWorkerPostgresTests : EFCoreTestBase {
     await Assert.That(worker.IsAssigner).IsFalse();
     await Assert.That(await _store().ReadAsync(cancellationToken)).IsNull();
   }
+
+  // --- #2873: a lone instance has a valid map within a tick, at start and after its map is removed under it ---------
+
+  private async Task _registerSupportingMapAsync(Guid instance) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT record_heartbeat(@inst, 'test', 'test-host', 1, '{\"partition_ownership_level\":1}'::jsonb, NULL, NULL, NULL, 'pooled')";
+    cmd.Parameters.AddWithValue("inst", instance);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private async Task<T> _scalarAsync<T>(string sql, Guid? instance = null) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    if (instance is { } id) {
+      cmd.Parameters.AddWithValue("inst", id);
+    }
+    return (T)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private async Task _execAsync(string sql) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  // Whether claims may decide through the map now, and whether the instance owns every partition of it.
+  private async Task<(bool MapValid, bool SwitchOn, long Owned)> _ownershipOfAsync(Guid instance) => (
+    await _scalarAsync<bool>("SELECT wh_partition_map_is_valid()"),
+    await _scalarAsync<bool>("SELECT wh_partition_ownership_by_map()"),
+    await _scalarAsync<long>(
+      "SELECT count(*) FROM wh_partition_ownership WHERE owner_instance_id = @inst AND state = 'active'", instance));
+
+  [Test]
+  [Timeout(120000)]
+  public async Task ALoneAssigner_WhoseMapIsRemovedUnderIt_PublishesItAgainOnItsNextTick_AndOwnsEveryPartitionAgainAsync(
+      CancellationToken cancellationToken) {
+    // #2873: the published map, the ownership table and the switch are removed under a running lone instance (a
+    // cleanup of the service's tables, say). Its claims find no valid map until the assigner publishes one, so the
+    // assigner must not wait for a membership change or the five-minute backstop: its next tick publishes again.
+    var pod = new Pod(Guid.CreateVersion7());
+    await _registerSupportingMapAsync(pod.InstanceId);
+    var worker = _workerFor(pod);
+    var first = _signal<PartitionAssignerEvaluation>(h => worker.OnEvaluated += h);
+    await worker.StartAsync(cancellationToken);
+    try {
+      await first.WaitAsync(_signalDeadline, cancellationToken);
+      var before = await _ownershipOfAsync(pod.InstanceId);
+      var again = _signal<PartitionAssignment>(h => worker.OnPublished += h);
+      await _execAsync("""
+        DELETE FROM wh_published_partition_assignment;
+        DELETE FROM wh_partition_ownership;
+        DELETE FROM wh_settings WHERE setting_key = 'partition_ownership_mode'
+        """);
+      var removed = await _ownershipOfAsync(pod.InstanceId);
+      var republished = await again.WaitAsync(_signalDeadline, cancellationToken);
+      var settled = _signal<PartitionAssignerEvaluation>(h => worker.OnEvaluated += h);
+      await settled.WaitAsync(_signalDeadline, cancellationToken);
+      var after = await _ownershipOfAsync(pod.InstanceId);
+
+      await Assert.That(before).IsEqualTo((true, true, (long)PartitionMap.PARTITION_COUNT));
+      await Assert.That(removed).IsEqualTo((false, false, 0L));
+      await Assert.That(republished.Members).IsEquivalentTo([pod.InstanceId]);
+      await Assert.That(after).IsEqualTo((true, true, (long)PartitionMap.PARTITION_COUNT))
+        .Because("the lone instance has a valid map, the switch and every partition back within a tick");
+    } finally {
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  [Test]
+  [Timeout(120000)]
+  public async Task AnInstanceStartingOnADatabaseWhoseMapNamesAGoneInstance_PublishesOnItsFirstTenure_AndOwnsEveryPartitionAsync(
+      CancellationToken cancellationToken) {
+    // #2873: a host restarted against the same database. The map, the ownership and the role are its predecessor's,
+    // which stopped and is gone. The new instance is the first and only one: it publishes a valid map on its first
+    // tenure and owns every partition at once, a sole holder with no peer to wait for.
+    var gone = new Pod(Guid.CreateVersion7());
+    await _registerSupportingMapAsync(gone.InstanceId);
+    var previous = _workerFor(gone);
+    var previousEvaluated = _signal<PartitionAssignerEvaluation>(h => previous.OnEvaluated += h);
+    await previous.StartAsync(cancellationToken);
+    await previousEvaluated.WaitAsync(_signalDeadline, cancellationToken);
+    await previous.StopAsync(CancellationToken.None);
+    await _execAsync($"DELETE FROM wh_service_instances WHERE instance_id = '{gone.InstanceId}'");
+
+    var pod = new Pod(Guid.CreateVersion7());
+    await _registerSupportingMapAsync(pod.InstanceId);
+    var worker = _workerFor(pod);
+    var published = _signal<PartitionAssignment>(h => worker.OnPublished += h);
+    var evaluated = _signal<PartitionAssignerEvaluation>(h => worker.OnEvaluated += h);
+    await worker.StartAsync(cancellationToken);
+    try {
+      var assignment = await published.WaitAsync(_signalDeadline, cancellationToken);
+      await evaluated.WaitAsync(_signalDeadline, cancellationToken);
+      var owned = await _ownershipOfAsync(pod.InstanceId);
+
+      await Assert.That(assignment.Members).IsEquivalentTo([pod.InstanceId]);
+      await Assert.That(owned).IsEqualTo((true, true, (long)PartitionMap.PARTITION_COUNT))
+        .Because("the gone predecessor finishes nothing, so its partitions are flipped on the publishing tick");
+    } finally {
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
 }
