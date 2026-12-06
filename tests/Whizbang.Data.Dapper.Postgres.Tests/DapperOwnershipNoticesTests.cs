@@ -173,7 +173,60 @@ public class DapperOwnershipNoticesTests : PostgresTestBase {
     await Assert.That(nothing).IsEmpty();
   }
 
+  /// <summary>
+  /// #2873: a lone instance whose service's coordination state was reset under it (no published map, no ownership rows,
+  /// the switch off) claims its stream again with no epoch, and its next work lands, never named under the epoch of the
+  /// claim before the reset, which no ownership row holds any more.
+  /// </summary>
+  [Test]
+  public async Task ALoneInstance_WhoseOwnershipWasResetUnderIt_LandsItsNextWork_UnfencedByTheEpochFromBeforeAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await using var conn = await _openAsync();
+    await _mapModeAsync(conn);
+    var before = await _storedPerspectiveEventAsync(conn, stream);
+    var metrics = _metrics();
+    using var observer = new CounterObserver(metrics, "whizbang.work_coordinator.fenced_writes");
+    var tenures = new PartitionTenures();
+    var coordinator = new DapperWorkCoordinator(ConnectionString, new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default },
+      metrics: metrics, tenures: tenures);
+    var request = new ClaimWorkRequest(_a, "test", "test-host", 1, MaxStreams: 10);
+    _ = await coordinator.ClaimWorkAsync(request);
+    _ = await coordinator.GetStreamEventsAsync(_a, [stream]);
+    await coordinator.CompletePerspectiveAsync([], [before], debugMode: false);
+
+    await conn.ExecuteAsync("""
+      DELETE FROM wh_published_partition_assignment;
+      DELETE FROM wh_partition_ownership;
+      DELETE FROM wh_settings WHERE setting_key = 'partition_ownership_mode'
+      """);
+    var work = await _storedPerspectiveEventAsync(conn, stream);
+    var reclaimed = await coordinator.ClaimWorkAsync(request);
+    _ = await coordinator.GetStreamEventsAsync(_a, [stream]);
+    var writeTenure = tenures.OfPerspectiveWrite(stream);
+    await coordinator.CompletePerspectiveAsync([], [work], debugMode: false);
+
+    await Assert.That(reclaimed.PerspectiveStreamIds).Contains(stream);
+    await Assert.That(writeTenure.HasValue).IsFalse().Because("off map nothing fences the stream's perspective writes");
+    await Assert.That(await conn.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_perspective_events WHERE event_work_id = @work", new { work }))
+      .IsEqualTo(0L).Because("the same instance applies its stream's work after the reset");
+    await Assert.That(observer.Total()).IsEqualTo(0L).Because("nothing was fenced");
+  }
+
   // --- helpers --------------------------------------------------------------------------------------
+
+  private static async Task<Guid> _storedPerspectiveEventAsync(NpgsqlConnection conn, Guid stream) {
+    var eventId = (Guid)TrackedGuid.New();
+    var work = (Guid)TrackedGuid.New();
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at)
+      VALUES (@e, @s, @s, 'TestAggregate', 'TestEvent',
+              (SELECT COALESCE(MAX(version), 0) + 1 FROM wh_event_store WHERE stream_id = @s), NOW() - INTERVAL '1 minute');
+      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@e, '{}', '{}');
+      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
+      VALUES (@w, @s, 'Notices.Perspective', @e, compute_partition(@s, 10000), 0, 0, NOW() - INTERVAL '1 minute')
+      """, new { e = eventId, s = stream, w = work });
+    return work;
+  }
 
   private DapperWorkCoordinator _build(ILogger<DapperWorkCoordinator>? logger = null, WorkCoordinatorMetrics? metrics = null) =>
     new(ConnectionString, new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default }, logger, metrics: metrics);

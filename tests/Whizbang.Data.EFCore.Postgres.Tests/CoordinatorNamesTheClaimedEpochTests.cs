@@ -259,7 +259,83 @@ public class CoordinatorNamesTheClaimedEpochTests : EFCoreTestBase {
     await Assert.That(flipped).IsEmpty();
   }
 
+  /// <summary>
+  /// #2873: a lone instance whose service's coordination state was reset under it (the published map, the ownership table
+  /// and the ownership-by-map switch gone, as a database cleanup between tests leaves them) claims its stream again with
+  /// no epoch. Its new work must then land: neither the perspective completion nor the outbox completion may name the
+  /// epoch of the claim before the reset, which no ownership row holds any more.
+  /// </summary>
+  [Test]
+  public async Task ALoneInstance_WhoseOwnershipWasResetUnderIt_LandsItsNextWork_UnfencedByTheEpochFromBeforeAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await using var conn = await _openAsync();
+    await _mapModeAsync(conn);
+    var before = await _perspectiveEventAsync(conn, stream);
+    var tenures = new PartitionTenures();
+    var (coordinator, observer) = _coordinator(tenures);
+    _ = await coordinator.ClaimWorkAsync(_claim());
+    _ = await coordinator.GetStreamEventsAsync(_a, [stream]);
+    await coordinator.CompletePerspectiveAsync([], [before], debugMode: false);
+
+    await _resetOwnershipAsync(conn);
+    var work = await _perspectiveEventAsync(conn, stream);
+    var message = await _outboxRowAsync(conn, stream);
+    var reclaimed = await coordinator.ClaimWorkAsync(_claim());
+    _ = await coordinator.GetStreamEventsAsync(_a, [stream]);
+    _ = await coordinator.FetchOutboxBatchAsync([stream], _a, 10, null);
+    var writeTenure = tenures.OfPerspectiveWrite(stream);
+    await coordinator.CompletePerspectiveAsync([], [work], debugMode: false);
+    var published = await coordinator.CompleteOutboxPublishedAsync([message], debugMode: false);
+
+    await Assert.That(reclaimed.PerspectiveStreamIds).Contains(stream);
+    await Assert.That(reclaimed.StreamEpochs.ContainsKey(stream)).IsFalse().Because("with the switch off a claim carries no epoch");
+    await Assert.That(writeTenure.HasValue).IsFalse().Because("off map nothing fences the stream's perspective writes");
+    await Assert.That(await _countAsync(conn, "wh_perspective_events", "event_work_id", work)).IsEqualTo(0L)
+      .Because("the same instance applies its stream's work after the reset");
+    await Assert.That(published).IsEqualTo(1).Because("the outbox completion lands, so the publish pump never wedges on it");
+    await Assert.That(observer.Total()).IsEqualTo(0L).Because("nothing was fenced");
+  }
+
+  /// <summary>
+  /// #2873 (the fence it keeps, #2556): work fetched before its partition moved to another instance is fenced for the
+  /// instance that fetched it, and the instance that owns the partition now claims, fetches and completes it.
+  /// </summary>
+  [Test]
+  public async Task WorkFetchedBeforeItsPartitionMovedToAnotherInstance_IsFencedForTheOldOwner_AndLandsForTheNewAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await using var conn = await _openAsync();
+    await _mapModeAsync(conn);
+    var work = await _perspectiveEventAsync(conn, stream);
+    var (old, oldObserver) = _coordinator();
+    var (current, currentObserver) = _coordinator();
+    _ = await old.ClaimWorkAsync(_claim());
+    _ = await old.GetStreamEventsAsync(_a, [stream]);
+
+    await _moveOnAsync(conn, stream);
+    await old.CompletePerspectiveAsync([], [work], debugMode: false);
+    var leftForTheOwner = await _countAsync(conn, "wh_perspective_events", "event_work_id", work);
+    await _execAsync(conn, "UPDATE wh_perspective_events SET instance_id = NULL, lease_expiry = NULL WHERE event_work_id = @w", ("w", work));
+    var claimed = await current.ClaimWorkAsync(new ClaimWorkRequest(_b, "test", "test-host", 1, MaxStreams: 25));
+    _ = await current.GetStreamEventsAsync(_b, [stream]);
+    await current.CompletePerspectiveAsync([], [work], debugMode: false);
+
+    await Assert.That(leftForTheOwner).IsEqualTo(1L).Because("the old owner's completion lands nowhere");
+    await Assert.That(oldObserver.Total()).IsEqualTo(1L);
+    await Assert.That(claimed.StreamEpochs[stream]).IsEqualTo(2L).Because("the new owner claims at the partition's new epoch");
+    await Assert.That(await _countAsync(conn, "wh_perspective_events", "event_work_id", work)).IsEqualTo(0L)
+      .Because("the current owner applies the work itself");
+    await Assert.That(currentObserver.Total()).IsEqualTo(0L);
+  }
+
   // --- helpers --------------------------------------------------------------------------------------
+
+  /// <summary>What a cleanup of every coordination table leaves: no published map, no ownership rows, the switch off.</summary>
+  private static Task _resetOwnershipAsync(NpgsqlConnection conn) =>
+    _execAsync(conn, """
+      DELETE FROM wh_published_partition_assignment;
+      DELETE FROM wh_partition_ownership;
+      DELETE FROM wh_settings WHERE setting_key = 'partition_ownership_mode'
+      """);
 
   private (EFCoreWorkCoordinator<WorkCoordinationDbContext> Coordinator, CounterObserver Observer) _coordinator(PartitionTenures? tenures = null) {
     var metrics = new WorkCoordinatorMetrics(new WhizbangMetrics(
@@ -361,7 +437,8 @@ public class CoordinatorNamesTheClaimedEpochTests : EFCoreTestBase {
     var eventId = (Guid)TrackedGuid.New();
     await _execAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at)
-      VALUES (@event, @s, @s, 'TestAggregate', 'TestEvent', 1, NOW() - INTERVAL '1 minute');
+      VALUES (@event, @s, @s, 'TestAggregate', 'TestEvent',
+              (SELECT COALESCE(MAX(version), 0) + 1 FROM wh_event_store WHERE stream_id = @s), NOW() - INTERVAL '1 minute');
       INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@event, '{}', '{}')
       """, ("event", eventId), ("s", stream));
     await _execAsync(conn, """
