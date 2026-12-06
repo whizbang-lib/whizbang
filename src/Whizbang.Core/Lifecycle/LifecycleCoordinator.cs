@@ -263,7 +263,8 @@ public sealed partial class LifecycleCoordinator : ILifecycleCoordinator {
       if (perspectiveState is { HasPartialCompletions: true }) {
         _metrics?.PartialTrackingEnded.Add(1);
         if (_logger.IsEnabled(LogLevel.Debug)) {
-          LogPartialTrackingEnded(_logger, key.EventId, inactivityThreshold, perspectiveState.GetMissingPerspectives());
+          var missingPerspectives = perspectiveState.GetMissingPerspectives();
+          LogPartialTrackingEnded(_logger, key.EventId, inactivityThreshold, missingPerspectives);
         }
       }
     }
