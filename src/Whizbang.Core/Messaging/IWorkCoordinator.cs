@@ -3120,6 +3120,18 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<IntegrityDomainClaim>>([]);
 
   /// <summary>
+  /// Of <paramref name="eventIds"/>, each event this store holds whose stored first hop names a known origin, with that
+  /// origin (#2867): the evidence the redelivery receive path weighs before the owner of a child's namespace.
+  /// </summary>
+  /// <param name="eventIds">The events to look up.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Each held event's first-hop origin; empty when none, or when the store keeps no origins.</returns>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:FirstHopOrigins_ThroughTheCoordinator_AnswerTheHeldEventsAsync</tests>
+  Task<IReadOnlyDictionary<Guid, Guid>> GetFirstHopOriginsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(new Dictionary<Guid, Guid>());
+
+  /// <summary>
   /// Which of <paramref name="eventIds"/> the handled ledger records as handled here, and when the ledger's coverage
   /// starts (#2273). A repaired event inside the coverage that the ledger does not hold was never handled here.
   /// </summary>
