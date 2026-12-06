@@ -42,7 +42,7 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
 
   // #2871: a failed flush is reported and its retry backs off. Guarded by _lock.
   private readonly TimeProvider _clock;
-  private readonly Microsoft.Extensions.Logging.ILogger? _logger;
+  private readonly Microsoft.Extensions.Logging.ILogger _logger;
   private readonly Observability.TransportMetrics? _metrics;
   // Set by a failed flush and cleared by the next successful one: while a retry is scheduled, an arrival waits for it.
   private bool _retryPending;
@@ -111,7 +111,7 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
 
     _options = options;
     _flushCallback = flushCallback;
-    _logger = logger;
+    _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
     _metrics = metrics;
     var clock = timeProvider ?? TimeProvider.System;
     _clock = clock;
@@ -281,7 +281,7 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
     var errorType = TypeNameFormatter.ForLog(root.GetType());
     var sqlState = TransportBatchCollectorLog.SqlStateOf(root) ?? "none";
     _metrics?.InboxBatchFlushFailures.Add(1, new KeyValuePair<string, object?>("error_type", errorType));
-    if (_logger is null) {
+    if (!_logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Warning)) {
       return;
     }
 

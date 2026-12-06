@@ -36,7 +36,7 @@ namespace Whizbang.Core.Transports;
 public class InProcessTransport : ITransport {
   private readonly ConcurrentDictionary<string, List<(TransportBatchCollector<TransportMessage> collector, InProcessSubscription subscription)>> _batchSubscriptions = new();
   private readonly TimeProvider _timeProvider;
-  private readonly Microsoft.Extensions.Logging.ILogger<InProcessTransport>? _logger;
+  private readonly Microsoft.Extensions.Logging.ILogger<InProcessTransport> _logger;
   private readonly TransportMetrics? _metrics;
   private bool _isInitialized;
 
@@ -73,7 +73,7 @@ public class InProcessTransport : ITransport {
       TransportMetrics? metrics) {
     ArgumentNullException.ThrowIfNull(timeProvider);
     _timeProvider = timeProvider;
-    _logger = logger;
+    _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<InProcessTransport>.Instance;
     _metrics = metrics;
   }
 
