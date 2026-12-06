@@ -17,6 +17,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Resilience;
 using Whizbang.Core.Routing;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 using Whizbang.Testing.Workers;
@@ -39,11 +40,12 @@ namespace Whizbang.Core.Tests.Workers;
 public class TransportConsumerWorkerRecoveryStormTests {
   private static readonly TimeSpan _guard = TimeSpan.FromSeconds(10);
   private static readonly DateTimeOffset _start = new(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+  private static readonly TimeSpan _initialRetryDelay = TimeSpan.FromSeconds(1);
 
   [Test]
   public async Task ManySimultaneousConnectionErrors_RunExactlyOneRecovery_AndKeepEachSubscriptionsRetryAttemptsAsync(
       CancellationToken cancellationToken) {
-    var clock = new FakeTimeProvider(_start);
+    var clock = new ArmedTimerClock(_start);
     var heldRecoverySubscribe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var billingSecondAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var transport = new ScriptedRecoveryTransport {
@@ -72,7 +74,11 @@ public class TransportConsumerWorkerRecoveryStormTests {
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     await recorder.WhenDestinationsReachAsync(SubscriptionStatus.Recovering, destinations: 2).WaitAsync(_guard, cancellationToken);
-    clock.Advance(TimeSpan.FromSeconds(1));
+    // Recovering is recorded before each retry arms its delay, so the clock is advanced only once both delays are armed:
+    // a delay armed after the advance would never fire (#2888).
+    await clock.WaitForArmedAsync(_initialRetryDelay, cancellationToken).WaitAsync(_guard, cancellationToken);
+    await clock.WaitForArmedAsync(_initialRetryDelay, cancellationToken).WaitAsync(_guard, cancellationToken);
+    clock.Advance(_initialRetryDelay);
     await recorder.WhenChangedToAsync(SubscriptionStatus.Healthy).WaitAsync(_guard, cancellationToken);
     await transport.WhenCalledAsync("billing", 2).WaitAsync(_guard, cancellationToken);
 
@@ -225,7 +231,7 @@ public class TransportConsumerWorkerRecoveryStormTests {
   // ========================================
 
   private static SubscriptionResilienceOptions _resilience(TimeSpan cooldown) => new() {
-    InitialRetryDelay = TimeSpan.FromSeconds(1),
+    InitialRetryDelay = _initialRetryDelay,
     MaxRetryDelay = TimeSpan.FromMinutes(1),
     HealthCheckInterval = TimeSpan.FromHours(1),
     ConnectionRecoveryCooldown = cooldown,
