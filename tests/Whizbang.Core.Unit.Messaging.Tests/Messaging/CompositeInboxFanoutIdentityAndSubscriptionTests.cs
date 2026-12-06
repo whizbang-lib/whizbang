@@ -179,7 +179,7 @@ public class CompositeInboxFanoutIdentityAndSubscriptionTests {
     };
 
     var result = CompositeInboxFanout.TryExpand(composite, _source(streamId), _scope(),
-      ownerOf: t => t.StartsWith("Contracts.Job.", StringComparison.Ordinal) ? owner : null);
+      ownerOf: (_, t) => t.StartsWith("Contracts.Job.", StringComparison.Ordinal) ? owner : null);
 
     await Assert.That(result.ReattributedChildren).IsEqualTo(1);
     var moved = result.Children[0];
