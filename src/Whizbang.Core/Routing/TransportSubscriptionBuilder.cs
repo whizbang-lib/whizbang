@@ -106,6 +106,16 @@ public sealed class TransportSubscriptionBuilder {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/TransportSubscriptionBuilderExcludedEventTypesTests.cs:BuildEventDestinations_NothingExcluded_EveryDestinationCarriesAnEmptyListAsync</tests>
   public static string ExcludedEventSubjectsMetadataKey => EXCLUDED_EVENT_SUBJECTS_METADATA_KEY;
 
+  /// <summary>
+  /// The metadata key a destination carries when its subscription admits only messages addressed to its service or to
+  /// every service (#2847: the addressed-delivery control topic): the service's normalized name. A transport that filters
+  /// at the broker gives the subscription two fixed correlation rules, <c>whizbang.to.&lt;service&gt;</c> = true and
+  /// <c>whizbang.broadcast</c> = true; one that cannot delivers everything and the listener ignores what is not for it.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-handshake</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/AddressedStampingTransportTests.cs:TheSubscription_IsTheServicesOwn_AndNamesItsRecipientForTheBrokerRulesAsync</tests>
+  public static string AddressedRecipientMetadataKey => "AddressedRecipient";
+
   /// <summary>Backing constant for <see cref="ExcludedEventSubjectsMetadataKey"/>.</summary>
   private const string EXCLUDED_EVENT_SUBJECTS_METADATA_KEY = "ExcludedEventSubjects";
 

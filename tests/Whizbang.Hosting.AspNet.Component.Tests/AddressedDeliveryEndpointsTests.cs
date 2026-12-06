@@ -17,8 +17,8 @@ namespace Whizbang.Hosting.AspNet.Tests;
 
 /// <summary>
 /// #2847: <c>MapWhizbangAddressedDeliveryEndpoints</c>, the operator's view of the consumer directory: the "who would
-/// receive each type" report, and the retirement of a service gone for good (D3). A route group, so a host can require
-/// authorization on it.
+/// receive each type" report, and the fleet-wide retirement of a service gone for good (D3, C20), which answers how many
+/// services confirmed. A route group, so a host can require authorization on it.
 /// </summary>
 /// <code-under-test>src/Whizbang.Hosting.AspNet/AddressedDeliveryEndpoints.cs</code-under-test>
 public class AddressedDeliveryEndpointsTests {
@@ -36,26 +36,33 @@ public class AddressedDeliveryEndpointsTests {
 
     public AddressedDeliveryReport Report() => new(
       ConsumerDirectoryState.WarmingUp,
-      [new AddressedDeliveryReportService("billing", 3, 1, true, 1, ["archive.ns"], TimeSpan.FromSeconds(42))],
+      [new AddressedDeliveryReportService("billing", 3, "hash-b", 1, true, 1, ["archive.ns"], TimeSpan.FromSeconds(42))],
       [new AddressedDeliveryReportType("Orders.Placed, Orders", ["billing"])]);
-
-    public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) {
-      var known = serviceName == "billing";
-      if (known) {
-        Retired.Add(serviceName);
-      }
-      return Task.FromResult(known);
-    }
   }
 
-  private static async Task<(IHost Host, FakeDirectory Directory)> _hostAsync(WhizbangAvailabilityExemptions? exemptions = null) {
+  private sealed class FakeFleet : IAddressedDeliveryFleet {
+    public List<string> Retired { get; } = [];
+
+    public string? OwnKeepSetHash => "own";
+
+    public Task<AddressedDeliveryRetirement> RetireAsync(string serviceName, CancellationToken cancellationToken) {
+      Retired.Add(serviceName);
+      return Task.FromResult(new AddressedDeliveryRetirement(serviceName, serviceName == "billing", 2, ["shipping"]));
+    }
+
+    public Task ObservePeerHashAsync(string serviceName, string? keepSetHash, CancellationToken cancellationToken) => Task.CompletedTask;
+  }
+
+  private static async Task<(IHost Host, FakeFleet Fleet)> _hostAsync(WhizbangAvailabilityExemptions? exemptions = null) {
     var directory = new FakeDirectory();
+    var fleet = new FakeFleet();
     var host = new HostBuilder()
       .ConfigureWebHost(web => {
         web.UseTestServer();
         web.ConfigureServices(s => {
           s.AddRouting();
           s.AddSingleton<IConsumerDirectory>(directory);
+          s.AddSingleton<IAddressedDeliveryFleet>(fleet);
           if (exemptions is not null) {
             s.AddSingleton(exemptions);
           }
@@ -67,7 +74,7 @@ public class AddressedDeliveryEndpointsTests {
       })
       .Build();
     await host.StartAsync();
-    return (host, directory);
+    return (host, fleet);
   }
 
   [Test]
@@ -84,6 +91,7 @@ public class AddressedDeliveryEndpointsTests {
     var service = root.GetProperty("services")[0];
     await Assert.That(service.GetProperty("serviceName").GetString()).IsEqualTo("billing");
     await Assert.That(service.GetProperty("generation").GetInt64()).IsEqualTo(3);
+    await Assert.That(service.GetProperty("keepSetHash").GetString()).IsEqualTo("hash-b");
     await Assert.That(service.GetProperty("namespaces")[0].GetString()).IsEqualTo("archive.ns");
     var type = root.GetProperty("types")[0];
     await Assert.That(type.GetProperty("typeName").GetString()).IsEqualTo("Orders.Placed, Orders");
@@ -93,17 +101,21 @@ public class AddressedDeliveryEndpointsTests {
   }
 
   [Test]
-  public async Task Retire_RemovesAKnownEntry_AndAnswersNotFoundForAnUnknownOneAsync() {
-    var (host, directory) = await _hostAsync();
+  public async Task Retire_RetiresTheServiceFleetWide_AndAnswersWhoConfirmedAsync() {
+    var (host, fleet) = await _hostAsync();
     using var _ = host;
     var client = host.GetTestClient();
 
-    var retired = await client.PostAsync("/whizbang/addressed-delivery/retire/billing", content: null);
-    var unknown = await client.PostAsync("/whizbang/addressed-delivery/retire/nobody", content: null);
+    var response = await client.PostAsync("/whizbang/addressed-delivery/retire/billing", content: null);
+    using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+    var root = json.RootElement;
 
-    await Assert.That(retired.StatusCode).IsEqualTo(HttpStatusCode.OK);
-    await Assert.That(unknown.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    await Assert.That(directory.Retired).IsEquivalentTo(["billing"]);
+    await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    await Assert.That(fleet.Retired).IsEquivalentTo(["billing"]);
+    await Assert.That(root.GetProperty("serviceName").GetString()).IsEqualTo("billing");
+    await Assert.That(root.GetProperty("retiredHere").GetBoolean()).IsTrue();
+    await Assert.That(root.GetProperty("notified").GetInt32()).IsEqualTo(2);
+    await Assert.That(root.GetProperty("confirmed")[0].GetString()).IsEqualTo("shipping");
     await host.StopAsync();
   }
 

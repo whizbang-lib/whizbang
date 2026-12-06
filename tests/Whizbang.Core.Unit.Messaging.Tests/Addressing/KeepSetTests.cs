@@ -82,7 +82,7 @@ public class KeepSetTests {
 
   [Test]
   public async Task Enumerate_FrameworkTypes_AreNeverAdvertised_TheyAreAlwaysBroadcastAsync() {
-    var framework = TypeNameFormatter.Format(typeof(ConsumerDirectoryAdvertisement));
+    var framework = TypeNameFormatter.Format(typeof(AddressedDeliveryHello));
     var registry = new FixedConsumerRegistry(framework, Wire<AddressedOrderPlaced>());
     var set = KeepSetEnumerator.Enumerate(new KeepSetSources(NullMessageTypeCatalog.Instance, registry, new RuntimeRegistry(),
       null, null, new HashSet<string>(), []));

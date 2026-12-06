@@ -235,6 +235,34 @@ public class IntegrityCheckpointReceptorTests {
   }
 
   [Test]
+  public async Task ACheckpointsKeepSetHash_IsShownToTheAddressedDeliveryDriftNet_EvenWhenGapDetectionIsOffAsync() {
+    // #2847, C18: a checkpoint carrying a keep-set hash this service does not hold redoes the addressed-delivery exchange
+    // with its origin. The drift net is not integrity's: it runs whatever integrity's own settings say.
+    var fleet = new ObservingFleet();
+    var fx = _fixture(options: new StreamIntegrityOptions { GapDetectionEnabled = false }, fleet: fleet);
+
+    await fx.Receptor.HandleAsync(_checkpoint(fx, 0, 5, 1) with { DirectoryHash = "hash-p" });
+
+    await Assert.That(fleet.Observed).IsEquivalentTo([("origin-svc", (string?)"hash-p")]);
+    // Without addressed delivery registered, the hash is simply not read.
+    await _fixture().Receptor.HandleAsync(_checkpoint(fx, 0, 5, 1) with { DirectoryHash = "hash-p" });
+  }
+
+  private sealed class ObservingFleet : Whizbang.Core.Addressing.IAddressedDeliveryFleet {
+    public List<(string Service, string? Hash)> Observed { get; } = [];
+
+    public string? OwnKeepSetHash => null;
+
+    public Task<Whizbang.Core.Addressing.AddressedDeliveryRetirement> RetireAsync(string serviceName, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
+
+    public Task ObservePeerHashAsync(string serviceName, string? keepSetHash, CancellationToken cancellationToken) {
+      Observed.Add((serviceName, keepSetHash));
+      return Task.CompletedTask;
+    }
+  }
+
+  [Test]
   public async Task UnsubscribedType_IsNotVerifiedAsync() {
     var fx = _fixture();
     fx.Coordinator.Counts = _ => [];
@@ -487,11 +515,15 @@ public class IntegrityCheckpointReceptorTests {
       Microsoft.Extensions.Logging.ILogger<IntegrityCheckpointReceptor>? logger = null,
       bool withMetrics = true,
       VerifyCoordinator? coordinator = null,
-      string[]? ownedDomains = null) {
+      string[]? ownedDomains = null,
+      Whizbang.Core.Addressing.IAddressedDeliveryFleet? fleet = null) {
     coordinator ??= new VerifyCoordinator();
     var dispatcher = new CaptureDispatcher();
     var transport = new CaptureTransport();
     var services = new ServiceCollection();
+    if (fleet is not null) {
+      services.AddSingleton(fleet);
+    }
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton<IDispatcher>(dispatcher);
     services.AddSingleton<ITransport>(transport);

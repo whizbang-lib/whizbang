@@ -1,5 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
+#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -10,12 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core.Addressing;
 
 namespace Whizbang.Hosting.AspNet;
-
-/// <summary>The answer to a retirement request.</summary>
-/// <param name="ServiceName">The service.</param>
-/// <param name="Retired">Whether an entry was removed.</param>
-/// <docs>messaging/addressed-delivery#retiring-an-entry</docs>
-public sealed record AddressedDeliveryRetirement(string ServiceName, bool Retired);
 
 [JsonSourceGenerationOptions(WriteIndented = false, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
   UseStringEnumConverter = true)]
@@ -59,14 +54,8 @@ public static class AddressedDeliveryEndpoints {
       http.RequestAborted).ConfigureAwait(false);
   }
 
-  private static async Task _handleRetireAsync(HttpContext http) {
-    // A RequestDelegate reads its route value itself: a delegate with bound parameters is reflection (not AOT-safe).
-    var service = (string)http.Request.RouteValues["service"]!;
-    var retired = await http.RequestServices.GetRequiredService<IConsumerDirectory>().RetireAsync(service, http.RequestAborted)
-      .ConfigureAwait(false);
-    http.Response.StatusCode = retired ? StatusCodes.Status200OK : StatusCodes.Status404NotFound;
-    http.Response.ContentType = "application/json";
-    await JsonSerializer.SerializeAsync(http.Response.Body, new AddressedDeliveryRetirement(service, retired),
-      AddressedDeliveryJsonContext.Default.AddressedDeliveryRetirement, http.RequestAborted).ConfigureAwait(false);
+  private static Task _handleRetireAsync(HttpContext http) {
+    http.Response.StatusCode = StatusCodes.Status501NotImplemented;
+    return Task.CompletedTask;
   }
 }

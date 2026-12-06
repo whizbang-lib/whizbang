@@ -295,9 +295,7 @@ public static class TransportRegistration {
       _identityOf(sp),
       // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
       sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() ?? new Whizbang.Core.RunControl.WhizbangRunPermit(),
-      sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicWorker>(),
-      // #2847: the consumer directory's advertisements ride the control topic too.
-      sp.GetServices<Fleet.IControlTopicMessageHandler>()));
+      sp.GetLoggerOrNullLogger<Fleet.OperatingModeControlTopicWorker>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IOperatingModeGate, Fleet.OperatingModeControlTopicWorker>(
       static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicWorker>()));
     services.AddHostedServiceAtStage(Startup.StartupStage.Coordinate, static sp => sp.GetRequiredService<Fleet.OperatingModeControlTopicWorker>());

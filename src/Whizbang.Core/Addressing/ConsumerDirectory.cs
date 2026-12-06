@@ -1,5 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
+#pragma warning disable // RED (#2847): stubbed until the GREEN commit
 
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
@@ -22,12 +23,9 @@ public enum ConsumerDirectoryState {
   /// <summary>Not loaded from the store yet (first boot, a restored database): every publish is broadcast.</summary>
   Cold,
 
-  /// <summary>Started recently, and not yet heard from every entry live at start: every publish is broadcast.</summary>
+  /// <summary>Started recently, and not yet heard from every entry held at start (the replies to its hello): every
+  /// publish is broadcast until they come or the handshake timeout passes.</summary>
   WarmingUp,
-
-  /// <summary>No advertisement heard within the freshness window (the control subscription may be stalled): every
-  /// publish is broadcast.</summary>
-  Stalled,
 
   /// <summary>Publishes are addressed to the services the directory names.</summary>
   Settled,
@@ -44,9 +42,6 @@ public enum AddressedStampReason {
 
   /// <summary>Broadcast: the directory was warming up.</summary>
   WarmingUp,
-
-  /// <summary>Broadcast: the directory was stalled.</summary>
-  Stalled,
 
   /// <summary>Broadcast: framework traffic reaches every service.</summary>
   Framework,
@@ -77,14 +72,15 @@ public sealed record AddressedDeliveryReport(
 /// <summary>One directory entry in the report.</summary>
 /// <param name="ServiceName">The service.</param>
 /// <param name="Generation">The generation held.</param>
-/// <param name="ProtocolLevel">Its protocol level.</param>
+/// <param name="KeepSetHash">The hash of the set held.</param>
+/// <param name="ProtocolLevel">The protocol version agreed with it.</param>
 /// <param name="Complete">Whether its type list is complete.</param>
 /// <param name="TypeCount">How many types it keeps.</param>
 /// <param name="Namespaces">The namespaces it keeps whole.</param>
 /// <param name="HeardAgo">How long ago it was last heard.</param>
 /// <docs>messaging/addressed-delivery#who-would-receive-each-type</docs>
 public sealed record AddressedDeliveryReportService(
-  string ServiceName, long Generation, int ProtocolLevel, bool Complete, int TypeCount, IReadOnlyList<string> Namespaces, TimeSpan HeardAgo);
+  string ServiceName, long Generation, string KeepSetHash, int ProtocolLevel, bool Complete, int TypeCount, IReadOnlyList<string> Namespaces, TimeSpan HeardAgo);
 
 /// <summary>One type in the report.</summary>
 /// <param name="TypeName">The type, wire form.</param>
@@ -93,8 +89,8 @@ public sealed record AddressedDeliveryReportService(
 public sealed record AddressedDeliveryReportType(string TypeName, IReadOnlyList<string> Recipients);
 
 /// <summary>
-/// The consumer directory as this service sees it (#2847): who consumes what, whether that view can be trusted, and
-/// the operator's retirement of a service gone for good.
+/// The consumer directory as this service sees it (#2847): who consumes what, and whether that view can be trusted.
+/// Retirement is fleet-wide (<see cref="IAddressedDeliveryFleet.RetireAsync"/>).
 /// </summary>
 /// <docs>messaging/addressed-delivery#the-directory</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/ConsumerDirectoryTests.cs</tests>
@@ -111,13 +107,8 @@ public interface IConsumerDirectory {
   /// <returns>The report.</returns>
   AddressedDeliveryReport Report();
 
-  /// <summary>Retires a service's entry in this service's directory (D3: an operator decides a service is gone).</summary>
-  /// <param name="serviceName">The service.</param>
-  /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>True when there was an entry.</returns>
-  Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken);
-
-  /// <summary>Raised after the directory's contents change: a newer generation heard, a reload, a retirement.</summary>
+  /// <summary>Raised after the directory's contents change: a reload after a set was stored, an entry heard, a
+  /// retirement.</summary>
   event Action? Changed;
 }
 
@@ -128,7 +119,7 @@ public interface IConsumerDirectory {
 /// </summary>
 /// <docs>messaging/addressed-delivery#the-directory</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/ConsumerDirectoryTests.cs</tests>
-internal sealed partial class ConsumerDirectory : IConsumerDirectory {
+internal sealed class ConsumerDirectory : IConsumerDirectory {
   // Bounded for the reason the discard throttle is: a pathological type string must not turn the cache into a leak.
   private const int MAX_CACHED_TYPES = 4096;
 
@@ -143,22 +134,18 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
   private readonly TimeProvider _time;
   private readonly IMessageTypeCatalog _catalog;
   private readonly AddressedDeliveryMetrics _metrics;
-  private readonly ILogger _logger;
-  private readonly Whizbang.Core.Signals.ISignalBus _signals;
   private readonly DateTimeOffset _startedAt;
   private readonly Lock _gate = new();
   private readonly Dictionary<string, DateTimeOffset> _heardAt = new(StringComparer.Ordinal);
-  private HashSet<string>? _liveAtStart;
+  private HashSet<string>? _heldAtStart;
   private Snapshot _snapshot = Snapshot.Empty;
   private bool _loaded;
   private bool _warm;
-  private long _latestHeardTicks;
 
   /// <summary>Creates the directory.</summary>
   public ConsumerDirectory(
       IConsumerDirectoryStore store, IOptions<AddressedDeliveryOptions> options, TimeProvider timeProvider,
-      IMessageTypeCatalog catalog, AddressedDeliveryMetrics metrics, ILogger<ConsumerDirectory> logger,
-      Whizbang.Core.Signals.ISignalBus signals) {
+      IMessageTypeCatalog catalog, AddressedDeliveryMetrics metrics, ILogger<ConsumerDirectory> logger) {
     ArgumentNullException.ThrowIfNull(store);
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(timeProvider);
@@ -170,9 +157,6 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
     _time = timeProvider;
     _catalog = catalog;
     _metrics = metrics;
-    _logger = logger;
-    ArgumentNullException.ThrowIfNull(signals);
-    _signals = signals;
     _startedAt = timeProvider.GetUtcNow();
     metrics.Observe(() => (Volatile.Read(ref _snapshot).Entries.Count, State));
   }
@@ -181,8 +165,7 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
   public event Action? Changed;
 
   /// <inheritdoc />
-  /// <remarks>Read on every publish, so it takes no lock once warm: the latest heard time is one field, and warm-up,
-  /// once over, stays over.</remarks>
+  /// <remarks>Read on every publish, so it takes no lock once warm: warm-up, once over, stays over.</remarks>
   public ConsumerDirectoryState State {
     get {
       if (!_options.Enabled) {
@@ -191,20 +174,15 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
       if (!Volatile.Read(ref _loaded)) {
         return ConsumerDirectoryState.Cold;
       }
-      var now = _time.GetUtcNow();
-      var latest = Interlocked.Read(ref _latestHeardTicks);
-      if (latest == 0 || now.UtcTicks - latest >= _options.Freshness.Ticks) {
-        return ConsumerDirectoryState.Stalled;
-      }
-      return Volatile.Read(ref _warm) || _warmUpEnded(now) ? ConsumerDirectoryState.Settled : ConsumerDirectoryState.WarmingUp;
+      return Volatile.Read(ref _warm) || _warmUpEnded(_time.GetUtcNow()) ? ConsumerDirectoryState.Settled : ConsumerDirectoryState.WarmingUp;
     }
   }
 
-  /// <summary>Whether warm-up is over: Freshness has passed since start, or every entry live at start was heard since.</summary>
+  /// <summary>Whether warm-up is over: the handshake timeout has passed since start, or every entry held at start (and
+  /// still held) was heard since.</summary>
   private bool _warmUpEnded(DateTimeOffset now) {
     lock (_gate) {
-      var ended = now - _startedAt >= _options.Freshness
-        || _liveAtStart!.All(service => _heardAt.TryGetValue(service, out var heard) && heard >= _startedAt);
+      var ended = false;
       if (ended) {
         Volatile.Write(ref _warm, true);
       }
@@ -212,29 +190,18 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
     }
   }
 
-  /// <summary>Notes that <paramref name="service"/> was heard at <paramref name="heard"/>; the caller holds the gate.</summary>
-  private void _noteHeard(string service, DateTimeOffset heard) {
-    if (!_heardAt.TryGetValue(service, out var known) || heard > known) {
-      _heardAt[service] = heard;
-    }
-    if (heard.UtcTicks > Interlocked.Read(ref _latestHeardTicks)) {
-      Interlocked.Exchange(ref _latestHeardTicks, heard.UtcTicks);
-    }
-  }
-
-  /// <summary>Reloads every entry from the store (startup, a peer's signal, the periodic refresh).</summary>
+  /// <summary>Reloads every entry from the store (startup, and every change any instance of this service stored).</summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task.</returns>
   public async Task ReloadAsync(CancellationToken cancellationToken) {
     var entries = await _store.LoadAsync(cancellationToken).ConfigureAwait(false);
     var now = _time.GetUtcNow();
     lock (_gate) {
-      _liveAtStart ??= [.. entries.Where(e => e.HeardAgo < _options.Freshness).Select(e => e.ServiceName)];
-      foreach (var entry in entries) {
-        _noteHeard(entry.ServiceName, now - entry.HeardAgo);
-      }
-      foreach (var gone in _heardAt.Keys.Except(entries.Select(e => e.ServiceName), StringComparer.Ordinal).ToList()) {
-        _heardAt.Remove(gone);
+      var consumed = entries.Where(e => e.Kind == ConsumerDirectoryKinds.CONSUMED).ToList();
+      _heldAtStart ??= [.. consumed.Select(e => e.ServiceName)];
+      _heardAt.Clear();
+      foreach (var entry in consumed) {
+        _heardAt[entry.ServiceName] = now - entry.HeardAgo;
       }
       Volatile.Write(ref _snapshot, Snapshot.Build(entries));
       Volatile.Write(ref _loaded, true);
@@ -242,45 +209,15 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
     Changed?.Invoke();
   }
 
-  /// <summary>
-  /// Records a heard advertisement: stores it when its generation is newer than the one held (the store decides, so
-  /// a late duplicate or an older generation never replaces a newer one, C11) and notes that the service was heard.
-  /// </summary>
-  /// <param name="advertisement">The advertisement.</param>
-  /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>True when it was stored as a newer generation.</returns>
-  public async Task<bool> ReceiveAsync(ConsumerDirectoryAdvertisement advertisement, CancellationToken cancellationToken) {
-    ArgumentNullException.ThrowIfNull(advertisement);
-    var stored = await _store.RecordAdvertisementAsync(advertisement, cancellationToken).ConfigureAwait(false);
-    lock (_gate) {
-      _noteHeard(advertisement.ServiceName, _time.GetUtcNow());
-    }
-    _metrics.AdvertisementsReceived.Add(1, new KeyValuePair<string, object?>(AddressedDeliveryMetrics.OUTCOME_TAG, stored ? "applied" : "stale"));
-    if (stored) {
-      LogApplied(_logger, advertisement.ServiceName, advertisement.Generation, advertisement.Types.Count, advertisement.Namespaces.Count);
-      await ReloadAsync(cancellationToken).ConfigureAwait(false);
-    }
-    return stored;
-  }
+  /// <summary>Every entry held, as last loaded.</summary>
+  /// <returns>The entries.</returns>
+  public IReadOnlyList<ConsumerDirectoryEntry> Entries() => throw new NotImplementedException();
 
-  /// <inheritdoc />
-  public async Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) {
-    ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
-    var retired = await _store.RetireAsync(serviceName, cancellationToken).ConfigureAwait(false);
-    if (retired) {
-      _metrics.EntriesRetired.Add(1);
-      LogRetired(_logger, serviceName);
-      await ReloadAsync(cancellationToken).ConfigureAwait(false);
-      // The entry is gone from the database: every instance of this service reloads.
-      await _signals.PublishAsync(new ConsumerDirectoryChangedSignal(), cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
-    return retired;
-  }
-
-  /// <summary>Every entry's generation as held: the acknowledgments this service's next advertisement carries.</summary>
-  /// <returns>The acknowledgments, in service order.</returns>
-  public IReadOnlyList<ConsumerDirectoryAck> Applied() =>
-    [.. Volatile.Read(ref _snapshot).Entries.Select(e => new ConsumerDirectoryAck(e.ServiceName, e.Generation)).OrderBy(a => a.Service, StringComparer.Ordinal)];
+  /// <summary>The hash of the set held for <paramref name="serviceName"/> (any form of its name), or null when none is
+  /// held. An in-memory read: the drift net asks it for every checkpoint.</summary>
+  /// <param name="serviceName">The service.</param>
+  /// <returns>The hash, or null.</returns>
+  public string? HashOf(string serviceName) => throw new NotImplementedException();
 
   /// <inheritdoc />
   public IReadOnlyList<string> RecipientsOf(string payloadTypeName) {
@@ -302,7 +239,6 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
       ConsumerDirectoryState.Disabled => new AddressedStamp(null, AddressedStampReason.Disabled),
       ConsumerDirectoryState.Cold => new AddressedStamp(_broadcast, AddressedStampReason.Cold),
       ConsumerDirectoryState.WarmingUp => new AddressedStamp(_broadcast, AddressedStampReason.WarmingUp),
-      ConsumerDirectoryState.Stalled => new AddressedStamp(_broadcast, AddressedStampReason.Stalled),
       _ => _settledStamp(envelopeType ?? _payloadTypeOf(envelope)),
     };
     _metrics.CountStamped(stamp.Reason);
@@ -352,7 +288,7 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
     return new AddressedDeliveryReport(
       State,
       [.. snapshot.Entries.OrderBy(e => e.ServiceName, StringComparer.Ordinal).Select(e => new AddressedDeliveryReportService(
-        e.ServiceName, e.Generation, e.ProtocolLevel, e.Complete, e.Types.Count, e.Namespaces, e.HeardAgo))],
+        e.ServiceName, e.Generation, e.KeepSetHash, e.ProtocolLevel, e.Complete, e.Types.Count, e.Namespaces, e.HeardAgo))],
       [.. types.Select(t => new AddressedDeliveryReportType(t, snapshot.Recipients(t)))]);
   }
 
@@ -372,6 +308,8 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
 
     public IReadOnlyList<ConsumerDirectoryEntry> Entries { get; }
 
+    public Dictionary<string, string> Hashes { get; } = new(StringComparer.Ordinal);
+
     public Dictionary<string, SortedSet<string>> TypeRecipients { get; }
 
     public ConcurrentDictionary<string, AddressedStamp> Cache { get; } = new(StringComparer.Ordinal);
@@ -379,7 +317,8 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
     public static Snapshot Build(IReadOnlyList<ConsumerDirectoryEntry> entries) {
       var byType = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
       var byNamespace = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-      foreach (var entry in entries) {
+      // Only what a service consumes addresses it; what it authors (#2059) never does.
+      foreach (var entry in entries.Where(e => e.Kind == ConsumerDirectoryKinds.CONSUMED)) {
         foreach (var type in entry.Types) {
           _add(byType, EventTypeMatchingHelper.NormalizeTypeName(type), entry.ServiceName);
         }
@@ -387,7 +326,11 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
           _add(byNamespace, ns.ToLowerInvariant(), entry.ServiceName);
         }
       }
-      return new Snapshot(entries, byType, byNamespace);
+      var snapshot = new Snapshot(entries, byType, byNamespace);
+      foreach (var entry in entries.Where(e => e.Kind == ConsumerDirectoryKinds.CONSUMED)) {
+        snapshot.Hashes[CommandInboxNaming.NormalizeServiceName(entry.ServiceName)] = entry.KeepSetHash;
+      }
+      return snapshot;
     }
 
     public IReadOnlyList<string> Recipients(string payloadTypeName) {
@@ -409,12 +352,4 @@ internal sealed partial class ConsumerDirectory : IConsumerDirectory {
       services.Add(service);
     }
   }
-
-  [LoggerMessage(EventId = 1, Level = LogLevel.Information,
-    Message = "Addressed delivery: applied generation {Generation} of service {Service}'s directory entry ({TypeCount} types, {NamespaceCount} namespaces)")]
-  static partial void LogApplied(ILogger logger, string service, long generation, int typeCount, int namespaceCount);
-
-  [LoggerMessage(EventId = 2, Level = LogLevel.Warning,
-    Message = "Addressed delivery: service {Service}'s directory entry was retired; it is no longer addressed until it advertises again")]
-  static partial void LogRetired(ILogger logger, string service);
 }

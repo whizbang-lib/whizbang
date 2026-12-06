@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text;
-using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -15,8 +13,9 @@ namespace Whizbang.Data.Postgres.Addressing;
 
 /// <summary>
 /// The consumer directory in the service's own database (#2847, D4; migration 931): the instances' keep sets, the
-/// service's fleet keep set and window, and every entry heard. Every rule (union of live instances, dwell on the
-/// database clock, one claim per window, newest generation wins) is the SQL's, so instances on different hosts agree.
+/// service's own set, and every entry heard in the handshake. Every rule (union of live instances, dwell on the
+/// database clock, the change reported to the one rebuild that made it, newest generation wins) is the SQL's, so
+/// instances on different hosts agree.
 /// Registered by both Postgres drivers in place of the in-process store.
 /// </summary>
 /// <docs>messaging/addressed-delivery#the-directory</docs>
@@ -24,6 +23,9 @@ namespace Whizbang.Data.Postgres.Addressing;
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperConsumerDirectoryStoreTests.cs</tests>
 public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   private const string SERVICE_NAME_PARAMETER = "service_name";
+  private const string KIND_PARAMETER = "kind";
+  private const string HASH_PARAMETER = "keep_set_hash";
+  private const string LEVEL_PARAMETER = "protocol_level";
 
   private readonly WhizbangNotificationOptions _options;
   private readonly IConfiguration _configuration;
@@ -65,26 +67,22 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
     cmd.Parameters.AddWithValue("fingerprint", keepSet.KeepSet.Fingerprint);
     cmd.Parameters.Add(_textArray("types", keepSet.KeepSet.Types));
     cmd.Parameters.Add(_textArray("namespaces", keepSet.KeepSet.Namespaces));
-    cmd.Parameters.AddWithValue("protocol_level", keepSet.ProtocolLevel);
+    cmd.Parameters.AddWithValue(LEVEL_PARAMETER, keepSet.ProtocolLevel);
     _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
-  public async Task<ServiceKeepSetEntry?> ClaimAdvertisementAsync(
-      string serviceName, TimeSpan interval, TimeSpan shrinkDwell, bool force, CancellationToken cancellationToken) {
+  public async Task<ServiceKeepSet> BuildServiceKeepSetAsync(string serviceName, TimeSpan shrinkDwell, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var cmd = new NpgsqlCommand(
-      "SELECT generation, protocol_level, types, namespaces FROM wh_claim_keep_set_advertisement(@service_name, @interval, @dwell, @force)", conn);
+      "SELECT generation, changed, protocol_level, types, namespaces, shrink_due_in FROM wh_build_service_keep_set(@service_name, @dwell)", conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
-    cmd.Parameters.AddWithValue(nameof(interval), interval);
     cmd.Parameters.AddWithValue("dwell", shrinkDwell);
-    cmd.Parameters.AddWithValue(nameof(force), force);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      return null;
-    }
-    return new ServiceKeepSetEntry(serviceName, reader.GetInt64(0), reader.GetInt32(1),
-      KeepSet.Create(reader.GetFieldValue<string[]>(2), reader.GetFieldValue<string[]>(3)));
+    _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new ServiceKeepSet(serviceName, reader.GetInt64(0), reader.GetBoolean(1), reader.GetInt32(2),
+      KeepSet.Create(reader.GetFieldValue<string[]>(3), reader.GetFieldValue<string[]>(4)),
+      await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<TimeSpan>(5));
   }
 
   /// <inheritdoc />
@@ -101,35 +99,52 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   }
 
   /// <inheritdoc />
-  public async Task<bool> RecordAdvertisementAsync(ConsumerDirectoryAdvertisement advertisement, CancellationToken cancellationToken) {
-    ArgumentNullException.ThrowIfNull(advertisement);
+  public async Task<bool> RecordEntryAsync(ConsumerDirectoryEntry entry, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(entry);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var cmd = new NpgsqlCommand(
-      "SELECT wh_record_consumer_directory_advertisement(@service_name, @generation, @protocol_level, @types, @namespaces, "
-      + "@addressed_topics, @applied, @complete)", conn);
-    cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, advertisement.ServiceName);
-    cmd.Parameters.AddWithValue("generation", advertisement.Generation);
-    cmd.Parameters.AddWithValue("protocol_level", advertisement.ProtocolLevel);
-    cmd.Parameters.Add(_textArray("types", advertisement.Types));
-    cmd.Parameters.Add(_textArray("namespaces", advertisement.Namespaces));
-    cmd.Parameters.Add(_textArray("addressed_topics", advertisement.AddressedTopics));
-    cmd.Parameters.Add(new NpgsqlParameter("applied", NpgsqlDbType.Jsonb) { Value = _appliedJson(advertisement.Applied) });
-    cmd.Parameters.AddWithValue("complete", advertisement.Complete);
+      "SELECT wh_record_consumer_directory_entry(@service_name, @kind, @generation, @keep_set_hash, @protocol_level, @types, @namespaces, @complete)",
+      conn);
+    cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, entry.ServiceName);
+    cmd.Parameters.AddWithValue(KIND_PARAMETER, entry.Kind);
+    cmd.Parameters.AddWithValue("generation", entry.Generation);
+    cmd.Parameters.AddWithValue(HASH_PARAMETER, entry.KeepSetHash);
+    cmd.Parameters.AddWithValue(LEVEL_PARAMETER, entry.ProtocolLevel);
+    cmd.Parameters.Add(_textArray("types", entry.Types));
+    cmd.Parameters.Add(_textArray("namespaces", entry.Namespaces));
+    cmd.Parameters.AddWithValue("complete", entry.Complete);
     return ScalarResult.IsTrue(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+  }
+
+  /// <inheritdoc />
+  public async Task<HeldHashComparison> NoteHeardAsync(
+      string serviceName, string kind, string keepSetHash, int protocolLevel, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new NpgsqlCommand(
+      "SELECT wh_note_consumer_directory_heard(@service_name, @kind, @keep_set_hash, @protocol_level)", conn);
+    cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
+    cmd.Parameters.AddWithValue(KIND_PARAMETER, kind);
+    cmd.Parameters.AddWithValue(HASH_PARAMETER, keepSetHash);
+    cmd.Parameters.AddWithValue(LEVEL_PARAMETER, protocolLevel);
+    return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) switch {
+      "matches" => HeldHashComparison.Matches,
+      "differs" => HeldHashComparison.Differs,
+      _ => HeldHashComparison.Unknown,
+    };
   }
 
   /// <inheritdoc />
   public async Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var cmd = new NpgsqlCommand(
-      "SELECT service_name, generation, protocol_level, types, namespaces, addressed_topics, applied::text, complete, heard_ago "
+      "SELECT service_name, kind, generation, keep_set_hash, protocol_level, types, namespaces, complete, heard_ago "
       + "FROM wh_load_consumer_directory()", conn);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     var entries = new List<ConsumerDirectoryEntry>();
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       entries.Add(new ConsumerDirectoryEntry(
-        reader.GetString(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetFieldValue<string[]>(3), reader.GetFieldValue<string[]>(4),
-        reader.GetFieldValue<string[]>(5), _applied(reader.GetString(6)), reader.GetBoolean(7), reader.GetFieldValue<TimeSpan>(8)));
+        reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetString(3), reader.GetInt32(4),
+        reader.GetFieldValue<string[]>(5), reader.GetFieldValue<string[]>(6), reader.GetBoolean(7), reader.GetFieldValue<TimeSpan>(8)));
     }
     return entries;
   }
@@ -142,42 +157,8 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
     return ScalarResult.IsTrue(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
   }
 
-  /// <inheritdoc />
-  public async Task<IReadOnlyList<string>> RetireSilentAsync(TimeSpan silentFor, CancellationToken cancellationToken) {
-    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT service FROM wh_retire_silent_consumer_directory_entries(@silent_for) AS service", conn);
-    cmd.Parameters.AddWithValue("silent_for", silentFor);
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    var retired = new List<string>();
-    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      retired.Add(reader.GetString(0));
-    }
-    return retired;
-  }
-
   private static NpgsqlParameter _textArray(string name, IReadOnlyList<string> values) =>
     new(name, NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = values.ToArray() };
-
-  /// <summary>The acknowledgments as a JSON array of {service, generation}: written by hand, no reflection.</summary>
-  private static string _appliedJson(IReadOnlyList<ConsumerDirectoryAck> applied) {
-    using var buffer = new MemoryStream();
-    using (var writer = new Utf8JsonWriter(buffer)) {
-      writer.WriteStartArray();
-      foreach (var ack in applied) {
-        writer.WriteStartObject();
-        writer.WriteString("service", ack.Service);
-        writer.WriteNumber("generation", ack.Generation);
-        writer.WriteEndObject();
-      }
-      writer.WriteEndArray();
-    }
-    return Encoding.UTF8.GetString(buffer.ToArray());
-  }
-
-  private static IReadOnlyList<ConsumerDirectoryAck> _applied(string json) {
-    var element = JsonElement.Parse(json);
-    return [.. element.EnumerateArray().Select(a => new ConsumerDirectoryAck(a.GetProperty("service").GetString()!, a.GetProperty("generation").GetInt64()))];
-  }
 
   private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback()).WithAppliedSearchPath();

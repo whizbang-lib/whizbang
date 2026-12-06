@@ -10,7 +10,6 @@ using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.OperatingMode;
-using Whizbang.Core.OperatingMode.Fleet;
 using Whizbang.Core.Transports;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
@@ -47,15 +46,12 @@ public class AddressedStampingBenchmarks {
     services.AddWhizbangTransport(_ => new NothingTransport());
     _provider = services.BuildServiceProvider();
     _transport = _provider.GetRequiredService<ITransport>();
-    var handler = _provider.GetServices<IControlTopicMessageHandler>().Single(h => h.MessageType == typeof(ConsumerDirectoryAdvertisement));
+    var store = _provider.GetRequiredService<IConsumerDirectoryStore>();
     foreach (var service in new[] { "billing", "shipping", "analytics" }) {
-      handler.HandleAsync(new ConsumerDirectoryAdvertisement {
-        StreamId = ConsumerDirectoryAdvertisement.StreamFor(service),
-        ServiceName = service,
-        Generation = 1,
-        Types = [PROBE_TYPE],
-      }, CancellationToken.None).GetAwaiter().GetResult();
+      _ = store.RecordEntryAsync(new ConsumerDirectoryEntry(service, ConsumerDirectoryKinds.CONSUMED, 1, "h-" + service, 1, [PROBE_TYPE], [], true,
+        TimeSpan.Zero), CancellationToken.None).GetAwaiter().GetResult();
     }
+    _provider.GetRequiredService<ConsumerDirectory>().ReloadAsync(CancellationToken.None).GetAwaiter().GetResult();
     _envelope = new MessageEnvelope<JsonElement> {
       MessageId = new MessageId(TrackedGuid.New()),
       Payload = JsonElement.Parse("{}"),

@@ -28,9 +28,9 @@ public class AddressedStampingTransportTests {
 
   private static async Task<(AddressedStampingTransport Stamping, RecordingTransport Inner, ConsumerDirectory Directory)> _settledAsync(
       AddressedDeliveryOptions? options = null) {
-    var (directory, _, _) = Directory(options);
+    var (directory, store, _) = Directory(options);
+    _ = await store.RecordEntryAsync(Entry("billing", "hb", Wire<AddressedOrderPlaced>()), CancellationToken.None);
     await directory.ReloadAsync(CancellationToken.None);
-    _ = await directory.ReceiveAsync(Advertisement("billing", 1, Wire<AddressedOrderPlaced>()), CancellationToken.None);
     var inner = new RecordingTransport();
     return (new AddressedStampingTransport(inner, directory), inner, directory);
   }
@@ -47,6 +47,26 @@ public class AddressedStampingTransportTests {
     await Assert.That(sent.Metadata!.Keys).IsEquivalentTo(["StreamId", AddressedDeliveryHeaders.MARKER, "whizbang.to.billing"]);
     await Assert.That(sent.Metadata["whizbang.to.billing"].ValueKind).IsEqualTo(JsonValueKind.True);
     await Assert.That(_topic.Metadata!.Count).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Publish_ADestinationAlreadyAddressed_IsLeftAsItIs_OnEveryPathAsync() {
+    // The handshake addresses its own messages (a reply to one service); a broadcast stamp laid over it would deliver
+    // the reply to every service.
+    var (stamping, inner, _) = await _settledAsync();
+    var addressed = new TransportDestination(AddressedDeliveryControlTopic.NAME, "r", new Dictionary<string, JsonElement> {
+      [AddressedDeliveryHeaders.MARKER] = JsonElement.Parse("true"),
+      ["whizbang.to.orders"] = JsonElement.Parse("true"),
+    });
+    var item = new BulkPublishItem { Envelope = null!, EnvelopeType = Envelope<AddressedOrderPlaced>(), MessageId = Guid.Empty };
+
+    await stamping.PublishAsync(null!, addressed, Envelope<AddressedOrderPlaced>());
+    _ = await stamping.PublishBatchAsync([item with { PerItemMetadata = addressed.Metadata }], new TransportDestination("orders.contracts"));
+    _ = await stamping.PublishBatchAsync([item], addressed);
+
+    await Assert.That(inner.Destinations.Single()).IsSameReferenceAs(addressed);
+    await Assert.That(inner.Batches[0].Single().PerItemMetadata).IsSameReferenceAs(addressed.Metadata);
+    await Assert.That(inner.Batches[1].Single().PerItemMetadata).IsNull();
   }
 
   [Test]
@@ -158,7 +178,7 @@ public class AddressedStampingTransportTests {
   }
 
   [Test]
-  public async Task TheRegisteredWorker_EnumeratesTheKeepSetFromTheContainer_AndAdvertisesItAsync() {
+  public async Task TheRegisteredHandshake_EnumeratesTheKeepSetFromTheContainer_AndSaysHelloOnItsOwnTopicAsync() {
     // A host that registers nothing else: every dependency falls back to its default.
     var bareInner = new RecordingTransport();
     var bare = new ServiceCollection();
@@ -170,7 +190,7 @@ public class AddressedStampingTransportTests {
     var full = new ServiceCollection();
     full.AddLogging();
     full.AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch));
-    full.AddSingleton<Whizbang.Core.Signals.ISignalBus>(Whizbang.Core.Signals.NullSignalBus.Instance);
+    full.AddSingleton<Whizbang.Core.Signals.ISignalBus>(new RecordingSignalBus());
     full.AddSingleton(new Whizbang.Core.RunControl.WhizbangRunPermit());
     full.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer());
     full.AddSingleton<IConsumerRegistry>(new FixedConsumerRegistry(Wire<AddressedOrderPlaced>()));
@@ -181,13 +201,55 @@ public class AddressedStampingTransportTests {
     full.AddWhizbangTransport(_ => inner);
     await using var fullProvider = full.BuildServiceProvider();
 
-    var bareCycle = await bareProvider.GetRequiredService<ConsumerDirectoryWorker>().RunOnceAsync(force: false, CancellationToken.None);
-    var fullCycle = await fullProvider.GetRequiredService<ConsumerDirectoryWorker>().RunOnceAsync(force: false, CancellationToken.None);
+    var bareSet = await bareProvider.GetRequiredService<AddressedDeliveryHandshake>().RefreshOwnSetAsync(CancellationToken.None);
+    var handshake = fullProvider.GetRequiredService<AddressedDeliveryHandshake>();
+    var fullSet = await handshake.RefreshOwnSetAsync(CancellationToken.None);
+    await handshake.AnnounceAsync(to: null, CancellationToken.None);
 
-    await Assert.That(bareCycle.Published!.Types).IsEmpty();
-    await Assert.That(fullCycle.Published!.Types).IsEquivalentTo([Wire<AddressedOrderPlaced>(), Wire<AddressedOrderShipped>()]);
-    await Assert.That(fullCycle.Published.Namespaces).IsEquivalentTo(["archive.ns"]);
-    await Assert.That(inner.Destinations.Single().Address).IsEqualTo(Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.NAME);
+    await Assert.That(bareSet.KeepSet.Types).IsEmpty();
+    await Assert.That(fullSet.KeepSet.Types).IsEquivalentTo([Wire<AddressedOrderPlaced>(), Wire<AddressedOrderShipped>()]);
+    await Assert.That(fullSet.KeepSet.Namespaces).IsEquivalentTo(["archive.ns"]);
+    await Assert.That(fullProvider.GetRequiredService<IAddressedDeliveryFleet>()).IsSameReferenceAs(handshake);
+    var hello = inner.Destinations.Single();
+    await Assert.That(hello.Address).IsEqualTo(AddressedDeliveryControlTopic.NAME);
+    await Assert.That(hello.Metadata![AddressedDeliveryHeaders.BROADCAST].ValueKind).IsEqualTo(JsonValueKind.True);
+  }
+
+  [Test]
+  public async Task TheSender_AddressesEachMessage_OnTheControlTopic_InItsSendersSessionAsync() {
+    var inner = new RecordingTransport();
+    var sender = new AddressedDeliveryTransportSender(inner, new EnvelopeSerializer(),
+      new ServiceInstanceProvider(Guid.NewGuid(), "orders", "host", 1), TimeProvider.System);
+
+    await sender.SendAsync(new AddressedDeliveryHello { StreamId = AddressedDeliveryControlTopic.StreamFor("orders"), Sender = "orders", KeepSetHash = "h" },
+      CancellationToken.None);
+    await sender.SendAsync(new AddressedDeliveryHere {
+      StreamId = AddressedDeliveryControlTopic.StreamFor("orders"),
+      Sender = "orders",
+      Recipient = "Billing Service",
+      KeepSetHash = "h",
+    }, CancellationToken.None);
+
+    var (broadcast, reply) = (inner.Destinations[0], inner.Destinations[1]);
+    await Assert.That(broadcast.Address).IsEqualTo(AddressedDeliveryControlTopic.NAME);
+    await Assert.That(broadcast.Metadata!.Keys).IsEquivalentTo(["StreamId", AddressedDeliveryHeaders.MARKER, AddressedDeliveryHeaders.BROADCAST]);
+    await Assert.That(broadcast.Metadata["StreamId"].GetString()).IsEqualTo(AddressedDeliveryControlTopic.StreamFor("orders").ToString());
+    await Assert.That(reply.Metadata!.Keys).IsEquivalentTo(["StreamId", AddressedDeliveryHeaders.MARKER, "whizbang.to.billing-service"]);
+    await Assert.That(reply.Metadata["whizbang.to.billing-service"].ValueKind).IsEqualTo(JsonValueKind.True);
+    await Assert.That(AddressedDeliveryControlTopic.StreamFor("ORDERS")).IsEqualTo(AddressedDeliveryControlTopic.StreamFor("orders"));
+    await Assert.That(() => AddressedDeliveryControlTopic.StreamFor(" ")).Throws<ArgumentException>();
+    await Assert.That(async () => await sender.SendAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TheSubscription_IsTheServicesOwn_AndNamesItsRecipientForTheBrokerRulesAsync() {
+    var destination = AddressedDeliveryControlTopic.SubscribeDestination("Billing Service");
+
+    await Assert.That(destination.Address).IsEqualTo("whizbang.addressed-delivery");
+    await Assert.That(destination.RoutingKey).IsEqualTo("#");
+    await Assert.That(destination.Metadata!["SubscriberName"].GetString()).IsEqualTo("Billing Service");
+    await Assert.That(destination.Metadata[TransportSubscriptionBuilder.AddressedRecipientMetadataKey].GetString()).IsEqualTo("billing-service");
+    await Assert.That(() => AddressedDeliveryControlTopic.SubscribeDestination(" ")).Throws<ArgumentException>();
   }
 
   internal class PlainTransport : ITransport {

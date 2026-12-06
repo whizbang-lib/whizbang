@@ -33,21 +33,21 @@ public class DapperConsumerDirectoryStoreTests : PostgresTestBase {
     }
 
     await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(instance, "orders", KeepSet.Create(["A, X"], []), 1), cancellationToken);
-    var entry = await store.ClaimAdvertisementAsync("orders", TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(15), force: false, cancellationToken);
-    var stored = await store.RecordAdvertisementAsync(new ConsumerDirectoryAdvertisement {
-      StreamId = ConsumerDirectoryAdvertisement.StreamFor("orders"),
-      ServiceName = "orders",
-      Generation = entry!.Generation,
-      Types = entry.KeepSet.Types,
-    }, cancellationToken);
+    var built = await store.BuildServiceKeepSetAsync("orders", TimeSpan.FromMinutes(15), cancellationToken);
+    var stored = await store.RecordEntryAsync(new ConsumerDirectoryEntry("orders", ConsumerDirectoryKinds.CONSUMED, built.Generation,
+      built.KeepSet.Fingerprint, built.ProtocolLevel, built.KeepSet.Types, built.KeepSet.Namespaces, Complete: false, TimeSpan.Zero), cancellationToken);
+    var heard = await store.NoteHeardAsync("orders", ConsumerDirectoryKinds.CONSUMED, built.KeepSet.Fingerprint, 1, cancellationToken);
     var loaded = await store.LoadAsync(cancellationToken);
 
     await Assert.That(store).IsTypeOf<PgConsumerDirectoryStore>();
-    await Assert.That(entry.KeepSet.Types).IsEquivalentTo(["A, X"]);
+    await Assert.That(built.KeepSet.Types).IsEquivalentTo(["A, X"]);
+    await Assert.That(built.Changed).IsTrue();
     await Assert.That(stored).IsTrue();
+    await Assert.That(heard).IsEqualTo(HeldHashComparison.Matches);
     await Assert.That(loaded.Single().Types).IsEquivalentTo(["A, X"]);
-    await Assert.That(loaded.Single().Complete).IsFalse().Because("an advertisement that does not say it is complete reads as incomplete");
-    await Assert.That(loaded.Single().Applied).IsEmpty();
+    await Assert.That(loaded.Single().Complete).IsFalse();
+    await Assert.That(await store.RetireAsync("orders", cancellationToken)).IsTrue();
+    _ = await store.RecordEntryAsync(loaded.Single(), cancellationToken);
 
     // A host that registers its configuration resolves the same store over it.
     var configured = new ServiceCollection().AddWhizbangPostgres(ConnectionString, Generated.WhizbangJsonContext.CreateOptions(), false, (string?)null, null);

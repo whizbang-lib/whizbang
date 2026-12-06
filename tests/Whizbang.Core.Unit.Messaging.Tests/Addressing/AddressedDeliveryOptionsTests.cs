@@ -12,22 +12,18 @@ using Whizbang.Core.Routing;
 
 namespace Whizbang.Core.Tests.Addressing;
 
-/// <summary>#2847: the addressed-delivery settings, their defaults (D3, D7), their binding and their validation.</summary>
+/// <summary>#2847: the addressed-delivery settings, their defaults (D7), their binding and their validation.</summary>
 public class AddressedDeliveryOptionsTests {
   [Test]
-  public async Task Defaults_DirectoryAndStampingOn_AutomaticRetirementOffAsync() {
-    // D7: the directory and stamping are on by default (they change no delivery). D3: silence never retires an entry
-    // unless automatic retirement is opted into.
+  public async Task Defaults_DirectoryAndStampingOn_WithTheHandshakesBoundsAsync() {
+    // D7: the directory and stamping are on by default (they change no delivery).
     var options = new AddressedDeliveryOptions();
 
     await Assert.That(options.Enabled).IsTrue();
-    await Assert.That(options.AutomaticRetirement).IsFalse();
-    await Assert.That(options.AdvertiseInterval).IsEqualTo(TimeSpan.FromSeconds(60));
-    await Assert.That(options.Freshness).IsEqualTo(TimeSpan.FromSeconds(180));
+    await Assert.That(options.HandshakeTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(options.ShrinkDwell).IsEqualTo(TimeSpan.FromMinutes(15));
     await Assert.That(options.ChangeDebounce).IsEqualTo(TimeSpan.FromSeconds(2));
-    await Assert.That(options.RetireAfter).IsEqualTo(TimeSpan.FromDays(7));
-    await Assert.That(options.MaxAdvertisementBytes).IsEqualTo(131_072);
+    await Assert.That(options.MaxKeepSetBytes).IsEqualTo(131_072);
     await Assert.That(AddressedDeliveryOptions.SECTION).IsEqualTo("Whizbang:AddressedDelivery");
   }
 
@@ -36,13 +32,10 @@ public class AddressedDeliveryOptionsTests {
     var services = new ServiceCollection();
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
       ["Whizbang:AddressedDelivery:Enabled"] = "false",
-      ["Whizbang:AddressedDelivery:AdvertiseIntervalSeconds"] = "30",
-      ["Whizbang:AddressedDelivery:FreshnessIntervals"] = "4",
+      ["Whizbang:AddressedDelivery:HandshakeTimeoutSeconds"] = "45",
       ["Whizbang:AddressedDelivery:ShrinkDwellMinutes"] = "20",
       ["Whizbang:AddressedDelivery:ChangeDebounceSeconds"] = "5",
-      ["Whizbang:AddressedDelivery:MaxAdvertisementBytes"] = "65536",
-      ["Whizbang:AddressedDelivery:AutomaticRetirement"] = "true",
-      ["Whizbang:AddressedDelivery:RetireAfterDays"] = "14",
+      ["Whizbang:AddressedDelivery:MaxKeepSetBytes"] = "65536",
     }).Build());
     AddressedDeliveryServiceCollectionExtensions.AddAddressedDeliveryOptions(services);
     AddressedDeliveryServiceCollectionExtensions.AddAddressedDeliveryOptions(services);
@@ -51,13 +44,10 @@ public class AddressedDeliveryOptionsTests {
     var options = provider.GetRequiredService<IOptions<AddressedDeliveryOptions>>().Value;
 
     await Assert.That(options.Enabled).IsFalse();
-    await Assert.That(options.AdvertiseInterval).IsEqualTo(TimeSpan.FromSeconds(30));
-    await Assert.That(options.Freshness).IsEqualTo(TimeSpan.FromSeconds(120));
+    await Assert.That(options.HandshakeTimeout).IsEqualTo(TimeSpan.FromSeconds(45));
     await Assert.That(options.ShrinkDwell).IsEqualTo(TimeSpan.FromMinutes(20));
     await Assert.That(options.ChangeDebounce).IsEqualTo(TimeSpan.FromSeconds(5));
-    await Assert.That(options.MaxAdvertisementBytes).IsEqualTo(65_536);
-    await Assert.That(options.AutomaticRetirement).IsTrue();
-    await Assert.That(options.RetireAfter).IsEqualTo(TimeSpan.FromDays(14));
+    await Assert.That(options.MaxKeepSetBytes).IsEqualTo(65_536);
   }
 
   [Test]
@@ -70,21 +60,17 @@ public class AddressedDeliveryOptionsTests {
   }
 
   [Test]
-  [Arguments(nameof(AddressedDeliveryOptions.AdvertiseIntervalSeconds))]
-  [Arguments(nameof(AddressedDeliveryOptions.FreshnessIntervals))]
+  [Arguments(nameof(AddressedDeliveryOptions.HandshakeTimeoutSeconds))]
   [Arguments(nameof(AddressedDeliveryOptions.ShrinkDwellMinutes))]
   [Arguments(nameof(AddressedDeliveryOptions.ChangeDebounceSeconds))]
-  [Arguments(nameof(AddressedDeliveryOptions.MaxAdvertisementBytes))]
-  [Arguments(nameof(AddressedDeliveryOptions.RetireAfterDays))]
+  [Arguments(nameof(AddressedDeliveryOptions.MaxKeepSetBytes))]
   public async Task Validator_RefusesANonPositiveValue_NamingTheKeyAsync(string key) {
     var options = new AddressedDeliveryOptions();
     switch (key) {
-      case nameof(AddressedDeliveryOptions.AdvertiseIntervalSeconds): options.AdvertiseIntervalSeconds = 0; break;
-      case nameof(AddressedDeliveryOptions.FreshnessIntervals): options.FreshnessIntervals = 0; break;
+      case nameof(AddressedDeliveryOptions.HandshakeTimeoutSeconds): options.HandshakeTimeoutSeconds = 0; break;
       case nameof(AddressedDeliveryOptions.ShrinkDwellMinutes): options.ShrinkDwellMinutes = -1; break;
       case nameof(AddressedDeliveryOptions.ChangeDebounceSeconds): options.ChangeDebounceSeconds = -1; break;
-      case nameof(AddressedDeliveryOptions.MaxAdvertisementBytes): options.MaxAdvertisementBytes = 1023; break;
-      default: options.RetireAfterDays = 0; break;
+      default: options.MaxKeepSetBytes = 1023; break;
     }
 
     var result = new AddressedDeliveryOptionsValidator().Validate(null, options);

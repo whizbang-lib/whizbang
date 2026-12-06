@@ -82,58 +82,47 @@ public class AddressedDeliveryRealNamespaceSpikeTests {
   }
 
   [Test]
-  public async Task AHelloOnTheControlTopic_ReachesEveryService_AndADirectedReply_OnlyTheNewServicesInboxAsync(CancellationToken cancellationToken) {
+  public async Task TheControlTopicRules_AdmitAHelloAtEveryService_AndAReplyAtItsAddresseeAloneAsync(CancellationToken cancellationToken) {
+    // The 2026-12-06 handshake: one topic, each service's subscription with two fixed correlation rules (to me, and
+    // broadcast) and no match-all rule. A hello is broadcast; the reply to it goes to the new service alone.
     if (_connection() is not { Length: > 0 } connection) {
       Skip.Test(CONNECTION_VARIABLE + " is not set: this spike runs only against a real namespace");
       return;
     }
     var admin = new ServiceBusAdministrationClient(connection);
-    var suffix = Guid.NewGuid().ToString("N")[..8];
-    var control = "whizbang.addressed-delivery.spike-" + suffix;
-    var newInbox = "inbox.whizbang.service.newsvc-" + suffix;
-    var otherInbox = "inbox.whizbang.service.othersvc-" + suffix;
-    foreach (var topic in new[] { control, newInbox, otherInbox }) {
-      await admin.CreateTopicAsync(topic, cancellationToken);
-    }
+    var control = "whizbang.addressed-delivery.spike-" + Guid.NewGuid().ToString("N")[..8];
+    await admin.CreateTopicAsync(control, cancellationToken);
     try {
-      await admin.CreateSubscriptionAsync(control, "newsvc", cancellationToken);
-      await admin.CreateSubscriptionAsync(control, "othersvc", cancellationToken);
-      await admin.CreateSubscriptionAsync(newInbox, "newsvc", cancellationToken);
-      await admin.CreateSubscriptionAsync(otherInbox, "othersvc", cancellationToken);
+      foreach (var service in new[] { "newsvc", "othersvc" }) {
+        await admin.CreateSubscriptionAsync(new CreateSubscriptionOptions(control, service),
+          new CreateRuleOptions("addressed-to-self", _correlation("whizbang.to." + service)), cancellationToken);
+        await admin.CreateRuleAsync(control, service, new CreateRuleOptions("addressed-broadcast", _correlation("whizbang.broadcast")),
+          cancellationToken);
+      }
       await using var client = new ServiceBusClient(connection);
 
       string hello;
-      await using (var sender = client.CreateSender(control)) {
-        hello = await _sendAsync(sender, cancellationToken, ("whizbang.addressed.hello", true));
-      }
       string reply;
-      string replySentinel;
-      await using (var sender = client.CreateSender(newInbox)) {
-        reply = await _sendAsync(sender, cancellationToken, ("whizbang.addressed.ack", true));
-        replySentinel = await _sendAsync(sender, cancellationToken);
-      }
-      string otherSentinel;
-      await using (var sender = client.CreateSender(otherInbox)) {
-        otherSentinel = await _sendAsync(sender, cancellationToken);
+      string sentinel;
+      await using (var sender = client.CreateSender(control)) {
+        hello = await _sendAsync(sender, cancellationToken, ("whizbang.addressed", true), ("whizbang.broadcast", true));
+        reply = await _sendAsync(sender, cancellationToken, ("whizbang.addressed", true), ("whizbang.to.newsvc", true));
+        _ = await _sendAsync(sender, cancellationToken, ("whizbang.addressed", true));
+        sentinel = await _sendAsync(sender, cancellationToken, ("whizbang.addressed", true), ("whizbang.broadcast", true));
       }
 
-      await using var newControl = client.CreateReceiver(control, "newsvc");
-      await using var otherControl = client.CreateReceiver(control, "othersvc");
-      await using var newReceiver = client.CreateReceiver(newInbox, "newsvc");
-      await using var otherReceiver = client.CreateReceiver(otherInbox, "othersvc");
-      var (helloAtNew, _) = await CorrelatedReceive.UntilAsync(newControl, hello, _budget, cancellationToken);
-      var (helloAtOther, _) = await CorrelatedReceive.UntilAsync(otherControl, hello, _budget, cancellationToken);
-      var (_, beforeNewSentinel) = await CorrelatedReceive.UntilAsync(newReceiver, replySentinel, _budget, cancellationToken);
-      var (_, beforeOtherSentinel) = await CorrelatedReceive.UntilAsync(otherReceiver, otherSentinel, _budget, cancellationToken);
+      await using var atNew = client.CreateReceiver(control, "newsvc");
+      await using var atOther = client.CreateReceiver(control, "othersvc");
+      var (_, beforeAtNew) = await CorrelatedReceive.UntilAsync(atNew, sentinel, _budget, cancellationToken);
+      var (_, beforeAtOther) = await CorrelatedReceive.UntilAsync(atOther, sentinel, _budget, cancellationToken);
+      Console.WriteLine($"[addressed-real] control newsvc: {beforeAtNew.Count} before the sentinel, othersvc: {beforeAtOther.Count}");
 
-      await Assert.That(helloAtNew.MessageId).IsEqualTo(hello);
-      await Assert.That(helloAtOther.MessageId).IsEqualTo(hello).Because("every service's own subscription receives the hello");
-      await Assert.That(beforeNewSentinel).IsEquivalentTo([reply]).Because("the directed reply reaches the new service's inbox");
-      await Assert.That(beforeOtherSentinel).IsEmpty().Because("and no other service's");
+      await Assert.That(beforeAtNew).IsEquivalentTo([hello, reply], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+        .Because("the new service receives the broadcast hello and the reply addressed to it");
+      await Assert.That(beforeAtOther).IsEquivalentTo([hello])
+        .Because("another service receives the hello but not a reply addressed to someone else, nor an unaddressed message");
     } finally {
-      foreach (var topic in new[] { control, newInbox, otherInbox }) {
-        await admin.DeleteTopicAsync(topic, CancellationToken.None);
-      }
+      await admin.DeleteTopicAsync(control, CancellationToken.None);
     }
   }
 

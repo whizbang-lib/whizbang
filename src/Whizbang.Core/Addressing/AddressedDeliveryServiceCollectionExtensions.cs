@@ -9,7 +9,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
-using Whizbang.Core.OperatingMode.Fleet;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Signals;
 using Whizbang.Core.Startup;
@@ -17,10 +16,10 @@ using Whizbang.Core.Startup;
 namespace Whizbang.Core.Addressing;
 
 /// <summary>
-/// Registers addressed delivery's dark half (#2847): the settings, the consumer directory and its store, the
-/// advertisement worker and the control-topic handler. Called by the one transport registration, so every service with
-/// a transport advertises what it consumes and stamps what it publishes (D7); a database driver replaces the in-process
-/// store with its own.
+/// Registers addressed delivery's dark half (#2847): the settings, the consumer directory and its store, the handshake,
+/// its listener on the addressed-delivery control topic, and the hello the maintainer says on winning its role. Called
+/// by the one transport registration, so every service with a transport takes part in the handshake and stamps what it
+/// publishes (D7); a database driver replaces the in-process store with its own.
 /// </summary>
 /// <docs>messaging/addressed-delivery#configuration</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/AddressedStampingTransportTests.cs:EveryRegisteredTransport_IsWrappedByTheStampingDecoratorAsync</tests>
@@ -42,27 +41,44 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       _time(sp),
       sp.GetService<IMessageTypeCatalog>() ?? NullMessageTypeCatalog.Instance,
       sp.GetRequiredService<AddressedDeliveryMetrics>(),
-      sp.GetService<ILogger<ConsumerDirectory>>() ?? NullLogger<ConsumerDirectory>.Instance,
-      sp.GetService<ISignalBus>() ?? NullSignalBus.Instance));
+      sp.GetService<ILogger<ConsumerDirectory>>() ?? NullLogger<ConsumerDirectory>.Instance));
     services.TryAddSingleton<IConsumerDirectory>(static sp => sp.GetRequiredService<ConsumerDirectory>());
-    services.TryAddEnumerable(ServiceDescriptor.Singleton<IControlTopicMessageHandler, ConsumerDirectoryControlHandler>(
-      static sp => new ConsumerDirectoryControlHandler(sp.GetRequiredService<ConsumerDirectory>(), sp.GetService<ISignalBus>() ?? NullSignalBus.Instance)));
-    services.TryAddSingleton(static sp => new ConsumerDirectoryWorker(
+    services.TryAddSingleton(static sp => new AddressedDeliveryHandshake(
       sp.GetRequiredService<ConsumerDirectory>(),
       sp.GetRequiredService<IConsumerDirectoryStore>(),
+      new AddressedDeliveryTransportSender(
+        sp.GetRequiredService<Transports.ITransport>(),
+        sp.GetService<IEnvelopeSerializer>() ?? new EnvelopeSerializer(),
+        OperatingMode.TransportRegistration.InstanceOf(sp),
+        _time(sp)),
+      OperatingMode.TransportRegistration.InstanceOf(sp),
+      () => KeepSetOf(sp),
+      sp.GetService<ISignalBus>() ?? NullSignalBus.Instance,
+      sp.GetRequiredService<IOptions<AddressedDeliveryOptions>>(),
+      _time(sp),
+      sp.GetRequiredService<AddressedDeliveryMetrics>(),
+      sp.GetService<ILogger<AddressedDeliveryHandshake>>() ?? NullLogger<AddressedDeliveryHandshake>.Instance));
+    services.TryAddSingleton<IAddressedDeliveryFleet>(static sp => sp.GetRequiredService<AddressedDeliveryHandshake>());
+    services.TryAddSingleton(static sp => new AddressedDeliveryWorker(
+      sp.GetRequiredService<AddressedDeliveryHandshake>(),
       sp.GetRequiredService<Transports.ITransport>(),
       sp.GetService<IEnvelopeSerializer>() ?? new EnvelopeSerializer(),
       OperatingMode.TransportRegistration.InstanceOf(sp),
-      sp.GetRequiredService<IOptions<AddressedDeliveryOptions>>(),
-      () => KeepSetOf(sp),
       sp.GetService<IReceptorRegistry>() ?? NullReceptorRegistry.Instance,
-      sp.GetService<ISignalBus>() ?? NullSignalBus.Instance,
+      sp.GetRequiredService<IOptions<AddressedDeliveryOptions>>(),
       _time(sp),
       sp.GetRequiredService<AddressedDeliveryMetrics>(),
-      sp.GetService<ILogger<ConsumerDirectoryWorker>>() ?? NullLogger<ConsumerDirectoryWorker>.Instance,
-      // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
-      sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() ?? new Whizbang.Core.RunControl.WhizbangRunPermit()));
-    services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<ConsumerDirectoryWorker>());
+      // Says hello at start only where no role election decides who speaks for the service.
+      () => !ElectsTheMaintainer(sp),
+      () => MaintainerDuty.IsThisInstancesTurn(sp),
+      sp.GetService<ILogger<AddressedDeliveryWorker>>() ?? NullLogger<AddressedDeliveryWorker>.Instance));
+    services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<AddressedDeliveryWorker>());
+    // The existing role election picks the instance that says hello for the service (2026-12-06, item 1).
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IDutyAcquisitionHandler, AddressedDeliveryHelloOnAcquisition>(
+      static sp => new AddressedDeliveryHelloOnAcquisition(
+        sp.GetRequiredService<AddressedDeliveryWorker>(),
+        sp.GetRequiredService<AddressedDeliveryHandshake>(),
+        sp.GetRequiredService<IOptions<AddressedDeliveryOptions>>())));
     return services;
   }
 
@@ -90,6 +106,10 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       [.. services.GetServices<IRuntimeEventSubscription>().Select(s => s.EventType)]));
 
   private static TimeProvider _time(IServiceProvider services) => services.GetService<TimeProvider>() ?? TimeProvider.System;
+
+  /// <summary>Whether a role election decides which instance holds the maintainer duty (the holder loop manages it).</summary>
+  internal static bool ElectsTheMaintainer(IServiceProvider services) =>
+    services.GetService<DutyHolderWorker>() is { } holder && holder.Roles.Contains(StartupDuties.MAINTAINER, StringComparer.Ordinal);
 
   /// <summary>Applies <c>Whizbang:AddressedDelivery</c> to <see cref="AddressedDeliveryOptions"/>.</summary>
   /// <param name="services">The provider the host's configuration is read from.</param>

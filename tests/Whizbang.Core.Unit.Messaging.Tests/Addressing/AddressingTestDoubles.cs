@@ -26,22 +26,16 @@ internal static class AddressingTestDoubles {
 
   internal static string Envelope<T>() => EnvelopeTypeNameHelper.Format(Wire<T>());
 
-  internal static ConsumerDirectoryAdvertisement Advertisement(string service, long generation, params string[] types) => new() {
-    StreamId = ConsumerDirectoryAdvertisement.StreamFor(service),
-    ServiceName = service,
-    Generation = generation,
-    ProtocolLevel = ConsumerDirectoryAdvertisement.PROTOCOL_LEVEL,
-    Types = types,
-    Complete = true,
-  };
+  internal static ConsumerDirectoryEntry Entry(string service, string hash, params string[] types) =>
+    new(service, ConsumerDirectoryKinds.CONSUMED, 1, hash, AddressedDeliveryProtocol.MAX, types, [], true, TimeSpan.Zero);
 
   internal static (ConsumerDirectory Directory, InMemoryConsumerDirectoryStore Store, FakeTimeProvider Time) Directory(
       AddressedDeliveryOptions? options = null, IMessageTypeCatalog? catalog = null) {
-    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     var store = new InMemoryConsumerDirectoryStore(time);
     var directory = new ConsumerDirectory(store, Options.Create(options ?? new AddressedDeliveryOptions()), time,
       catalog ?? NullMessageTypeCatalog.Instance, new AddressedDeliveryMetrics(new TestMeterFactory()),
-      NullLogger<ConsumerDirectory>.Instance, Whizbang.Core.Signals.NullSignalBus.Instance);
+      NullLogger<ConsumerDirectory>.Instance);
     return (directory, store, time);
   }
 
@@ -106,4 +100,34 @@ internal static class AddressingTestDoubles {
     new(registry, NullLogger<MessageDiscardPolicy>.Instance, meter,
       Options.Create(new RoutingOptions().AbsorbNamespaces(absorbed)), new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       Options.Create(new RetiredEventTypesOptions()), NullMessageTypeCatalog.Instance);
+
+  /// <summary>A signal bus that records what is published and hands each signal to its type's subscribers.</summary>
+  internal sealed class RecordingSignalBus : Whizbang.Core.Signals.ISignalBus {
+    private readonly Dictionary<Type, List<Delegate>> _handlers = [];
+
+    public List<object> Published { get; } = [];
+
+    public async ValueTask PublishAsync<TSignal>(TSignal signal, Whizbang.Core.Signals.SignalTarget target = default,
+        CancellationToken cancellationToken = default) where TSignal : Whizbang.Core.Signals.ISignal {
+      Published.Add(signal);
+      if (_handlers.TryGetValue(typeof(TSignal), out var handlers)) {
+        foreach (var handler in handlers.ToList()) {
+          await ((Func<TSignal, ValueTask>)handler)(signal);
+        }
+      }
+    }
+
+    public Whizbang.Core.Signals.ISignalSubscription Subscribe<TSignal>(Func<TSignal, ValueTask> handler) where TSignal : Whizbang.Core.Signals.ISignal {
+      if (!_handlers.TryGetValue(typeof(TSignal), out var handlers)) {
+        handlers = [];
+        _handlers[typeof(TSignal)] = handlers;
+      }
+      handlers.Add(handler);
+      return new Subscription(() => handlers.Remove(handler));
+    }
+
+    private sealed class Subscription(Action dispose) : Whizbang.Core.Signals.ISignalSubscription {
+      public void Dispose() => dispose();
+    }
+  }
 }
