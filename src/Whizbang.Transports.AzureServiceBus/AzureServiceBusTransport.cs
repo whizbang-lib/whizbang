@@ -1487,19 +1487,19 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   private async Task _runAcceptorEvaluationLoopAsync(CancellationToken stopToken) {
+    // Stopping disposes the timer, which ends the wait with false: the loop's own exit is the way out on
+    // shutdown, as in the receive-liveness watchdog, so every shutdown takes that exit and the wait takes no
+    // token (#2891).
     using var timer = new PeriodicTimer(_options.AcceptorEvaluationInterval, _timeProvider);
-    try {
-      while (await timer.WaitForNextTickAsync(stopToken)) {
-        try {
-          await EvaluateAcceptorGovernorsAsync();
-        } catch (Exception ex) {
-          // The loop must survive any sweep failure — a dead loop silently freezes every pool
-          // at its last size, which is the standing army this feature exists to remove.
-          _logger.LogError(ex, "Adaptive acceptor evaluation sweep failed; will retry on the next interval");
-        }
+    await using var stopping = stopToken.Register(timer.Dispose);
+    while (await timer.WaitForNextTickAsync(CancellationToken.None)) {
+      try {
+        await EvaluateAcceptorGovernorsAsync();
+      } catch (Exception ex) {
+        // The loop must survive any sweep failure — a dead loop silently freezes every pool
+        // at its last size, which is the standing army this feature exists to remove.
+        _logger.LogError(ex, "Adaptive acceptor evaluation sweep failed; will retry on the next interval");
       }
-    } catch (OperationCanceledException) {
-      // Normal shutdown.
     }
   }
 
