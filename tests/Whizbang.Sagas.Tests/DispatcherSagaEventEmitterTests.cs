@@ -337,6 +337,64 @@ public class DispatcherSagaEventEmitterTests {
     await Assert.That(claims.Held).Contains("saga-deadline:S:1");
   }
 
+  /// <summary>
+  /// A scheduled trigger armed by background work with no context of its own (the stranded-saga sweep arming a run with
+  /// no tenant) is published as the system for all tenants (#2864). Published in no context at all, it failed every
+  /// lifecycle stage of the flush that stored it under a strict security policy, and fired later in its receptor still
+  /// without one.
+  /// </summary>
+  [Test]
+  [NotInParallel("ScopeContextAccessor")]
+  public async Task ScheduledPublishOnce_WithNoContext_IsPublishedAsTheSystemForAllTenantsAsync() {
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentContext = null;
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentInitiatingContext = null;
+    var dispatcher = new RecordingDispatcher();
+    var emitter = new DispatcherSagaEventEmitter(dispatcher, new Claims());
+
+    _ = await emitter.PublishOnceAsync("saga-reclaim:S:1", new TestEvent(), new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero), CancellationToken.None);
+
+    await Assert.That(dispatcher.LastOptionsScope?.UserId).IsEqualTo("SYSTEM")
+      .Because("the trigger must carry a context its lifecycle stages and its receptor can establish");
+    await Assert.That(dispatcher.LastOptionsScope?.TenantId).IsEqualTo(Whizbang.Core.Lenses.TenantConstants.AllTenants);
+    await Assert.That(Whizbang.Core.Security.ScopeContextAccessor.CurrentContext).IsNull()
+      .Because("the caller's own context comes back afterwards");
+  }
+
+  /// <summary>The same for a scheduled publish without a claim (a reclaim deferred to a later time).</summary>
+  [Test]
+  [NotInParallel("ScopeContextAccessor")]
+  public async Task ScheduledPublish_WithNoContext_IsPublishedAsTheSystemForAllTenantsAsync() {
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentContext = null;
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentInitiatingContext = null;
+    var dispatcher = new RecordingDispatcher();
+    var emitter = new DispatcherSagaEventEmitter(dispatcher);
+
+    await emitter.PublishAsync(new TestEvent(), new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero));
+
+    await Assert.That(dispatcher.LastOptionsScope?.UserId).IsEqualTo("SYSTEM");
+    await Assert.That(dispatcher.LastOptionsScope?.TenantId).IsEqualTo(Whizbang.Core.Lenses.TenantConstants.AllTenants);
+  }
+
+  /// <summary>
+  /// A scheduled trigger published in a context (the run's tenant, or the receptor a deferred reclaim runs in) keeps it:
+  /// only a publish with no context at all is given the system's.
+  /// </summary>
+  [Test]
+  [NotInParallel("ScopeContextAccessor")]
+  public async Task ScheduledPublishOnce_InTheCallersContext_IsPublishedInItAsync() {
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentContext = null;
+    Whizbang.Core.Security.ScopeContextAccessor.CurrentInitiatingContext = null;
+    var dispatcher = new RecordingDispatcher();
+    var emitter = new DispatcherSagaEventEmitter(dispatcher, new Claims());
+
+    _ = await ((ISagaEventEmitter)emitter).RunInTenantAsync("tenant-a",
+      ct => emitter.PublishOnceAsync("saga-reclaim:S:2", new TestEvent(), new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero), ct),
+      CancellationToken.None);
+
+    await Assert.That(dispatcher.LastOptionsScope?.TenantId).IsEqualTo("tenant-a")
+      .Because("a run's trigger is published in the run's tenant");
+  }
+
   /// <summary>A scheduled publish that fails gives its claim back, so a retry can arm it, and the failure propagates.</summary>
   [Test]
   public async Task ScheduledPublishOnce_PublishFails_GivesTheClaimBackAsync() {
