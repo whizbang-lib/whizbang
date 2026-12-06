@@ -44,6 +44,7 @@ public class ProtectedPayloadLeasesTests {
       await Assert.That(SubjectKeyLeaseScope.IsEntered).IsFalse();
     }
     await ProtectedPayloadLease.None.DisposeAsync();
+    _disposeSynchronously(ProtectedPayloadLease.None);
   }
 
   [Test]
@@ -136,4 +137,7 @@ public class ProtectedPayloadLeasesTests {
 
     await Assert.That(SubjectKeyLeaseScope.IsEntered).IsFalse();
   }
+
+  // The serializers' synchronous path releases a lease with Dispose.
+  private static void _disposeSynchronously(ProtectedPayloadLease lease) => lease.Dispose();
 }

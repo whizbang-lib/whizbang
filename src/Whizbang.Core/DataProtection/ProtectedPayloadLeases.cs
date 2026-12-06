@@ -147,7 +147,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// <returns>The lease to hold while the rows are read.</returns>
   public ValueTask<ProtectedPayloadLease> PrefetchForStreamEventsAsync(
       IReadOnlyList<Messaging.StreamEventData> rows, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) =>
-    _cache is null || !ProtectedTypes.Any
+    _cache is null
       ? ValueTask.FromResult(ProtectedPayloadLease.None)
       : AcquireForStreamEventsAsync(rows, eventTypes, cancellationToken);
 

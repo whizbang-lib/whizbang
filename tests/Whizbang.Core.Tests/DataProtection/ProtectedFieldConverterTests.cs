@@ -81,7 +81,8 @@ public class ProtectedFieldConverterTests {
 
     await Assert.That(json).DoesNotContain("Ada Lovelace");
     await Assert.That(json).DoesNotContain("TAX-1");
-    await Assert.That(json).DoesNotContain("97");
+    await Assert.That(JsonElement.Parse(json).GetProperty("Score").ValueKind).IsEqualTo(JsonValueKind.Object)
+      .Because("an int member is sealed in an envelope too");
     await Assert.That(json).Contains("\"Country\":\"GB\"");
     await Assert.That(json).Contains(_subject.ToString());
     using var document = JsonDocument.Parse(json);

@@ -52,6 +52,12 @@ public class ProtectedPayloadEntryPointTests {
     using (leases.EnterForRead(null, "{}")) {
       await Assert.That(SubjectKeyLeaseScope.IsEntered).IsFalse();
     }
+    using (leases.EnterForRead(null, JsonElement.Parse("{}"))) {
+      await Assert.That(SubjectKeyLeaseScope.IsEntered).IsFalse();
+    }
+    using (leases.EnterForRead(typeof(string), JsonElement.Parse("\"plain\""))) {
+      await Assert.That(SubjectKeyLeaseScope.IsEntered).IsFalse();
+    }
 
     await Assert.That(json).DoesNotContain("Ada Lovelace");
     await Assert.That(fromText).IsEqualTo(_event);
