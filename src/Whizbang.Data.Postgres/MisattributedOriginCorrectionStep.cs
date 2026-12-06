@@ -103,7 +103,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IMaintenanceStep
     var database = services.GetRequiredService<PostgresArchiveConnection>();
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var ownership = new IntegrityDomainOwnership(await _claimsAsync(database, prefix, cancellationToken).ConfigureAwait(false));
-    if (ownership.Owners.Count == 0) {
+    if (ownership.GetOwners().Count == 0) {
       const string NO_OWNERS = "skipped (no service has announced an owned domain)";
       LogSkipped(_logger, NO_OWNERS);
       return new MisattributedOriginCorrectionResult(0, 0, NO_OWNERS);

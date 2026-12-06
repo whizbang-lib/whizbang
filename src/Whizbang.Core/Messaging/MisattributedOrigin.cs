@@ -62,7 +62,7 @@ public static class MisattributedOrigin {
       Guid bundleOrigin, IntegrityDomainOwnership ownership, IReadOnlyCollection<string> localOwnedDomains) {
     ArgumentNullException.ThrowIfNull(ownership);
     ArgumentNullException.ThrowIfNull(localOwnedDomains);
-    if (ownership.Owners.Count == 0) {
+    if (ownership.GetOwners().Count == 0) {
       return null;
     }
     return wireType => TrueOwner(wireType, bundleOrigin, ownership, localOwnedDomains);

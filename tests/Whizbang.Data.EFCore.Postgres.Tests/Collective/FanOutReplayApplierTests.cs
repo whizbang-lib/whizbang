@@ -88,10 +88,14 @@ public class FanOutReplayApplierTests {
   private sealed class StreamsEventStore(Dictionary<Guid, List<MessageEnvelope<IEvent>>> streams) : IEventStore {
     public List<(Guid Stream, IReadOnlyList<Type> Types)> Reads { get; } = [];
 
+    /// <summary>When set, each read observes only its enumerator's token and ignores the one passed to the read (#2869).</summary>
+    public EnumeratorTokenOnlyRead? EnumeratorTokenOnly { get; init; }
+
     public IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
         Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) {
       Reads.Add((streamId, eventTypes));
-      return (streams.GetValueOrDefault(streamId) ?? []).ToAsyncEnumerable();
+      var stream = streams.GetValueOrDefault(streamId) ?? [];
+      return EnumeratorTokenOnly is { } read ? read.Of(stream, CancellationToken.None) : stream.ToAsyncEnumerable();
     }
 
     public Task AppendAsync<TMessage>(Guid streamId, MessageEnvelope<TMessage> envelope, CancellationToken cancellationToken = default) =>
@@ -253,6 +257,27 @@ public class FanOutReplayApplierTests {
     await Assert.That(folded.Name).IsEqualTo("first").Because("the collective carries the foreign event it wraps");
     await Assert.That(merged[0].Hops).IsEmpty().Because("the row keeps its own scope, as the live update never writes it");
     await Assert.That(merged[0].LocalCommitSequence).IsEqualTo(15L);
+  }
+
+  // #2869: a merge canceled while it reads the key's stream stops reading, even from a store whose read observes only the
+  // token its enumerator is given.
+  [Test]
+  public async Task InterleaveFanOutsAsync_CancelledWhileItReadsTheKeysStream_StopsReadingAsync() {
+    var customer = Guid.CreateVersion7();
+    using var cancellation = new CancellationTokenSource();
+    var read = new EnumeratorTokenOnlyRead(cancellation);
+    var store = new StreamsEventStore(new Dictionary<Guid, List<MessageEnvelope<IEvent>>> {
+      [customer] = [_event(new Renamed("first"), 15), _event(new Renamed("second"), 30)],
+    }) { EnumeratorTokenOnly = read };
+    var applier = new CollectiveReplayApplier([], new ServiceCollection().AddSingleton(new Projection()).BuildServiceProvider(),
+      store, new NoQuery(), [], new CollectiveReplayApplier.ReplaySources(null, null, [_byCustomer]));
+
+    await Assert.That(async () => await applier.InterleaveFanOutsAsync(
+        typeof(Order), [], customer, new CollectiveReplayStart(TENANT, Guid.CreateVersion7(), 10), cancellation.Token))
+      .Throws<OperationCanceledException>();
+
+    await Assert.That(read.ReadAfterCancellation).IsEqualTo(0)
+      .Because("the read is enumerated with the merge's token, so no event is read after it is canceled");
   }
 
   [Test]

@@ -188,7 +188,7 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
           .ConfigureAwait(false);
         LogReleased(_logger, holding.LockKey, holding.Token, released);
       }
-      foreach (var capability in RequiredCapabilities.All.Where(c => !held.Contains(c) && _holds(state, c))) {
+      foreach (var capability in RequiredCapabilities.GetAll().Where(c => !held.Contains(c) && _holds(state, c))) {
         _ = await _store.AcquireHoldAsync(CAPABILITY_LOCK, SCOPE, capability, LockHolderKind.OperatingMode, _instanceId(), cancellationToken)
           .ConfigureAwait(false);
       }

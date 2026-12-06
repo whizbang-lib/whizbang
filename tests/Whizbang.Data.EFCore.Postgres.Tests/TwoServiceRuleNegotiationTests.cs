@@ -67,8 +67,8 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
 
   /// <summary>Both sides agree, under the old peer's version.</summary>
   private static async Task _assertAgreedUnderAsync(TwoServiceHarness h, RuleVersion version) {
-    var origin = h.OriginGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
-    var consumer = h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
+    var origin = h.OriginGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
+    var consumer = h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
     await Assert.That(origin.HaltedSince).IsNull();
     await Assert.That(consumer.HaltedSince).IsNull();
     await Assert.That(origin.Verdict.Negotiated).IsEqualTo(version);
@@ -135,9 +135,9 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, SHARED);
 
     await Assert.That(h.Tally().RepairRequests).IsEqualTo(0).Because("the first ask was stamped at a version the old origin lacks");
-    var paused = h.OriginGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
+    var paused = h.OriginGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
     await Assert.That(paused.Verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion);
-    await Assert.That(h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).Verdict.Negotiated)
+    await Assert.That(h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).Verdict.Negotiated)
       .IsEqualTo(new RuleVersion(semantics, sql)).Because("the origin's halted answer carried its version, and the consumer learned it");
 
     await _auditBothLevelsAsync(h);
@@ -181,7 +181,7 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     var seal = await h.SealAsync();
     var sealRow = await _rowsAsync(h.Consumer, "wh_integrity_seals");
     await Assert.That(seal).IsGreaterThan(0L).Because("precondition: the pair sealed under the newest version");
-    await Assert.That(h.ConsumerGuard.Pairs.Single().Verdict.Negotiated).IsEqualTo(RuleVersionSupport.Current.Max);
+    await Assert.That(h.ConsumerGuard.GetPairs().Single().Verdict.Negotiated).IsEqualTo(RuleVersionSupport.Current.Max);
 
     // The origin rolls back to a release on this release's floor that knows nothing of negotiation.
     originRules.Supported = RuleVersionSupport.Exactly(RuleVersionSupport.Current.Min);
@@ -190,9 +190,9 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     await h.RunConsumerAuditAsync(_workerAudit());   // stamped at the version last negotiated: the origin pauses it
     await h.RunConsumerAuditAsync(_workerAudit());   // stamped under the origin's version, learned from its answer
 
-    await Assert.That(h.ConsumerGuard.Pairs.Single().Verdict.Negotiated).IsEqualTo(RuleVersionSupport.Current.Min)
+    await Assert.That(h.ConsumerGuard.GetPairs().Single().Verdict.Negotiated).IsEqualTo(RuleVersionSupport.Current.Min)
       .Because("precondition: the pair now compares under the older version");
-    await Assert.That(h.ConsumerGuard.Pairs.Single().HaltedSince).IsNull();
+    await Assert.That(h.ConsumerGuard.GetPairs().Single().HaltedSince).IsNull();
     await Assert.That(await h.SealAsync()).IsEqualTo(seal).Because("negotiating down never lowers a seal");
     await Assert.That(await _rowsAsync(h.Consumer, "wh_integrity_seals")).IsEqualTo(sealRow)
       .Because("the seal row is untouched: no version is written to it, nothing about it moves");
