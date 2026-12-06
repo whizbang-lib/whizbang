@@ -360,6 +360,25 @@ traffic, and give #2060 its fleet advertisement. Phase 3 then turns on per servi
 SQL `LIKE` rules to exact-subject correlation rules independently (its patterns are exact subjects), removing its
 per-send charge; that is a separate, small follow-up.
 
+### 8.1 Phase 0 results (2026-12-06)
+
+Run as explicit spikes: `AddressedDeliveryBrokerSpikeTests` (Service Bus emulator, RabbitMQ container) and
+`AddressedDeliveryRealNamespaceSpikeTests` (a scratch Standard namespace; explicit, needs
+`WHIZBANG_SERVICEBUS_SPIKE_CONNECTION`, deletes what it creates).
+
+| Fact | Emulator | Real Standard namespace | RabbitMQ |
+|---|---|---|---|
+| Correlation rule on a dotted boolean property (`whizbang.to.<svc>` = true, `whizbang.broadcast` = true) admits exactly the matching messages | Not verifiable: the emulator stores the rule's values as strings ("True") and matched no application property at all | Yes; a string "true" is not admitted | Headers binding, `x-match = any` on boolean headers: yes; a string "true" is not admitted |
+| `[whizbang.addressed] IS NULL` admits only unstamped messages | Yes | Yes | Not expressible (headers cannot test absence; section 7) |
+| `whizbang_addressed IS NULL` (as section 3.4 first wrote it) | Admits everything: it names another property. **Corrected: the rule must bracket the dotted marker** | Not run | n/a |
+| One subscription with to-self, broadcast and the SQL net admits addressed, broadcast and unstamped, nothing else | n/a | Yes | n/a |
+| A hello on a dedicated control topic reaches every service's subscription; a reply to one service's control inbox reaches only that service | n/a | Yes | n/a |
+| Header cost (batch size delta over a 174-byte message) | marker +27 B, marker and broadcast +48 B, marker and 3 recipients +116 B | Same: +27, +48, +116 | n/a |
+| Exchange-to-exchange binding (topic `#` to headers) | n/a | n/a | Yes |
+
+The per-send rule charge is not observable from a client: Standard namespaces expose no credit metric per send, so
+section 5's figures remain the throttling page's arithmetic.
+
 ## 9. Design choices, reasons and the tests that lock them
 
 Owner rule: each choice has a reason and a test that fails if it flips. Strict red/green; each test RED before its code.
