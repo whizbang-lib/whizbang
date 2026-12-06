@@ -16,6 +16,7 @@ using Whizbang.Core.Commands.System;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 using Fault = Whizbang.Data.Dapper.Postgres.Tests.InMemoryArchiveObjectStore.Fault;
 
@@ -574,6 +575,20 @@ public class ObjectArchiveReplicaTests : PostgresTestBase {
     await Assert.That(services.Count(d => d.ServiceType == typeof(Whizbang.Core.Workers.IMaintenanceStep)
       && d.ImplementationFactory?.Method.ReturnType == typeof(ArchiveReplicaRepairStep))).IsEqualTo(1)
       .Because("the step is registered once, however many times the drivers register it");
+  }
+
+  [Test]
+  public async Task Registration_WithoutReplicas_TheStepNeverBuildsTheArchiveStoreAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton<IArchiveStore>(_ => throw new InvalidOperationException("never built without replicas"));
+    services.AddWhizbangArchiveReplicas();
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+
+    var step = scope.ServiceProvider.GetServices<Whizbang.Core.Workers.IMaintenanceStep>().OfType<ArchiveReplicaRepairStep>().Single();
+    await step.RunAsync(provider, CancellationToken.None);
+
+    await Assert.That(step.Name).IsEqualTo("archive-replica-repair").Because("resolving the step built nothing, and running it does nothing");
   }
 
   [Test]

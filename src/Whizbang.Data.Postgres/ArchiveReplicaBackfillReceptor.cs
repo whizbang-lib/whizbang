@@ -97,9 +97,12 @@ internal static class ArchiveReplicaRegistration {
   /// <param name="services">The service collection.</param>
   /// <returns>The service collection.</returns>
   internal static IServiceCollection AddWhizbangArchiveReplicas(this IServiceCollection services) {
-    // A factory, not a type: naming the constructor keeps activation free of reflection. Nothing without a coordinator.
+    // A factory, not a type: naming the constructor keeps activation free of reflection. The archive store is built only
+    // when the selection has replicas, so a service without them never builds it to resolve its maintenance steps.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<IMaintenanceStep, ArchiveReplicaRepairStep>(
-      sp => new ArchiveReplicaRepairStep(sp.GetService<IArchiveStore>() as IArchiveReplicaCoordinator)));
+      sp => new ArchiveReplicaRepairStep(ArchiveObjectStoreSelection.ResolveReplicas(sp).Count > 0
+        ? sp.GetService<IArchiveStore>() as IArchiveReplicaCoordinator
+        : null)));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ArchiveReplicaBackfillReceptorRegistrar>(sp =>
       new ArchiveReplicaBackfillReceptorRegistrar(sp, sp.GetRequiredService<ILogger<ArchiveReplicaBackfillReceptor>>())));
     return services;
