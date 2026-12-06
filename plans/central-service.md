@@ -1,6 +1,6 @@
 # Central service, minimal 1.0 version: the shared subject key store
 
-Status: **draft for owner review** (2026-12-05). Prerequisite S0 of `plans/subject-data-protection.md`.
+Status: **reviewed** (owner answers 2026-12-06; two sub-questions open under Questions). Prerequisite S0 of `plans/subject-data-protection.md`.
 Issues: #2852 (this work), #2850 (subject-scoped data protection), #1474 (the central service in general).
 
 ## Goal
@@ -62,16 +62,26 @@ operating mode, feature flags and configuration (#1474, owner 2026-12-05).
   remote call would put a round trip on every field). The cache, sliding expiry and in-use leases live in the
   client, as in the data-protection plan.
 
-### Authentication and authorization
-- **Caller identity:** bearer tokens. The client acquires them through a pluggable token source, default the
-  registered `TokenCredential` (managed or workload identity), following the Azure Blob precedent. The server
-  validates with the host's ASP.NET authentication; Whizbang adds no identity provider of its own. mTLS works
-  underneath without code from us.
-- **Authorization per operation:** named policies (`Whizbang.Central.Keys.Read`, `.Create`, `.Destroy`,
-  `.Describe`) that the host maps to its identities. Destroy is expected to be granted narrowly (the service
+### Authentication and authorization (owner, 2026-12-06: Whizbang-issued service tokens)
+- **The central service is the token issuer.** It signs short-lived access tokens (JWT, ES256, about 15
+  minutes) naming the calling service, and publishes its public keys at a well-known endpoint so tokens can
+  be verified without a call back. The signing key is wrapped by the backend's KEK like any other key and
+  rotates with an overlap window (old keys stay published until their last token expires).
+- **Enrollment:** each service gets a **service credential** (an id plus a secret, or a public key the
+  service holds the private half of) that an operator registers through a Whizbang CLI command and an
+  operator endpoint. The client exchanges the credential for an access token at `/whizbang/central/token`
+  and refreshes before expiry. Credentials are stored hashed (secret) or as public keys, never in plaintext,
+  and can be revoked, which stops new tokens immediately; access tokens die within their lifetime.
+- **Pluggable token source:** the client gets tokens through `ICentralTokenSource`. The default is the
+  Whizbang credential exchange above; a deployment that already has workload identity can plug in a source
+  over `TokenCredential`, and the server then accepts that issuer as well. Recommended preference between the
+  two is a review question.
+- **Transport:** TLS required; mTLS works underneath without code from us.
+- **Authorization per operation:** each service credential carries grants (`keys:read`, `keys:create`,
+  `keys:destroy`, `keys:describe`), set at enrollment and carried in the token. Destroy is expected to be granted narrowly (the service
   that handles erasure requests), read and create broadly.
-- **Safe default:** `MapWhizbangCentral()` refuses to map when no authorization policy is configured for an
-  operation (an error at startup, not an open endpoint). This differs on purpose from the operator endpoints,
+- **Safe default:** no grant, no access; a credential is enrolled with read and create unless destroy or
+  describe is asked for explicitly, and the endpoints never run without a validated token. This differs on purpose from the operator endpoints,
   which are open by default: these endpoints hand out keys.
 - **Audit:** every destroy, with caller identity and the removed set, in the central database; key access
   counted per caller identity (metrics, not a row per call).
@@ -98,10 +108,11 @@ one (no answer). Only erased redacts.
 - Startup: a service whose message types declare `[Protected]` fields does not become ready until a key store
   is registered and reachable (a startup stage; a test fails when a protected type exists with no key store).
 
-### Operating mode
+### Operating mode (decided 2026-12-06)
 Key fetches are needed to read and write protected data in every mode in which a service still processes
 messages, so the key client is classified as infrastructure, not as an outbound call that the messaging hold
-blocks. Destroy follows the mode's rules for writes. To confirm in review.
+blocks (exempt from `OperatingModeHttpMessageHandlerBuilderFilter`, with a test that fails if it is gated).
+Destroy follows the mode's rules for writes.
 
 ### Availability
 The server is stateless over its database: run more than one instance behind a load balancer. The central
@@ -116,7 +127,8 @@ whether the client is registered.
 ## Slices
 
 - **C1.** Server and client packages, the separate-database backend (with its own-database refusal), batched
-  key API, authorization policies with the refuse-to-map default, destroy audit, erasure feed with sequence
+  key API, service-token issuer (enrollment CLI and endpoint, token exchange, signing-key rotation, revocation,
+  per-operation grants), destroy audit, erasure feed with sequence
   piggybacking and client catch-up, unavailable-versus-erased handling, startup readiness gate, sample host.
   Integration tests run two services and a central service against real Postgres, including a service that
   was down during an erasure.
@@ -127,8 +139,9 @@ Data-protection S1 depends on C1.
 
 ## Questions for review
 
-1. HTTP/JSON rather than gRPC (recommended above).
-2. Bearer tokens through `TokenCredential` by default, with named policies the host maps (recommended), versus
-   shipping our own service-to-service token scheme.
-3. Library only for 1.0, the deployment hosts it (recommended), versus also shipping a container image.
-4. Operating mode: key access treated as infrastructure (always allowed while the service runs).
+1. Decided 2026-12-06: HTTP/2 with JSON.
+2. Decided 2026-12-06: Whizbang-issued service tokens. Open: credential form (shared secret or key pair; key
+   pair recommended, nothing secret crosses the wire), and whether a `TokenCredential` source is accepted too.
+3. Decided 2026-12-06: library plus a sample host; no container image in 1.0.
+4. Decided 2026-12-06: key access is infrastructure, allowed whenever the service still processes anything;
+   destroy follows the mode's rules for writes.
