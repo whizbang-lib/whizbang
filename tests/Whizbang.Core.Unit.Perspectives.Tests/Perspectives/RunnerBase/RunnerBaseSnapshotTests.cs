@@ -204,7 +204,7 @@ public class RunnerBaseSnapshotTests {
     await Assert.That(harness.Log.Count(LogLevel.Warning, "the boundary event is not read with its stream version")).IsEqualTo(1);
   }
 
-  // #2869: a bootstrap cancelled while it reads the stream stops reading, even from a store whose read observes only the
+  // #2869: a bootstrap canceled while it reads the stream stops reading, even from a store whose read observes only the
   // token its enumerator is given.
   [Test]
   public async Task ABootstrapThroughABoundary_CancelledWhileItReads_StopsReadingAsync() {
@@ -220,10 +220,10 @@ public class RunnerBaseSnapshotTests {
       .Throws<OperationCanceledException>();
 
     await Assert.That(harness.Events.ReadAfterCancellation).IsEqualTo(0)
-      .Because("the read is enumerated with the bootstrap's token, so no event is read after it is cancelled");
+      .Because("the read is enumerated with the bootstrap's token, so no event is read after it is canceled");
   }
 
-  // #2869: a rewind cancelled while a replay pass reads the stream stops reading, even from a store whose read observes
+  // #2869: a rewind canceled while a replay pass reads the stream stops reading, even from a store whose read observes
   // only the token its enumerator is given.
   [Test]
   public async Task ARewind_CancelledWhileAReplayPassReads_StopsReadingAsync() {
@@ -239,7 +239,7 @@ public class RunnerBaseSnapshotTests {
       .Throws<OperationCanceledException>();
 
     await Assert.That(harness.Events.ReadAfterCancellation).IsEqualTo(0)
-      .Because("the replay pass is enumerated with the rewind's token, so no event is read after it is cancelled");
+      .Because("the replay pass is enumerated with the rewind's token, so no event is read after it is canceled");
   }
 
   // ===== The write guard =====

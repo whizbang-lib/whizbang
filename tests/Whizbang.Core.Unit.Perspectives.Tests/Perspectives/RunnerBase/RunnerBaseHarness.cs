@@ -345,11 +345,11 @@ internal sealed class RbEvents() : ForwardingEventStoreDecorator(new InMemoryEve
 
   /// <summary>
   /// When set, a read observes cancellation only through the token its enumerator is given, as a query's async enumerable
-  /// does, and cancels this source once its first event is read, as a caller cancelled mid-read (#2869).
+  /// does, and cancels this source once its first event is read, as a caller canceled mid-read (#2869).
   /// </summary>
   public CancellationTokenSource? CancelAfterTheFirstEvent { get; set; }
 
-  /// <summary>The events a read yielded after <see cref="CancelAfterTheFirstEvent"/> was cancelled.</summary>
+  /// <summary>The events a read yielded after <see cref="CancelAfterTheFirstEvent"/> was canceled.</summary>
   public int ReadAfterCancellation { get; private set; }
 
   public override IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(

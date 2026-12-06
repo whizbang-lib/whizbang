@@ -259,7 +259,7 @@ public class FanOutReplayApplierTests {
     await Assert.That(merged[0].LocalCommitSequence).IsEqualTo(15L);
   }
 
-  // #2869: a merge cancelled while it reads the key's stream stops reading, even from a store whose read observes only the
+  // #2869: a merge canceled while it reads the key's stream stops reading, even from a store whose read observes only the
   // token its enumerator is given.
   [Test]
   public async Task InterleaveFanOutsAsync_CancelledWhileItReadsTheKeysStream_StopsReadingAsync() {
@@ -277,7 +277,7 @@ public class FanOutReplayApplierTests {
       .Throws<OperationCanceledException>();
 
     await Assert.That(read.ReadAfterCancellation).IsEqualTo(0)
-      .Because("the read is enumerated with the merge's token, so no event is read after it is cancelled");
+      .Because("the read is enumerated with the merge's token, so no event is read after it is canceled");
   }
 
   [Test]

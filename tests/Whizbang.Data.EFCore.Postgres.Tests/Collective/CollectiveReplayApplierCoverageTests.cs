@@ -253,7 +253,7 @@ public class CollectiveReplayApplierCoverageTests {
     await Assert.That(async () => await applier.InterleaveAfterAsync(typeof(ProbeModel), [], null!, CancellationToken.None)).ThrowsExactly<ArgumentNullException>();
   }
 
-  // #2869: a merge cancelled while it reads the collective streams stops reading, even from a store whose read observes
+  // #2869: a merge canceled while it reads the collective streams stops reading, even from a store whose read observes
   // only the token its enumerator is given.
   [Test]
   public async Task InterleaveAfterAsync_CancelledWhileItReadsTheCollectiveStreams_StopsReadingAsync() {
@@ -266,7 +266,7 @@ public class CollectiveReplayApplierCoverageTests {
       .Throws<OperationCanceledException>();
 
     await Assert.That(read.ReadAfterCancellation).IsEqualTo(0)
-      .Because("each stream is read with the merge's token, so no collective is read after it is cancelled");
+      .Because("each stream is read with the merge's token, so no collective is read after it is canceled");
   }
 
   // #1970: a replay that folds no collective has nothing to ask the live sink's progress about.
