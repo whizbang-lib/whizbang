@@ -45,7 +45,17 @@ operating mode, feature flags and configuration (#1474, owner 2026-12-05).
 ### Packages
 - **`Whizbang.Central`** (server, a library): `AddWhizbangCentral(...)` and `MapWhizbangCentral()`. The
   deployment hosts it in its own ASP.NET app, like every Whizbang service; Whizbang ships a library, not an
-  application. A sample host (and later, optionally, a container image) shows the shape.
+  application. A sample host shows the dedicated shape.
+- **Any service can BE the central service (owner, 2026-12-06).** `AddWhizbangCentral()` composes into an
+  existing Whizbang service, which then takes on the central role and endpoints alongside its own work. Rules:
+  - That service's own protected data goes through the key store **in process** (no HTTP call to itself); its
+    `ISubjectKeyStore` resolves to the local implementation, and it follows the erasure log in process.
+  - Keys still live in the separate key database or backend, never in that service's own database (the same
+    refusal as the separate-database provider).
+  - Exactly one service in a deployment holds the role; other services point their client at its address. A
+    service that registers both `AddWhizbangCentral()` and a client pointing elsewhere fails at startup.
+  - Its instances share the role (stateless over the key database), so scaling it scales the central service.
+  - Tests cover both shapes: a dedicated host and an application service that also hosts the role.
 - **`Whizbang.Central.Client`**: `AddWhizbangCentralClient(...)` registers the `ISubjectKeyStore` the
   data-protection pipeline uses, plus its cache, health check and erasure-feed follower.
 - **`Whizbang.DataProtection.KeyDatabase`** (name open): the separate-database key backend. The central
@@ -126,7 +136,7 @@ whether the client is registered.
 
 ## Slices
 
-- **C1.** Server and client packages, the separate-database backend (with its own-database refusal), batched
+- **C1.** Server and client packages (dedicated host and hosted inside an application service), the separate-database backend (with its own-database refusal), batched
   key API, service-token issuer (enrollment CLI and endpoint, token exchange, signing-key rotation, revocation,
   per-operation grants), destroy audit, erasure feed with sequence
   piggybacking and client catch-up, unavailable-versus-erased handling, startup readiness gate, sample host.
