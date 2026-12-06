@@ -41,7 +41,10 @@ public sealed partial class RequestOriginPositionsReceptor(
       return;
     }
     var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
-    var lookups = await new OriginPositionStore(database).PositionsOfAsync(message.EventIds, cancellationToken).ConfigureAwait(false);
+    // #2868: the catalog renders a stored type name the way a pre-#2266 receiver hashed it, so a child the receiver holds
+    // under that id is placed too.
+    var lookups = await new OriginPositionStore(database)
+      .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), cancellationToken).ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
     var answer = new OriginPositionsAnswer {

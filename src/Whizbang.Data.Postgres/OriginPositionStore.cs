@@ -3,6 +3,7 @@
 
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
@@ -68,6 +69,13 @@ public sealed record OriginPositionSkippedRewind(Guid StreamId, string Perspecti
 public sealed class OriginPositionStore {
   /// <summary>The longest list of event ids one answer covers; the rest of a larger request is asked again on a later lap.</summary>
   public const int MAX_EVENTS_PER_ANSWER = 10_000;
+
+  /// <summary>
+  /// #2868: the most events read under one composite when placing a child by its pre-#2266 id: twice a composite's default
+  /// cap (<see cref="Whizbang.Core.Minting.ICompositeEvent.MaxInnerEventsAllowed"/>), so one composite's children and the
+  /// events derived beside them fit.
+  /// </summary>
+  public const int MAX_CANDIDATES_PER_COMPOSITE = 20_000;
 
   private readonly PostgresArchiveConnection _database;
   private readonly string _prefix;
@@ -163,21 +171,66 @@ public sealed class OriginPositionStore {
   /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>One lookup per distinct id looked up.</returns>
-  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) =>
+    PositionsOfAsync(eventIds, catalog: null, cancellationToken);
+
+  /// <summary>
+  /// The origin's side: what it can say about each asked event (<c>wh_origin_positions_of</c>), and, for an asked id it
+  /// does not know, the position of the composite child a receiver derived that id for before #2266 (#2868). The events
+  /// this service wrote under each asked id's composite are read by primary-key range
+  /// (<c>wh_legacy_composite_child_candidates</c>), and an asked id that one of them recomputes to, through
+  /// <paramref name="catalog"/>'s type for its stored name, is answered with that event's state and position.
+  /// </summary>
+  /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
+  /// <param name="catalog">This service's message types; null answers only the ids this store holds.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One lookup per distinct id looked up.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.cs:PositionsOf_AnswersALegacyChildId_WithTheChildsPositionAsync</tests>
+  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
+      CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
-      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
-    var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
     var lookups = new List<OriginPositionLookup>();
+    await using (var command = new NpgsqlCommand(
+      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection)) {
+      var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
+          reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
+          reader.IsDBNull(5) ? null : reader.GetGuid(5)));
+      }
+    }
+    var unknown = lookups.Where(l => l.State == "unknown").Select(l => l.EventId).ToArray();
+    if (catalog is null || unknown.Length == 0) {
+      return lookups;
+    }
+    var matches = LegacyCompositeChildIds.Match(unknown,
+      await _legacyCandidatesAsync(connection, unknown, cancellationToken).ConfigureAwait(false),
+      LegacyCompositeChildIds.LegacyTypeNames(catalog));
+    return [.. lookups.Select(l => matches.TryGetValue(l.EventId, out var child)
+      ? new OriginPositionLookup(l.EventId, child.State, child.CommitSequence, child.TenantScope, child.EventType, child.StreamId)
+      : l)];
+  }
+
+  // #2868: the events this service wrote under each unknown id's composite, before the legacy boundary.
+  private async Task<List<LegacyChildCandidate>> _legacyCandidatesAsync(NpgsqlConnection connection, Guid[] unknown,
+      CancellationToken cancellationToken) {
+    await using var command = new NpgsqlCommand(
+      $"SELECT event_id, causation_id, event_type, state, commit_sequence, tenant_scope, stream_id FROM {_prefix}wh_legacy_composite_child_candidates($1, $2)",
+      connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown });
+    command.Parameters.AddWithValue(MAX_CANDIDATES_PER_COMPOSITE);
+    var candidates = new List<LegacyChildCandidate>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
-        reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-        reader.IsDBNull(5) ? null : reader.GetGuid(5)));
+      candidates.Add(new LegacyChildCandidate(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetGuid(1), reader.GetString(2),
+        reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+        reader.GetGuid(6)));
     }
-    return lookups;
+    return candidates;
   }
 
   // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a
