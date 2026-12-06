@@ -42,8 +42,12 @@
 --
 --              3. An operator's hold is never overridden (held_by_operator). The recovery worker and an operator both hold
 --                 a dead letter for review (recovery_status 2); the operator's hold endpoint now records that it was the
---                 operator's (mark_dead_letter_held_by_operator), and the revival skips such a row. An operator who wants
---                 it replayed retries it.
+--                 operator's (mark_dead_letter_held_by_operator). The revival skips such a row, and a restore leaves it
+--                 held for review: released from the request's hold (operator_disposition 0) with its budget started, so
+--                 an operator who wants it replayed retries it and the recovery worker picks the retry up. A row held for
+--                 review is not one the stream waits for (_wh_stream_awaits_replay reads only due and replaying rows), so
+--                 the stream may be archived again before the retry, which then queues its restore as any refused append
+--                 does.
 --
 --              Cost. No new write on the claim, inbox, outbox or recovery paths. The restore's reset is one more column
 --              in the UPDATE it already makes, and the restore's time one primary-key UPDATE of the stream's ledger row,
@@ -92,7 +96,8 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_complete_archive_restore');
 -- operator_disposition None, next_recovery_at now), and its snapshots' archive marks are cleared. 900 (#2802): only the
 -- newest dead letter of each waiting append is made due; an older copy of the same append, which an earlier version
 -- added each time the append was refused again, stays held, so one restore never replays an append twice. 931 (#2860):
--- the dead letter made due starts its recovery budget again (recovery_attempts 0), and the stream ledger keeps the
+-- the dead letter made due starts its recovery budget again (recovery_attempts 0), one an operator held stays held for
+-- review (released from the request's hold, so the operator's retry is fetched), and the stream ledger keeps the
 -- restore's time (restored_at).
 -- <docs>fundamentals/events/archive-store#restore-requests</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveRestoreRequestSqlTests.cs:Restore_MarksTheRequestRestored_AndMakesItsDeadLettersDueAsync</tests>
@@ -100,6 +105,7 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_complete_archive_restore');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:ARestore_MakesDueOnlyTheNewestDeadLetterOfEachWaitingAppendAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:ARestore_StartsTheRecoveryBudgetOfTheDeadLetterItMakesDue_AndItsAppendLandsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:ARestoreThatStartsTheBudgetAgain_LeavesTheLoopGuardItsCount_AndAHeldAppendKeepsItsAttemptsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:ARestore_LeavesAWaitingAppendAnOperatorHeld_Held_AndTheOperatorsRetryLandsAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_complete_archive_restore(p_stream_id UUID)
 RETURNS VOID AS $$
 DECLARE
@@ -110,10 +116,12 @@ BEGIN
   WHERE r.stream_id = p_stream_id
     AND r.state <> 'Restored';
 
+  -- 931 (#2860): an operator's hold (held_by_operator) stays a hold for review, released from the request's hold so the
+  -- operator's retry is fetched; every row the restore releases starts its budget again.
   UPDATE __SCHEMA__.wh_dead_letters dl
-  SET recovery_status = 0,          -- Pending
+  SET recovery_status = CASE WHEN dl.held_by_operator THEN 2 ELSE 0 END,   -- held for review, or Pending
       operator_disposition = 0,     -- None
-      next_recovery_at = NOW(),
+      next_recovery_at = CASE WHEN dl.held_by_operator THEN NULL ELSE NOW() END,
       recovery_attempts = 0         -- 931 (#2860): the restore it waited for starts its budget again
   WHERE dl.stream_id = p_stream_id
     AND dl.failure_reason = c_reason_awaiting
@@ -142,8 +150,8 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._wh_complete_archive_restore(UUID) IS
   'Completes a restore of a stream (#1738): its restore request Restored, its AwaitingRestore dead letters due for the '
   'recovery worker, its snapshots'' archive marks cleared. Called by wh_restore_archived_stream. 900 (#2802): only the '
-  'newest dead letter of each waiting append is made due. 931 (#2860): each starts its recovery budget again, and the '
-  'stream ledger keeps the restore''s time.';
+  'newest dead letter of each waiting append is made due. 931 (#2860): each starts its recovery budget again, one an '
+  'operator held stays held for review, and the stream ledger keeps the restore''s time.';
 
 -- ── mark_dead_letter_held_by_operator: new in 931 ──
 SELECT __SCHEMA__.drop_all_overloads('mark_dead_letter_held_by_operator');
