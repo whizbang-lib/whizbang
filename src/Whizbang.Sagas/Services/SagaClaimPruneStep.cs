@@ -65,9 +65,10 @@ public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logge
   /// <summary>
   /// Every prefix the saga framework owns: kept out of the general expiry prune, because this step prunes
   /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the stall, closed and reclaim claims must
-  /// never go.
+  /// never go. Each call builds a new list.
   /// </summary>
-  internal static IEnumerable<string> OwnedClaimPrefixes => [.. SpentClaimPrefixes, STALLED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX, RECLAIM_CLAIM_PREFIX];
+  /// <returns>Every saga-owned claim key prefix.</returns>
+  internal static IEnumerable<string> GetOwnedClaimPrefixes() => [.. SpentClaimPrefixes, STALLED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX, RECLAIM_CLAIM_PREFIX];
 
   /// <inheritdoc />
   public string Name => "saga-claim-prune";

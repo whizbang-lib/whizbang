@@ -140,7 +140,7 @@ public class StartupStandDownTests {
 
     await standDown.KeepVisibleAsync(CancellationToken.None);
 
-    var request = exit.Requests.Single();
+    var request = exit.GetRequests().Single();
     await Assert.That(request.Cause).IsEqualTo(ExitCause.ClusterEviction);
     await Assert.That(request.Reason).Contains("stood-down instance was refused");
   }

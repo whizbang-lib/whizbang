@@ -202,7 +202,7 @@ public class SagaClaimPruneStepTests {
   public async Task OwnedClaimPrefixes_IncludeTheOutcomePrefixAsync() {
     var outcomeKey = SagaOutcomeGuard.ClaimKey("S", Guid.CreateVersion7());
 
-    await Assert.That(SagaClaimPruneStep.OwnedClaimPrefixes.Any(p => outcomeKey.StartsWith(p, StringComparison.Ordinal))).IsTrue()
+    await Assert.That(SagaClaimPruneStep.GetOwnedClaimPrefixes().Any(p => outcomeKey.StartsWith(p, StringComparison.Ordinal))).IsTrue()
       .Because("a prefix the saga framework does not own is pruned by the general prune a day after its 30-minute expiry");
     await Assert.That(SagaClaimPruneStep.SpentClaimPrefixes).Contains("saga-outcome:")
       .Because("the outcome claim is taken only when the run ended, so it is spent on the same retention as the completion claim");

@@ -48,7 +48,7 @@ public class CapabilityVerdictEnforcerTests {
     registry.PublishVerdict(_verdict(CapabilityState.Missing));
     await enforcer.Watching;
 
-    var request = exit.Requests.Single();
+    var request = exit.GetRequests().Single();
     await Assert.That(request.Cause).IsEqualTo(ExitCause.StartupFailure);
     await Assert.That(ExitCauses.ExitCodeOf(request.Cause)).IsEqualTo(4);
     await Assert.That(request.Reason).Contains(
@@ -64,7 +64,7 @@ public class CapabilityVerdictEnforcerTests {
     await enforcer.StartAsync(CancellationToken.None);
     await enforcer.Watching;
 
-    await Assert.That(exit.Requests).IsEmpty().Because("an explicit requirement nothing probed warns; it does not stop start");
+    await Assert.That(exit.GetRequests()).IsEmpty().Because("an explicit requirement nothing probed warns; it does not stop start");
   }
 
   [Test]
@@ -75,7 +75,7 @@ public class CapabilityVerdictEnforcerTests {
     await enforcer.StopAsync(CancellationToken.None);
 
     await Assert.That(enforcer.Watching.IsCompletedSuccessfully).IsTrue();
-    await Assert.That(exit.Requests).IsEmpty();
+    await Assert.That(exit.GetRequests()).IsEmpty();
     enforcer.Dispose();
     await Assert.That(() => enforcer.StartAsync(CancellationToken.None)).Throws<ObjectDisposedException>()
       .Because("disposing releases the stop signal, so a disposed enforcer cannot watch again");
@@ -87,7 +87,7 @@ public class CapabilityVerdictEnforcerTests {
 
     await enforcer.StopAsync(CancellationToken.None);
 
-    await Assert.That(exit.Requests).IsEmpty();
+    await Assert.That(exit.GetRequests()).IsEmpty();
   }
 
   [Test]

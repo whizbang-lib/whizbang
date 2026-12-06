@@ -255,7 +255,7 @@ public class SchemaInitializationRunnersTests {
 
     await service.StartAsync(CancellationToken.None);
 
-    var request = exit.Requests.Single();
+    var request = exit.GetRequests().Single();
     await Assert.That(request.Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.StartupFailure);
     await Assert.That(request.Exception).IsTypeOf<StartupAssessmentException>();
     await Assert.That(request.Reason).StartsWith("schema initialization failed, and with NonBlockingSchemaInit = false");
@@ -275,7 +275,7 @@ public class SchemaInitializationRunnersTests {
 
     await service.StartAsync(CancellationToken.None);
 
-    var request = exit.Requests.Single();
+    var request = exit.GetRequests().Single();
     await Assert.That(request.Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.SchemaIncompatible);
     await Assert.That(Whizbang.Core.RunControl.ExitCauses.ExitCodeOf(request.Cause)).IsEqualTo(5);
     await Assert.That(request.Reason).Contains("the schema is at 2.0.0, this binary is 1.0.0");
@@ -296,11 +296,11 @@ public class SchemaInitializationRunnersTests {
     var aTimeout = _bound(provider, gate, new RecordingRunner("runner", [], gate, new OperationCanceledException("a command timed out")));
 
     await Assert.That(async () => await hostsOwn.StartAsync(start.Token)).Throws<OperationCanceledException>();
-    var exitsAfterTheHostsCancellation = exit.Requests.Count;
+    var exitsAfterTheHostsCancellation = exit.GetRequests().Count;
     await aTimeout.StartAsync(CancellationToken.None);
 
     await Assert.That(exitsAfterTheHostsCancellation).IsEqualTo(0).Because("the host canceling its own start is not a failure");
-    await Assert.That(exit.Requests.Single().Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.StartupFailure);
+    await Assert.That(exit.GetRequests().Single().Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.StartupFailure);
   }
 
   private static WhizbangDatabaseInitializerService _standingDown(
