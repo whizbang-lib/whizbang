@@ -17,7 +17,7 @@ public class RecordingInstanceExitTests {
 
     await Assert.That(exit.Cause).IsNull();
     await Assert.That(exit.Report).IsNull();
-    await Assert.That(exit.Requests).IsEmpty();
+    await Assert.That(exit.GetRequests()).IsEmpty();
     await Assert.That(exit.Completion.IsCompleted).IsFalse();
   }
 
@@ -30,7 +30,7 @@ public class RecordingInstanceExitTests {
     await exit.ExitAsync(first, CancellationToken.None);
     exit.RequestExit(second);
 
-    await Assert.That(exit.Requests).IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(exit.GetRequests()).IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(exit.Cause).IsEqualTo(ExitCause.ClusterEviction);
     await Assert.That(await exit.FirstRequest).IsSameReferenceAs(first);
     await Assert.That(exit.Completion.IsCompletedSuccessfully).IsTrue();

@@ -109,7 +109,7 @@ public class HeartbeatWorkerCoverageTests {
     await Assert.That(worker.LastAcceptedAt.HasValue).IsTrue()
       .Because("the beat returned normally and was recorded as accepted, so no cancellation was thrown out of it");
     await Assert.That(worker.ExecuteTask.Status).IsEqualTo(TaskStatus.RanToCompletion);
-    await Assert.That(exit.Requests).IsEmpty()
+    await Assert.That(exit.GetRequests()).IsEmpty()
       .Because("a host stop is not an eviction: only a refused beat asks the instance to exit");
   }
 

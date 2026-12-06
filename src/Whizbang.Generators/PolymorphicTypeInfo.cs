@@ -37,7 +37,9 @@ internal sealed record PolymorphicTypeInfo(
   /// constructed generic base, "&lt;", "&gt;", "," and " ") with "_".
   /// E.g., "global::MyApp.Events.BaseEvent" becomes "MyApp_Events_BaseEvent", and
   /// "global::MyApp.Events.EventBase&lt;int&gt;" becomes "MyApp_Events_EventBase_int_" (#2072).
+  /// Each call builds a new string.
   /// </summary>
-  public string UniqueIdentifier =>
+  /// <returns>The C# identifier form of <see cref="BaseTypeName"/>.</returns>
+  public string GetUniqueIdentifier() =>
     new([.. BaseTypeName.Replace("global::", "").Select(c => char.IsLetterOrDigit(c) ? c : '_')]);
 }

@@ -26,7 +26,8 @@
      IntegrityDomainOwnership.Owners and ConflictedDomains, IntegrityPairGuard.Pairs and
      IWhizbangRunController.HaltedReasons (and WhizbangRunController's) are now GetOwners(), GetConflictedDomains(),
      GetPairs() and GetHaltedReasons(); DictionaryMemberForms.Registered and PerspectiveDocumentModels.Registered became
-     GetRegistered(), and ServiceRegistrationCallbacks.StorageProviders became GetStorageProviders(). -->
+     GetRegistered(), ServiceRegistrationCallbacks.StorageProviders became GetStorageProviders(), and
+     IReleasesHeldRoles.HeldRoles became GetHeldRoles(). -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
@@ -990,6 +991,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.ServiceRegistrationCallbacks.get_StorageProviders</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IReleasesHeldRoles.get_HeldRoles</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.RunControl.IReleasesHeldRoles.get_HeldRoles</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
