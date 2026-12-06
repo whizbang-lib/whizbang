@@ -136,6 +136,17 @@ public sealed class TransportMetrics {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs:ConnectionErrorWithinTheCooldown_IsSuppressed_AndOneAfterTheCooldownRunsAsync</tests>
   public PassiveCounter<long> ConnectionRecoveriesSuppressed { get; }
 
+  // Broker filtering
+
+  /// <summary>
+  /// Event subscriptions whose excluded event types are not applied at the broker, counted once per subscription when
+  /// the transport consumer builds its destinations (#2835). Tagged <c>transport</c>, <c>topic</c>, <c>subscription</c>
+  /// and <c>reason</c> (<c>filter_too_long</c>, <c>absorbed_namespace</c>, <c>transport_has_no_broker_exclusion</c>).
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#broker-filtering</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/BrokerFilteringTests.cs</tests>
+  public PassiveCounter<long> ExclusionsNotApplied { get; }
+
   // Event store
 
   /// <summary>AppendAsync latency.</summary>
@@ -207,6 +218,9 @@ public sealed class TransportMetrics {
     ConnectionRecoveriesSuppressed = meter.CreatePassiveCounter<long>(
       "whizbang.transport.connection_recoveries_suppressed",
       description: "Connection recoveries skipped because one was running or had just finished (tagged by reason)");
+    ExclusionsNotApplied = meter.CreatePassiveCounter<long>(
+      "whizbang.transport.exclusion_not_applied",
+      description: "Event subscriptions whose excluded event types are not applied at the broker (tagged by transport, topic, subscription and reason)");
 
     EventStoreAppendDuration = meter.CreateHistogram<double>("whizbang.event_store.append.duration", "ms", "AppendAsync latency");
     EventStoreQueryDuration = meter.CreateHistogram<double>("whizbang.event_store.query.duration", "ms", "GetEventsBetweenPolymorphicAsync latency");

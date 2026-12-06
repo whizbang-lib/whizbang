@@ -134,6 +134,8 @@ public static class ServiceCollectionExtensions {
     // Batch,SubscriptionResilience,Consumer} over its code values; ServiceBusConsumerWorker's
     // subscriptions bind from the same section's Consumer:Subscriptions.
     TransportConfigurationSection.Register(services, TRANSPORT_SECTION_NAME);
+    // #2835: what this transport can exclude at the broker, so the transport consumer decides at startup.
+    services.TryAddSingleton<IBrokerExclusionSupport, ServiceBusBrokerExclusionSupport>();
     services.AddWhizbangServiceBusConsumerOptions();
 
     // Topology arc phase 8.5 — hand this transport's lock/delivery knobs to Core's poison

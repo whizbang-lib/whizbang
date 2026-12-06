@@ -218,6 +218,9 @@ public static class TransportConsumerBuilderExtensions {
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Degraded,
         tags: ["transport", HEALTH_CHECK_NAME]));
 
+    // #2835: broker filtering, bound from Whizbang:Transports:<transport>:BrokerFiltering, and its health check.
+    _addBrokerFiltering(builder.Services);
+
     return builder;
   }
 
@@ -334,6 +337,9 @@ public static class TransportConsumerBuilderExtensions {
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Degraded,
         tags: ["transport", HEALTH_CHECK_NAME]));
 
+    // #2835: broker filtering, bound from Whizbang:Transports:<transport>:BrokerFiltering, and its health check.
+    _addBrokerFiltering(builder.Services);
+
     return builder;
   }
 
@@ -412,6 +418,30 @@ public static class TransportConsumerBuilderExtensions {
   }
 
   /// <summary>
+  /// Registers broker filtering once (#2835): the options bound from each transport's <c>BrokerFiltering</c> section
+  /// over the code values, the record of subscriptions whose exclusions are not applied, and the
+  /// <c>whizbang_broker_filtering</c> health check that reports them.
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#broker-filtering</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/BrokerFilteringTests.cs:AddTransportConsumer_RegistersTheBrokerFilteringHealthCheckOnceAsync</tests>
+  private static void _addBrokerFiltering(IServiceCollection services) {
+    if (services.Any(d => d.ServiceType == typeof(BrokerFilteringStatus))) {
+      return;
+    }
+    // The code values; each transport binds its own copy (TransportBrokerFiltering).
+    services.TryAddSingleton<BrokerFilteringOptions>();
+    services.AddSingleton(sp => new BrokerFilteringStatus(sp.GetService<TransportMetrics>()));
+    services.TryAddSingleton(sp => new TransportBrokerFiltering(sp));
+    services.AddHealthChecks()
+      .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
+        BrokerFilteringHealthCheck.NAME,
+        // A partly composed host (no status registered) gets a check that reports nothing, not one that throws.
+        sp => new BrokerFilteringHealthCheck(sp.GetService<BrokerFilteringStatus>() ?? new BrokerFilteringStatus()),
+        failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Degraded,
+        tags: ["transport", BrokerFilteringHealthCheck.NAME]));
+  }
+
+  /// <summary>
   /// The consumer's options: every destination the routing strategies subscribe this service to,
   /// then the caller's additional destinations, then the configured ones.
   /// </summary>
@@ -441,6 +471,8 @@ public static class TransportConsumerBuilderExtensions {
     // The inbox strategy resolves from DI (options fallback inside the builder) and the
     // receptor registry feeds the handled-message enumeration into the subscription
     // context (topology arc phase 3).
+    // #2835: the transport's own broker filtering, from its own configuration section.
+    var exclusionSupport = sp.GetService<IBrokerExclusionSupport>();
     var subscriptionBuilder = new TransportSubscriptionBuilder(
         routingOptions,
         discovery,
@@ -453,6 +485,12 @@ public static class TransportConsumerBuilderExtensions {
         sp.GetService<Microsoft.Extensions.Logging.ILogger<TransportSubscriptionBuilder>>()) {
       // Commands handled by receptors registered at startup join the handled-message enumeration (#2694).
       RuntimeCommandSubscriptions = [.. sp.GetServices<IRuntimeCommandSubscription>()],
+      // #2835: what each event subscription converges on at the broker, and a type a tag hook here acts on counts as
+      // consumed for the excluded-event-types check.
+      BrokerFiltering = sp.GetRequiredService<TransportBrokerFiltering>().For(exclusionSupport?.TransportName),
+      ExclusionSupport = exclusionSupport,
+      FilteringStatus = sp.GetService<BrokerFilteringStatus>(),
+      HookedTagAttributes = HookedTagAttributesOf(sp),
     };
 
     subscriptionBuilder.ConfigureOptions(options);
@@ -462,6 +500,13 @@ public static class TransportConsumerBuilderExtensions {
 
     return TransportConsumerOptionsBinder.Bind(sp, options);
   }
+
+  /// <summary>The tag attributes this host has hooks for (#2835), from its core options; empty without them.</summary>
+  /// <param name="sp">The service provider.</param>
+  /// <returns>The hooked tag attribute types.</returns>
+  internal static IReadOnlySet<Type> HookedTagAttributesOf(IServiceProvider sp) =>
+    sp.GetService<Whizbang.Core.Configuration.WhizbangCoreOptions>()?.Tags.HookRegistrations
+      .Select(hook => hook.AttributeType).ToHashSet() ?? [];
 
   /// <summary>
   /// Gets the service name from <see cref="IServiceInstanceProvider"/> or falls back to assembly name.
