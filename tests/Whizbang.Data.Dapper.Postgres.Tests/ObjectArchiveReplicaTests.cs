@@ -31,7 +31,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// every replica, the per-replica orphan sweep, and pausing and starting a backfill.
 /// </summary>
 /// <docs>fundamentals/events/archive-store#archive-replicas</docs>
-public class ObjectArchiveReplicaTests : PostgresTestBase {
+public partial class ObjectArchiveReplicaTests : PostgresTestBase {
   private const string PRIMARY = "primary";
   private const string REPLICA = "replica";
   private const string OPTIONAL = "optional";
@@ -257,6 +257,8 @@ public class ObjectArchiveReplicaTests : PostgresTestBase {
     await Assert.That(meters.Fallbacks).IsEqualTo(1L);
     await Assert.That(await _copiesAsync(stream, PRIMARY)).Contains($"{lost}|false")
       .Because("a copy that failed is marked, so the repair step puts it back");
+    await Assert.That(await _readCountAsync(coordinator, stream)).IsEqualTo(3);
+    await Assert.That(meters.Fallbacks).IsEqualTo(1L).Because("a copy that failed its check is tried last, so the next read starts at the replica");
 
     var repaired = await _repairUntilQuietAsync(coordinator);
 
@@ -562,6 +564,7 @@ public class ObjectArchiveReplicaTests : PostgresTestBase {
   public async Task Registration_TheDriverHandsTheSelectionsReplicasToTheCoordinator_AndRegistersTheRepairStepAsync() {
     var replica = new ArchiveReplica(_store(REPLICA), Required: false);
     var services = new ServiceCollection();
+    services.AddLogging();
     services.AddSingleton(_database());
     services.TryAddWhizbangArchiveObjectStore(_ => new ArchiveObjectStoreSelection(_store(PRIMARY), "code") { Replicas = [replica] });
     services.AddWhizbangArchiveReplicas();
@@ -572,6 +575,10 @@ public class ObjectArchiveReplicaTests : PostgresTestBase {
     var coordinator = (IArchiveReplicaCoordinator)provider.GetRequiredService<IArchiveStore>();
 
     await Assert.That(coordinator.Replicas).IsEquivalentTo([replica]);
+    await using (var scope = provider.CreateAsyncScope()) {
+      await Assert.That(scope.ServiceProvider.GetServices<Whizbang.Core.Workers.IMaintenanceStep>().OfType<ArchiveReplicaRepairStep>()).Count().IsEqualTo(1);
+    }
+    await Assert.That(provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<ArchiveReplicaBackfillReceptorRegistrar>()).Count().IsEqualTo(1);
     await Assert.That(services.Count(d => d.ServiceType == typeof(Whizbang.Core.Workers.IMaintenanceStep)
       && d.ImplementationFactory?.Method.ReturnType == typeof(ArchiveReplicaRepairStep))).IsEqualTo(1)
       .Because("the step is registered once, however many times the drivers register it");
