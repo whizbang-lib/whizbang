@@ -71,8 +71,7 @@ public class ArchiveReplicaContractTests {
   public async Task Settings_RepairBudget_DefaultsToAHundredObjectsAnd256MiBPerRun_AndRefusesLessThanOneAsync() {
     var settings = new ArchiveObjectStoreSettings();
 
-    await Assert.That(settings.RepairMaxObjectsPerRun).IsEqualTo(ArchiveObjectStoreSettings.DEFAULT_REPAIR_MAX_OBJECTS_PER_RUN);
-    await Assert.That(ArchiveObjectStoreSettings.DEFAULT_REPAIR_MAX_OBJECTS_PER_RUN).IsEqualTo(100);
+    await Assert.That(settings.RepairMaxObjectsPerRun).IsEqualTo(100);
     await Assert.That(settings.RepairMaxBytesPerRun).IsEqualTo(256L * 1024 * 1024);
     await Assert.That(new ArchiveObjectStoreSettings { RepairMaxObjectsPerRun = 0 }.Refusal()).Contains("RepairMaxObjectsPerRun is 0");
     await Assert.That(new ArchiveObjectStoreSettings { RepairMaxBytesPerRun = 0 }.Refusal()).Contains("RepairMaxBytesPerRun is 0");
@@ -133,6 +132,6 @@ public class ArchiveReplicaContractTests {
     }
     public Task<IReadOnlyList<ArchiveReplicaProgress>> ReplicaProgressAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<int> SetReplicaBackfillPausedAsync(bool paused, Func<ArchiveLocation, bool>? which = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<long> RepointLocationAsync(long fromLocationId, ArchiveLocation to, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<long> RepointLocationAsync(long fromLocationId, ArchiveLocation target, CancellationToken cancellationToken = default) => throw new NotSupportedException();
   }
 }

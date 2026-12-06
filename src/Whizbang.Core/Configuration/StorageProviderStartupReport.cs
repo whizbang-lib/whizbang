@@ -67,6 +67,10 @@ internal sealed partial class StorageProviderStartupReport(IServiceProvider serv
     var selection = services.GetService<ArchiveObjectStoreSelection>();
     if (selection?.Store is { } objects) {
       LogArchive(logger, objects.Location, selection.Reason);
+      // #2870: each replica the archive is also written to; their progress is reported by the repair step's first run.
+      foreach (var replica in selection.Replicas) {
+        LogArchiveReplica(logger, replica.Location, replica.Required);
+      }
     } else if (services.GetService<IServiceProviderIsService>()?.IsService(typeof(IArchiveStore)) == true) {
       LogArchiveBuiltIn(logger, selection?.Reason ?? "no archive object store is configured");
     }
@@ -117,6 +121,9 @@ internal sealed partial class StorageProviderStartupReport(IServiceProvider serv
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Archive store: {Store} ({Reason})")]
   static partial void LogArchive(ILogger logger, ArchiveLocation store, string reason);
+
+  [LoggerMessage(EventId = 5, Level = LogLevel.Information, Message = "Archive replica: {Store} (required: {Required})")]
+  static partial void LogArchiveReplica(ILogger logger, ArchiveLocation store, bool required);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Information, Message = "Archive store: the database driver's built-in store ({Reason})")]
   static partial void LogArchiveBuiltIn(ILogger logger, string reason);

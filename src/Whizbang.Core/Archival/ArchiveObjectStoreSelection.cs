@@ -25,6 +25,23 @@ public sealed record ArchiveObjectStoreSelection(IArchiveObjectStore? Store, str
     ArgumentNullException.ThrowIfNull(services);
     return services.GetService<ArchiveObjectStoreSelection>()?.Store;
   }
+
+  /// <summary>
+  /// The locations the archive is also written to, as replicas of <see cref="Store"/> (#2870); none by default, so a
+  /// selection of one store behaves exactly as before.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#archive-replicas</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/ArchiveReplicaContractTests.cs:Selection_HasNoReplicasUnlessGivenThem_AndResolvesThemAsync</tests>
+  public IReadOnlyList<ArchiveReplica> Replicas { get; init; } = [];
+
+  /// <summary>The replicas of the selected object store of <paramref name="services"/>; none when nothing is selected.</summary>
+  /// <param name="services">The service provider.</param>
+  /// <returns>The replicas, in configured order.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/ArchiveReplicaContractTests.cs:Selection_HasNoReplicasUnlessGivenThem_AndResolvesThemAsync</tests>
+  public static IReadOnlyList<ArchiveReplica> ResolveReplicas(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    return services.GetService<ArchiveObjectStoreSelection>()?.Replicas ?? [];
+  }
 }
 
 /// <summary>
