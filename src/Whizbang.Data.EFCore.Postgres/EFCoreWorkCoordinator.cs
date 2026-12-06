@@ -4001,7 +4001,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", slotLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", slotHi));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
-      return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+      // The function always answers a boolean.
+      return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }, cancellationToken);
 
   /// <inheritdoc />

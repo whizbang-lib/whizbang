@@ -59,6 +59,23 @@ public class DoubleCountedSlotSqlTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync(conn, "SELECT event_count FROM wh_stream_digests WHERE stream_id = @s", ("s", stream))).IsEqualTo(3L);
   }
 
+  [Test]
+  public async Task TheCoordinator_AsksTheStore_AndSaysWhetherItRecognizedTheKeyAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = await _countedTwiceAsync(conn);
+    var type = await _textAsync(conn, "SELECT event_type FROM wh_event_store WHERE stream_id = @s LIMIT 1", ("s", stream));
+    var (lo, hi) = await _slotLanesAsync(conn, stream);
+    await using var context = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+      context, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+
+    var otherTenant = await coordinator.IntegrityResolveDoubleCountedSlotAsync(origin, "tenant-b", type, stream, lo, hi, _now);
+    var recognized = await coordinator.IntegrityResolveDoubleCountedSlotAsync(origin, null, type, stream, lo, hi, _now);
+
+    await Assert.That(otherTenant).IsFalse().Because("another tenant's bucket holds no such copy");
+    await Assert.That(recognized).IsTrue();
+  }
+
   // ===== helpers =====
 
   /// <summary>As before 961: a cut carried the lane's only copy, its record is gone, and a newer copy was counted too.</summary>

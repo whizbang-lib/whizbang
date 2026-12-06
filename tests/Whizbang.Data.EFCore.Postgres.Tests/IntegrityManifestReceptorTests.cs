@@ -1805,6 +1805,37 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count()).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// #2865: one event above the origin is offered to the store as a key possibly counted twice (963), with the two folds'
+  /// difference. When the store does not recognize it, it is a local extra as before: alarmed, never repaired; when it
+  /// does, the bucket is healed with nothing reported.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task ManifestReceptor_OneEventAboveTheOrigin_IsOfferedAsAKeyCountedTwice_AndReportedOnlyWhenItIsNotAsync(bool recognized) {
+    var coordinator = new AuditCoordinator { ResolvesDoubleCountedSlot = recognized };
+    var stream = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [_digest(stream, 99, 98, 3)];   // 3 held, origin claims 2
+    var transport = new CaptureTransport();
+    var dispatcher = new CaptureDispatcher();
+    var tracker = new IntegrityGapTracker();
+    var sp = _provider(coordinator, transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = true },
+      dispatcher, tracker: tracker);
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UtcNow, "origin.requests");
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]));
+
+    await Assert.That(coordinator.DoubleCountedSlotsOffered).IsEquivalentTo([(stream, 11L ^ 99L, 21L ^ 98L)])
+      .Because("the store is handed the bucket and exactly the difference of the two folds");
+    await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count()).IsEqualTo(recognized ? 0 : 1)
+      .Because(recognized ? "a key counted twice and now counted once is no divergence" : "otherwise it is a local extra, as before");
+    await Assert.That(transport.Published).IsEmpty();
+  }
+
   [Test]
   public async Task ManifestReceptor_WindowedManifest_RangeBoundsTheRepairAsync() {
     // #80-C range-bounded backfill: a deficit found while comparing a WINDOW is a deficit IN THAT
@@ -3347,6 +3378,17 @@ public partial class IntegrityManifestReceptorTests {
     public Task IntegrityRecordCompareOutcomeAsync(Guid originServiceId, bool fullMatch, CancellationToken cancellationToken = default) {
       CompareOutcomes.Add((originServiceId, fullMatch));
       return Task.CompletedTask;
+    }
+
+    /// <summary>#2865: whether the store recognizes a key counted twice, and the buckets it was offered.</summary>
+    public bool ResolvesDoubleCountedSlot { get; set; }
+    public List<(Guid Stream, long Lo, long Hi)> DoubleCountedSlotsOffered { get; } = [];
+
+    public Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+        Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      DoubleCountedSlotsOffered.Add((streamId, slotLo, slotHi));
+      return Task.FromResult(ResolvesDoubleCountedSlot);
     }
 
     /// <summary>#2865: the pin narrowing left, and each pin recorded, in order.</summary>
