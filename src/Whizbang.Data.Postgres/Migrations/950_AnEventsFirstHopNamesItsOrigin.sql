@@ -125,7 +125,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_first_hop_origins(UUID[]) IS
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:Correct_AFirstHopNamingNoKnownOrigin_FallsBackToTheOwnerAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:Correct_ACarriedFanOutChild_FollowsTheOwner_ADerivedOneItsFirstHopAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:Correct_ACollectiveRow_FollowsTheSameRuleAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:Step_TheRewalk_ReturnsEveryMovedRowToItsWriter_AndASecondPassChangesNothingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:Migration950_SendsTheWalkBackToTheStart_Once_AndTheStepReturnsEveryMovedRowToItsWriterAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_correct_origins(
   p_after BIGINT,
   p_through BIGINT,
