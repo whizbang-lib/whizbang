@@ -954,9 +954,10 @@ public sealed partial class IntegrityManifestReceptor(
     // #2115: the rows this comparison removed, which a re-check's answer counts (a ledger that cannot say what it removed
     // counts nothing, never a guess).
     var rowsCleared = absentHealed;
-    if (message.Recheck && message.ComputedThrough is not null) {
+    if (message.ComputedThrough is not null) {
       // #2815: a windowed re-check proves its buckets over its slice only; the store heals the rows the slice covers and
-      // moves the rest on, by each row's own window. A store that cannot is left the heals below, as before.
+      // moves the rest on, by each row's own window. A store that cannot is left the heals below, as before. #2861: so
+      // does a windowed audit: a bucket that matches in one window says nothing of a gap the row holds in another.
       var (proven, byStore) = await _proveRecheckWindowAsync(services, coordinator, answered, healedKeys, Compares, cancellationToken)
         .ConfigureAwait(false);
       rowsCleared += proven;
@@ -966,8 +967,15 @@ public sealed partial class IntegrityManifestReceptor(
     }
     if (undecidedKeys.Count > 0) {
       // Forgotten without a heal age: the bucket did not heal, it stopped being a confirmed deficit. Only the number of
-      // rows removed is read back, for the re-check's count.
-      rowsCleared += (await ledger.MarkHealedBatchWithAgesAsync(undecidedKeys, cancellationToken).ConfigureAwait(false)).Count;
+      // rows removed is read back, for the re-check's count. #2861: a window that cannot decide a bucket forgets only a
+      // row recorded inside it (the store judges each row's window); a store that cannot forgets the keys as before.
+      var forgotten = message.ComputedThrough is long undecidedThrough
+        ? await coordinator.IntegrityForgetUndecidedWithinWindowAsync(
+            message.OriginServiceId, message.SinceSequence ?? 0, undecidedThrough, undecidedKeys, cancellationToken)
+          .ConfigureAwait(false)
+        : null;
+      rowsCleared += forgotten?.Count
+        ?? (await ledger.MarkHealedBatchWithAgesAsync(undecidedKeys, cancellationToken).ConfigureAwait(false)).Count;
       metrics?.UnplacedBuckets.Add(undecidedKeys.Count,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
       LogUnplacedBuckets(logger, undecidedKeys.Count, message.OriginServiceName);
@@ -1034,15 +1042,19 @@ public sealed partial class IntegrityManifestReceptor(
     // drain-capable coordinator.
     if (options.RepairDrainEnabled && deficitIndexes.Count > 0) {
       var stampKeys = deficitIndexes.ConvertAll(i => observations[i].Key);
-      if (message.ComputedThrough is long stampUntil) {
-        await coordinator.IntegrityStampRepairWindowsAsync(
-          message.OriginServiceId, stampKeys, message.SinceSequence ?? 0, stampUntil, cancellationToken).ConfigureAwait(false);
-      }
       // #2103: the one event each deficit is missing, when the id lanes name it, so the drain asks for that event only.
+      // #2861: recorded before the stamp, which keeps it only on a row whose window is this comparison's.
       await coordinator.IntegrityRecordMissingEventsAsync(
         message.OriginServiceId, stampKeys,
         deficitIndexes.ConvertAll(i => IntegrityDigestMath.SingleMissingEventId(divergent[i].Origin, divergent[i].Mine)),
         cancellationToken).ConfigureAwait(false);
+      if (message.ComputedThrough is long stampUntil) {
+        // #2861: with the origin's digest of the window and each deficit, which the row keeps per window it joins, and
+        // the report's instant, which tells a row this comparison recorded from a whole-history one.
+        await coordinator.IntegrityStampRepairWindowDigestsAsync(
+          message.OriginServiceId, deficitIndexes.ConvertAll(i => observations[i]), message.SinceSequence ?? 0, stampUntil,
+          now, cancellationToken).ConfigureAwait(false);
+      }
       // #2365: and the trace of this comparison, so the drain's request starts in it. Nothing to record with no span.
       if (IntegrityTracing.CurrentTraceParent is { } traceParent) {
         await coordinator.IntegrityRecordTraceAsync(
@@ -1858,7 +1870,7 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   [LoggerMessage(Level = LogLevel.Debug,
-    Message = "Re-check of '{OriginServiceName}' proved [{Since}, {Through}): {Healed} row(s) healed, {Advanced} row(s) moved on to the rest of their window (#2815)")]
+    Message = "Windowed comparison of '{OriginServiceName}' proved [{Since}, {Through}): {Healed} row(s) healed, {Advanced} row(s) moved on to the rest of their window (#2815, #2861)")]
   private static partial void LogRecheckWindowProven(ILogger logger, string originServiceName, long since, long through, int healed, int advanced);
 
   /// <summary>

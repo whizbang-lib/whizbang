@@ -55,7 +55,9 @@ public class IntegrityArchivedStreamRepairSqlTests : EFCoreTestBase {
     // A closed window reads the stream short (its events are archived), so the comparison recorded a deficit there.
     var key = new IntegrityRepairLedger.DivergenceKey(origin, null, type, stream);
     await _reportAsync(coordinator, key, lo, hi);
-    await coordinator.IntegrityStampRepairWindowsAsync(origin, [key], 100, 200);
+    // #2861: the comparison stamps its window with its digest of it, which the stored-digest heal compares (942).
+    await ((IWorkCoordinator)coordinator).IntegrityStampRepairWindowDigestsAsync(
+      origin, [new IntegrityReportObservation(key, lo, hi, 0, 0, IsDeficit: true, DeficitEvents: 1)], 100, 200);
 
     // The origin answers the repair with the event the archive holds.
     var child = _received(origin, stream, originSequence: 150) with { MessageId = received.MessageId, RestoreIfMissing = true };

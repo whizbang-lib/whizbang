@@ -113,6 +113,8 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityMarkUnhealableBatchAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityProbeRepairBacklogAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordBundleAnswerAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityStampRepairWindowDigestsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityForgetUndecidedWithinWindowAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityStampRepairWindowsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityTryBeginRepairAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityTryBeginRepairBatchAsync)] = INTEGRITY,

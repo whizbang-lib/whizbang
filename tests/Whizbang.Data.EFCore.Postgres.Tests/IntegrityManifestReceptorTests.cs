@@ -3240,6 +3240,17 @@ public partial class IntegrityManifestReceptorTests {
       StampedWindows.Add((originServiceId, keys, windowFrom, windowUntil));
       return Task.CompletedTask;
     }
+
+    public List<IReadOnlyList<IntegrityReportObservation>> StampedDigests { get; } = [];
+    public List<DateTimeOffset?> StampedReportedAt { get; } = [];
+
+    public Task IntegrityStampRepairWindowDigestsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+        long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
+      StampedDigests.Add(observations);
+      StampedReportedAt.Add(reportedAt);
+      return IntegrityStampRepairWindowsAsync(originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
+    }
     public IReadOnlyList<StreamDigest> OwnDigests { get; set; } = [];
     public IReadOnlyList<IntegrityDomainClaim> Claims { get; set; } = [];
 
@@ -3387,6 +3398,16 @@ public partial class IntegrityManifestReceptorTests {
     }
 
     /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
+    public List<(Guid Origin, long Since, long Through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys)> UndecidedForgets { get; } = [];
+    public IReadOnlyList<double>? UndecidedForgetAges { get; set; }
+
+    public Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
+        Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+        CancellationToken cancellationToken = default) {
+      UndecidedForgets.Add((originServiceId, since, through, keys));
+      return Task.FromResult(UndecidedForgetAges);
+    }
+
     public List<IntegrityRecheckWindowProof> RecheckProofs { get; } = [];
     public IntegrityRecheckWindowOutcome? RecheckProofOutcome { get; set; }
 
