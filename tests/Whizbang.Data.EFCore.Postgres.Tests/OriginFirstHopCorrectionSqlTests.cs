@@ -199,12 +199,18 @@ public class OriginFirstHopCorrectionSqlTests : EFCoreTestBase {
     await using var context = CreateDbContext();
     IWorkCoordinator coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, JsonContextRegistry.CreateCombinedOptions());
 
+    await using var gatedContext = CreateDbContext();
+    using var gate = new WorkCoordinatorGate(maxConcurrent: 1, logger: Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkCoordinatorGate>.Instance);
+    IWorkCoordinator gated = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(gatedContext, JsonContextRegistry.CreateCombinedOptions(), gate: gate);
+
     var answer = await coordinator.GetFirstHopOriginsAsync([named, TrackedGuid.New().Value]);
     var none = await coordinator.GetFirstHopOriginsAsync([]);
+    var throughTheGate = await gated.GetFirstHopOriginsAsync([named]);
 
     await Assert.That(answer.Count).IsEqualTo(1);
     await Assert.That(answer[named]).IsEqualTo(_writer);
     await Assert.That(none.Count).IsEqualTo(0).Because("no ids asks nothing");
+    await Assert.That(throughTheGate[named]).IsEqualTo(_writer).Because("a gated coordinator answers the same, inside its gate");
   }
 
   // ── the re-walk ───────────────────────────────────────────────────────
