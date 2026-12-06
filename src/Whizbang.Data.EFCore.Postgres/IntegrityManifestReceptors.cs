@@ -933,6 +933,17 @@ public sealed partial class IntegrityManifestReceptor(
       // by asking the origin for more, and local history is never auto-deleted on a remote's
       // say-so. Both alarm; neither repairs.
       var localCount = mine?.EventCount ?? 0;
+      // #2865: one event more than the origin, and the digests differ by exactly one slot's lanes: a key this lane counts
+      // twice (two equal slots cancel), its carried copy and a newer one stored before carried keys were recorded (961).
+      // The store recognizes it and counts it once; any other shape is left to the taxonomy below.
+      if (localCount == origin.EventCount + 1
+          && await coordinator.IntegrityResolveDoubleCountedSlotAsync(message.OriginServiceId, origin.TenantScope,
+               origin.EventType, origin.StreamId, origin.DigestLo ^ mine!.DigestLo, origin.DigestHi ^ mine.DigestHi, now,
+               cancellationToken).ConfigureAwait(false)) {
+        healedKeys.Add(key);
+        LogDoubleCountedSlotResolved(logger, origin.StreamId, origin.EventType, message.OriginServiceName);
+        continue;
+      }
       var isDeficit = localCount < origin.EventCount;
       var reason = (isDeficit, localCount == origin.EventCount) switch {
         (true, _) => "deficit",
@@ -2391,6 +2402,11 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "Integrity seal vs origin '{OriginServiceName}' holds at sequence {Position}: every position below it is " +
               "proven and it is not; it is repaired or excluded like any other difference (#2865)")]
   static partial void LogFirstUnprovenPinned(ILogger logger, string originServiceName, long position);
+
+  [LoggerMessage(EventId = 88, Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': stream {StreamId} counted a superseding key of {EventType} twice, " +
+              "its carried copy and a newer one; the key is now recorded carried and counted once (#2865)")]
+  static partial void LogDoubleCountedSlotResolved(ILogger logger, Guid streamId, string eventType, string originServiceName);
 
   [LoggerMessage(EventId = 87, Level = LogLevel.Debug,
     Message = "Integrity seal vs origin '{OriginServiceName}' still holds at sequence {Position}: nothing this service holds " +

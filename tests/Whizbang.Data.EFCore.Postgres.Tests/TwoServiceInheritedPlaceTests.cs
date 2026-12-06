@@ -60,4 +60,58 @@ public class TwoServiceInheritedPlaceTests : EFCoreTestBase {
     await h.AuditAsync(TwoServiceAudit.Streams, TYPE);
     await Assert.That(h.Tally()).IsEqualTo(before).Because("clean: a further audit finds nothing to report or repair");
   }
+
+  /// <summary>
+  /// #2865: a newer copy of a key a cut carried, stored before migration 961 recorded carried keys, is counted a second
+  /// time: the lane's digest misses the key's slot (two equal slots cancel) while its count is one more than the origin's.
+  /// The stream-level compare recognizes exactly that and records the carried key (963), and the pair converges to clean.
+  /// </summary>
+  [Test]
+  public async Task ANewerCopyCountedTwiceBeforeCarriedKeysWereRecorded_IsBroughtToCleanByTheAuditAsync() {
+    // Narrow windows, and a walk long enough to reach the origin's head in them (its positions run past 100).
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE],
+      configure: o => {
+        o.MaxAuditWindowSequences = 2;
+        o.MaxAuditWindowsPerAudit = 200;
+      });
+    var stream = (Guid)TrackedGuid.New();
+    var first = await h.EmitAsync(
+      new TwoServiceEmit(stream, TYPE, SUPERSEDING, "k-1", PAYLOAD),
+      new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD),
+      new TwoServiceEmit((Guid)TrackedGuid.New(), TYPE, 0, null, PAYLOAD),
+      new TwoServiceEmit((Guid)TrackedGuid.New(), TYPE, 0, null, PAYLOAD));
+    await h.DeliverAsync(first);
+    // A cut removes only history whose window is sealed (the cut gate): the consumer's epochs close first.
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', '2', 'integer', 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+      """);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours'");
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT close_digest_epochs(NOW(), 0, 1000)");
+    // The consumer archives the copy (its lane's last), carrying the key; then, as before 961, forgets that it did.
+    var version = await TwoServiceHarness.CountAsync(h.Consumer, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", first[0]));
+    _ = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT COUNT(*) FROM wh_archive_stream(@s, @v, 'test://archive') WHERE archive_status = 'archived'", ("s", stream), ("v", version));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "DELETE FROM wh_carried_slots");
+    var newer = await h.EmitAsync(new TwoServiceEmit(stream, TYPE, SUPERSEDING, "k-1", PAYLOAD),
+      new TwoServiceEmit((Guid)TrackedGuid.New(), TYPE, 0, null, PAYLOAD));
+    await h.DeliverAsync(newer);
+    await h.CheckpointAsync();
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT COALESCE(SUM(event_count), 0) FROM wh_stream_digests WHERE stream_id = @s", ("s", stream))).IsEqualTo(3L)
+      .Because("precondition: the key is counted twice, by the carried copy and the newer one, beside the plain event");
+
+    for (var cycle = 0; cycle < 8; cycle++) {
+      await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+      await h.AuditAsync(TwoServiceAudit.Streams, TYPE);
+      _ = await h.RunConsumerPositionFillAsync();
+    }
+    var head = await TwoServiceHarness.CountAsync(h.Origin, "SELECT MAX(commit_sequence) FROM wh_event_store");
+
+    await Assert.That(await h.SealAsync()).IsGreaterThan(head).Because("the pair converges: every window is proven");
+    var before = h.Tally();
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+    await h.AuditAsync(TwoServiceAudit.Streams, TYPE);
+    await Assert.That(h.Tally()).IsEqualTo(before).Because("clean: a further audit finds nothing to report or repair");
+  }
 }

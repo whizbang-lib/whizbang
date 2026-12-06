@@ -1069,6 +1069,15 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityResolveDoubleCountedSlot_WithoutProviderSupport_ChangesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var resolved = await coordinator.IntegrityResolveDoubleCountedSlotAsync(Guid.Empty, null, "T", Guid.Empty, 1, 2, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(resolved).IsFalse().Because("an engine without a store recognizes nothing, and the bucket is reported as before");
+  }
+
+  [Test]
   public async Task IntegritySealPin_WithoutProviderSupport_KeepsNoneAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

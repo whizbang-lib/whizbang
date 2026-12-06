@@ -3687,6 +3687,30 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #2865: a stream bucket of the origin's lane counts one event more than the origin's and differs from it by exactly
+  /// <paramref name="slotLo"/> and <paramref name="slotHi"/>: when the bucket carries something and a copy this service
+  /// counts in it is exactly that slot, the key was counted twice (its carried copy and a newer one stored before carried
+  /// keys were recorded); it is recorded carried and counted once. Default false (no store): nothing changes.
+  /// </summary>
+  /// <param name="originServiceId">The origin, which is the bucket's lane.</param>
+  /// <param name="tenantScope">The bucket's tenant scope.</param>
+  /// <param name="eventType">The bucket's type.</param>
+  /// <param name="streamId">The bucket's stream.</param>
+  /// <param name="slotLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="slotHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether the key was recognized and counted once.</returns>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoubleCountedSlotSqlTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bucket's key (origin, tenant, type, stream), the difference's two lanes, the clock and cancellation.")]
+  Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+    Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
   /// #2699: forgets every type-lane ledger row (the empty stream) of the origin that a type-level comparison proved
   /// healed: a row whose recorded window ends at or below <paramref name="through"/>, or that has no window. Called only
   /// when the comparison proved the whole consumed surface through <paramref name="through"/>: a window that started at

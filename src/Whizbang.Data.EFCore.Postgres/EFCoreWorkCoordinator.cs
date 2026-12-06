@@ -3984,6 +3984,27 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_resolve_double_counted_slot</c> (migration 963).</remarks>
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bucket's key (origin, tenant, type, stream), the difference's two lanes, the clock and cancellation.")]
+  public Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+      Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+      CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_resolve_double_counted_slot")}(@p_origin, @p_tenant, @p_type, @p_stream, @p_lo, @p_hi, @p_now)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", slotLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", slotHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
+      return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task<IntegrityAskDecision> IntegrityDecideOriginAskAsync(
       Guid originServiceId, DateTimeOffset now, TimeSpan maxSkip, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {

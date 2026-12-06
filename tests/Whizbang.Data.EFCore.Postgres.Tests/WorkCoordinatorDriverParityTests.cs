@@ -137,6 +137,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityLowestUnresolvedDiscrepancyAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityGetSealPinAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordSealPinAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityResolveDoubleCountedSlotAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityHealTypeLanesThroughAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityHealBucketsAbsentOnBothSidesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityStoredDigestsMatchAsync)] = INTEGRITY,
