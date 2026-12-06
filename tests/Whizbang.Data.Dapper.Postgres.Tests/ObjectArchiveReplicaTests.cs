@@ -641,6 +641,32 @@ public partial class ObjectArchiveReplicaTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task BackfillCommand_OnAnInstanceWhoseTurnItIsNot_StartsTheReplica_AndLeavesTheRepairToTheMaintainerAsync() {
+    var primary = _store(PRIMARY);
+    var stream = await _seedAsync(2);
+    _ = await _coordinator(primary, []).WriteAsync(ArchiveBatch.WholeStream(stream));
+    var optional = _store(OPTIONAL);
+    var coordinator = _coordinator(primary, [new(optional, Required: false)]);
+    _ = await coordinator.SetReplicaBackfillPausedAsync(true);
+    // A stood-down instance: the maintainer duty's question (MaintainerDuty.IsThisInstancesTurn) answers no.
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Paused, CancellationToken.None);
+    var services = new ServiceCollection();
+    services.AddSingleton<IArchiveStore>(coordinator);
+    services.AddSingleton(permit);
+    await using var provider = services.BuildServiceProvider();
+
+    await new ArchiveReplicaBackfillReceptor(provider, NullLogger<ArchiveReplicaBackfillReceptor>.Instance)
+      .HandleAsync(new ArchiveReplicaBackfillCommand(ArchiveReplicaBackfillAction.Start));
+
+    var progress = await coordinator.ReplicaProgressAsync();
+    await Assert.That(progress.Single(p => p.Location.Container == OPTIONAL).Paused).IsFalse()
+      .Because("the start is recorded for the fleet on any instance");
+    await Assert.That(_archiveObjects(optional)).IsEmpty()
+      .Because("only the maintainer-duty holder repairs, so two instances never copy onto the same location at once");
+  }
+
+  [Test]
   public async Task BackfillCommand_OnAServiceWithoutReplicas_OrWithoutAnArchive_DoesNothingAsync() {
     var single = _store(PRIMARY);
     var services = new ServiceCollection();

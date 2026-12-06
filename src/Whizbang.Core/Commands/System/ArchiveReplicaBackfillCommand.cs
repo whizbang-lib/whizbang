@@ -10,7 +10,10 @@ namespace Whizbang.Core.Commands.System;
 /// <summary>What <see cref="ArchiveReplicaBackfillCommand"/> does to the replicas it names (#2870).</summary>
 /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
 public enum ArchiveReplicaBackfillAction {
-  /// <summary>Start (or resume) filling: the repair step works on the replica again, and runs once at once.</summary>
+  /// <summary>
+  /// Start (or resume) filling: the repair step works on the replica again; the instance holding the maintainer duty runs
+  /// one repair at once.
+  /// </summary>
   Start = 0,
 
   /// <summary>Pause filling: the repair step skips the replica until it is started again.</summary>
@@ -20,8 +23,9 @@ public enum ArchiveReplicaBackfillAction {
 /// <summary>
 /// Asks a service to start or pause the filling of its archive replicas on demand (#2870): every configured location,
 /// or the one <see cref="Container"/> (and <see cref="Endpoint"/>, when given) names. The paused state is kept in the
-/// database, so it holds on every instance and across restarts; a started replica is repaired at once, then by the
-/// maintenance step.
+/// database, so it holds on every instance and across restarts. A started replica is repaired by the instance holding the
+/// maintainer duty, at once when the command reaches it and then by the maintenance step, so two instances never repair
+/// the same location at once.
 /// </summary>
 /// <remarks>
 /// A durable system command, like <see cref="RewrapOffloadedBodyKeysCommand"/>: dispatched in process it runs on this

@@ -15,8 +15,9 @@ namespace Whizbang.Data.Postgres;
 
 /// <summary>
 /// Runs <see cref="ArchiveReplicaBackfillCommand"/> (#2870): pauses or starts the filling of the archive locations the
-/// command names, and on a start runs one repair at once rather than waiting for the maintenance cycle. A service whose
-/// archive has no replicas does nothing.
+/// command names, for the whole fleet. On a start, the instance holding the maintainer duty runs one repair at once rather
+/// than waiting for its next maintenance cycle; any other instance leaves the repair to it. A service whose archive has no
+/// replicas does nothing.
 /// </summary>
 /// <remarks>
 /// A built-in receptor lives in a driver assembly, not in Whizbang.Core, and is registered at runtime by its registrar at
@@ -25,6 +26,7 @@ namespace Whizbang.Data.Postgres;
 /// </remarks>
 /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:BackfillCommand_PausesAndStartsTheNamedReplica_AndAStartRepairsAtOnceAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:BackfillCommand_OnAnInstanceWhoseTurnItIsNot_StartsTheReplica_AndLeavesTheRepairToTheMaintainerAsync</tests>
 public sealed partial class ArchiveReplicaBackfillReceptor : IReceptor<ArchiveReplicaBackfillCommand> {
   private readonly IServiceProvider _services;
   private readonly ILogger<ArchiveReplicaBackfillReceptor> _logger;
@@ -49,7 +51,9 @@ public sealed partial class ArchiveReplicaBackfillReceptor : IReceptor<ArchiveRe
     var pause = message.Action == ArchiveReplicaBackfillAction.Pause;
     var changed = await coordinator.SetReplicaBackfillPausedAsync(pause, message.Matches, cancellationToken).ConfigureAwait(false);
     LogChanged(_logger, message.Action, changed);
-    if (!pause) {
+    // The repair is the maintainer's duty, as every maintenance step's is: only its holder starts one now, so two
+    // instances never copy onto the same location at once. Any other instance leaves it to the holder's next cycle.
+    if (!pause && Whizbang.Core.Startup.MaintainerDuty.IsThisInstancesTurn(_services)) {
       _ = await coordinator.RepairReplicasAsync(cancellationToken).ConfigureAwait(false);
     }
   }

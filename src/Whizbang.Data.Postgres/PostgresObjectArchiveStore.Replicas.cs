@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Logging;
 using Npgsql;
 using Whizbang.Core.Archival;
 
@@ -358,16 +357,8 @@ public sealed partial class PostgresObjectArchiveStore {
     }
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using (var claim = new NpgsqlCommand(
-        "SELECT pg_try_advisory_xact_lock(hashtext($1)) " +
-        $"AND EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest WHERE stream_id = $2 AND first_version = $3)",
-        connection, transaction)) {
-      claim.Parameters.AddWithValue(STREAM_LOCK_PREFIX + item.Stream.ToString("D"));
-      claim.Parameters.AddWithValue(item.Stream);
-      claim.Parameters.AddWithValue(item.Row.FirstVersion);
-      if (!(bool)(await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!) {
-        return CopyOutcome.Skipped;
-      }
+    if (!await _tryLockListedObjectAsync(connection, transaction, item.Stream, item.Row.FirstVersion, cancellationToken).ConfigureAwait(false)) {
+      return CopyOutcome.Skipped;
     }
     byte[]? bytes = null;
     foreach (var source in sources) {
@@ -510,46 +501,4 @@ public sealed partial class PostgresObjectArchiveStore {
     }
     return _repointAsync(fromLocationId, normalized, cancellationToken);
   }
-
-  [LoggerMessage(Level = LogLevel.Information,
-    Message = "Archive replica {Location} registered: {Backfilling} (true: it is filled with every object archived before it was added, and is not read from or counted toward the quorum until it holds them all)")]
-  static partial void LogReplicaRegistered(ILogger logger, ArchiveLocation location, bool backfilling);
-
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Archive replica {Location} did not take an object of stream {StreamId} while it is backfilling; the archive went ahead, and the repair step copies the object onto it")]
-  static partial void LogReplicaWriteSkipped(ILogger logger, Exception exception, ArchiveLocation location, Guid streamId);
-
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Archive object '{RelativePath}' of stream {StreamId} could not be read from {From}; reading it from replica {To}. The copy is marked, and the repair step puts it back")]
-  static partial void LogReplicaFallback(ILogger logger, Exception exception, string? relativePath, Guid streamId, ArchiveLocation from, ArchiveLocation to);
-
-  [LoggerMessage(Level = LogLevel.Information,
-    Message = "Archive replica {Location} is in sync: it holds a verified copy of every object, and is now read from and counted toward the quorum")]
-  static partial void LogReplicaInSync(ILogger logger, ArchiveLocation location);
-
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log method: each figure is its own structured field, so an operator can query them; a parameter object would log as one opaque value.")]
-  [LoggerMessage(Level = LogLevel.Information,
-    Message = "Archive location {Location}: primary {Primary}, required {Required}, backfilling {Backfilling}, paused {Paused}; {ObjectsDone} object(s) ({BytesDone} bytes) held, {ObjectsRemaining} object(s) ({BytesRemaining} bytes) to copy")]
-  static partial void LogReplicaProgress(ILogger logger, ArchiveLocation location, bool primary, bool required, bool backfilling, bool paused,
-    long objectsDone, long bytesDone, long objectsRemaining, long bytesRemaining);
-
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Archive object '{RelativePath}' of stream {StreamId} could not be read from {Location} to repair a replica; the copy is marked and another is tried")]
-  static partial void LogRepairSourceFailed(ILogger logger, Exception exception, string? relativePath, Guid streamId, ArchiveLocation location);
-
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Archive object '{RelativePath}' of stream {StreamId} cannot be copied onto {Location}: no configured location holds a verified copy. It is tried again on a later run")]
-  static partial void LogRepairUnrepairable(ILogger logger, string? relativePath, Guid streamId, ArchiveLocation location);
-
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Archive location {Location} is unavailable to the repair step; it is tried again on the next run")]
-  static partial void LogReplicaUnavailable(ILogger logger, Exception exception, ArchiveLocation location);
-
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Archive object '{RelativePath}' of stream {StreamId} in {Location} failed its check; it is replaced with a verified copy")]
-  static partial void LogReplicaRecopied(ILogger logger, string relativePath, Guid streamId, ArchiveLocation location);
-
-  [LoggerMessage(Level = LogLevel.Information,
-    Message = "Archive location {Location}: filling paused {Paused}")]
-  static partial void LogReplicaPaused(ILogger logger, ArchiveLocation location, bool paused);
 }
