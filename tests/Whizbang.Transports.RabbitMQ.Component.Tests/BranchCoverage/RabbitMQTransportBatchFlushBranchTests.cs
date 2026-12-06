@@ -63,6 +63,64 @@ public class RabbitMQTransportBatchFlushBranchTests {
     await Assert.That(logger.Entries.Any(e => e.Level >= LogLevel.Error)).IsFalse();
   }
 
+  /// <summary>
+  /// #2871: a failed batch counts each message's deliveries as a single failing message does. A message past
+  /// MaxDeliveryAttempts goes to the queue's dead-letter exchange; one below it is requeued. Before, the batch path
+  /// requeued every message every time, so a batch that always failed was redelivered forever.
+  /// </summary>
+  [Test]
+  public async Task Flush_HandlerThrows_AMessagePastItsDeliveryLimitIsDeadLettered_TheRestRequeuedAsync() {
+    var channel = new RecordingChannel();
+    var logger = new CapturingLogger<RabbitMQTransport>();
+    var transport = await _transportAsync(channel, logger);
+    var (exhausted, exhaustedBody) = RabbitTestWire.ValidWireMessage("exhausted");
+    exhausted.Headers!["x-delivery-count"] = 10L;
+    var (fresh, freshBody) = RabbitTestWire.ValidWireMessage("fresh");
+    fresh.Headers!["x-delivery-count"] = 3L;
+
+    await transport.FlushBatchAsync(
+      [_pending(channel, exhausted, exhaustedBody, 1), _pending(channel, fresh, freshBody, 2)],
+      (_, _) => throw new InvalidOperationException("batch handler boom"),
+      null,
+      QUEUE);
+
+    await Assert.That(channel.NackAttempts).IsEquivalentTo([(1UL, false), (2UL, true)]);
+    await Assert.That(logger.Entries.Any(e =>
+      e.Level == LogLevel.Warning && e.Message.Contains("max delivery attempts", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task Flush_HandlerThrowsWithoutLogger_AMessagePastItsDeliveryLimitIsStillDeadLetteredAsync() {
+    var channel = new RecordingChannel();
+    var transport = await _transportAsync(channel, logger: null);
+    var (props, body) = RabbitTestWire.ValidWireMessage("exhausted");
+    props.Headers!["x-delivery-count"] = 12L;
+
+    await transport.FlushBatchAsync(
+      [_pending(channel, props, body, 4)],
+      (_, _) => throw new InvalidOperationException("batch handler boom"),
+      null,
+      QUEUE);
+
+    await Assert.That(channel.NackAttempts).IsEquivalentTo([(4UL, false)]);
+  }
+
+  [Test]
+  public async Task Flush_HandlerThrows_ARedeliveredMessageWithoutACountIsRequeuedAsync() {
+    var channel = new RecordingChannel();
+    var transport = await _transportAsync(channel, logger: null);
+    var (props, body) = RabbitTestWire.ValidWireMessage("redelivered");
+
+    await transport.FlushBatchAsync(
+      [_pending(channel, props, body, 3, redelivered: true)],
+      (_, _) => throw new InvalidOperationException("batch handler boom"),
+      null,
+      QUEUE);
+
+    await Assert.That(channel.NackAttempts).IsEquivalentTo([(3UL, true)])
+      .Because("without a delivery count, a redelivered message counts as its second delivery, below the limit");
+  }
+
   [Test]
   [Arguments(null, "unknown")]
   [Arguments("disposed-1", "disposed-1")]
@@ -195,11 +253,11 @@ public class RabbitMQTransportBatchFlushBranchTests {
   }
 
   private static RabbitMQTransport.PendingRabbitMessage _pending(
-      IChannel channel, IReadOnlyBasicProperties properties, byte[] body, ulong deliveryTag) {
+      IChannel channel, IReadOnlyBasicProperties properties, byte[] body, ulong deliveryTag, bool redelivered = false) {
     var args = new BasicDeliverEventArgs(
       consumerTag: "test-consumer",
       deliveryTag: deliveryTag,
-      redelivered: false,
+      redelivered: redelivered,
       exchange: "test-exchange",
       routingKey: "#",
       properties: properties,

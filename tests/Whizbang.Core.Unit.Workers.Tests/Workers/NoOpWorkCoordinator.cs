@@ -39,10 +39,24 @@ internal class NoOpWorkCoordinator : IWorkCoordinator {
   /// <summary>When set, the next inbox store throws it (once) — a store failure such as a statement timeout.</summary>
   public Exception? FailNextInboxStore { get; set; }
 
+  /// <summary>
+  /// Messages this coordinator refuses to store. A call holding any of them fails whole, as the SQL store does (one
+  /// statement), with the value-too-long error PostgreSQL raises for a type name longer than its column (#2871).
+  /// </summary>
+  public Func<InboxMessage, bool>? RefusesRow { get; init; }
+
+  /// <summary>Every call to StoreInboxMessagesAsync, failed ones included, by its size.</summary>
+  public List<int> StoreInboxAttemptSizes { get; } = [];
+
   public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) {
+    StoreInboxAttemptSizes.Add(messages.Length);
     if (FailNextInboxStore is { } failure) {
       FailNextInboxStore = null;
       throw failure;
+    }
+    if (RefusesRow is { } refuses && messages.Any(refuses)) {
+      throw new InvalidOperationException("Failed executing the inbox store.",
+        FakeDbException.WithSqlState("22001", message: "value too long for type character varying(500)"));
     }
     StoreInboxCallCount++;
     StoreInboxBatchSizes.Add(messages.Length);
