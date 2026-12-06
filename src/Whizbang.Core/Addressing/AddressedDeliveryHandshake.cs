@@ -373,9 +373,14 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
       return;
     }
     var held = _directory.HashOf(serviceName) ?? "none";
-    if (await _redoAsync(serviceName, cancellationToken).ConfigureAwait(false)) {
-      _metrics.CountDrift();
-      LogDrift(_logger, serviceName, keepSetHash, held);
+    try {
+      if (await _redoAsync(serviceName, cancellationToken).ConfigureAwait(false)) {
+        _metrics.CountDrift();
+        LogDrift(_logger, serviceName, keepSetHash, held);
+      }
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      // The checkpoint that carried the hash goes on; the next one asks again once the throttle allows.
+      LogRedoFailed(_logger, ex, serviceName);
     }
   }
 
@@ -662,6 +667,10 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
     Message = "Addressed delivery: {Service} was retired at {RetiredBy}'s request; it is no longer addressed until it says hello again")]
   static partial void LogRetiredByPeer(ILogger logger, string service, string retiredBy);
+
+  [LoggerMessage(EventId = 11, Level = LogLevel.Warning,
+    Message = "Addressed delivery: redoing the exchange with {Service} failed; a later checkpoint asks again")]
+  static partial void LogRedoFailed(ILogger logger, Exception exception, string service);
 
   [LoggerMessage(EventId = 10, Level = LogLevel.Warning,
     Message = "Addressed delivery: reloading the consumer directory after a peer instance's signal failed; the next change reloads it")]
