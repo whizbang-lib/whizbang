@@ -79,15 +79,65 @@ public class MigrationRedefinitionClosureTests {
   // ── extractor: explicit override ────────────────────────────────────────
 
   [Test]
-  public async Task Extract_ObjectsHeader_ReplacesParsingAsync() {
+  public async Task Extract_ObjectsHeader_AddsToWhatTheFileCreatesAsync() {
+    // A header names what parsing cannot see (dynamic SQL built at run time); it never takes away what the file creates.
     var set = MigrationObjectExtractor.Extract("""
       -- Objects: fn_dynamic, wh_dynamic_table
-      DO $$ BEGIN EXECUTE 'CREATE TABLE something_invisible (id INT)'; END $$;
+      DO $$ BEGIN EXECUTE 'CREATE TABLE something_visible (id INT)'; END $$;
       """);
     await Assert.That(set.ExplicitOverride).IsTrue();
-    await Assert.That(set.Objects).Contains("fn_dynamic");
-    await Assert.That(set.Objects).Contains("wh_dynamic_table");
-    await Assert.That(set.Objects.Count).IsEqualTo(2);
+    await Assert.That(set.Objects).IsEquivalentTo(["fn_dynamic", "wh_dynamic_table", "something_visible"]);
+  }
+
+  [Test]
+  public async Task Extract_AnObjectTheFileCreatesAndItsHeaderOmits_IsInTheSetAndTheClosureAsync() {
+    var later = MigrationObjectExtractor.Extract("""
+      -- Objects: fn_declared
+      CREATE OR REPLACE FUNCTION __SCHEMA__.fn_declared() RETURNS INT AS $$ SELECT 1 $$ LANGUAGE sql;
+      CREATE INDEX IF NOT EXISTS idx_omitted ON __SCHEMA__.wh_table (a);
+      CREATE OR REPLACE PROCEDURE "svc".proc_omitted() AS $$ BEGIN END $$ LANGUAGE plpgsql;
+      """);
+    IReadOnlyList<(string Name, IReadOnlyCollection<string> Objects)> chain = [
+      ("010_Earlier", new[] { "idx_omitted" }),
+      ("020_Later", later.Objects),
+    ];
+
+    var closure = MigrationRedefinitionClosure.Expand(chain, ["010_Earlier"]);
+
+    await Assert.That(later.Objects).IsEquivalentTo(["fn_declared", "idx_omitted", "proc_omitted"])
+      .Because("a header can never under-declare: what the file creates is in its set whatever the header names");
+    await Assert.That(closure).Contains("020_Later");
+  }
+
+  [Test]
+  public async Task Extract_ReadsNoNameFromACommentOrAFormatPlaceholderAsync() {
+    var set = MigrationObjectExtractor.Extract("""
+      -- The trigger we create below replaces the one 120 made; drop table if it exists.
+      CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_real (id INT); -- create index above
+      DO $$ BEGIN
+        EXECUTE format('DROP FUNCTION IF EXISTS %s CASCADE', 'x');
+        EXECUTE format('DROP TABLE pg_temp.%I', 'y');
+        EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', 'a', 'b');
+        EXECUTE format('DROP FUNCTION IF EXISTS __SCHEMA__.%I()', 'z');
+      END $$;
+      """);
+
+    await Assert.That(set.Objects).IsEquivalentTo(["wh_real"])
+      .Because("a word in a comment or a schema before a placeholder is no object, and a false name links unrelated files");
+  }
+
+  [Test]
+  public async Task Extract_OfTheShippedMigrations_HasWhatEachCreates_WhereItsHeaderLeftItOutAsync() {
+    var sets = new PostgresMigrationProvider().GetMigrations()
+      .ToDictionary(m => m.Name, m => MigrationObjectExtractor.Extract(m.Sql).Objects);
+    var exclusions = sets.Single(s => s.Key.StartsWith("663_", StringComparison.Ordinal)).Value;
+    var locks = sets.Single(s => s.Key.StartsWith("882_", StringComparison.Ordinal)).Value;
+
+    await Assert.That(exclusions).Contains("idx_integrity_exclusions_origin");
+    await Assert.That(exclusions).Contains("idx_integrity_exclusion_log_logged_at");
+    await Assert.That(locks).Contains("_wh_lock_hold");
+    await Assert.That(locks).Contains("_wh_lock_try_key");
+    await Assert.That(sets.Values.SelectMany(o => o).Intersect(["if", "pg_temp", "__schema__"]).ToList()).IsEmpty();
   }
 
   [Test]
@@ -104,7 +154,7 @@ public class MigrationRedefinitionClosureTests {
       """);
 
     await Assert.That(set.ExplicitOverride).IsTrue();
-    await Assert.That(set.Objects).IsEquivalentTo(["fn_first", "wh_first_table", "fn_wrapped", "wh_wrapped_table", "fn_last"])
+    await Assert.That(set.Objects).IsEquivalentTo(["fn_first", "wh_first_table", "fn_wrapped", "wh_wrapped_table", "fn_last", "something_parsed"])
       .Because("the header continues on each indented comment line after it, and ends at the next header line");
   }
 
