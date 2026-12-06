@@ -6,6 +6,9 @@
 <!-- #2752 (2026-12-02, pre-1.0 break under the owner's standing rule): IMaintenanceStep.RunAsync takes the
      MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
      old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
+<!-- #2850 (2026-12-06, pre-1.0 break under the owner's standing rule): EventEnvelopeJsonbAdapter takes the ProtectedPayloadLeases
+     that resolve a protected payload's subject keys as an optional trailing constructor parameter, so the old
+     constructor is gone. Source compatible; a rebuild picks up the new constructor. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -101,6 +104,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Dapper.Postgres.DapperUnsequencedDigestCompactionStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.EventEnvelopeJsonbAdapter.#ctor(System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.EventEnvelopeJsonbAdapter.#ctor(System.Text.Json.JsonSerializerOptions)</Target>
     <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

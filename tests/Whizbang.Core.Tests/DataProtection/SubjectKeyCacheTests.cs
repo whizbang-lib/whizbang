@@ -30,8 +30,8 @@ public class SubjectKeyCacheTests {
   [Test]
   public async Task Constructor_RefusesMissingDependenciesAsync() {
     var options = Options.Create(new SubjectKeyCacheOptions());
-    await Assert.That(() => new SubjectKeyCache(null!, options, TimeProvider.System)).Throws<ArgumentNullException>();
-    await Assert.That(() => new SubjectKeyCache(new FakeSubjectKeyStore(), null!, TimeProvider.System)).Throws<ArgumentNullException>();
+    await Assert.That(() => new SubjectKeyCache(null!, options, new FakeTimeProvider())).Throws<ArgumentNullException>();
+    await Assert.That(() => new SubjectKeyCache(new FakeSubjectKeyStore(), null!, new FakeTimeProvider())).Throws<ArgumentNullException>();
     await Assert.That(() => new SubjectKeyCache(new FakeSubjectKeyStore(), options, null!)).Throws<ArgumentNullException>();
   }
 

@@ -121,7 +121,7 @@ public class ProtectedTypesTests {
       .IsEquivalentTo([payee]);
     await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(payee, MessageId.From(payee), null, null)))
       .IsEquivalentTo([payee]);
-    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(null, default(MessageId), null, null))).IsNull();
+    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(null, default, null, null))).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdsOf(new NotProtected(payee))).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdsOf((object?)null)).IsNull();
   }

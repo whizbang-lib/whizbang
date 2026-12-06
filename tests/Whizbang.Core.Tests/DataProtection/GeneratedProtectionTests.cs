@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Attributes;
@@ -38,7 +39,7 @@ public class GeneratedProtectionTests {
   [Test]
   public async Task TheGeneratedContext_SealsProtectedMembers_AndOpensThemUnderTheLeaseAsync() {
     var store = new FakeSubjectKeyStore();
-    var leases = new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System), new AesGcmFieldCipher());
+    var leases = new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()), new AesGcmFieldCipher());
     var options = JsonContextRegistry.CreateCombinedOptions();
     var typeInfo = options.GetTypeInfo(typeof(GeneratedProtectionRegistered));
 

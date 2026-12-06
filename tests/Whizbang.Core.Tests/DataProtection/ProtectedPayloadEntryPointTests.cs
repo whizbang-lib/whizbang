@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.DataProtection;
@@ -25,7 +26,7 @@ public class ProtectedPayloadEntryPointTests {
 
   private static (ProtectedPayloadLeases Leases, FakeSubjectKeyStore Store) _leases() {
     var store = new FakeSubjectKeyStore();
-    return (new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System), new AesGcmFieldCipher()), store);
+    return (new ProtectedPayloadLeases(new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()), new AesGcmFieldCipher()), store);
   }
 
   [Test]

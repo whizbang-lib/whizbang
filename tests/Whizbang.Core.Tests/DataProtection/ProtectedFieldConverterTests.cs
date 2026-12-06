@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Whizbang.Core.Attributes;
@@ -55,7 +56,7 @@ public class ProtectedFieldConverterTests {
 
   private static async Task<(SubjectKeyCache Cache, FakeSubjectKeyStore Store)> _cacheAsync() {
     var store = new FakeSubjectKeyStore();
-    var cache = new SubjectKeyCache(store, Microsoft.Extensions.Options.Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System);
+    var cache = new SubjectKeyCache(store, Microsoft.Extensions.Options.Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider());
     (await cache.AcquireOrCreateAsync(ProtectedTypes.WriteRefsOf(_customer))).Dispose();
     return (cache, store);
   }

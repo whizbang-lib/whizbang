@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Dapper;
@@ -66,7 +67,7 @@ public class DapperProtectedEventsTests : PostgresTestBase {
       KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
     });
     await keyStore.EnsureSchemaAsync();
-    var cache = new SubjectKeyCache(keyStore, Options.Create(new SubjectKeyCacheOptions()), TimeProvider.System);
+    var cache = new SubjectKeyCache(keyStore, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider());
     var leases = new ProtectedPayloadLeases(cache, new AesGcmFieldCipher());
     var patient = Guid.CreateVersion7();
     var admitted = new DapperProtectedPatientAdmitted(patient, "influenza", "INS-77", "B4");
