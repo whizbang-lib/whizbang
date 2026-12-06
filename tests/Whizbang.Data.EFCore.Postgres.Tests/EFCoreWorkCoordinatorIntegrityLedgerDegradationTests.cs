@@ -191,7 +191,7 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   [Test]
   public async Task IntegrityStampRepairWindows_WithTheLedgerUnavailable_DoesNotThrowAsync() {
     await using var ctx = CreateDbContext();
-    await _dropFunctionAsync("wh_integrity_stamp_repair_windows");
+    await _dropFunctionAsync("wh_integrity_stamp_repair_window_digests");
 
     // Stamping is an optimization: without it the drain derives a coarser range per origin, so
     // the work still happens. Failing the caller would turn a slower repair into no repair.

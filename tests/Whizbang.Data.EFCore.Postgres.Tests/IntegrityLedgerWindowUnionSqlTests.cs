@@ -202,8 +202,8 @@ public partial class IntegrityLedgerWindowUnionSqlTests : EFCoreTestBase {
     await using var cmd = watch.CreateCommand();
     cmd.CommandText = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'";
     cmd.Parameters.Add(new NpgsqlParameter { Value = pid });
-    var deadline = DateTimeOffset.UtcNow + _signalDeadline;
-    while (DateTimeOffset.UtcNow < deadline) {
+    using var deadline = new CancellationTokenSource(_signalDeadline);
+    while (!deadline.IsCancellationRequested) {
       if (running.IsCompleted) {
         await running;
         throw new InvalidOperationException("The statement finished without waiting on the held row; the test's premise is broken.");

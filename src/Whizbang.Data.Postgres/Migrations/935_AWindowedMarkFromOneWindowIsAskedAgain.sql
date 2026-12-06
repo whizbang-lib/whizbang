@@ -24,7 +24,7 @@
 --              still running reaches the corrected functions through the calls it already makes. Bounded by the ledger,
 --              which is capped (090): one pass, touching only the rows it changes.
 --
--- Reversal: reversible (the down file drops the function; re-armed rows stay re-armed, and the marker is kept so a
+-- Reversal: lossy (the down file drops the function; re-armed rows stay re-armed, and the marker is kept so a
 --           later upgrade does not run the correction again)
 -- Dependencies: 028 (wh_settings), 090 (wh_integrity_ledger), 097 (window_from, window_until), 249 (unhealable_at), 320
 --               (answered_at, answer_pending_until), 338 (missing_event_id), 793 (walk_after, walk_request_id), 933

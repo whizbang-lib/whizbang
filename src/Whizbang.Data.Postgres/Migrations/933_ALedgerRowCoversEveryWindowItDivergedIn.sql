@@ -22,13 +22,16 @@
 --                 the comparison that stamped it compared the whole window. NULL when the window joins several
 --                 comparisons, was narrowed by a re-check, or was stamped by a caller that did not say the digest. A
 --                 row with a known window digest can be compared again over its window here (934).
---              2. wh_integrity_stamp_repair_windows: 097's, with the delta. The stamp keeps the union of the row's
---                 window and the stamped one (a row with no window takes the stamped one, as before). Two trailing
---                 parameters with defaults carry each key's origin digest of the stamped window, so a six-argument call
---                 from an older release still resolves and unions. The window digest is recorded when the stamped window
---                 is the whole resulting window, and cleared otherwise, with the named missing event (#2103), which
---                 describes one comparison's window and not a joined one.
---              3. wh_integrity_prove_recheck_window: 907's, with the delta. The rows a slice proves are judged again when
+--              2. wh_integrity_stamp_repair_window_digests (new): the stamp, keeping the union of the row's window and
+--                 the stamped one (a row with no window takes the stamped one, as before), with each key's origin digest
+--                 of the stamped window. The window digest is recorded when the stamped window is the whole resulting
+--                 window, and cleared otherwise, with the named missing event (#2103), which describes one comparison's
+--                 window and not a joined one. A new name rather than new parameters on 097's function: 097 cannot
+--                 change, and its replay under rule 11 would then add a second overload beside this one, which its own
+--                 COMMENT (written without a signature) cannot name.
+--              3. wh_integrity_stamp_repair_windows: 097's signature, now the new stamp with no digests, so an older
+--                 release's call unions too.
+--              4. wh_integrity_prove_recheck_window: 907's, with the delta. The rows a slice proves are judged again when
 --                 the removal or the move reaches them, on their window as it is then: a comparison that widened a row
 --                 after the proof read it (and before the proof locked it) keeps it. A moved row's window digest and
 --                 named missing event are cleared, since they described the window before the move. The matched buckets
@@ -37,12 +40,13 @@
 --
 --              Number 933: 930 is the highest on develop, and 931 and 932 are taken by changes in flight.
 --
--- Reversal: reversible (the down file restores 097's stamp and 907's proof and drops the two columns; a row keeps the
+-- Reversal: lossy (the down file restores 097's stamp and 907's proof and drops the two columns; a row keeps the
 --           window it has, and a later comparison stamps over it as before)
 -- Dependencies: 090 (wh_integrity_ledger), 097 (window_from, window_until, wh_integrity_stamp_repair_windows, copied with
 --               the delta above), 251 (is_deficit), 338 (missing_event_id), 087 (wh_stream_digests), 907
 --               (wh_integrity_prove_recheck_window, copied with the delta above)
--- Objects: wh_integrity_ledger, wh_integrity_stamp_repair_windows, wh_integrity_prove_recheck_window
+-- Objects: wh_integrity_ledger, wh_integrity_stamp_repair_window_digests, wh_integrity_stamp_repair_windows,
+--          wh_integrity_prove_recheck_window
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
@@ -56,9 +60,10 @@ COMMENT ON COLUMN __SCHEMA__.wh_integrity_ledger.window_hi IS
 '933 (#2861): the high half of window_lo''s digest.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- wh_integrity_stamp_repair_windows: 097's, copied with the 933 delta (the window widens; its digest is kept when known).
+-- wh_integrity_stamp_repair_window_digests: the stamp with the window's digests (933: the window widens; its digest is
+-- kept when known).
 -- Exactly one overload per framework function (OverloadGuardsCoverEveryDefinitionSiteTests).
-SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_windows');
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_window_digests');
 
 -- Stamps the compared window [p_window_from, p_window_until) onto the keyed ledger rows: the dispatch context the paced
 -- repair drain sends with. A row that has a window keeps the union of it and the stamped one, so a bucket short in two
@@ -70,15 +75,17 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_windows');
 -- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:Stamp_ABucketThatDivergesInTwoWindows_KeepsOneWindowCoveringBothAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:RecordBundleAnswer_ARedeliveryOfOneWindowsStoredSlice_DoesNotMarkABucketThatDivergedInTwoAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_stamp_repair_windows(
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:Stamp_AWindowThatJoinsTheRowsWindow_ClearsTheNamedEvent_AndAWindowThatContainsItKeepsItsDigestAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorIntegrityLedgerDegradationTests.cs:IntegrityStampRepairWindows_WithTheLedgerUnavailable_DoesNotThrowAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_stamp_repair_window_digests(
   p_origin_service_id UUID,
   p_tenant_scopes     TEXT[],
   p_event_types       TEXT[],
   p_stream_ids        UUID[],
   p_window_from       BIGINT,
   p_window_until      BIGINT,
-  p_origin_los        BIGINT[] DEFAULT NULL,   -- 933 (#2861): the origin's digest of the stamped window, per key
-  p_origin_his        BIGINT[] DEFAULT NULL
+  p_origin_los        BIGINT[],   -- the origin's digest of the stamped window, per key; NULL = not stated
+  p_origin_his        BIGINT[]
 ) RETURNS VOID
 LANGUAGE plpgsql
 AS $$
@@ -112,8 +119,34 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_integrity_stamp_repair_windows(UUID, TEXT[], TEXT[], UUID[], BIGINT, BIGINT, BIGINT[], BIGINT[]) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_stamp_repair_window_digests(UUID, TEXT[], TEXT[], UUID[], BIGINT, BIGINT, BIGINT[], BIGINT[]) IS
 '933 (#2861): stamps the compared [from, until) origin-sequence window onto the keyed ledger rows, keeping the union with the window a row already has, so a bucket short in several windows is asked, marked and healed over all of them; records the origin''s digest of the stamped window (p_origin_los, p_origin_his) when the stamped window is the row''s whole window, and otherwise clears the window digest and the named missing event. 097: the dispatch context the paced repair drain sends with.';
+
+-- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- wh_integrity_stamp_repair_windows: 097's signature, copied with the 933 delta (the window widens), as the stamp above
+-- with no digests, so a release that calls it stamps by the same rule.
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_windows');
+-- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:Stamp_ABucketThatDivergesInTwoWindows_KeepsOneWindowCoveringBothAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:ProveRecheckWindow_AWindowWidenedWhileTheProofWaitsOnTheRow_KeepsTheRowAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_stamp_repair_windows(
+  p_origin_service_id UUID,
+  p_tenant_scopes     TEXT[],
+  p_event_types       TEXT[],
+  p_stream_ids        UUID[],
+  p_window_from       BIGINT,
+  p_window_until      BIGINT
+) RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM __SCHEMA__.wh_integrity_stamp_repair_window_digests(
+    p_origin_service_id, p_tenant_scopes, p_event_types, p_stream_ids, p_window_from, p_window_until, NULL, NULL);
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_stamp_repair_windows(UUID, TEXT[], TEXT[], UUID[], BIGINT, BIGINT) IS
+'933 (#2861): wh_integrity_stamp_repair_window_digests with no digests: the stamped window joins the row''s window (a row with no window takes it), and no window digest is recorded. 097: persists the compared [from, until) origin-sequence window onto the keyed ledger rows, the dispatch context the paced repair drain sends with.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- wh_integrity_prove_recheck_window: 907's, copied with the 933 delta (each row judged as it stands when reached).

@@ -995,7 +995,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>#2861: the same stamp, with each key's origin digest of the window, which the ledger keeps as the row's
-  /// window digest when the window is the row's whole window (migration 933). Best-effort, as the stamp.</remarks>
+  /// window digest when the window is the row's whole window (migration 933, wh_integrity_stamp_repair_window_digests).
+  /// Best-effort, as the stamp.</remarks>
   public Task IntegrityStampRepairWindowDigestsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
       long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
@@ -1014,7 +1015,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     try {
       using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
       var schema = _resolveSchema(typeof(OutboxRecord));
-      var qualified = BuildSchemaQualifiedName(schema, "wh_integrity_stamp_repair_windows");
+      var qualified = BuildSchemaQualifiedName(schema, "wh_integrity_stamp_repair_window_digests");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();

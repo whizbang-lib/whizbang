@@ -7,6 +7,9 @@
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
+-- The digest stamp 933 added goes; 097's six-argument stamp takes its place again.
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_window_digests');
+
 -- wh_integrity_stamp_repair_windows: its last word before 933 (097).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_windows');
 -- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>

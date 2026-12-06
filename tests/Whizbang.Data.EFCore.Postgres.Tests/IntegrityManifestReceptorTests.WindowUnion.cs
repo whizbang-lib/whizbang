@@ -30,7 +30,7 @@ public partial class IntegrityManifestReceptorTests {
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
     var sp = _provider(coordinator, transport, new StreamIntegrityOptions { PublishReportEvents = false }, tracker: tracker);
-    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UtcNow, "origin.requests");
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
 
     await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]) with {
