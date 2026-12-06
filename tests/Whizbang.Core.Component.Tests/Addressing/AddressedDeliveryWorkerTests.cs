@@ -299,6 +299,8 @@ public class AddressedDeliveryWorkerTests {
 
   /// <summary>A store whose rebuild waits until it is canceled.</summary>
   private sealed class BlockingBuildStore(IConsumerDirectoryStore inner) : IConsumerDirectoryStore {
+    private readonly TaskCompletionSource _never = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public TaskCompletionSource Building { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task RegisterInstanceKeepSetAsync(InstanceKeepSet keepSet, CancellationToken cancellationToken) =>
@@ -306,7 +308,8 @@ public class AddressedDeliveryWorkerTests {
 
     public async Task<ServiceKeepSet> BuildServiceKeepSetAsync(string serviceName, TimeSpan shrinkDwell, CancellationToken cancellationToken) {
       Building.TrySetResult();
-      await Task.Delay(Timeout.Infinite, cancellationToken);
+      // Waits on the stop's cancellation signal alone: nothing completes this source, and no timer runs.
+      await _never.Task.WaitAsync(cancellationToken);
       return await inner.BuildServiceKeepSetAsync(serviceName, shrinkDwell, cancellationToken);
     }
 
@@ -535,6 +538,8 @@ public class AddressedDeliveryWorkerTests {
 
   /// <summary>A transport whose subscribe waits until the caller cancels, or fails at once.</summary>
   private class BlockingSubscribeTransport : ITransport {
+    private readonly TaskCompletionSource _never = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public TaskCompletionSource Subscribing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
@@ -546,7 +551,8 @@ public class AddressedDeliveryWorkerTests {
     public virtual async Task<ISubscription> SubscribeBatchAsync(Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler,
         TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) {
       Subscribing.TrySetResult();
-      await Task.Delay(Timeout.Infinite, cancellationToken);
+      // Waits on the stop's cancellation signal alone: nothing completes this source, and no timer runs.
+      await _never.Task.WaitAsync(cancellationToken);
       throw new InvalidOperationException("unreachable");
     }
 
