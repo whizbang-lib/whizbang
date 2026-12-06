@@ -34,7 +34,8 @@ public static class PerspectiveDocumentModels {
     _models[table] = model;
   }
 
-  /// <summary>Every registered table and its model.</summary>
-  public static IReadOnlyList<PerspectiveDocumentModel> Registered =>
+  /// <summary>Every registered table and its model, as a new snapshot on each call.</summary>
+  /// <returns>A snapshot of the registered tables and their models.</returns>
+  public static IReadOnlyList<PerspectiveDocumentModel> GetRegistered() =>
     [.. _models.Select(m => new PerspectiveDocumentModel(m.Key, m.Value))];
 }

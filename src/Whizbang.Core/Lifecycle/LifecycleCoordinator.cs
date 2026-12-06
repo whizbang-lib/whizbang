@@ -263,7 +263,8 @@ public sealed partial class LifecycleCoordinator : ILifecycleCoordinator {
       if (perspectiveState is { HasPartialCompletions: true }) {
         _metrics?.PartialTrackingEnded.Add(1);
         if (_logger.IsEnabled(LogLevel.Debug)) {
-          LogPartialTrackingEnded(_logger, key.EventId, inactivityThreshold, perspectiveState.MissingPerspectives);
+          var missingPerspectives = perspectiveState.GetMissingPerspectives();
+          LogPartialTrackingEnded(_logger, key.EventId, inactivityThreshold, missingPerspectives);
         }
       }
     }
@@ -310,8 +311,8 @@ public sealed partial class LifecycleCoordinator : ILifecycleCoordinator {
     }
 
     /// <summary>The expected perspectives that have not reported, in name order.</summary>
-    public string[] MissingPerspectives {
-      get { lock (_lock) { return [.. _expected.Except(_completed).Order(StringComparer.Ordinal)]; } }
+    public string[] GetMissingPerspectives() {
+      lock (_lock) { return [.. _expected.Except(_completed).Order(StringComparer.Ordinal)]; }
     }
 
     /// <summary>

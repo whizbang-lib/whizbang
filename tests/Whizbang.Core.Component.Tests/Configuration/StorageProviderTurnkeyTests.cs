@@ -51,7 +51,7 @@ public class StorageProviderTurnkeyTests {
     try {
       ServiceRegistrationCallbacks.InvokeStorageProviders(new ServiceCollection());
 
-      await Assert.That(ServiceRegistrationCallbacks.StorageProviders).Contains("test-a").And.Contains("test-b");
+      await Assert.That(ServiceRegistrationCallbacks.GetStorageProviders()).Contains("test-a").And.Contains("test-b");
       await Assert.That(ran.Where(r => r is "a" or "b" or "first a")).IsEquivalentTo(["a", "b"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
         .Because("a package that loads twice registers once, and providers run in name order");
       await Assert.That(() => ServiceRegistrationCallbacks.RegisterStorageProvider(" ", _ => { })).Throws<ArgumentException>();
@@ -65,10 +65,10 @@ public class StorageProviderTurnkeyTests {
   [Test]
   public async Task Reset_ForgetsTheStorageProvidersAsync() {
     ServiceRegistrationCallbacks.RegisterStorageProvider(PROVIDER, _ => { });
-    var others = ServiceRegistrationCallbacks.StorageProviders.Where(p => p != PROVIDER).ToList();
+    var others = ServiceRegistrationCallbacks.GetStorageProviders().Where(p => p != PROVIDER).ToList();
     ServiceRegistrationCallbacks.Reset();
 
-    await Assert.That(ServiceRegistrationCallbacks.StorageProviders).IsEmpty();
+    await Assert.That(ServiceRegistrationCallbacks.GetStorageProviders()).IsEmpty();
     await Assert.That(others).IsEmpty().Because("precondition: no storage package is loaded in this test assembly");
   }
 

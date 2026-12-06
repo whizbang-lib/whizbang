@@ -35,7 +35,7 @@ public class AzureBlobStorageTurnkeyTests {
   [Test]
   public async Task Turnkey_APackageThatIsReferencedAndConfigured_ArchivesAndOffloadsThroughBlob_WithoutACallAsync() {
     // This assembly names no package type before here: the generated module initializer registered it (#2502).
-    await Assert.That(ServiceRegistrationCallbacks.StorageProviders).Contains(AzureBlobArchiveObjectStore.PROVIDER_NAME);
+    await Assert.That(ServiceRegistrationCallbacks.GetStorageProviders()).Contains(AzureBlobArchiveObjectStore.PROVIDER_NAME);
     var services = new ServiceCollection();
     services.AddSingleton(_config(_configured));
     services.AddWhizbang();
@@ -54,7 +54,7 @@ public class AzureBlobStorageTurnkeyTests {
     services.AddWhizbang(o => o.AutoRegisterStorageProviders = false);
     await using var provider = services.BuildServiceProvider();
 
-    await Assert.That(ServiceRegistrationCallbacks.StorageProviders).Contains(AzureBlobArchiveObjectStore.PROVIDER_NAME);
+    await Assert.That(ServiceRegistrationCallbacks.GetStorageProviders()).Contains(AzureBlobArchiveObjectStore.PROVIDER_NAME);
     await Assert.That(provider.GetService<ArchiveObjectStoreSelection>()).IsNull().Because("the driver keeps its table store");
     await Assert.That(provider.GetKeyedService<IMessageBodyStore>("azure-blob")).IsNull();
     await Assert.That(provider.GetService<IOptions<MessageBodyOffloadOptions>>()?.Value.ProviderName).IsNull();
@@ -118,6 +118,6 @@ public class AzureBlobStorageTurnkeyTests {
     AzureBlobStorageTurnkey.Register();
     AzureBlobStorageTurnkey.Register();
 
-    await Assert.That(ServiceRegistrationCallbacks.StorageProviders.Count(p => p == AzureBlobArchiveObjectStore.PROVIDER_NAME)).IsEqualTo(1);
+    await Assert.That(ServiceRegistrationCallbacks.GetStorageProviders().Count(p => p == AzureBlobArchiveObjectStore.PROVIDER_NAME)).IsEqualTo(1);
   }
 }
