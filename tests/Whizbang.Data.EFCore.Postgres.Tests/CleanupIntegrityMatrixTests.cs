@@ -206,18 +206,18 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
       .Because($"[{pair}] a pair whose rules differ compares, reports, requests and redelivers nothing");
     await Assert.That(await h.ConsumerHoldsAsync(control)).IsFalse()
       .Because($"[{pair}] a halted pair leaves even a genuine loss alone until the rules match");
-    var origin = h.OriginGuard.Pairs.Single(p => p.Peer == CONSUMER_NAME);
+    var origin = h.OriginGuard.GetPairs().Single(p => p.Peer == CONSUMER_NAME);
     await Assert.That(origin.Verdict.Reason).IsEqualTo(RulePairHaltReason.TypeRules)
       .Because($"[{pair}] the origin halts the pair for the type whose rules differ");
     await Assert.That(origin.Verdict.DifferingTypes).IsEquivalentTo([RuleTypeName.Of(scenario.RuleChangedType)]);
-    await Assert.That(h.ConsumerGuard.Pairs.Single(p => p.Peer == ORIGIN_NAME).HaltedSince.HasValue).IsTrue()
+    await Assert.That(h.ConsumerGuard.GetPairs().Single(p => p.Peer == ORIGIN_NAME).HaltedSince.HasValue).IsTrue()
       .Because($"[{pair}] the origin answers a halted pair with its own rules, so the consumer halts too");
 
     // The rollout finished: the other side declares the same rule and reconciles its history.
     await scenario.CleanAsync(h, CleanupSide.Both);
     await Assert.That(h.RulesDiffer).IsFalse();
     await _assertAuditConvergesAsync(h, pair, scenario, control, CleanupSide.Both);
-    await Assert.That(h.OriginGuard.Pairs.Single(p => p.Peer == CONSUMER_NAME).HaltedSince.HasValue).IsFalse()
+    await Assert.That(h.OriginGuard.GetPairs().Single(p => p.Peer == CONSUMER_NAME).HaltedSince.HasValue).IsFalse()
       .Because($"[{pair}] the pair resumed on its own");
   }
 

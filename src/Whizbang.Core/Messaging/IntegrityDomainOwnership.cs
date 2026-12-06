@@ -70,10 +70,10 @@ public sealed class IntegrityDomainOwnership {
   }
 
   /// <summary>The domains with exactly one owner, one claim each.</summary>
-  public IReadOnlyList<IntegrityDomainClaim> Owners => [.. _owners.Values];
+  public IReadOnlyList<IntegrityDomainClaim> GetOwners() => [.. _owners.Values];
 
   /// <summary>The domains two or more owners claim; none of them is used.</summary>
-  public IReadOnlyList<string> ConflictedDomains => [.. _conflicted];
+  public IReadOnlyList<string> GetConflictedDomains() => [.. _conflicted];
 
   /// <summary>
   /// The owner of <paramref name="storedEventType"/>: the claim of the most specific domain containing the type's

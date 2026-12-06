@@ -235,7 +235,7 @@ public sealed partial class IntegrityPairGuard {
   }
 
   /// <summary>The pairs seen so far, as last seen.</summary>
-  public IReadOnlyList<IntegrityPairState> Pairs => [.. _pairs.Values];
+  public IReadOnlyList<IntegrityPairState> GetPairs() => [.. _pairs.Values];
 
   /// <summary>
   /// Compares a peer's rules with this service's over the types they share, records the pair's state and reports a

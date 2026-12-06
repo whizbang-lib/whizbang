@@ -110,7 +110,7 @@ public partial class IntegrityPairGuardTests {
 
     await Assert.That(verdict.IsAgreed).IsTrue();
     await Assert.That(log.Entries).IsEmpty();
-    await Assert.That(guard.Pairs.Single().HaltedSince).IsNull();
+    await Assert.That(guard.GetPairs().Single().HaltedSince).IsNull();
   }
 
   private static RuleFingerprint _peerOnRules(int semanticsVersion, int eligibilitySqlVersion) =>
@@ -177,7 +177,7 @@ public partial class IntegrityPairGuardTests {
       .IsEqualTo(1).Because("a long pause is worth one reminder, at Warning");
     await Assert.That(pauseAlerts.GetMeasurementSnapshot().Count).IsEqualTo(1);
     await Assert.That(haltAlerts.GetMeasurementSnapshot()).IsEmpty();
-    await Assert.That(guard.Pairs.Single().Alerted).IsTrue();
+    await Assert.That(guard.GetPairs().Single().Alerted).IsTrue();
   }
 
   [Test]
@@ -194,7 +194,7 @@ public partial class IntegrityPairGuardTests {
     await Assert.That(log.Entries.Count(e => e.Level == LogLevel.Warning)).IsEqualTo(2)
       .Because("a host without metrics still gets the pause and the one reminder, both at Warning");
     await Assert.That(log.Entries.Any(e => e.Level == LogLevel.Critical)).IsFalse();
-    await Assert.That(guard.Pairs.Single().Alerted).IsTrue();
+    await Assert.That(guard.GetPairs().Single().Alerted).IsTrue();
   }
 
   [Test]
@@ -296,7 +296,7 @@ public partial class IntegrityPairGuardTests {
     await Assert.That(resumed.IsAgreed).IsTrue();
     await Assert.That(log.Entries[^1].Level).IsEqualTo(LogLevel.Information);
     await Assert.That(log.Entries[^1].Message).Contains("resumed");
-    await Assert.That(guard.Pairs.Single().HaltedSince).IsNull();
+    await Assert.That(guard.GetPairs().Single().HaltedSince).IsNull();
   }
 
   [Test]
@@ -315,7 +315,7 @@ public partial class IntegrityPairGuardTests {
     await Assert.That(critical.Count).IsEqualTo(1).Because("the alert does not depend on a meter being configured");
     await Assert.That(critical[0].Message).Contains(PEER);
     await Assert.That(alerts.GetMeasurementSnapshot()).IsEmpty().Because("a guard built without metrics records none");
-    await Assert.That(guard.Pairs.Single().Alerted).IsTrue();
+    await Assert.That(guard.GetPairs().Single().Alerted).IsTrue();
   }
 
   [Test]
@@ -369,7 +369,7 @@ public partial class IntegrityPairGuardTests {
 
     await Assert.That(log.Entries.Count(e => e.Level == LogLevel.Error)).IsEqualTo(2)
       .Because("the same reason with another set of differing types is news");
-    await Assert.That(guard.Pairs.Single().Verdict.DifferingTypes).IsEquivalentTo(["Contracts.Other", SHARED]);
+    await Assert.That(guard.GetPairs().Single().Verdict.DifferingTypes).IsEquivalentTo(["Contracts.Other", SHARED]);
   }
 
   /// <summary>#2362: the turnkey worker registration gives every service its catalog rules and a guard over them.</summary>

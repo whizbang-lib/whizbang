@@ -64,8 +64,8 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
 
     await Assert.That(h.Tally().RepairRequests).IsGreaterThan(0).Because("the pair agrees, so the audit compares");
     await Assert.That(await h.ConsumerHoldsAsync(lost)).IsTrue();
-    await Assert.That(h.ConsumerGuard.Pairs.All(p => p.HaltedSince is null)).IsTrue();
-    await Assert.That(h.OriginGuard.Pairs.All(p => p.HaltedSince is null)).IsTrue();
+    await Assert.That(h.ConsumerGuard.GetPairs().All(p => p.HaltedSince is null)).IsTrue();
+    await Assert.That(h.OriginGuard.GetPairs().All(p => p.HaltedSince is null)).IsTrue();
   }
 
   [Test]
@@ -83,11 +83,11 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
     await Assert.That(h.Tally()).IsEqualTo(new TwoServiceTally(0, 0, 0, 0))
       .Because("a halted pair compares, reports, requests and redelivers nothing");
     await Assert.That(await h.ConsumerHoldsAsync(lost)).IsFalse();
-    var origin = h.OriginGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
+    var origin = h.OriginGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
     await Assert.That(origin.Side).IsEqualTo(IntegrityPairSide.Origin);
     await Assert.That(origin.Verdict.Reason).IsEqualTo(RulePairHaltReason.TypeRules);
     await Assert.That(origin.Verdict.DifferingTypes).IsEquivalentTo([SHARED_NAME]);
-    var consumer = h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
+    var consumer = h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
     await Assert.That(consumer.Verdict.Reason).IsEqualTo(RulePairHaltReason.TypeRules)
       .Because("the origin answers a halted pair with its own rules, so the consumer names the same types");
     await Assert.That(consumer.Verdict.DifferingTypes).IsEquivalentTo([SHARED_NAME]);
@@ -99,7 +99,7 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
 
     await Assert.That(h.Tally().RepairRequests).IsGreaterThan(0);
     await Assert.That(await h.ConsumerHoldsAsync(lost)).IsTrue().Because("the pair resumed on its own and repaired the loss");
-    await Assert.That(h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).HaltedSince).IsNull();
+    await Assert.That(h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).HaltedSince).IsNull();
   }
 
   /// <summary>
@@ -114,14 +114,14 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
       consumerClock: clock, originRules: _sourced(), consumerRules: consumerRules);
     var lost = await _loseOneAsync(h);
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, SHARED);
-    var haltedAt = h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).HaltedSince;
+    var haltedAt = h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).HaltedSince;
     await Assert.That(haltedAt).IsEqualTo(clock.GetUtcNow()).Because("positive control: the pair halted");
 
     clock.Advance(TimeSpan.FromMinutes(90));
     await h.RestartConsumerAsync();
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, SHARED);
 
-    var afterRestart = h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
+    var afterRestart = h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME);
     await Assert.That(afterRestart.HaltedSince).IsEqualTo(haltedAt)
       .Because("the halt began before the restart, and the store kept when");
     await Assert.That(afterRestart.Alerted).IsFalse().Because("90 minutes is under the two-hour threshold");
@@ -129,7 +129,7 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
     clock.Advance(TimeSpan.FromMinutes(31));
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, SHARED);
 
-    await Assert.That(h.ConsumerGuard.Pairs.Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).Alerted).IsTrue()
+    await Assert.That(h.ConsumerGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.ORIGIN_NAME).Alerted).IsTrue()
       .Because("two hours after the halt began, although only 61 minutes after the restart");
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
         "SELECT COUNT(*) FROM wh_integrity_pair_halts WHERE peer = @peer AND alerted_at IS NOT NULL AND resumed_at IS NULL",
@@ -158,7 +158,7 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
     await Assert.That(h.Tally()).IsEqualTo(new TwoServiceTally(0, 0, 0, 0))
       .Because("a consumer on an older release may fold another way, so the origin answers nothing");
     await Assert.That(await h.ConsumerHoldsAsync(lost)).IsFalse();
-    await Assert.That(h.OriginGuard.Pairs.Single().Verdict.Reason).IsEqualTo(RulePairHaltReason.NoFingerprint);
+    await Assert.That(h.OriginGuard.GetPairs().Single().Verdict.Reason).IsEqualTo(RulePairHaltReason.NoFingerprint);
   }
 
   [Test]
@@ -174,7 +174,7 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
     await Assert.That(h.Tally()).IsEqualTo(new TwoServiceTally(0, 0, 0, 0))
       .Because("an origin on an older release may fold another way, so the consumer compares nothing");
     await Assert.That(await h.ConsumerHoldsAsync(lost)).IsFalse();
-    await Assert.That(h.ConsumerGuard.Pairs.Single().Verdict.Reason).IsEqualTo(RulePairHaltReason.NoFingerprint);
+    await Assert.That(h.ConsumerGuard.GetPairs().Single().Verdict.Reason).IsEqualTo(RulePairHaltReason.NoFingerprint);
   }
 
   /// <summary>Owner decision Q3: the fingerprint covers only the types the pair shares.</summary>
@@ -197,6 +197,6 @@ public class TwoServicePairGuardTests : EFCoreTestBase {
       .Because("the audit worker stamps the consumed types only, and they agree: the pair proceeds and repairs");
     await Assert.That(originRules.RulesFor(null).CompareWith(_sourced().RulesFor(null)).Reason)
       .IsEqualTo(RulePairHaltReason.TypeRules).Because("positive control: over every type the two would differ");
-    await Assert.That(h.OriginGuard.Pairs.Single().HaltedSince).IsNull();
+    await Assert.That(h.OriginGuard.GetPairs().Single().HaltedSince).IsNull();
   }
 }

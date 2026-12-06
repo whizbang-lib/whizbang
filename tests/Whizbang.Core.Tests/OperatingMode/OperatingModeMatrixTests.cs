@@ -139,7 +139,7 @@ public class OperatingModeMatrixTests {
     // A mode the declaration leaves out takes the umbrella's outcome there.
     await Assert.That(matrix.Outcome(OperatingModes.STANDBY, "billing.email")).IsEqualTo(Suppress);
     await Assert.That(matrix.Outcome(OperatingModes.NORMAL, "billing.email")).IsEqualTo(Allow);
-    await Assert.That(matrix.Capabilities).Contains("billing.email");
+    await Assert.That(matrix.GetCapabilities()).Contains("billing.email");
     await Assert.That(() => new OperatingCapabilityBuilder().When(" ", Allow)).Throws<ArgumentException>();
   }
 
@@ -181,7 +181,7 @@ public class OperatingModeMatrixTests {
     await Assert.That(matrix.RankOf("DryRun")).IsEqualTo(20);
     await Assert.That(matrix.RankOf("RestrictedEgress")).IsEqualTo(0);
     await Assert.That(matrix.RefusalOf("DryRun")).IsNull();
-    await Assert.That(matrix.SelectableModes).IsEquivalentTo(["Normal", "Isolated", "ReadOnly", "DryRun", "NoBase", "RestrictedEgress"]);
+    await Assert.That(matrix.GetSelectableModes()).IsEquivalentTo(["Normal", "Isolated", "ReadOnly", "DryRun", "NoBase", "RestrictedEgress"]);
   }
 
   [Test]
