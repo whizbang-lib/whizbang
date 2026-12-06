@@ -81,17 +81,17 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   public Task Subscribed => _subscribed.Task;
 
   /// <summary>Raised after every pass, with what it did: the signal a monitor or a test waits on.</summary>
-  public event Action<AddressedDeliveryPass>? Passed;
+  public event Action<AddressedDeliveryPass> Passed = static _ => { };
 
   /// <summary>Raised when the worker has armed its wait (for a change, or a pending shrink): from here, time that passes
   /// counts against it.</summary>
-  public event Action? Waiting;
+  public event Action Waiting = static () => { };
 
   /// <summary>Raised when a change woke the worker and its debounce is armed.</summary>
-  public event Action? Debouncing;
+  public event Action Debouncing = static () => { };
 
   /// <summary>Raised when a pass fails; the worker tries again after the handshake timeout.</summary>
-  public event Action<Exception>? PassFailed;
+  public event Action<Exception> PassFailed = static _ => { };
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -133,11 +133,11 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
           break;
         } catch (Exception ex) {
           LogPassFailed(_logger, ex, _instance.ServiceName);
-          PassFailed?.Invoke(ex);
+          PassFailed(ex);
           timeout = _options.HandshakeTimeout;
         }
         wakes.StartTimeout(timeout);
-        Waiting?.Invoke();
+        Waiting();
         var wake = await wakes.WaitAsync().ConfigureAwait(false);
         if (wake.IsStopped || (wake.Woke(changed) && !await _debounceAsync(stoppingToken).ConfigureAwait(false))) {
           break;
@@ -162,7 +162,7 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
       await _handshake.AnnounceAsync(to: null, cancellationToken).ConfigureAwait(false);
     }
     var pass = new AddressedDeliveryPass(set, announce, _holdsTheRole() ? set.ShrinkDueIn : null);
-    Passed?.Invoke(pass);
+    Passed(pass);
     return pass;
   }
 
@@ -232,7 +232,7 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   private async Task<bool> _debounceAsync(CancellationToken stoppingToken) {
     try {
       var debounce = Task.Delay(_options.ChangeDebounce, _time, stoppingToken);
-      Debouncing?.Invoke();
+      Debouncing();
       await debounce.ConfigureAwait(false);
       return true;
     } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {

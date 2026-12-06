@@ -265,7 +265,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
 
   /// <summary>Raised when a retire call has sent its notice and waits for the confirmations: from here, time that passes
   /// counts against the handshake timeout.</summary>
-  public event Action? RetirementWaiting;
+  public event Action RetirementWaiting = static () => { };
 
   /// <summary>
   /// Records what this instance keeps (when it changed), rebuilds the service's own set and records it as the service's
@@ -407,7 +407,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
         using var wakes = new WakeSet(_time, cancellationToken);
         _ = wakes.Add(retirement.All.Task);
         wakes.StartTimeout(_options.HandshakeTimeout);
-        RetirementWaiting?.Invoke();
+        RetirementWaiting();
         if ((await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
           cancellationToken.ThrowIfCancellationRequested();
         }

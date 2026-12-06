@@ -210,6 +210,10 @@ public class AddressedStampingTransportTests {
     await Assert.That(fullSet.KeepSet.Types).IsEquivalentTo([Wire<AddressedOrderPlaced>(), Wire<AddressedOrderShipped>()]);
     await Assert.That(fullSet.KeepSet.Namespaces).IsEquivalentTo(["archive.ns"]);
     await Assert.That(fullProvider.GetRequiredService<IAddressedDeliveryFleet>()).IsSameReferenceAs(handshake);
+    // The listener resolves over the registered services, or their defaults.
+    await Assert.That(fullProvider.GetRequiredService<AddressedDeliveryWorker>().RunPermit)
+      .IsSameReferenceAs(fullProvider.GetRequiredService<Whizbang.Core.RunControl.WhizbangRunPermit>());
+    await Assert.That(bareProvider.GetRequiredService<AddressedDeliveryWorker>().RunPermit).IsNotNull();
     var hello = inner.Destinations.Single();
     await Assert.That(hello.Address).IsEqualTo(AddressedDeliveryControlTopic.NAME);
     await Assert.That(hello.Metadata![AddressedDeliveryHeaders.BROADCAST].ValueKind).IsEqualTo(JsonValueKind.True);
