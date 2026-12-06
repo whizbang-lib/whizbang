@@ -327,10 +327,14 @@ internal static partial class TransportBatchCollectorLog {
     return exception.GetBaseException();
   }
 
-  /// <summary>The SQLSTATE a database provider published in <see cref="Exception.Data"/>, or null.</summary>
-  /// <remarks>Read from <c>Data</c> as <see cref="TransportBatchFailureClassifier"/> reads it: Core cannot reference the
-  /// provider's exception type.</remarks>
-  public static string? SqlStateOf(Exception exception) => exception.Data["SqlState"] as string;
+  /// <summary>
+  /// The SQLSTATE of a database failure: <see cref="System.Data.Common.DbException.SqlState"/> when the exception is a
+  /// provider's <c>DbException</c>, else what a provider published in <see cref="Exception.Data"/>, else null.
+  /// </summary>
+  /// <remarks>Core cannot reference a provider's exception type, so it reads the provider-neutral base class and, as
+  /// <see cref="TransportBatchFailureClassifier"/> does, <c>Data</c>.</remarks>
+  public static string? SqlStateOf(Exception exception) =>
+    exception is System.Data.Common.DbException { SqlState: { } state } ? state : exception.Data["SqlState"] as string;
 
   [Microsoft.Extensions.Logging.LoggerMessage(
     Level = Microsoft.Extensions.Logging.LogLevel.Warning,

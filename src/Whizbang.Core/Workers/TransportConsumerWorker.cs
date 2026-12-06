@@ -839,7 +839,16 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     _filterInboxMessagesByKnownEventTypes(inboxMessages, discardPolicy);
     if (inboxMessages.Count > 0) {
-      await _storeInboxBatchAsync(inboxMessages, pendingCleanupClaims, scope.ServiceProvider, workCoordinator, cancellationToken);
+      var refused = await _storeInboxBatchAsync(
+        inboxMessages, pendingCleanupClaims, scope.ServiceProvider, workCoordinator, cancellationToken);
+      // #2871: a message the store refused is given dead-letter custody, as an unstorable one is, so the rest of the
+      // delivery is not sent back to the transport for it.
+      foreach (var refusal in refused) {
+        if (!await _giveDeadLetterCustodyAsync(workCoordinator, _unstorable(refusal), destination, cancellationToken)) {
+          uncustodied ??= [];
+          uncustodied.Add(refusal.Message.MessageId);
+        }
+      }
     }
 
     if (uncustodied is not null) {
@@ -856,7 +865,11 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// Stores the batch's inbox rows in one insert, quarantines poison redeliveries, signals the
   /// publisher and fires any active body-offload cleanup once the insert has committed.
   /// </summary>
-  private async Task _storeInboxBatchAsync(
+  /// <returns>
+  /// The messages the store refused because of what they hold (#2871), found only after the one insert failed; the
+  /// rest of the batch is stored. Empty when the insert stored the batch, which is the only path a healthy delivery takes.
+  /// </returns>
+  private async Task<IReadOnlyList<RefusedInboxMessage>> _storeInboxBatchAsync(
       List<InboxMessage> inboxMessages,
       List<Whizbang.Core.Offloads.MessageBodyClaim>? pendingCleanupClaims,
       IServiceProvider scopedProvider,
@@ -878,24 +891,29 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // first-enqueue timestamp — on a session-enabled entity the broker's delivery counter never
     // rises under connection-death lock loss, so MaxDeliveryCount is structurally unreachable.
     // Without a detector nothing changes: same call, same shape, same behavior as before.
+    //
+    // #2871: the batch is still one call. Only when that call fails because of what a message holds is the batch split
+    // to find the message(s) the store refuses (InboxStoreIsolation); the rest is stored and the refused ones returned.
     var poisonDetector = scopedProvider.GetService<Routing.IPoisonMessageDetector>();
-    if (poisonDetector is null) {
-      await workCoordinator.StoreInboxMessagesAsync(
-        [.. inboxMessages],
-        partitionCount: _partitionCount,
-        cancellationToken: cancellationToken);
-    } else {
-      var observations = await workCoordinator.StoreInboxMessagesWithObservationsAsync(
-        [.. inboxMessages],
-        partitionCount: _partitionCount,
-        cancellationToken: cancellationToken);
-      await _quarantinePoisonRedeliveriesAsync(
-        observations, inboxMessages, poisonDetector, scopedProvider, cancellationToken);
+    var partitionCount = _partitionCount;
+    Func<InboxMessage[], CancellationToken, Task<IReadOnlyList<InboxRedeliveryObservation>>> store = poisonDetector is null
+      ? (part, ct) => _storeWithoutObservationsAsync(workCoordinator, part, partitionCount, ct)
+      : (part, ct) => workCoordinator.StoreInboxMessagesWithObservationsAsync(part, partitionCount, ct);
+    var outcome = await InboxStoreIsolation.StoreAsync(store, [.. inboxMessages], cancellationToken);
+    var stored = inboxMessages;
+    if (outcome.Refused.Count > 0) {
+      _reportStoreRefusals(outcome.Refused, inboxMessages.Count);
+      var refusedIds = outcome.Refused.Select(static r => r.Message.MessageId).ToHashSet();
+      stored = [.. inboxMessages.Where(m => !refusedIds.Contains(m.MessageId))];
     }
-    _metrics?.InboxMessagesProcessed.Add(inboxMessages.Count);
+    if (poisonDetector is not null) {
+      await _quarantinePoisonRedeliveriesAsync(
+        outcome.Observations, stored, poisonDetector, scopedProvider, cancellationToken);
+    }
+    _metrics?.InboxMessagesProcessed.Add(stored.Count);
 
     if (_logger.IsEnabled(LogLevel.Debug)) {
-      _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox — ACKing transport", inboxMessages.Count);
+      _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox — ACKing transport", stored.Count);
     }
 
     // Signal the publisher worker to poll immediately so messages are claimed and processed promptly.
@@ -910,6 +928,34 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     if (pendingCleanupClaims is { Count: > 0 }) {
       DetachedWork.Track(_fireActiveCleanupAsync(pendingCleanupClaims, cancellationToken));
     }
+    return outcome.Refused;
+  }
+
+  // The store call when no poison detector reads observations: the same call as ever, with no observation read.
+  private static async Task<IReadOnlyList<InboxRedeliveryObservation>> _storeWithoutObservationsAsync(
+      IWorkCoordinator workCoordinator, InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken) {
+    await workCoordinator.StoreInboxMessagesAsync(messages, partitionCount, cancellationToken);
+    return [];
+  }
+
+  // #2871: counts the refused messages and says once per delivery what the store refused, before each is dead-lettered.
+  private void _reportStoreRefusals(IReadOnlyList<RefusedInboxMessage> refused, int batchSize) {
+    _metrics?.InboxMessagesFailed.Add(refused.Count,
+      new KeyValuePair<string, object?>("reason", nameof(MessageFailureReason.InboxStoreFailed)));
+    var root = TransportBatchCollectorLog.RootCause(refused[0].Error);
+    LogStoreRefusedMessages(_logger, refused[0].Error, refused.Count, batchSize,
+      TypeNameFormatter.ForLog(root.GetType()), TransportBatchCollectorLog.SqlStateOf(root) ?? "none", root.Message);
+  }
+
+  // A refused message in the shape every unstorable message is given custody in: its body, and what the store said.
+  private static UnstorableMessage _unstorable(RefusedInboxMessage refusal) {
+    var root = TransportBatchCollectorLog.RootCause(refusal.Error);
+    var description = $"The inbox store refused the message: {TypeNameFormatter.ForLog(root.GetType())} "
+      + $"(SQLSTATE {TransportBatchCollectorLog.SqlStateOf(root) ?? "none"}): {root.Message}";
+    var message = refusal.Message;
+    return new UnstorableMessage(
+      message.MessageId, message.EnvelopeType, _custodyBody(message.Envelope, message.EnvelopeType, description),
+      MessageFailureReason.InboxStoreFailed, description) { Cause = refusal.Error };
   }
 
   /// <summary>
@@ -1695,6 +1741,15 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <summary>Logs that an unstorable message could not be given dead-letter custody either, so its batch fails.</summary>
   /// <docs>operations/dead-letter-queue/transport-recovery</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:CustodyUnavailable_BatchFailsAfterStoringNeighborsAsync</tests>
+  [LoggerMessage(
+    Level = LogLevel.Warning,
+    Message = "The inbox store refused {RefusedCount} of {BatchSize} message(s) in a delivery because of what they hold "
+            + "({ErrorType}, SQLSTATE {SqlState}: {ErrorMessage}). The rest were stored; each refused message is given "
+            + "dead-letter custody with its body (reason InboxStoreFailed), where recovery stores it again once the cause is fixed."
+  )]
+  private static partial void LogStoreRefusedMessages(
+    ILogger logger, Exception exception, int refusedCount, int batchSize, string errorType, string sqlState, string errorMessage);
+
   [LoggerMessage(
     Level = LogLevel.Critical,
     Message = "Message {MessageId} ({EnvelopeType}) could not be stored in the inbox ({Reason}: {Description}) and dead-letter custody failed too; its batch is failed so the message is not reported handled."

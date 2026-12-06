@@ -722,7 +722,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       // #1976: the batch is requeued for redelivery, so the failed attempt is a Warning.
       _logger?.LogWarning(ex,
         "Error processing batch of {BatchSize} messages from queue {QueueName} — NACKing for redelivery", deserialized.Count, queueName);
-      await _nackFailedBatchAsync(successfulPending);
+      await _nackFailedBatchAsync(successfulPending, ex);
     }
   }
 
@@ -782,12 +782,24 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     }
   }
 
-  /// <summary>Error-path NACK with requeue for each previously successful pending message.
-  /// Channel-closed exceptions are swallowed — RabbitMQ redelivers automatically.</summary>
-  private static async Task _nackFailedBatchAsync(IReadOnlyList<PendingRabbitMessage> successfulPending) {
+  /// <summary>Error-path NACK for each previously successful pending message: requeued for another delivery, or, once
+  /// it has reached <see cref="RabbitMQOptions.MaxDeliveryAttempts"/>, sent to the queue's dead-letter exchange, exactly
+  /// as a single failing message is (#2871). Channel-closed exceptions are swallowed — RabbitMQ redelivers automatically.</summary>
+  private async Task _nackFailedBatchAsync(IReadOnlyList<PendingRabbitMessage> successfulPending, Exception ex) {
     foreach (var pending in successfulPending) {
+      var deliveryCount = _deliveryCount(pending.Args);
+      var exhausted = deliveryCount >= _options.MaxDeliveryAttempts;
+      if (exhausted) {
+        _logger?.LogWarning(
+          ex,
+          "NACK reason: Batch handler exception after max delivery attempts ({DeliveryCount}/{MaxAttempts}) for message {MessageId} from queue {QueueName} - sending to dead letter queue",
+          deliveryCount,
+          _options.MaxDeliveryAttempts,
+          pending.Args.BasicProperties.MessageId ?? UNKNOWN_MESSAGE_ID,
+          pending.QueueName);
+      }
       try {
-        await pending.Channel.BasicNackAsync(pending.Args.DeliveryTag, multiple: false, requeue: true, CancellationToken.None);
+        await pending.Channel.BasicNackAsync(pending.Args.DeliveryTag, multiple: false, requeue: !exhausted, CancellationToken.None);
       } catch (Exception nackEx) when (RabbitMQChannelClosure.IsChannelGone(nackEx)) {
         // Channel closed — message will be redelivered automatically
       }
@@ -1434,6 +1446,18 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   }
 
   /// <summary>
+  /// The deliveries of a message so far: the broker's <c>x-delivery-count</c> header (quorum queues), else 2 for a message
+  /// the broker marks redelivered and 1 for a first delivery. Shared by the single-message and batch failure paths.
+  /// </summary>
+  private static int _deliveryCount(BasicDeliverEventArgs args) {
+    var deliveryCount = args.Redelivered ? 2 : 1;
+    if (args.BasicProperties.Headers?.TryGetValue("x-delivery-count", out var countObj) == true) {
+      deliveryCount = Convert.ToInt32(countObj, CultureInfo.InvariantCulture);
+    }
+    return deliveryCount;
+  }
+
+  /// <summary>
   /// Handles message delivery failure with appropriate nack behavior.
   /// </summary>
   private async Task _handleMessageFailureAsync(
@@ -1451,11 +1475,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       queueName
     );
 
-    // Check delivery count via redelivered flag and custom header
-    var deliveryCount = args.Redelivered ? 2 : 1;
-    if (args.BasicProperties.Headers?.TryGetValue("x-delivery-count", out var countObj) == true) {
-      deliveryCount = Convert.ToInt32(countObj, CultureInfo.InvariantCulture);
-    }
+    var deliveryCount = _deliveryCount(args);
 
     try {
       if (deliveryCount >= _options.MaxDeliveryAttempts) {

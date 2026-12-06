@@ -43,7 +43,8 @@ public class InboxStoreIsolationTests {
 
     await Assert.That(outcome.Refused.Count).IsEqualTo(1);
     await Assert.That(outcome.Refused[0].Message.MessageId).IsEqualTo(messages[5].MessageId);
-    await Assert.That(outcome.Refused[0].Error).IsTypeOf<FakeDbException>();
+    await Assert.That(outcome.Refused[0].Error.InnerException).IsTypeOf<FakeDbException>()
+      .Because("the refusal carries the failure the store raised for the part holding only that message");
     await Assert.That(store.Stored).IsEquivalentTo(
       messages.Where((_, i) => i != 5).Select(m => m.MessageId).ToArray(), CollectionOrdering.Matching)
       .Because("the parts are stored in the delivery's order, so a stream's messages keep their arrival order");

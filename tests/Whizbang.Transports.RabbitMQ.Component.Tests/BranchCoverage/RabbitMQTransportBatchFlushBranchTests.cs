@@ -90,6 +90,26 @@ public class RabbitMQTransportBatchFlushBranchTests {
   }
 
   [Test]
+  public async Task Flush_HandlerThrows_AnExhaustedMessageWithoutAnIdIsLoggedAsUnknownAsync() {
+    var channel = new RecordingChannel();
+    var logger = new CapturingLogger<RabbitMQTransport>();
+    var transport = await _transportAsync(channel, logger);
+    var (props, body) = RabbitTestWire.ValidWireMessage("no-id");
+    props.Headers!["x-delivery-count"] = 10L;
+    props.MessageId = null;
+
+    await transport.FlushBatchAsync(
+      [_pending(channel, props, body, 5)],
+      (_, _) => throw new InvalidOperationException("batch handler boom"),
+      null,
+      QUEUE);
+
+    await Assert.That(channel.NackAttempts).IsEquivalentTo([(5UL, false)]);
+    await Assert.That(logger.Entries.Any(e =>
+      e.Level == LogLevel.Warning && e.Message.Contains("for message unknown", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
   public async Task Flush_HandlerThrowsWithoutLogger_AMessagePastItsDeliveryLimitIsStillDeadLetteredAsync() {
     var channel = new RecordingChannel();
     var transport = await _transportAsync(channel, logger: null);
