@@ -157,15 +157,61 @@ public class ProtectedFieldConverterTests {
     await Assert.That(() => _write(lease, _customer with { CustomerId = Guid.Empty })).Throws<ProtectedDataException>();
   }
 
+  private static readonly JsonSerializerOptions _strayOptions = new() {
+    TypeInfoResolver = new DefaultJsonTypeInfoResolver {
+      Modifiers = {
+        static info => {
+          if (info.Type == typeof(Customer)) {
+            info.OnSerializing = SubjectKeyLeaseScope.EnterObject;
+            info.OnSerialized = SubjectKeyLeaseScope.ExitObject;
+            // A member whose subject index names no subject: a declaration the analyzer refuses, its error suppressed.
+            info.Properties.First(p => p.Name == "Name").CustomConverter = new ProtectedFieldConverter<string?>(
+              _name with { SubjectIndex = 4 }, (JsonTypeInfo<string?>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string)));
+          }
+        },
+      },
+    },
+  };
+
+  private static readonly JsonSerializerOptions _looseStringOptions = new() {
+    Converters = {
+      new ProtectedFieldConverter<string?>(_name, (JsonTypeInfo<string?>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string))),
+    },
+  };
+
+  private static readonly JsonSerializerOptions _dictionaryOptions = new() {
+    Converters = {
+      new ProtectedFieldConverter<Dictionary<string, string>>(_name,
+        (JsonTypeInfo<Dictionary<string, string>>)JsonSerializerOptions.Default.GetTypeInfo(typeof(Dictionary<string, string>))),
+    },
+  };
+
+  [Test]
+  public async Task Write_AMemberWhoseSubjectIndexNamesNoSubject_ThrowsAsync() {
+    var (cache, _) = await _cacheAsync();
+    await using var lease = await cache.AcquireAsync(ProtectedTypes.WriteRefsOf(_customer));
+
+    await Assert.That(() => {
+      using (SubjectKeyLeaseScope.Enter(lease, new AesGcmFieldCipher())) {
+        JsonSerializer.Serialize(_customer, _strayOptions);
+      }
+    }).Throws<ProtectedDataException>().WithMessageContaining("Name");
+  }
+
   [Test]
   public async Task Write_AMemberOutsideItsObject_ThrowsAsync() {
     var (cache, _) = await _cacheAsync();
     await using var lease = await cache.AcquireAsync(ProtectedTypes.WriteRefsOf(_customer));
-    var converter = new ProtectedFieldConverter<string?>(_name, (JsonTypeInfo<string?>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string)));
-    var options = new JsonSerializerOptions { Converters = { converter } };
+    var options = _looseStringOptions;
 
     await Assert.That(() => {
       using (SubjectKeyLeaseScope.Enter(lease, new AesGcmFieldCipher())) {
+        JsonSerializer.Serialize<string?>("loose", options);
+      }
+    }).Throws<ProtectedDataException>();
+    await Assert.That(() => {
+      using (SubjectKeyLeaseScope.Enter(lease, new AesGcmFieldCipher())) {
+        SubjectKeyLeaseScope.EnterObject(new Holder(null, null));   // an object no registration names subjects for
         JsonSerializer.Serialize<string?>("loose", options);
       }
     }).Throws<ProtectedDataException>();
@@ -202,9 +248,7 @@ public class ProtectedFieldConverterTests {
   public async Task Read_AnObjectThatIsNotAnEnvelope_IsReadAsPlaintextAsync() {
     var (cache, _) = await _cacheAsync();
     await using var lease = await cache.AcquireAsync([]);
-    var converter = new ProtectedFieldConverter<Dictionary<string, string>>(_name,
-      (JsonTypeInfo<Dictionary<string, string>>)JsonSerializerOptions.Default.GetTypeInfo(typeof(Dictionary<string, string>)));
-    var options = new JsonSerializerOptions { Converters = { converter } };
+    var options = _dictionaryOptions;
 
     Dictionary<string, string>? read;
     using (SubjectKeyLeaseScope.Enter(lease, new AesGcmFieldCipher())) {

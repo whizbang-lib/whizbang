@@ -20,7 +20,18 @@ public sealed class SubjectKey {
   /// <param name="material">The key material, <see cref="KEY_BYTES"/> long.</param>
   /// <exception cref="ArgumentException">The id is empty, the version below 1 or the material the wrong length.</exception>
   public SubjectKey(Guid dekId, int version, ReadOnlyMemory<byte> material) {
-    throw new NotImplementedException();
+    if (dekId == Guid.Empty) {
+      throw new ArgumentException("A subject key needs an id.", nameof(dekId));
+    }
+    if (version < 1) {
+      throw new ArgumentException("A subject key's version is at least 1.", nameof(version));
+    }
+    if (material.Length != KEY_BYTES) {
+      throw new ArgumentException($"A subject key is {KEY_BYTES} bytes.", nameof(material));
+    }
+    DekId = dekId;
+    Version = version;
+    Material = material.ToArray();
   }
 
   /// <summary>The key's stable, opaque id.</summary>
@@ -34,5 +45,6 @@ public sealed class SubjectKey {
 
   /// <summary>Creates a new random key with a new id, at version 1.</summary>
   /// <returns>The key.</returns>
-  public static SubjectKey CreateRandom() => throw new NotImplementedException();
+  public static SubjectKey CreateRandom() =>
+    new(Whizbang.Core.ValueObjects.TrackedGuid.New(), 1, System.Security.Cryptography.RandomNumberGenerator.GetBytes(KEY_BYTES));
 }

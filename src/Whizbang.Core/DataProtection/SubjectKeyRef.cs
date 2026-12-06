@@ -17,7 +17,10 @@ public readonly record struct SubjectKeyRef {
   /// <param name="purpose">The purpose, or <see langword="null"/> (or empty) for the class's default key.</param>
   /// <exception cref="ArgumentException"><paramref name="dataClass"/> is null or empty.</exception>
   public SubjectKeyRef(Guid subject, string dataClass, string? purpose = null) {
-    throw new NotImplementedException();
+    ArgumentException.ThrowIfNullOrEmpty(dataClass);
+    Subject = subject;
+    DataClass = dataClass;
+    Purpose = string.IsNullOrEmpty(purpose) ? null : purpose;
   }
 
   /// <summary>The subject the key belongs to.</summary>

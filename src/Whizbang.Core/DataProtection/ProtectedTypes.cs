@@ -1,8 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text.Json;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Core.DataProtection;
 
@@ -26,49 +28,67 @@ public sealed record ProtectedMember(string Name, string DataClass, string? Purp
 /// <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedTypesTests.cs</tests>
 public static class ProtectedTypes {
+  private sealed record Registration(
+    Type Type, Func<object, Guid?[]> ReadSubjects, string[] SubjectJsonNames, ProtectedMember[] Members,
+    (string DataClass, string? Purpose)[] Slices);
+
+  private static readonly ConcurrentDictionary<Type, Registration> _byType = new();
+  private static readonly ConcurrentDictionary<string, Registration> _byName = new(StringComparer.Ordinal);
+
   /// <summary>Registers a protected type. Called by generated code; the first registration of a type is kept.</summary>
   /// <param name="type">The message type.</param>
   /// <param name="subjectIdsOf">Reads the type's subject ids, one per subject id member in declaration order (null when unset).</param>
   /// <param name="subjectJsonNames">The JSON names the subject id members are written under, in the same order.</param>
   /// <param name="members">The protected members.</param>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public static void Register(Type type, Func<object, Guid?[]> subjectIdsOf, string[] subjectJsonNames, ProtectedMember[] members) =>
-    throw new NotImplementedException();
+  public static void Register(Type type, Func<object, Guid?[]> subjectIdsOf, string[] subjectJsonNames, ProtectedMember[] members) {
+    ArgumentNullException.ThrowIfNull(type);
+    ArgumentNullException.ThrowIfNull(subjectIdsOf);
+    ArgumentNullException.ThrowIfNull(subjectJsonNames);
+    ArgumentNullException.ThrowIfNull(members);
+    var slices = members.Select(static m => (m.DataClass, string.IsNullOrEmpty(m.Purpose) ? null : m.Purpose)).Distinct().ToArray();
+    var registration = new Registration(type, subjectIdsOf, subjectJsonNames, members, slices);
+    if (_byType.TryAdd(type, registration)) {
+      _byName.TryAdd(TypeNameFormatter.FormatClrTypeName(type), registration);
+    }
+  }
 
   /// <summary>Whether any protected type is registered in this process.</summary>
-  public static bool Any => throw new NotImplementedException();
+  public static bool Any => !_byType.IsEmpty;
 
   /// <summary>Whether <paramref name="type"/> has protected members.</summary>
   /// <param name="type">The type.</param>
   /// <returns>Whether it is registered as protected.</returns>
-  public static bool IsProtected(Type type) => throw new NotImplementedException();
+  public static bool IsProtected(Type type) {
+    ArgumentNullException.ThrowIfNull(type);
+    return _byType.ContainsKey(type);
+  }
 
   /// <summary>Every registered protected type, as a snapshot.</summary>
   /// <returns>The types.</returns>
-  public static IReadOnlyList<Type> Types() => throw new NotImplementedException();
+  public static IReadOnlyList<Type> Types() => [.. _byType.Keys];
 
   /// <summary>The protected members of <paramref name="type"/>, empty when it has none.</summary>
   /// <param name="type">The type.</param>
   /// <returns>The members.</returns>
-  public static IReadOnlyList<ProtectedMember> MembersOf(Type type) => throw new NotImplementedException();
+  public static IReadOnlyList<ProtectedMember> MembersOf(Type type) {
+    ArgumentNullException.ThrowIfNull(type);
+    return _byType.TryGetValue(type, out var registration) ? registration.Members : [];
+  }
 
-  /// <summary>A subject id member's value as a subject id: <see langword="null"/> for an unset or empty id.</summary>
+  /// <summary>
+  /// A subject id member's value as a subject id: a <see cref="Guid"/>, a nullable one or a Whizbang id; <see langword="null"/>
+  /// for an unset or empty id, and for any other type (which the analyzer refuses, WHIZ148).
+  /// </summary>
+  /// <typeparam name="T">The member's type.</typeparam>
   /// <param name="value">The value.</param>
   /// <returns>The subject id, or <see langword="null"/>.</returns>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public static Guid? SubjectIdOf(Guid value) => throw new NotImplementedException();
-
-  /// <summary>A subject id member's value as a subject id: <see langword="null"/> for an unset or empty id.</summary>
-  /// <param name="value">The value.</param>
-  /// <returns>The subject id, or <see langword="null"/>.</returns>
-  [EditorBrowsable(EditorBrowsableState.Never)]
-  public static Guid? SubjectIdOf(Guid? value) => throw new NotImplementedException();
-
-  /// <summary>A subject id member's value as a subject id: <see langword="null"/> for an unset or empty id.</summary>
-  /// <param name="value">The value.</param>
-  /// <returns>The subject id, or <see langword="null"/>.</returns>
-  [EditorBrowsable(EditorBrowsableState.Never)]
-  public static Guid? SubjectIdOf(IWhizbangId? value) => throw new NotImplementedException();
+  public static Guid? SubjectIdOf<T>(T value) => value switch {
+    Guid id when id != Guid.Empty => id,
+    IWhizbangId id when id.ToGuid() != Guid.Empty => id.ToGuid(),
+    _ => null,
+  };
 
   /// <summary>
   /// The distinct subject ids <paramref name="payload"/> is tagged with (stamped in its metadata and stored in
@@ -76,7 +96,10 @@ public static class ProtectedTypes {
   /// </summary>
   /// <param name="payload">A typed payload.</param>
   /// <returns>The subject ids, or <see langword="null"/>.</returns>
-  public static List<Guid>? SubjectIdsOf(object? payload) => throw new NotImplementedException();
+  public static List<Guid>? SubjectIdsOf(object? payload) =>
+    payload is not null && _byType.TryGetValue(payload.GetType(), out var registration)
+      ? _distinct(registration.ReadSubjects(payload))
+      : null;
 
   /// <summary>
   /// The distinct subject ids a received or stored payload is tagged with: a <see cref="JsonElement"/> payload's type is found
@@ -85,27 +108,92 @@ public static class ProtectedTypes {
   /// <param name="payload">The payload, typed or a <see cref="JsonElement"/>.</param>
   /// <param name="wireTypeName">The payload's type name as the transport carried it.</param>
   /// <returns>The subject ids, or <see langword="null"/>.</returns>
-  public static List<Guid>? SubjectIdsOf(object? payload, string? wireTypeName) => throw new NotImplementedException();
+  public static List<Guid>? SubjectIdsOf(object? payload, string? wireTypeName) {
+    if (payload is not JsonElement json) {
+      return SubjectIdsOf(payload);
+    }
+    return EventFlagsDeriver.ToClrTypeName(wireTypeName) is { } clrTypeName && _byName.TryGetValue(clrTypeName, out var registration)
+      ? _distinct(_jsonSubjects(registration, json))
+      : null;
+  }
 
   /// <summary>The subject ids of a stored payload of <paramref name="type"/>, read from its JSON.</summary>
   /// <param name="type">The payload's type.</param>
   /// <param name="payload">The payload as JSON.</param>
   /// <returns>The distinct subject ids found, empty when none.</returns>
-  public static IReadOnlyList<Guid> SubjectIdsOf(Type type, JsonElement payload) => throw new NotImplementedException();
+  public static IReadOnlyList<Guid> SubjectIdsOf(Type type, JsonElement payload) =>
+    _byType.TryGetValue(type, out var registration) ? _distinct(_jsonSubjects(registration, payload)) ?? [] : [];
 
   /// <summary>The keys writing <paramref name="payload"/> needs: each protected member's (subject, class, purpose).</summary>
   /// <param name="payload">A typed payload of a protected type.</param>
   /// <returns>The distinct key references, empty for a type that is not protected.</returns>
   /// <exception cref="ProtectedDataException">A protected member's subject id is unset.</exception>
-  public static IReadOnlyList<SubjectKeyRef> WriteRefsOf(object payload) => throw new NotImplementedException();
+  public static IReadOnlyList<SubjectKeyRef> WriteRefsOf(object payload) {
+    ArgumentNullException.ThrowIfNull(payload);
+    if (!_byType.TryGetValue(payload.GetType(), out var registration)) {
+      return [];
+    }
+    var subjects = registration.ReadSubjects(payload);
+    var refs = new HashSet<SubjectKeyRef>();
+    foreach (var member in registration.Members) {
+      var subject = SubjectAt(subjects, member.SubjectIndex) ?? throw SubjectMissing(payload.GetType(), member.Name);
+      refs.Add(new SubjectKeyRef(subject, member.DataClass, member.Purpose));
+    }
+    return [.. refs];
+  }
 
   /// <summary>The keys reading a payload of <paramref name="type"/> tagged with <paramref name="subjectIds"/> may need.</summary>
   /// <param name="type">The payload's type.</param>
   /// <param name="subjectIds">The subject ids the payload names.</param>
   /// <returns>Every subject crossed with every (class, purpose) the type declares; empty for a type that is not protected.</returns>
-  public static IReadOnlyList<SubjectKeyRef> ReadRefsFor(Type type, IReadOnlyCollection<Guid> subjectIds) =>
-    throw new NotImplementedException();
+  public static IReadOnlyList<SubjectKeyRef> ReadRefsFor(Type type, IReadOnlyCollection<Guid> subjectIds) {
+    if (!_byType.TryGetValue(type, out var registration)) {
+      return [];
+    }
+    List<SubjectKeyRef> refs = [];
+    foreach (var subject in subjectIds) {
+      foreach (var (dataClass, purpose) in registration.Slices) {
+        refs.Add(new SubjectKeyRef(subject, dataClass, purpose));
+      }
+    }
+    return refs;
+  }
 
   /// <summary>The subject id of each subject id member of <paramref name="payload"/>, in declaration order.</summary>
-  internal static Guid?[] SubjectSlotsOf(object payload) => throw new NotImplementedException();
+  internal static Guid?[]? SubjectSlotsOf(object payload) =>
+    _byType.TryGetValue(payload.GetType(), out var registration) ? registration.ReadSubjects(payload) : null;
+
+  /// <summary>
+  /// The subject at <paramref name="index"/>, or <see langword="null"/> when it is unset or the index names no subject (a
+  /// declaration the analyzer refuses, WHIZ133 or WHIZ146, whose error was suppressed).
+  /// </summary>
+  internal static Guid? SubjectAt(Guid?[] subjects, int index) =>
+    index >= 0 && index < subjects.Length ? subjects[index] : null;
+
+  /// <summary>The exception for a protected member whose subject is unset.</summary>
+  internal static ProtectedDataException SubjectMissing(Type type, string member) =>
+    new($"{TypeNameFormatter.DisplayName(type)}.{member} is protected, but its subject id is not set: a protected value is "
+      + "sealed under its subject's key, so the subject id must be set before the message is sent or stored.");
+
+  private static IEnumerable<Guid?> _jsonSubjects(Registration registration, JsonElement payload) {
+    if (payload.ValueKind != JsonValueKind.Object) {
+      yield break;
+    }
+    foreach (var name in registration.SubjectJsonNames) {
+      yield return payload.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        && value.TryGetGuid(out var id)
+        ? SubjectIdOf(id)
+        : null;
+    }
+  }
+
+  private static List<Guid>? _distinct(IEnumerable<Guid?> ids) {
+    List<Guid>? distinct = null;
+    foreach (var id in ids) {
+      if (id is { } subject && !(distinct ??= []).Contains(subject)) {
+        distinct.Add(subject);
+      }
+    }
+    return distinct;
+  }
 }

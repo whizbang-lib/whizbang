@@ -78,6 +78,27 @@ public class SubjectKeyRefTests {
   }
 
   [Test]
+  public async Task ProtectedAttribute_KeepsItsClassPurposeAndSubjectAsync() {
+    var attribute = new ProtectedAttribute(DataClass.Health, "Research") { Subject = "PatientId" };
+    var plain = new ProtectedAttribute(DataClass.Financial);
+
+    await Assert.That(attribute.DataClass).IsEqualTo(DataClass.Health);
+    await Assert.That(attribute.Purpose).IsEqualTo("Research");
+    await Assert.That(attribute.Subject).IsEqualTo("PatientId");
+    await Assert.That(plain.Purpose).IsNull();
+    await Assert.That(plain.Subject).IsNull();
+  }
+
+  [Test]
+  public async Task ProtectedDataException_CarriesItsMessageAndCauseAsync() {
+    var cause = new InvalidOperationException("cause");
+
+    await Assert.That(new ProtectedDataException().Message).IsNotNull();
+    await Assert.That(new ProtectedDataException("why").Message).IsEqualTo("why");
+    await Assert.That(new ProtectedDataException("why", cause).InnerException).IsSameReferenceAs(cause);
+  }
+
+  [Test]
   public async Task CreateRandom_MakesIndependentKeysAtVersionOneAsync() {
     var first = SubjectKey.CreateRandom();
     var second = SubjectKey.CreateRandom();

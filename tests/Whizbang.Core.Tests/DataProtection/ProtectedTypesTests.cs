@@ -17,6 +17,8 @@ public class ProtectedTypesTests {
 
   internal sealed record NotProtected(Guid Id);
 
+  internal sealed record UnknownSubject(Guid Id, string? Secret);
+
   static ProtectedTypesTests() {
     ProtectedTypes.Register(typeof(OneSubject),
       static p => [ProtectedTypes.SubjectIdOf(((OneSubject)p).CustomerId)],
@@ -33,6 +35,8 @@ public class ProtectedTypesTests {
         new ProtectedMember("PayerName", DataClass.PersonalData, null, 0),
         new ProtectedMember("PayeeName", DataClass.PersonalData, null, 1),
       ]);
+    // As the generator registers a declaration the analyzer refuses (WHIZ133, WHIZ146): the member's subject is unknown.
+    ProtectedTypes.Register(typeof(UnknownSubject), static _ => [], [], [new ProtectedMember("Secret", DataClass.Other, null, -1)]);
   }
 
   private static string _wireName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
@@ -69,7 +73,9 @@ public class ProtectedTypesTests {
     await Assert.That(ProtectedTypes.SubjectIdOf((Guid?)id)).IsEqualTo(id);
     await Assert.That(ProtectedTypes.SubjectIdOf((Guid?)null)).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdOf(MessageId.From(id))).IsEqualTo(id);
+    await Assert.That(ProtectedTypes.SubjectIdOf(default(MessageId))).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdOf((IWhizbangId?)null)).IsNull();
+    await Assert.That(ProtectedTypes.SubjectIdOf("not an id")).IsNull();
   }
 
   [Test]
@@ -103,17 +109,19 @@ public class ProtectedTypesTests {
     await Assert.That(() => ProtectedTypes.WriteRefsOf(payload)).Throws<ProtectedDataException>()
       .WithMessageContaining("PayerName");
     await Assert.That(() => ProtectedTypes.WriteRefsOf(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => ProtectedTypes.WriteRefsOf(new UnknownSubject(Guid.CreateVersion7(), "s")))
+      .Throws<ProtectedDataException>().WithMessageContaining("Secret");
   }
 
   [Test]
   public async Task SubjectIdsOf_ATypedPayload_IsItsDistinctSetSubjects_OrNoneAsync() {
     var payee = Guid.CreateVersion7();
 
-    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(null, MessageId.From(payee), null, null))!)
+    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(null, MessageId.From(payee), null, null)))
       .IsEquivalentTo([payee]);
-    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(payee, MessageId.From(payee), null, null))!)
+    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(payee, MessageId.From(payee), null, null)))
       .IsEquivalentTo([payee]);
-    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(null, MessageId.From(Guid.Empty), null, null))).IsNull();
+    await Assert.That(ProtectedTypes.SubjectIdsOf(new TwoSubjects(null, default(MessageId), null, null))).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdsOf(new NotProtected(payee))).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdsOf((object?)null)).IsNull();
   }
@@ -122,11 +130,11 @@ public class ProtectedTypesTests {
   public async Task SubjectIdsOf_AReceivedJsonPayload_ReadsTheIdsByTheirJsonNamesAsync() {
     var payer = Guid.CreateVersion7();
     var payee = Guid.CreateVersion7();
-    var json = JsonDocument.Parse($$"""{"PayerId":"{{payer}}","PayeeId":"{{payee}}","PayerName":{"dek":"x"}}""").RootElement;
+    var json = JsonElement.Parse($$"""{"PayerId":"{{payer}}","PayeeId":"{{payee}}","PayerName":"x"}""");
 
     var ids = ProtectedTypes.SubjectIdsOf(json, _wireName(typeof(TwoSubjects)));
 
-    await Assert.That(ids!).IsEquivalentTo([payer, payee]);
+    await Assert.That(ids).IsEquivalentTo([payer, payee]);
     await Assert.That(ProtectedTypes.SubjectIdsOf(json, _wireName(typeof(NotProtected)))).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdsOf(json, null)).IsNull();
     await Assert.That(ProtectedTypes.SubjectIdsOf((object)new NotProtected(payer), _wireName(typeof(NotProtected)))).IsNull();
@@ -135,11 +143,11 @@ public class ProtectedTypesTests {
   [Test]
   public async Task SubjectIdsOf_StoredJson_SkipsAbsentNullEmptyAndUnreadableIdsAsync() {
     var payer = Guid.CreateVersion7();
-    var absent = JsonDocument.Parse("""{"PayerName":"x"}""").RootElement;
-    var unreadable = JsonDocument.Parse($$"""{"PayerId":"not-a-guid","PayeeId":{{42}}}""").RootElement;
-    var empty = JsonDocument.Parse($$"""{"PayerId":"{{Guid.Empty}}","PayeeId":null}""").RootElement;
-    var present = JsonDocument.Parse($$"""{"PayerId":"{{payer}}"}""").RootElement;
-    var notAnObject = JsonDocument.Parse("[1]").RootElement;
+    var absent = JsonElement.Parse("""{"PayerName":"x"}""");
+    var unreadable = JsonElement.Parse("""{"PayerId":"not-a-guid","PayeeId":42}""");
+    var empty = JsonElement.Parse($$"""{"PayerId":"{{Guid.Empty}}","PayeeId":null}""");
+    var present = JsonElement.Parse($$"""{"PayerId":"{{payer}}"}""");
+    var notAnObject = JsonElement.Parse("[1]");
 
     await Assert.That(ProtectedTypes.SubjectIdsOf(typeof(TwoSubjects), absent).Count).IsEqualTo(0);
     await Assert.That(ProtectedTypes.SubjectIdsOf(typeof(TwoSubjects), unreadable).Count).IsEqualTo(0);

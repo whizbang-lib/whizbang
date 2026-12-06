@@ -76,10 +76,10 @@ public class ProtectedPayloadLeasesTests {
     var first = Guid.CreateVersion7();
     var second = Guid.CreateVersion7();
     var batch = new (Type?, JsonElement)[] {
-      (typeof(Patient), JsonDocument.Parse($$"""{"PatientId":"{{first}}"}""").RootElement),
-      (typeof(Patient), JsonDocument.Parse($$"""{"PatientId":"{{second}}"}""").RootElement),
-      (typeof(Plain), JsonDocument.Parse("{}").RootElement),
-      (null, JsonDocument.Parse("{}").RootElement),
+      (typeof(Patient), JsonElement.Parse($$"""{"PatientId":"{{first}}"}""")),
+      (typeof(Patient), JsonElement.Parse($$"""{"PatientId":"{{second}}"}""")),
+      (typeof(Plain), JsonElement.Parse("{}")),
+      (null, JsonElement.Parse("{}")),
     };
 
     await using var lease = await leases.AcquireForReadAsync(batch);
@@ -93,11 +93,32 @@ public class ProtectedPayloadLeasesTests {
   public async Task Read_ABatchWithNothingProtected_IsTheEmptyLease_AndANullBatchIsRefusedAsync() {
     var (leases, _) = _leases();
 
-    var lease = await leases.AcquireForReadAsync([(typeof(Plain), JsonDocument.Parse("{}").RootElement)]);
+    var lease = await leases.AcquireForReadAsync([(typeof(Plain), JsonElement.Parse("{}"))]);
 
     await Assert.That(lease).IsSameReferenceAs(ProtectedPayloadLease.None);
     await Assert.That(async () => await leases.AcquireForReadAsync(null!)).Throws<ArgumentNullException>();
     await Assert.That(async () => await leases.AcquireForReadAsync(typeof(Patient), null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task Read_OnePayloadsJson_HoldsTheKeysItsSubjectsHaveAsync() {
+    var (leases, store) = _leases();
+    var patient = Guid.CreateVersion7();
+    await (await leases.AcquireForWriteAsync(new Patient(patient, "flu"))).DisposeAsync();
+
+    await using var lease = await leases.AcquireForReadAsync(typeof(Patient), $$"""{"PatientId":"{{patient}}"}""");
+
+    await Assert.That(lease).IsNotSameReferenceAs(ProtectedPayloadLease.None);
+    await Assert.That(store.GetManyCalls).IsEqualTo(0).Because("the write just cached the key");
+    using (lease.Enter()) {
+      await Assert.That(SubjectKeyLeaseScope.IsEntered).IsTrue();
+    }
+  }
+
+  [Test]
+  public async Task Read_ABatchWithAProtectedPayload_AndNoKeyStore_FailsAsync() {
+    await Assert.That(async () => await ProtectedPayloadLeases.None.AcquireForReadAsync([(typeof(Patient), JsonElement.Parse("{}"))]))
+      .Throws<ProtectedDataException>();
   }
 
   [Test]

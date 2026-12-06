@@ -16,22 +16,48 @@ namespace Whizbang.Core.DataProtection;
 /// <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedFieldConverterTests.cs</tests>
 public static class SubjectKeyLeaseScope {
+  private static readonly AsyncLocal<Frame?> _current = new();
+
   /// <summary>Enters <paramref name="lease"/> for the serialization that follows.</summary>
   /// <param name="lease">The lease holding the keys.</param>
   /// <param name="cipher">The cipher values are sealed and opened with.</param>
   /// <returns>Disposing it restores the scope that was current before.</returns>
-  public static IDisposable Enter(IKeyLease lease, IFieldCipher cipher) => throw new NotImplementedException();
+  public static IDisposable Enter(IKeyLease lease, IFieldCipher cipher) {
+    ArgumentNullException.ThrowIfNull(lease);
+    ArgumentNullException.ThrowIfNull(cipher);
+    var frame = new Frame(lease, cipher, _current.Value);
+    _current.Value = frame;
+    return frame;
+  }
 
   /// <summary>Whether a lease is entered.</summary>
-  public static bool IsEntered => throw new NotImplementedException();
+  public static bool IsEntered => _current.Value is not null;
+
+  /// <summary>The entered frame, or <see langword="null"/>.</summary>
+  internal static Frame? Current => _current.Value;
 
   /// <summary>Called by generated code before a protected object is serialized: makes its subject ids current.</summary>
   /// <param name="value">The object about to be serialized.</param>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public static void EnterObject(object value) => throw new NotImplementedException();
+  public static void EnterObject(object value) =>
+    _current.Value?.Objects.Push((value, ProtectedTypes.SubjectSlotsOf(value)));
 
   /// <summary>Called by generated code after a protected object is serialized.</summary>
   /// <param name="value">The object just serialized.</param>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public static void ExitObject(object value) => throw new NotImplementedException();
+  public static void ExitObject(object value) {
+    // Serialization is depth-first, so the object ending is the innermost one entered (a struct arrives boxed anew, so
+    // it is not compared by reference).
+    _ = value;
+    _current.Value?.Objects.TryPop(out _);
+  }
+
+  /// <summary>One entered lease: its keys, its cipher, and the protected objects being serialized, innermost on top.</summary>
+  internal sealed class Frame(IKeyLease lease, IFieldCipher cipher, Frame? previous) : IDisposable {
+    public IKeyLease Lease { get; } = lease;
+    public IFieldCipher Cipher { get; } = cipher;
+    public Stack<(object Value, Guid?[]? Subjects)> Objects { get; } = new();
+
+    public void Dispose() => _current.Value = previous;
+  }
 }

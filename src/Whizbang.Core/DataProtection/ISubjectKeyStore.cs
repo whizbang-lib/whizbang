@@ -63,15 +63,15 @@ public interface ISubjectKeyStore {
   /// <param name="key">The key reference.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The key.</returns>
-  ValueTask<SubjectKey> GetOrCreateAsync(SubjectKeyRef key, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+  async ValueTask<SubjectKey> GetOrCreateAsync(SubjectKeyRef key, CancellationToken cancellationToken = default) =>
+    (await GetOrCreateManyAsync([key], cancellationToken).ConfigureAwait(false))[key];
 
   /// <summary>The key for one (subject, class, purpose), or <see langword="null"/> once it is destroyed.</summary>
   /// <param name="key">The key reference.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The key, or <see langword="null"/>.</returns>
-  ValueTask<SubjectKey?> TryGetAsync(SubjectKeyRef key, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+  async ValueTask<SubjectKey?> TryGetAsync(SubjectKeyRef key, CancellationToken cancellationToken = default) =>
+    (await GetManyAsync([key], cancellationToken).ConfigureAwait(false)).GetValueOrDefault(key);
 
   /// <summary>Destroys one purpose key of a subject's class: a withdrawn consent, for example.</summary>
   /// <param name="subject">The subject.</param>
@@ -81,8 +81,10 @@ public interface ISubjectKeyStore {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The keys removed, or that would be.</returns>
   ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyPurposeAsync(
-    Guid subject, string dataClass, string purpose, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    Guid subject, string dataClass, string purpose, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrEmpty(purpose);
+    return DestroyManyAsync(SubjectKeySelector.ForPurpose(subject, dataClass, purpose), dryRun, cancellationToken);
+  }
 
   /// <summary>Destroys every key of a subject's class, every purpose included: all personal data, keeping financial data.</summary>
   /// <param name="subject">The subject.</param>
@@ -92,7 +94,7 @@ public interface ISubjectKeyStore {
   /// <returns>The keys removed, or that would be.</returns>
   ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAsync(
     Guid subject, string dataClass, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    DestroyManyAsync(SubjectKeySelector.ForClass(subject, dataClass), dryRun, cancellationToken);
 
   /// <summary>Destroys every key of a subject: full erasure.</summary>
   /// <param name="subject">The subject.</param>
@@ -101,5 +103,5 @@ public interface ISubjectKeyStore {
   /// <returns>The keys removed, or that would be.</returns>
   ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAllAsync(
     Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    DestroyManyAsync(SubjectKeySelector.ForSubject(subject), dryRun, cancellationToken);
 }
