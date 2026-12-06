@@ -461,7 +461,8 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
       .Because("the control: a waiting append nobody held is made due by its restore");
     await Assert.That((await recovery.FetchDueAsync(100)).Any(e => e.DeadLetterId == deadLetter)).IsFalse();
 
-    await recovery.ScheduleNextAttemptAsync(deadLetter, DateTimeOffset.UtcNow.AddMinutes(-1));
+    // Due by the database's clock, which FetchDueAsync compares against, never the host's.
+    await recovery.ScheduleNextAttemptAsync(deadLetter, await _databaseNowAsync(conn) - TimeSpan.FromHours(1));
     var due = (await recovery.FetchDueAsync(100)).Single(e => e.DeadLetterId == deadLetter);
     await Assert.That(due.RecoveryAttempts).IsEqualTo(0).Because("the restore it waited for started its budget");
     await Assert.That(await recovery.RecoverAsync(deadLetter)).IsTrue();
@@ -553,6 +554,12 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
         ("s", stream));
       _ = await recovery.RecoverAsync(deadLetter);
     }
+  }
+
+  private static async Task<DateTimeOffset> _databaseNowAsync(NpgsqlConnection conn) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT NOW()";
+    return new DateTimeOffset((DateTime)(await cmd.ExecuteScalarAsync())!, TimeSpan.Zero);
   }
 
   private static async Task<Guid> _streamOfAsync(NpgsqlConnection conn, Guid deadLetter) {
