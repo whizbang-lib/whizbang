@@ -726,6 +726,15 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityForgetUndecidedWithinWindowAsync_WithoutProviderSupport_AnswersUnsupportedAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var result = await coordinator.IntegrityForgetUndecidedWithinWindowAsync(Guid.Empty, 0, 10, []);
+
+    await Assert.That(result).IsNull().Because("null tells the comparison to forget the keys as it did before");
+  }
+
+  [Test]
   public async Task IntegrityStampRepairWindowDigestsAsync_WithoutObservations_ThrowsAsync() {
     IWorkCoordinator coordinator = new StampRecordingCoordinator();
 

@@ -1039,7 +1039,7 @@ public sealed partial class IntegrityManifestReceptor(
         // #2861: with the origin's digest of the window, which the row keeps while the window is this comparison's.
         await coordinator.IntegrityStampRepairWindowDigestsAsync(
           message.OriginServiceId, deficitIndexes.ConvertAll(i => observations[i]), message.SinceSequence ?? 0, stampUntil,
-          cancellationToken).ConfigureAwait(false);
+          cancellationToken: cancellationToken).ConfigureAwait(false);
       }
       // #2103: the one event each deficit is missing, when the id lanes name it, so the drain asks for that event only.
       await coordinator.IntegrityRecordMissingEventsAsync(

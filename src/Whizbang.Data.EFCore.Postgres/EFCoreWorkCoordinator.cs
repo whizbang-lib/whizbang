@@ -999,7 +999,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// Best-effort, as the stamp.</remarks>
   public Task IntegrityStampRepairWindowDigestsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
-      long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
+      long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(observations);
     return _stampRepairWindowsAsync(
       originServiceId, [.. observations.Select(o => o.Key)], observations, windowFrom, windowUntil, cancellationToken);
