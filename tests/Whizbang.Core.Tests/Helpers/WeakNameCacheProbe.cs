@@ -12,10 +12,19 @@ namespace Whizbang.Core.Tests.Helpers;
 /// happens once on the measuring thread (the runtime compiling a method it has just tiered up, or loading a type) lands
 /// in one pair, and says nothing about the call. Nothing here depends on timing: the collections are forced and sit
 /// outside the measured window, and everything else the call allocates is the same in both halves of a pair.
+/// <para>
+/// A collection the probe did not ask for (another thread's, in a parallel suite) can empty the weak cache just before
+/// or during the run that should find it full, which then rebuilds too and makes the pair read as zero. The uncollected
+/// run is therefore preceded by a call that fills the cache, and it counts only when no collection happened from
+/// before that call to the end of the run; a pair whose uncollected run was reached by one is discarded and made again.
+/// </para>
 /// </summary>
 internal static class WeakNameCacheProbe {
   /// <summary>How many pairs of runs the measurement makes.</summary>
   public const int RUNS = 25;
+
+  /// <summary>How many uncollected runs the measurement makes, at most, to get <see cref="RUNS"/> no collection reached.</summary>
+  public const int MAX_ATTEMPTS = RUNS * 10;
 
   /// <summary>
   /// The fewest extra bytes the call allocated on this thread right after a collection, over <see cref="RUNS"/> pairs
@@ -23,14 +32,26 @@ internal static class WeakNameCacheProbe {
   /// </summary>
   /// <param name="call">The call, run synchronously on the measuring thread.</param>
   /// <returns>The extra bytes a collection costs the call, in the pair where it cost the least; never negative.</returns>
+  /// <exception cref="InvalidOperationException">
+  /// Collections kept reaching the uncollected runs, so fewer than <see cref="RUNS"/> of <see cref="MAX_ATTEMPTS"/> counted.
+  /// </exception>
   public static long ExtraBytesAfterCollections(Action call) {
     call();
     call();
     var least = long.MaxValue;
-    for (var i = 0; i < RUNS; i++) {
-      var withoutCollection = _measure(call, collect: false);
-      var withCollection = _measure(call, collect: true);
+    var pairs = 0;
+    var attempts = 0;
+    while (pairs < RUNS) {
+      if (attempts++ == MAX_ATTEMPTS) {
+        throw new InvalidOperationException(
+          $"Only {pairs} of {MAX_ATTEMPTS} uncollected runs were not reached by a collection, so the call's cost after one cannot be told apart.");
+      }
+      if (!_tryMeasureUncollected(call, out var withoutCollection)) {
+        continue;
+      }
+      var withCollection = _measureCollected(call);
       least = Math.Min(least, Math.Max(0, withCollection - withoutCollection));
+      pairs++;
     }
     return least;
   }
@@ -44,11 +65,22 @@ internal static class WeakNameCacheProbe {
     valueTask.GetAwaiter().GetResult();
   }
 
-  // One run of the call, after a full collection when asked; the collection itself is outside the measured window.
-  private static long _measure(Action call, bool collect) {
-    if (collect) {
-      GC.Collect();
-    }
+  // One run of the call with whatever it holds weakly still held: a call outside the measured window fills it, and the
+  // run counts only when no collection, from any thread, came between that call and the end of the run.
+  private static bool _tryMeasureUncollected(Action call, out long bytes) {
+    var collections = GC.CollectionCount(0);
+    call();
+    bytes = _measure(call);
+    return GC.CollectionCount(0) == collections;
+  }
+
+  // One run of the call right after a full collection, which is outside the measured window.
+  private static long _measureCollected(Action call) {
+    GC.Collect();
+    return _measure(call);
+  }
+
+  private static long _measure(Action call) {
     var before = GC.GetAllocatedBytesForCurrentThread();
     call();
     return GC.GetAllocatedBytesForCurrentThread() - before;

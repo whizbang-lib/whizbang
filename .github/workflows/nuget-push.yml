@@ -46,7 +46,9 @@ jobs:
   push:
     name: Push to NuGet
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Covers the downloads (two bounded 3-minute attempts), the attestation, the login and the push step's own
+    # 60 minutes, so the push ends on its budget with a summary rather than being canceled by this limit (#2839).
+    timeout-minutes: 75
     # Which environment this runs under decides whether a human has to approve it, because the
     # approval is a property of the environment and not of the job: there is no way to write "wait
     # for a reviewer, unless...". So the switch picks the environment instead.
@@ -72,12 +74,21 @@ jobs:
     # attested, not at the gate.
     environment: ${{ vars.PUBLISH_WITHOUT_APPROVAL == 'true' && 'nuget-publish-auto' || 'nuget-publish' }}
     permissions:
+      contents: read        # the sparse checkout of the push script; every caller already grants it
       id-token: write       # NuGet OIDC trusted publishing + Sigstore keyless signing
       attestations: write   # SLSA build provenance for the published packages
     outputs:
       version: ${{ inputs.version }}
 
     steps:
+      # Only the push script (#2839): nothing from the repository is packed or published here.
+      - name: Checkout the push script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts/Publish-NuGetPackage.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download NuGet packages
         id: download-packages
         timeout-minutes: 3
@@ -132,24 +143,22 @@ jobs:
         with:
           user: phil.carbone
 
-      - name: Push to NuGet (with retry)
+      # One package at a time, smallest first, each checked against nuget.org's flat container before every
+      # attempt, so a version already there is skipped and a slow or failed package holds back no other (#2839).
+      # The script ends inside -BudgetSeconds with a summary of what was pushed, skipped and failed, and fails the
+      # step if any package is still missing. -TimeoutSeconds is each push's --timeout, sized for the largest
+      # package (the CLI) on a slow nuget.org; the default 300 seconds is what canceled the job before.
+      # Budgets: script 55 min < step 60 min < job 75 min (with the downloads, attestation and login before it).
+      - name: Push to NuGet (per package, with retry)
+        timeout-minutes: 60
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
-          for attempt in 1 2 3; do
-            if dotnet nuget push "./packages/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate; then
-              echo "Published successfully on attempt $attempt"
-              # When the push landed, for the summary: a reader comparing it with a consumer's restore or deploy
-              # needs the time, not just the run.
-              echo "PUSHED_AT_UTC=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
-              echo "PUSHED_AT_EASTERN=$(TZ=America/New_York date '+%Y-%m-%d %H:%M:%S %Z')" >> "$GITHUB_ENV"
-              exit 0
-            fi
-            echo "Attempt $attempt failed, retrying in 30s..."
-            sleep 30
-          done
-          echo "All attempts failed"
-          exit 1
+          pwsh ./.github/scripts/Publish-NuGetPackage.ps1 -PackageDirectory ./packages -TimeoutSeconds 1200 -Attempts 3 -BudgetSeconds 3300
+          # When the push landed, for the summary: a reader comparing it with a consumer's restore or deploy
+          # needs the time, not just the run.
+          echo "PUSHED_AT_UTC=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+          echo "PUSHED_AT_EASTERN=$(TZ=America/New_York date '+%Y-%m-%d %H:%M:%S %Z')" >> "$GITHUB_ENV"
 
       - name: Generate SHA256 Hashes
         run: |

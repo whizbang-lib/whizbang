@@ -1262,7 +1262,6 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
     sb.AppendLine();
 
     sb.AppendLine("using System.Runtime.CompilerServices;");
-    sb.AppendLine("using Whizbang.Core.Serialization;");
     sb.AppendLine();
 
     sb.AppendLine($"namespace {namespaceName};");
@@ -1280,7 +1279,7 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
 
     // Register JSON context
     sb.AppendLine("    // Register JSON context for WhizbangId types");
-    sb.AppendLine("    JsonContextRegistry.RegisterContext(WhizbangIdJsonContext.Default);");
+    sb.AppendLine("    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterContext(WhizbangIdJsonContext.Default);");
     sb.AppendLine();
 
     // Register individual converters
@@ -1292,7 +1291,7 @@ public class WhizbangIdGenerator : IIncrementalGenerator {
     sb.AppendLine("    // unchecked and in either form instead, and STJ consults options.Converters before the resolver");
     sb.AppendLine("    // chain, so a transport converter in scope would shadow it. Default-scoping keeps them apart.");
     foreach (var id in ids) {
-      sb.AppendLine($"    JsonContextRegistry.RegisterConverter(new {id.FullyQualifiedName}JsonConverter(), priority: 0, profile: global::Whizbang.Core.Serialization.SerializationProfile.Default);");
+      sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterConverter(new {id.FullyQualifiedName}JsonConverter(), priority: 0, profile: global::Whizbang.Core.Serialization.SerializationProfile.Default);");
     }
 
     sb.AppendLine("  }");

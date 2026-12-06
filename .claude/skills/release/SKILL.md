@@ -103,6 +103,8 @@ Entries are fragments (#2168; RELEASING.md, *The changelog*; format in `changelo
 - A red `Plan · Locate the tested packages` says which failure it is: no run found, run not green, or
   packages missing. Each has its own row in the Recovery table. "No run found" after a green
   release-branch run is the search missing it: re-run the release's failed jobs, not the branch CI.
+- A red `Push to NuGet` is safe to re-run (`gh run rerun <id> --failed`): packages go one at a time, a version
+  already on nuget.org is skipped, and the step summary names what was pushed, skipped and failed (#2839).
 
 ## Never
 

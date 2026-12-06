@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Whizbang.Core.Serialization;
 
 #region NAMESPACE
 namespace __NAMESPACE__;
@@ -22,7 +21,7 @@ public static class MessageJsonContextInitializer {
 #pragma warning restore CA2255
   public static void Initialize() {
     // Register JSON contexts
-    JsonContextRegistry.RegisterContext(MessageJsonContext.Default);
+    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterContext(MessageJsonContext.Default);
 
     #region DERIVED_TYPE_REGISTRATIONS
     // This region will be replaced with RegisterDerivedType calls for each message type

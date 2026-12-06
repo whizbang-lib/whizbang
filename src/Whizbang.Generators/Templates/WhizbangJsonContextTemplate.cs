@@ -4,11 +4,6 @@ using global::System.Collections.Immutable;
 using global::System.Text.Json;
 using global::System.Text.Json.Serialization;
 using global::System.Text.Json.Serialization.Metadata;
-using global::Whizbang.Core;
-using global::Whizbang.Core.Observability;
-using global::Whizbang.Core.Policies;
-using global::Whizbang.Core.ValueObjects;
-using global::Whizbang.Core.Transports;
 
 #region NAMESPACE
 namespace Whizbang.Core.Generated;

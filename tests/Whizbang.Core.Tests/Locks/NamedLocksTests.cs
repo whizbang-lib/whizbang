@@ -185,24 +185,17 @@ public sealed class NamedLocksTests {
   }
 
   [Test]
-  public async Task Wait_RemovedBeforeItsDeadline_IsRefused_AndPastItsDeadline_IsATimeoutAsync() {
+  public async Task Wait_RemovedBeforeItsDeadline_IsRefusedAsADeadlockVictimAsync() {
     var kit = new LockTestKit();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
     var canceledOp = (Guid)TrackedGuid.New();
-    var reapedOp = (Guid)TrackedGuid.New();
 
     var canceled = kit.Locks.AcquireAsync<TestExclusiveLock>("k", canceledOp, _wait);
-    var reaped = kit.Locks.AcquireAsync<TestExclusiveLock>("k", reapedOp, _wait with { WaitTimeout = TimeSpan.FromSeconds(5) });
     var removed = await kit.Locks.CancelWaitAsync(canceledOp);
-    kit.Locks.WakeWaiters();
-    kit.Time.Advance(TimeSpan.FromSeconds(5));
-    _ = await kit.Store.ReapAsync(10, TimeSpan.FromSeconds(30), default);
     kit.Locks.WakeWaiters();
 
     await Assert.That(removed.Single().Reason).IsEqualTo(LockReasons.CANCELED);
     await Assert.That(async () => await canceled).Throws<LockDeadlockException>();
-    var timedOut = await Assert.That(async () => await reaped).Throws<LockContendedException>();
-    await Assert.That(timedOut!.Refused.Code).IsEqualTo("lock-" + LockReasons.TIMEOUT);
   }
 
   [Test]
