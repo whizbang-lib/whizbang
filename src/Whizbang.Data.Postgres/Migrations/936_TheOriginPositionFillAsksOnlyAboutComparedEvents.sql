@@ -15,7 +15,7 @@
 --              rows filled a few thousand positions a cycle.
 --
 --                the rule         an event is asked about only when the digest eligibility rule counts it
---                                 (__DIGEST_ELIGIBLE_V2__, version 2: not ephemeral, not at most once, not excluded,
+--                                 (the rule's version 2 token: not ephemeral, not at most once, not excluded,
 --                                 not an exempt type). The rule is the one every digest path reads; nothing here
 --                                 restates it. An excluded event was already left out (663); it still is, by the rule.
 --                the walk         wh_origin_position_ask takes p_max_read: a batch reads up to that many held rows of
@@ -45,7 +45,7 @@
 --               exclusion flag), 662 (the eligibility rule, version 2), 561 (wh_origin_position_walk,
 --               wh_origin_position_unknown, idx_event_store_unsequenced_received)
 -- Objects: wh_origin_position_ask, _wh_drop_ineligible_position_unknowns
--- Constants: the double-underscore tokens in this file (for example __DIGEST_ELIGIBLE_V2__) are substituted from
+-- Constants: the double-underscore tokens in this file (the digest eligibility rule, version 2) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
 -- ── wh_origin_position_ask: last word 801, copied whole (every form); 936 asks by the rule and reads past what it skips ──
