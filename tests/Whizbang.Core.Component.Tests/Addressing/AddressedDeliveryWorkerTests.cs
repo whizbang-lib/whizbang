@@ -16,6 +16,7 @@ using Whizbang.Core.Addressing;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.OperatingMode;
 using Whizbang.Core.Signals;
 using Whizbang.Core.Startup;
 using Whizbang.Core.Transports;
@@ -392,6 +393,24 @@ public class AddressedDeliveryWorkerTests {
       var skip = i;
       await Assert.That(() => make(skip)).Throws<ArgumentNullException>();
     }
+  }
+
+  [Test]
+  public async Task TheRegisteredWorker_SaysHelloAtStartWithoutARoleElection_AndTheMaintainersHelloIsRegisteredAsync(CancellationToken cancellationToken) {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddWhizbangTransport(_ => new InProcessTransport());
+    await using var provider = services.BuildServiceProvider();
+    var worker = provider.GetRequiredService<AddressedDeliveryWorker>();
+    var passed = new TaskCompletionSource<AddressedDeliveryPass>(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.Passed += pass => passed.TrySetResult(pass);
+
+    await worker.StartAsync(cancellationToken);
+    var first = await passed.Task.WaitAsync(cancellationToken);
+    await worker.StopAsync(cancellationToken);
+
+    await Assert.That(first.Announced).IsTrue().Because("no role election decides who speaks for the service, so the instance does");
+    await Assert.That(provider.GetServices<IDutyAcquisitionHandler>().OfType<AddressedDeliveryHelloOnAcquisition>()).Count().IsEqualTo(1);
   }
 
   [Test]

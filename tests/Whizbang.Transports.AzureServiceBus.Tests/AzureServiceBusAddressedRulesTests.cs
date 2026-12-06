@@ -55,8 +55,10 @@ public class AzureServiceBusAddressedRulesTests {
 
   [Test]
   public async Task Subscribe_AWrongRuleUnderOurName_IsRepairedInPlace_AndAForeignRuleRemovedAsync(CancellationToken cancellationToken) {
+    var stringTrue = new CorrelationRuleFilter();
+    stringTrue.ApplicationProperties["whizbang.to.billing-service"] = "true";
     var admin = new StatefulRuleAdminClient(
-      _correlation("addressed-to-self", "whizbang.to.someone-else"),
+      ServiceBusModelFactory.RuleProperties("addressed-to-self", stringTrue),
       ServiceBusModelFactory.RuleProperties("addressed-broadcast", new SqlRuleFilter("1=1")),
       ServiceBusModelFactory.RuleProperties("legacy", new SqlRuleFilter("1=1")));
 
@@ -65,6 +67,19 @@ public class AzureServiceBusAddressedRulesTests {
     await Assert.That(admin.Writes).IsEquivalentTo(
       ["update addressed-to-self", "update addressed-broadcast", "delete legacy"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(admin.RuleNames).IsEquivalentTo(["addressed-to-self", "addressed-broadcast"]);
+  }
+
+  [Test]
+  public async Task Subscribe_ARuleOfOursForAnotherServiceOrWithTwoProperties_IsRepairedInPlaceAsync(CancellationToken cancellationToken) {
+    var two = new CorrelationRuleFilter();
+    two.ApplicationProperties["whizbang.broadcast"] = true;
+    two.ApplicationProperties["whizbang.extra"] = true;
+    var admin = new StatefulRuleAdminClient(
+      _correlation("addressed-to-self", "whizbang.to.someone-else"), ServiceBusModelFactory.RuleProperties("addressed-broadcast", two));
+
+    await _subscribeAsync(admin, "billing-service", cancellationToken: cancellationToken);
+
+    await Assert.That(admin.Writes).IsEquivalentTo(["update addressed-to-self", "update addressed-broadcast"]);
   }
 
   [Test]

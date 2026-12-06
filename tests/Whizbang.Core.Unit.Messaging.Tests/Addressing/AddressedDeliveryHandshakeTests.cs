@@ -123,14 +123,20 @@ public class AddressedDeliveryHandshakeTests {
   public async Task Announce_BeforeAnyRefresh_RefreshesFirst_AndListsTheHashHeldForEachPeerAsync() {
     var orders = _service("orders", [_placed]);
     _ = await orders.Store.RecordEntryAsync(Entry("billing", "hb", _shipped), CancellationToken.None);
+    _ = await orders.Store.RecordEntryAsync(Entry("shipping", "ha", _shipped) with { Kind = ConsumerDirectoryKinds.AUTHORED },
+      CancellationToken.None);
     await orders.Directory.ReloadAsync(CancellationToken.None);
+    var before = orders.Handshake.OwnKeepSetHash;
 
     await orders.Handshake.AnnounceAsync(to: "billing", CancellationToken.None);
+
+    await Assert.That(before).IsNull().Because("no set is built before the first refresh");
 
     var hello = orders.Wire.Of<AddressedDeliveryHello>().Single();
     await Assert.That(hello.Recipient).IsEqualTo("billing");
     await Assert.That(hello.KeepSetHash).IsEqualTo(orders.KeepSet.Fingerprint);
-    await Assert.That(hello.Held).IsEquivalentTo([new HeldKeepSetHash("billing", "hb")]);
+    await Assert.That(hello.Held).IsEquivalentTo([new HeldKeepSetHash("billing", "hb")])
+      .Because("only what a peer consumes is exchanged; an authored entry is not (#2059)");
   }
 
   [Test]
@@ -409,7 +415,8 @@ public class AddressedDeliveryHandshakeTests {
 
   [Test]
   public async Task KeepSet_OverCap_FallsBackToNamespaces_AndMarksIncompleteAsync() {
-    var types = Enumerable.Range(0, 400).Select(i => $"Big.Namespace.Type{i:D4}, Big.Assembly").Append("Small.Ns.One, Small").ToArray();
+    var types = Enumerable.Range(0, 400).Select(i => $"Big.Namespace.Type{i:D4}, Big.Assembly").Append("Small.Ns.One, Small")
+      .Append("Plain, Plain").ToArray();
     var orders = _service("orders", types, options: new AddressedDeliveryOptions { MaxKeepSetBytes = 2048 });
     var built = await orders.Handshake.RefreshOwnSetAsync(CancellationToken.None);
 
@@ -419,10 +426,93 @@ public class AddressedDeliveryHandshakeTests {
 
     await Assert.That(fitted.Complete).IsFalse();
     await Assert.That(fitted.Namespaces).Contains("big.namespace");
-    await Assert.That(fitted.Types).IsEquivalentTo(["Small.Ns.One, Small"]);
+    await Assert.That(fitted.Types).IsEquivalentTo(["Plain, Plain", "Small.Ns.One, Small"])
+      .Because("a type with no namespace has nothing to coarsen to and goes as it is");
     await Assert.That(fitted.Hash).IsEqualTo(built.KeepSet.Fingerprint).Because("the hash names the set, whatever form it travels in");
     await Assert.That(small.Complete).IsTrue();
     await Assert.That(nothingToCoarsen.Complete).IsTrue().Because("with no type left to coarsen the set goes as it is");
+  }
+
+  [Test]
+  public async Task Retire_WithNoOtherServiceInTheDirectory_ReturnsAtOnceAsync() {
+    var orders = _service("orders", [_placed]);
+    _ = await orders.Store.RecordEntryAsync(Entry("gone", "hg", _shipped), CancellationToken.None);
+    await orders.Directory.ReloadAsync(CancellationToken.None);
+
+    var result = await orders.Handshake.RetireAsync("Gone", CancellationToken.None);
+
+    await Assert.That(result.Notified).IsEqualTo(0).Because("the retired service itself is not asked to confirm");
+    await Assert.That(result.Confirmed).IsEmpty();
+    await Assert.That(orders.Wire.Of<AddressedDeliveryRetired>().Single().ServiceName).IsEqualTo("Gone");
+  }
+
+  [Test]
+  public async Task RetirementConfirmed_CrossesTheSignalBusAsItsPayloadAsync() {
+    var signal = new AddressedRetirementConfirmedSignal(Guid.Parse("0193d1c0-0000-7000-8000-0000000000ff"), "billing service");
+
+    var read = AddressedRetirementConfirmedSignal.FromPayload(signal.Payload);
+
+    await Assert.That(read).IsEqualTo(signal);
+    await Assert.That(() => AddressedRetirementConfirmedSignal.FromPayload(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task APeerInstancesSignal_WhoseReloadFails_IsLogged_AndDoesNotThrowAsync() {
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+    var store = new FailingLoadStore(new InMemoryConsumerDirectoryStore(time));
+    var signals = new RecordingSignalBus();
+    var logger = new CapturingLogger();
+    var options = Options.Create(new AddressedDeliveryOptions());
+    var metrics = new AddressedDeliveryMetrics(new TestMeterFactory());
+    var directory = new ConsumerDirectory(store, options, time, NullMessageTypeCatalog.Instance, metrics, NullLogger<ConsumerDirectory>.Instance);
+    using var handshake = new AddressedDeliveryHandshake(directory, store, new Wire(), new ServiceInstanceProvider(Guid.NewGuid(), "orders", "host", 1),
+      () => KeepSet.Create([_placed], []), signals, options, time, metrics, logger);
+    store.FailLoads = true;
+
+    await signals.PublishAsync(new ConsumerDirectoryChangedSignal());
+
+    await Assert.That(logger.Warnings).IsEqualTo(1);
+  }
+
+  /// <summary>A store whose loads fail once the test says so.</summary>
+  private sealed class FailingLoadStore(IConsumerDirectoryStore inner) : IConsumerDirectoryStore {
+    public bool FailLoads { get; set; }
+
+    public Task RegisterInstanceKeepSetAsync(InstanceKeepSet keepSet, CancellationToken cancellationToken) =>
+      inner.RegisterInstanceKeepSetAsync(keepSet, cancellationToken);
+
+    public Task<ServiceKeepSet> BuildServiceKeepSetAsync(string serviceName, TimeSpan shrinkDwell, CancellationToken cancellationToken) =>
+      inner.BuildServiceKeepSetAsync(serviceName, shrinkDwell, cancellationToken);
+
+    public Task<IReadOnlyList<KeepSetMember>> ReadKeepSetMembersAsync(string serviceName, CancellationToken cancellationToken) =>
+      inner.ReadKeepSetMembersAsync(serviceName, cancellationToken);
+
+    public Task<bool> RecordEntryAsync(ConsumerDirectoryEntry entry, CancellationToken cancellationToken) => inner.RecordEntryAsync(entry, cancellationToken);
+
+    public Task<HeldHashComparison> NoteHeardAsync(string serviceName, string kind, string keepSetHash, int protocolLevel,
+        CancellationToken cancellationToken) =>
+      inner.NoteHeardAsync(serviceName, kind, keepSetHash, protocolLevel, cancellationToken);
+
+    public Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) =>
+      FailLoads ? throw new InvalidOperationException("the database is unavailable") : inner.LoadAsync(cancellationToken);
+
+    public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+  }
+
+  /// <summary>Counts warnings.</summary>
+  private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<AddressedDeliveryHandshake> {
+    public int Warnings { get; private set; }
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning) {
+        Warnings++;
+      }
+    }
   }
 
   [Test]
