@@ -72,6 +72,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.FailIntegrityDeliveryAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetConsumedTypeRegistrationsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegrityDomainClaimsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.GetFirstHopOriginsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegrityLedgerSummaryAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegrityHistoryRewriteAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegrityLedgerBacklogAsync)] = INTEGRITY,

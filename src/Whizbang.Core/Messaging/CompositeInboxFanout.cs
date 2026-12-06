@@ -133,7 +133,7 @@ public static partial class CompositeInboxFanout {
       IServiceProvider scope,
       IEnumerable<IMessage>? replacementInner = null,
       Func<string, bool>? hasConsumer = null,
-      Func<string, Guid?>? ownerOf = null) {
+      Func<Guid, string, Guid?>? ownerOf = null) {
     ArgumentNullException.ThrowIfNull(source);
     ArgumentNullException.ThrowIfNull(scope);
 
@@ -310,7 +310,7 @@ public static partial class CompositeInboxFanout {
       IEphemeralModeResolver? ephemeralModeResolver,
       IStreamIdExtractor? streamIdExtractor,
       Func<string, bool>? hasConsumer,
-      Func<string, Guid?>? ownerOf,
+      Func<Guid, string, Guid?>? ownerOf,
       JsonSerializerOptions? jsonOptions) {
     var payloads = composite.InnerPayloads;
     var typeNames = composite.InnerTypeNames;
@@ -323,6 +323,8 @@ public static partial class CompositeInboxFanout {
     var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     var isRedelivery = composite is RedeliveryComposite;
+    // #2867: a bundle its writer answered stores each child with the writer's claim, which the origin correction counts.
+    var claim = composite is RedeliveryComposite { AnsweredByWriter: true } ? EventFlags.AnsweredByWriter : EventFlags.None;
 
     if (typeNames.Count != payloads.Count) {
       return new FanoutResult(
@@ -390,15 +392,6 @@ public static partial class CompositeInboxFanout {
       var sourceServiceId = originOverride != Guid.Empty ? originOverride : source.SourceServiceId;
       var sourceCommitSequence = identitySequences?[i] ?? source.SourceCommitSequence;
       var sourceStreamVersion = identityVersions?[i];
-      // #2116: the bundle names the service that answered it. A child of a type another service owns was only received
-      // there, so it is stored under its owner; the carried sequence is a position in the answerer's lane, so none is
-      // stored (zero), and the owner's next redelivery fills it.
-      if (ownerOf?.Invoke(wireTypeName) is { } owner) {
-        sourceServiceId = owner;
-        sourceCommitSequence = 0;
-        sourceStreamVersion = null;   // #2800: a version in the answerer's stream, which the owner's does not number
-        reattributed++;
-      }
       // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
       // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key. #2832: a derived
       // child carries the fingerprint of that derivation; a carried id carries the one its composite carries for it, or none.
@@ -410,6 +403,15 @@ public static partial class CompositeInboxFanout {
       } else {
         childId = CompositeChildIdentity.ForChild(source.MessageId.Value, i, wireTypeName, out var derivedFingerprint);
         childFingerprint = derivedFingerprint;
+      }
+      // #2116: the bundle names the service that answered it. A child of a type another service owns was only received
+      // there, so it is stored under its owner; the carried sequence is a position in the answerer's lane, so none is
+      // stored (zero), and the owner's next redelivery fills it.
+      if (ownerOf?.Invoke(childId, wireTypeName) is { } owner) {
+        sourceServiceId = owner;
+        sourceCommitSequence = 0;
+        sourceStreamVersion = null;   // #2800: a version in the answerer's stream, which the owner's does not number
+        reattributed++;
       }
       var childEnvelope = new MessageEnvelope<JsonElement> {
         Version = source.Version,
@@ -449,7 +451,7 @@ public static partial class CompositeInboxFanout {
         // Name-first flag derivation — there is no typed payload to fall back to, which is exactly
         // why the catalog stamp (by wire name) is load-bearing here.
         Flags = EventFlagsDeriver.Derive(payload: null, wireTypeName, eventMarkerResolver, ephemeralModeResolver)
-              | EventFlags.NoRebroadcast,
+              | EventFlags.NoRebroadcast | claim,
         Scope = source.GetCurrentPerspectiveScope(),
         Metadata = new EnvelopeMetadata {
           MessageId = childEnvelope.MessageId,

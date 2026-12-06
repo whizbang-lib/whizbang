@@ -141,6 +141,15 @@ public sealed class RedeliveryComposite
   /// <summary>The origin service the bundled events were emitted by (Guid.Empty = unknown).</summary>
   public Guid OriginServiceId { get; init; }
 
+  /// <summary>
+  /// #2867: true when the answering service selected only events it wrote (every answer since #2032), so it is each
+  /// child's writer: a receiver keeps it as the children's origin whatever service owns their namespace, and stores each
+  /// child marked <see cref="Whizbang.Core.Messaging.EventFlags.AnsweredByWriter"/>. False from an origin that predates
+  /// the field: its answer may be a relay's, and the children follow ownership.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  public bool AnsweredByWriter { get; init; }
+
   /// <summary>Original origin commit sequences, parallel to <see cref="InnerEventIds"/> (null = not carried).</summary>
   public List<long?>? InnerCommitSequences { get; init; }
 

@@ -35,8 +35,8 @@ public readonly record struct MisattributedOriginCorrectionResult(int Batches, l
 /// of <see cref="StreamIntegrityOptions.ReattributionBatchSize"/> rows at a time and each batch its own transaction. For the
 /// types a batch holds under an origin it asks this service's ownership map (<see cref="IntegrityDomainOwnership"/>, built
 /// from the domains other services announce on their checkpoints) for each type's owner, through the same rule as the
-/// receive path (<see cref="MisattributedOrigin"/>). The SQL (<c>wh_integrity_correct_origins</c>) gives every row
-/// recorded under another origin its owner, with no origin sequence (the owner's next redelivery fills it), moves its
+/// receive path (<see cref="MisattributedOrigin"/>). The SQL (<c>wh_integrity_correct_origins</c>) gives every row the
+/// known origin its first hop names, else its type's owner (#2867), when that is not the origin it is recorded under, with no origin sequence (the owner's next redelivery fills it), moves its
 /// digest through the shared fold, refolds the wrong origin's sealed epochs and re-arms both lanes' ledger buckets. It
 /// never deletes an event. Each correction is logged at Warning per type, wrong origin and owner, and counted on
 /// <see cref="StreamIntegrityMetrics.MisattributedOriginsCorrected"/>.
@@ -193,9 +193,9 @@ public sealed partial class MisattributedOriginCorrectionStep : IMaintenanceStep
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "A generated structured log message: each value is its own searchable property (count, type, wrong origin, owner, batch range).")]
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
-    Message = "Re-attributed {Count} stored event(s) of type {EventType} from origin {FromOrigin}, which does not own the type, to " +
-              "its owner {Owner} (commit sequences {After} to {Through}); their origin sequence is cleared until the owner's next " +
-              "redelivery fills it (#2116)")]
+    Message = "Re-attributed {Count} stored event(s) of type {EventType} from origin {FromOrigin} to {Owner}, the known origin " +
+              "their first hop names or else the type's owner (commit sequences {After} to {Through}); their origin sequence is " +
+              "cleared until that origin fills it (#2116, #2867)")]
   static partial void LogCorrected(ILogger logger, int count, string eventType, Guid fromOrigin, Guid owner, long after, long through);
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Debug, Message = "Misattributed-origin correction {Status}")]

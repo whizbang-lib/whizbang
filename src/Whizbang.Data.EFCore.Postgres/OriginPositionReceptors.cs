@@ -44,10 +44,13 @@ public sealed partial class RequestOriginPositionsReceptor(
       return;
     }
     var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
+    // #2868: the catalog renders a stored type name the way a pre-#2266 receiver hashed it, and the asker's own renderings
+    // cover a receiver on another build of the contract assembly, so a child the receiver holds under that id is placed too.
     // #2863: while the object archive still reads back positions it archived before it kept them, an event found nowhere
     // is answered not placed yet rather than unknown.
     var lookups = await new OriginPositionStore(database)
-      .PositionsOfAsync(message.EventIds, services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
+      .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), message.TypeRenderings,
+        services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
       .ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
@@ -126,6 +129,13 @@ public sealed partial class OriginPositionsAnswerReceptor(
     var store = new OriginPositionStore(database);
     message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
+    if (message.Unknown.Count > 0) {
+      var returned = await store.ReturnDisownedAsync(message.OriginServiceId, message.Unknown, cancellationToken).ConfigureAwait(false);
+      if (returned.Count > 0) {
+        LogDisownedReturned(logger, returned.Count, message.OriginServiceName, message.OriginServiceId);
+      }
+    }
     var metrics = services.GetService<StreamIntegrityMetrics>();
     if (metrics is not null) {
       var origin = new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString());
@@ -175,6 +185,11 @@ public sealed partial class OriginPositionsAnswerReceptor(
     LogUnknownExcludedByRule(logger, byRule.Count, message.OriginServiceName, message.OriginServiceId);
     return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
   }
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "{Count} event(s) '{OriginServiceName}' ({OriginServiceId}) answered unknown went to the known origin their first " +
+              "hop names, the service that wrote or answered them, which is asked for their position next (#2867)")]
+  static partial void LogDisownedReturned(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
     Message = "{Count} event(s) received from '{OriginServiceName}' ({OriginServiceId}) were answered unknown by it {Answers} " +

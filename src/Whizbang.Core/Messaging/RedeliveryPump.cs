@@ -122,6 +122,14 @@ public sealed class RedeliveryPump(
   public bool OperatorRequested { get; init; }
 
   /// <summary>
+  /// #2867: true when this pump ships only events its service wrote (an answer selecting with
+  /// <see cref="RedeliveryRequest.AuthoredBy"/>): every bundle then says so
+  /// (<see cref="RedeliveryComposite.AnsweredByWriter"/>), and a receiver keeps this service as its children's origin.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  public bool AnsweredByWriter { get; init; }
+
+  /// <summary>
   /// #2365: the id of the request the bundles answer, echoed on each (<see cref="RedeliveryComposite.RequestId"/>); null
   /// when the request named none.
   /// </summary>
@@ -544,6 +552,8 @@ public sealed class RedeliveryPump(
       // #2832: and each event's derivation fingerprint as stored, so the receiver tells a repair from a collision.
       InnerDerivationFingerprints = [.. chunk.Select(c => c.DerivationFingerprint)],
       OperatorRequested = OperatorRequested,
+      // #2867: the bundle says its answerer wrote every child, so the receiver keeps this service as their origin.
+      AnsweredByWriter = AnsweredByWriter,
       RequestId = RequestId,
       TraceParent = TraceParent,
       // #2143: the window this answer covers, so the receiver marks only the buckets whose deficit it covered.

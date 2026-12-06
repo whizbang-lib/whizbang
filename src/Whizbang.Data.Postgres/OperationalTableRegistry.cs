@@ -146,6 +146,7 @@ public static class OperationalTableRegistry {
     _state("wh_integrity_pending_gaps", "origins: replaced per origin"),
     _state("wh_integrity_reattribution", "one cursor per re-attribution walk"),
     _state("wh_integrity_seals", "origins"),
+    _state("wh_legacy_child_id_boundary", "one row: when the pre-#2266 child id lookup began, the bound it reads below (#2868)"),
     _rolling("wh_lifecycle_completions", OperationalCategory.Deliveries, "own retention: LifecycleCompletionRetentionDays (7), daily partitions"),
     _state("wh_lock_history",
       "evidence: one row per vacated holding (who, when, why); kept for Whizbang:Locks:HistoryRetention (7 days) by the lock maintenance step's purge (#1390)"),

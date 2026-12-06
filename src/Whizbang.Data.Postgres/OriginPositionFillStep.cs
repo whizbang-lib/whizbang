@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Whizbang.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -142,6 +143,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       .Where(o => !string.IsNullOrEmpty(o.RequestTopic))
       .ToDictionary(o => o.OriginServiceId, o => (Name: o.OriginServiceName, Topic: o.RequestTopic!));
     var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+    // #2868: the asker's own rendering of the asked events' types rides each ask, for an origin on another build.
+    var catalog = services.GetService<IMessageTypeCatalog>();
 
     var budget = _budget(options, unfilled, interval);
     var walk = new WalkTally();
@@ -178,6 +181,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
           Topic = topic,
           EventIds = ask.EventIds,
           RequestId = TrackedGuid.New(),
+          TypeRenderings = catalog is null ? null : await store.TypeRenderingsAsync(ask.EventIds, catalog, cancellationToken).ConfigureAwait(false),
         },
         Hops = [ControlPlaneHop.Create(typeof(RequestOriginPositions), instanceProvider, clock.GetUtcNow())],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },

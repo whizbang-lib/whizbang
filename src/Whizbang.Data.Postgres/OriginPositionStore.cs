@@ -3,6 +3,7 @@
 
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
@@ -84,6 +85,13 @@ public sealed class OriginPositionStore {
 
   private const string UNKNOWN = "unknown";
   private const string UNSTAMPED = "unstamped";
+
+  /// <summary>
+  /// #2868: the most events read under one composite when placing a child by its pre-#2266 id: twice a composite's default
+  /// cap (<see cref="Whizbang.Core.Minting.ICompositeEvent.MaxInnerEventsAllowed"/>), so one composite's children and the
+  /// events derived beside them fit.
+  /// </summary>
+  public const int MAX_CANDIDATES_PER_COMPOSITE = 20_000;
 
   private readonly PostgresArchiveConnection _database;
   private readonly string _prefix;
@@ -220,27 +228,183 @@ public sealed class OriginPositionStore {
   /// <returns>One lookup per distinct id looked up.</returns>
   /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_AnEventNotFoundIsNotPlacedYet_NotUnknownAsync</tests>
-  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, PostgresObjectArchiveStore? archive,
-      CancellationToken cancellationToken) {
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, PostgresObjectArchiveStore? archive,
+      CancellationToken cancellationToken) =>
+    PositionsOfAsync(eventIds, catalog: null, askerRenderings: null, archive, cancellationToken);
+
+  /// <summary>
+  /// The origin's side: what it can say about each asked event (<c>wh_origin_positions_of</c>), and, for an asked id it
+  /// does not know, the position of the composite child a receiver derived that id for before #2266 (#2868). The events
+  /// this service wrote under each asked id's composite are read by primary-key range
+  /// (<c>wh_legacy_composite_child_candidates</c>), and an asked id that one of them recomputes to, through
+  /// <paramref name="catalog"/>'s type for its stored name, is answered with that event's state and position.
+  /// </summary>
+  /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
+  /// <param name="catalog">This service's message types; null answers only the ids this store holds.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One lookup per distinct id looked up.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.cs:PositionsOf_AnswersALegacyChildId_WithTheChildsPositionAsync</tests>
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
+      CancellationToken cancellationToken) =>
+    PositionsOfAsync(eventIds, catalog, askerRenderings: null, cancellationToken);
+
+  /// <summary>
+  /// The origin's side (see <see cref="PositionsOfAsync(IReadOnlyList{Guid}, IMessageTypeCatalog?, CancellationToken)"/>),
+  /// recomputing pre-#2266 child ids also with the renderings the asker sent of its own types (#2868), so a child it
+  /// derived under another build of the contract assembly is placed too.
+  /// </summary>
+  /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
+  /// <param name="catalog">This service's message types, or null.</param>
+  /// <param name="askerRenderings">The asker's renderings of the types it asked about (<see cref="RequestOriginPositions.TypeRenderings"/>), or null.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One lookup per distinct id looked up.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.cs:PositionsOf_WithTheAskersRendering_PlacesAChildItDerivedUnderAnotherBuildAsync</tests>
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
+      IReadOnlyList<string>? askerRenderings, CancellationToken cancellationToken) =>
+    PositionsOfAsync(eventIds, catalog, askerRenderings, archive: null, cancellationToken);
+
+  /// <summary>
+  /// The origin's whole answer to a position ask: what its store and archive table say about each asked event
+  /// (<c>wh_origin_positions_of</c>); for an asked id it does not know, the position of the composite child a receiver
+  /// derived that id for before #2266, recomputed with <paramref name="catalog"/> and <paramref name="askerRenderings"/>
+  /// (#2868); and, for what is still unknown after that, not placed yet while <paramref name="archive"/> is reading back
+  /// objects archived before it kept positions (#2863). The legacy match comes first: an event the origin holds under
+  /// another id is placed now, not answered not placed yet until the read-back finishes.
+  /// </summary>
+  /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
+  /// <param name="catalog">This service's message types, or null.</param>
+  /// <param name="askerRenderings">The asker's renderings of the types it asked about (<see cref="RequestOriginPositions.TypeRenderings"/>), or null.</param>
+  /// <param name="archive">This service's object archive store, or null when it has none.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One lookup per distinct id looked up.</returns>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_ALegacyChildIdIsStillPlaced_AndOnlyAnEventFoundNowhereWaitsAsync</tests>
+  public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
+      IReadOnlyList<string>? askerRenderings, PostgresObjectArchiveStore? archive, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
+    var lookups = await _storedPositionsAsync(eventIds, cancellationToken).ConfigureAwait(false);
+    lookups = await _placeLegacyChildrenAsync(lookups, catalog, askerRenderings, cancellationToken).ConfigureAwait(false);
+    return await _notPlacedYetWhileReadingBackAsync(lookups, archive, cancellationToken).ConfigureAwait(false);
+  }
+
+  // What the store and the archive table say about each asked event.
+  private async Task<List<OriginPositionLookup>> _storedPositionsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
+    var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
     var lookups = new List<OriginPositionLookup>();
-    await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
-        $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
-      var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
-      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
-      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
-          reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-          reader.IsDBNull(5) ? null : reader.GetGuid(5)));
-      }
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
+        reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
+        reader.IsDBNull(5) ? null : reader.GetGuid(5)));
     }
+    return lookups;
+  }
+
+  // #2868: an unknown asked id that is a composite child's pre-#2266 id is answered with the origin's copy of the child.
+  private async Task<List<OriginPositionLookup>> _placeLegacyChildrenAsync(List<OriginPositionLookup> lookups, IMessageTypeCatalog? catalog,
+      IReadOnlyList<string>? askerRenderings, CancellationToken cancellationToken) {
+    var unknown = lookups.Where(l => l.State == UNKNOWN).Select(l => l.EventId).ToArray();
+    if ((catalog is null && askerRenderings is not { Count: > 0 }) || unknown.Length == 0) {
+      return lookups;
+    }
+    var matches = LegacyCompositeChildIds.Match(unknown,
+      await _legacyCandidatesAsync(unknown, cancellationToken).ConfigureAwait(false),
+      LegacyCompositeChildIds.Renderings(catalog, askerRenderings));
+    return lookups.ConvertAll(l => matches.TryGetValue(l.EventId, out var child)
+      ? new OriginPositionLookup(l.EventId, child.State, child.CommitSequence, child.TenantScope, child.EventType, child.StreamId)
+      : l);
+  }
+
+  // #2863: while the archive reads back objects archived before it kept positions, an event found nowhere is not placed yet.
+  private static async Task<List<OriginPositionLookup>> _notPlacedYetWhileReadingBackAsync(List<OriginPositionLookup> lookups,
+      PostgresObjectArchiveStore? archive, CancellationToken cancellationToken) {
     if (archive is null || !lookups.Exists(l => l.State == UNKNOWN)
         || !await archive.HasObjectsAwaitingPositionsAsync(cancellationToken).ConfigureAwait(false)) {
       return lookups;
     }
     return lookups.ConvertAll(l => l.State == UNKNOWN ? l with { State = UNSTAMPED } : l);
+  }
+
+  /// <summary>
+  /// #2867: the asker's side, after an origin answered events unknown: each of them held under that origin without a
+  /// position whose first hop names another known origin goes to it (<c>wh_integrity_return_disowned</c>). The origin
+  /// disowned the row, so the service its first hop names (for a redelivery child, the one that answered it) is the only
+  /// one left that can have written it, and the next ask goes there. A fan-out child is marked
+  /// <see cref="EventFlags.AnsweredByWriter"/>, so the correction keeps it there.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="eventIds">The events it answered unknown.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Each event moved, and the origin it went to.</returns>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WriterAnsweredOriginSqlTests.cs:ReturnDisowned_MovesWhatTheOwnerDisowned_ToItsAnswerer_AndNothingElseAsync</tests>
+  public async Task<IReadOnlyList<(Guid EventId, Guid Origin)>> ReturnDisownedAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT event_id, to_origin FROM {_prefix}wh_integrity_return_disowned($1, $2)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
+    var moved = new List<(Guid, Guid)>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      moved.Add((reader.GetGuid(0), reader.GetGuid(1)));
+    }
+    return moved;
+  }
+
+  /// <summary>
+  /// #2868: the asker's own rendering of the types of <paramref name="eventIds"/> (version and all, as its build renders
+  /// them), sent with its position ask so an origin on another build recomputes the pre-#2266 child ids it derived.
+  /// </summary>
+  /// <param name="eventIds">The events being asked about.</param>
+  /// <param name="catalog">This service's message types.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One rendering per distinct type the catalog knows.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_SendsTheAskersOwnRenderingOfTheAskedEventsTypesAsync</tests>
+  public async Task<IReadOnlyList<string>> TypeRenderingsAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog catalog,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    ArgumentNullException.ThrowIfNull(catalog);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT DISTINCT es.event_type FROM {_prefix}wh_event_store es WHERE es.event_id = ANY($1)", connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
+    var render = LegacyCompositeChildIds.LegacyTypeNames(catalog);
+    var renderings = new List<string>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      if (render(reader.GetString(0)) is { } rendering) {
+        renderings.Add(rendering);
+      }
+    }
+    return renderings;
+  }
+
+  // #2868: the events this service wrote under each unknown id's composite, before the legacy boundary.
+  private async Task<List<LegacyChildCandidate>> _legacyCandidatesAsync(Guid[] unknown, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT event_id, causation_id, event_type, state, commit_sequence, tenant_scope, stream_id FROM {_prefix}wh_legacy_composite_child_candidates($1, $2)",
+      connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown });
+    command.Parameters.AddWithValue(MAX_CANDIDATES_PER_COMPOSITE);
+    var candidates = new List<LegacyChildCandidate>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      candidates.Add(new LegacyChildCandidate(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetGuid(1), reader.GetString(2),
+        reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+        reader.GetGuid(6)));
+    }
+    return candidates;
   }
 
   // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a

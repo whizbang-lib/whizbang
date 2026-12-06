@@ -859,6 +859,56 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2868: the ask carries the asker's own rendering of the asked events' types, version and all, so an origin can
+  /// recompute the id the asker derived for a composite child before #2266 even when it runs another build of the
+  /// contract assembly. A type the asker's catalog does not know is sent without one; with no catalog nothing is sent.
+  /// </summary>
+  [Test]
+  public async Task Step_SendsTheAskersOwnRenderingOfTheAskedEventsTypesAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    _ = await _seedAsync(conn, origin, null, minutesAgo: 30, type: "System.String, System.Private.CoreLib");
+    _ = await _seedAsync(conn, origin, null, minutesAgo: 29);
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "origin-svc", _t0, "origin.requests");
+    await using var services = _services(new StreamIntegrityOptions(), transport, tracker, metrics: null, new StringCatalog());
+
+    _ = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
+
+    var request = _request(transport.Published.Single());
+#pragma warning disable RS0030 // the versioned name is exactly what the asker hashed before #2266
+    await Assert.That(request.TypeRenderings).IsEquivalentTo([typeof(string).AssemblyQualifiedName!]);
+#pragma warning restore RS0030
+  }
+
+  [Test]
+  public async Task Step_WithoutACatalog_SendsNoRenderingsAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    _ = await _seedAsync(conn, origin, null, minutesAgo: 30);
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "origin-svc", _t0, "origin.requests");
+    await using var bare = _services(new StreamIntegrityOptions(), transport, tracker, metrics: null);
+
+    _ = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(bare, CancellationToken.None);
+
+    await Assert.That(_request(transport.Published.Single()).TypeRenderings).IsNull()
+      .Because("an asker with no catalog cannot render its types, and an older origin ignores the field anyway");
+  }
+
+  private static RequestOriginPositions _request((Whizbang.Core.Observability.IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType) published) =>
+    (RequestOriginPositions)JsonSerializer.Deserialize(
+      ((Whizbang.Core.Observability.MessageEnvelope<JsonElement>)published.Envelope).Payload.GetRawText(),
+      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(RequestOriginPositions)))!;
+
+  private sealed class StringCatalog : Whizbang.Core.IMessageTypeCatalog {
+    public IReadOnlyList<Whizbang.Core.MessageTypeCatalogEntry> GetAll() =>
+      [new(typeof(string), "System.String", "event", null)];
+  }
+
+  /// <summary>
   /// #2817: a receiver that consumes far more of an origin's events than the base budget fills per cycle falls behind for
   /// good; once one origin's backlog reaches <c>CatchUpBacklog</c>, the cycle takes <c>CatchUpMaxBatchesPerCycle</c>
   /// batches of the same size instead, and never fewer than the base budget.
@@ -1084,7 +1134,7 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
   private OriginPositionStore _store() => new(_connection());
 
   private ServiceProvider _services(StreamIntegrityOptions options, IntegrityWireTransport? transport, IntegrityGapTracker? tracker,
-      StreamIntegrityMetrics? metrics) {
+      StreamIntegrityMetrics? metrics, Whizbang.Core.IMessageTypeCatalog? catalog = null) {
     var services = new ServiceCollection()
       .AddSingleton(_connection())
       .AddSingleton(Options.Create(options))
@@ -1102,6 +1152,9 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     }
     if (metrics is not null) {
       services.AddSingleton(metrics);
+    }
+    if (catalog is not null) {
+      services.AddSingleton(catalog);
     }
     return services.BuildServiceProvider();
   }

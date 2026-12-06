@@ -2668,6 +2668,30 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  public async Task<IReadOnlyDictionary<Guid, Guid>> GetFirstHopOriginsAsync(
+      IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    var origins = new Dictionary<Guid, Guid>();
+    if (eventIds.Count == 0) {
+      return origins;
+    }
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+#pragma warning disable S2077 // Schema-qualified function name built from a validated schema constant; the ids are a bound parameter.
+    cmd.CommandText = $"SELECT event_id, origin_service_id FROM {schema}.wh_first_hop_origins($1)";
+#pragma warning restore S2077
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      origins[reader.GetGuid(0)] = reader.GetGuid(1);
+    }
+    return origins;
+  }
+
+  /// <inheritdoc />
   public async Task<OriginReattributionWindow?> GetOriginReattributionWindowAsync(
       string ownershipFingerprint, int maxEvents, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(ownershipFingerprint);

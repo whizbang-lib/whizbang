@@ -965,7 +965,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// </summary>
   private static (CompositeInboxFanout.FanoutResult Result, bool FannedOut) _expandComposite(
       ICompositeEvent composite, InboxWork work, IServiceProvider scopeProvider, FanoutDirective? directive,
-      string? compositeTypeName, Func<string, bool>? hasConsumer, Func<string, Guid?>? ownerOf) {
+      string? compositeTypeName, Func<string, bool>? hasConsumer, Func<Guid, string, Guid?>? ownerOf) {
     CompositeInboxFanout.FanoutResult Empty() =>
       new(CompositeInboxFanout.FanoutOutcome.Expanded, [], null, compositeTypeName);
     var result = directive switch {
@@ -981,21 +981,29 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
-  /// The true-owner lookup for a redelivery bundle's children (#2116): a child of a type this receiver's ownership map
+  /// The true-origin lookup for a redelivery bundle's children (#2116, #2867): a child this receiver already holds under a
+  /// first hop that names a known origin keeps that origin; otherwise a child of a type this receiver's ownership map
   /// gives to a service other than the origin the bundle names is stored under that owner. The map is read from the
   /// store once per bundle (repair traffic, not the ordinary path). Null when the bundle names no origin, the map knows no
   /// owner, or the map cannot be read: then every child keeps the bundle's origin, as before, and a record stored under
   /// the wrong origin is left for the misattributed-origin correction.
   /// </summary>
-  private async Task<Func<string, Guid?>?> _bundleOwnersAsync(
+  private async Task<Func<Guid, string, Guid?>?> _bundleOwnersAsync(
       RedeliveryComposite bundle, IServiceProvider scopeProvider, CancellationToken ct) {
-    if (bundle.OriginServiceId == Guid.Empty || scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
+    // #2867: a bundle its writer answered names every child's writer, as a first hop would; ownership has no say.
+    if (bundle.AnsweredByWriter || bundle.OriginServiceId == Guid.Empty || scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
       return null;
     }
     try {
       var claims = await coordinator.GetIntegrityDomainClaimsAsync(ct).ConfigureAwait(false);
+      var ownership = new IntegrityDomainOwnership(claims);
+      if (ownership.Owners.Count == 0) {
+        return null;
+      }
       var ownedDomains = scopeProvider.GetOptionsValue<RoutingOptions>()?.OwnedDomains ?? new HashSet<string>();
-      return MisattributedOrigin.ForBundle(bundle.OriginServiceId, new IntegrityDomainOwnership(claims), ownedDomains);
+      // #2867: a held child whose stored first hop names a known origin keeps it; ownership is only the fallback.
+      var firstHops = await coordinator.GetFirstHopOriginsAsync(bundle.InnerEventIds, ct).ConfigureAwait(false);
+      return MisattributedOrigin.ForBundle(bundle.OriginServiceId, ownership, ownedDomains, firstHops);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogBundleOwnershipUnavailable(_logger, bundle.OriginServiceId, ex);
       return null;

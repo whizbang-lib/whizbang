@@ -148,6 +148,17 @@ public enum EventFlags {
   /// <docs>resilience/integrity-exclusions</docs>
   IntegrityExcluded = 1 << 8,
 
+  /// <summary>
+  /// Provenance flag: this received event came in a redelivery bundle its <strong>writer answered</strong> about its own
+  /// events (#2867). A redelivery child's stored first hop is the bundle's lineage hop, which names the service that
+  /// answered; with this flag that name is the writer's, so the origin correction counts it like any writer's first hop
+  /// instead of giving the event to the owner of its type's namespace. Set by the receiver from the bundle's
+  /// <c>AnsweredByWriter</c>, and by the correction on a child it returns to the service that answered it once the
+  /// owner disowned it. Not read by any eligibility rule.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  AnsweredByWriter = 1 << 9,
+
   // Future flags add new values here without requiring schema migrations.
 }
 

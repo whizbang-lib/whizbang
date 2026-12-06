@@ -104,6 +104,8 @@ public sealed partial class RedeliveryRequestReceptor(
           ?? new Whizbang.Core.Minting.CompositeFactory(),
         options: options) {
         OperatorRequested = message.OperatorRequested,
+        // #2867: every selection below is AuthoredBy this service (#2032), so every bundle says its writer answered.
+        AnsweredByWriter = true,
         // #2078: the answer is an integrity control message, so it expires at the broker like the request did.
         AnswerTimeToLive = TimeSpan.FromMinutes((integrity ?? new StreamIntegrityOptions()).ControlMessageTimeToLiveMinutes),
         // #2092: a backfill window ships across streams, every bundle on the backfill's session.
