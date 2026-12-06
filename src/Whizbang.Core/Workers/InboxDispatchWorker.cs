@@ -990,7 +990,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// </summary>
   private async Task<Func<Guid, string, Guid?>?> _bundleOwnersAsync(
       RedeliveryComposite bundle, IServiceProvider scopeProvider, CancellationToken ct) {
-    if (bundle.OriginServiceId == Guid.Empty || scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
+    // #2867: a bundle its writer answered names every child's writer, as a first hop would; ownership has no say.
+    if (bundle.AnsweredByWriter || bundle.OriginServiceId == Guid.Empty || scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
       return null;
     }
     try {

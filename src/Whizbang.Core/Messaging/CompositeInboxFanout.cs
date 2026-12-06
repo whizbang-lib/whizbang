@@ -323,6 +323,8 @@ public static partial class CompositeInboxFanout {
     var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     var isRedelivery = composite is RedeliveryComposite;
+    // #2867: a bundle its writer answered stores each child with the writer's claim, which the origin correction counts.
+    var claim = composite is RedeliveryComposite { AnsweredByWriter: true } ? EventFlags.AnsweredByWriter : EventFlags.None;
 
     if (typeNames.Count != payloads.Count) {
       return new FanoutResult(
@@ -449,7 +451,7 @@ public static partial class CompositeInboxFanout {
         // Name-first flag derivation — there is no typed payload to fall back to, which is exactly
         // why the catalog stamp (by wire name) is load-bearing here.
         Flags = EventFlagsDeriver.Derive(payload: null, wireTypeName, eventMarkerResolver, ephemeralModeResolver)
-              | EventFlags.NoRebroadcast,
+              | EventFlags.NoRebroadcast | claim,
         Scope = source.GetCurrentPerspectiveScope(),
         Metadata = new EnvelopeMetadata {
           MessageId = childEnvelope.MessageId,
