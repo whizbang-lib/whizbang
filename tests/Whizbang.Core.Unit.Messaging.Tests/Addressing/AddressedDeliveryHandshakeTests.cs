@@ -524,7 +524,7 @@ public class AddressedDeliveryHandshakeTests {
     var directory = new ConsumerDirectory(store, options, time, NullMessageTypeCatalog.Instance, metrics, NullLogger<ConsumerDirectory>.Instance);
     var instance = new ServiceInstanceProvider(Guid.NewGuid(), "orders", "host", 1);
     var signals = new RecordingSignalBus();
-    Func<KeepSet> keepSet = () => KeepSet.Create([], []);
+    static KeepSet keepSet() => KeepSet.Create([], []);
     AddressedDeliveryHandshake make(int skip) => new(
       skip == 0 ? null! : directory, skip == 1 ? null! : store, skip == 2 ? null! : new Wire(), skip == 3 ? null! : instance,
       skip == 4 ? null! : keepSet, skip == 5 ? null! : signals, skip == 6 ? null! : options, skip == 7 ? null! : time,
