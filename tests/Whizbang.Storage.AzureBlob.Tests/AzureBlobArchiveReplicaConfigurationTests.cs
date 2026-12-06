@@ -58,6 +58,23 @@ public class AzureBlobArchiveReplicaConfigurationTests {
   }
 
   [Test]
+  public async Task Replicas_AReplicaNamingItsOwnServiceUri_UsesTheRegisteredCredential_NotTheArchivesAccountAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:Storage:AzureBlob:ConnectionString"] = EMULATOR,
+      [$"{ARCHIVE}:Replicas:0:ServiceUri"] = "https://second.blob.core.windows.net",
+    }).Build());
+    services.AddSingleton<Azure.Core.TokenCredential>(new AzureBlobArchiveRegistrationTests.NoCallCredential());
+    services.AddWhizbangAzureBlobStorage();
+    await using var provider = services.BuildServiceProvider();
+
+    var replica = ArchiveObjectStoreSelection.ResolveReplicas(provider).Single();
+
+    await Assert.That(replica.Location.Endpoint).IsEqualTo("https://second.blob.core.windows.net");
+    await Assert.That(replica.Location.Container).IsEqualTo(AzureBlobArchiveOptions.DEFAULT_CONTAINER_NAME);
+  }
+
+  [Test]
   public async Task Replicas_NoneConfigured_IsASingleLocation_AsBeforeAsync() {
     await using var provider = _provider(("Whizbang:Storage:AzureBlob:ConnectionString", EMULATOR), ($"{ARCHIVE}:ContainerName", "primary"));
 
@@ -90,6 +107,8 @@ public class AzureBlobArchiveReplicaConfigurationTests {
       .Throws<InvalidOperationException>().WithMessageContaining("rehydrated");
     await Assert.That(() => AzureBlobStorageConfiguration.BindArchive(Section("Replicas:0:ServiceUri", "not a uri"), ARCHIVE, options))
       .Throws<InvalidOperationException>().WithMessageContaining($"{ARCHIVE}:Replicas:0:ServiceUri");
+    await Assert.That(() => AzureBlobStorageConfiguration.BindArchive(Section("Replicas:first:ContainerName", "copy"), ARCHIVE, options))
+      .Throws<InvalidOperationException>().WithMessageContaining("numbered from 0");
   }
 
   [Test]
