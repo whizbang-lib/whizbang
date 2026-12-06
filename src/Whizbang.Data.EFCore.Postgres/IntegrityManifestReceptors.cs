@@ -967,8 +967,15 @@ public sealed partial class IntegrityManifestReceptor(
     }
     if (undecidedKeys.Count > 0) {
       // Forgotten without a heal age: the bucket did not heal, it stopped being a confirmed deficit. Only the number of
-      // rows removed is read back, for the re-check's count.
-      rowsCleared += (await ledger.MarkHealedBatchWithAgesAsync(undecidedKeys, cancellationToken).ConfigureAwait(false)).Count;
+      // rows removed is read back, for the re-check's count. #2861: a window that cannot decide a bucket forgets only a
+      // row recorded inside it (the store judges each row's window); a store that cannot forgets the keys as before.
+      var forgotten = message.ComputedThrough is long undecidedThrough
+        ? await coordinator.IntegrityForgetUndecidedWithinWindowAsync(
+            message.OriginServiceId, message.SinceSequence ?? 0, undecidedThrough, undecidedKeys, cancellationToken)
+          .ConfigureAwait(false)
+        : null;
+      rowsCleared += forgotten?.Count
+        ?? (await ledger.MarkHealedBatchWithAgesAsync(undecidedKeys, cancellationToken).ConfigureAwait(false)).Count;
       metrics?.UnplacedBuckets.Add(undecidedKeys.Count,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
       LogUnplacedBuckets(logger, undecidedKeys.Count, message.OriginServiceName);
@@ -1035,17 +1042,19 @@ public sealed partial class IntegrityManifestReceptor(
     // drain-capable coordinator.
     if (options.RepairDrainEnabled && deficitIndexes.Count > 0) {
       var stampKeys = deficitIndexes.ConvertAll(i => observations[i].Key);
-      if (message.ComputedThrough is long stampUntil) {
-        // #2861: with the origin's digest of the window, which the row keeps while the window is this comparison's.
-        await coordinator.IntegrityStampRepairWindowDigestsAsync(
-          message.OriginServiceId, deficitIndexes.ConvertAll(i => observations[i]), message.SinceSequence ?? 0, stampUntil,
-          cancellationToken: cancellationToken).ConfigureAwait(false);
-      }
       // #2103: the one event each deficit is missing, when the id lanes name it, so the drain asks for that event only.
+      // #2861: recorded before the stamp, which keeps it only on a row whose window is this comparison's.
       await coordinator.IntegrityRecordMissingEventsAsync(
         message.OriginServiceId, stampKeys,
         deficitIndexes.ConvertAll(i => IntegrityDigestMath.SingleMissingEventId(divergent[i].Origin, divergent[i].Mine)),
         cancellationToken).ConfigureAwait(false);
+      if (message.ComputedThrough is long stampUntil) {
+        // #2861: with the origin's digest of the window and each deficit, which the row keeps per window it joins, and
+        // the report's instant, which tells a row this comparison recorded from a whole-history one.
+        await coordinator.IntegrityStampRepairWindowDigestsAsync(
+          message.OriginServiceId, deficitIndexes.ConvertAll(i => observations[i]), message.SinceSequence ?? 0, stampUntil,
+          now, cancellationToken).ConfigureAwait(false);
+      }
       // #2365: and the trace of this comparison, so the drain's request starts in it. Nothing to record with no span.
       if (IntegrityTracing.CurrentTraceParent is { } traceParent) {
         await coordinator.IntegrityRecordTraceAsync(

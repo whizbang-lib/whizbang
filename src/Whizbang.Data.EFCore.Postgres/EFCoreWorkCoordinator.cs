@@ -991,7 +991,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task IntegrityStampRepairWindowsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
       long windowFrom, long windowUntil, CancellationToken cancellationToken = default) =>
-    _stampRepairWindowsAsync(originServiceId, keys, null, windowFrom, windowUntil, cancellationToken);
+    _stampRepairWindowsAsync(originServiceId, keys, null, windowFrom, windowUntil, null, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>#2861: the same stamp, with each key's origin digest of the window, which the ledger keeps as the row's
@@ -1002,12 +1002,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
       long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(observations);
     return _stampRepairWindowsAsync(
-      originServiceId, [.. observations.Select(o => o.Key)], observations, windowFrom, windowUntil, cancellationToken);
+      originServiceId, [.. observations.Select(o => o.Key)], observations, windowFrom, windowUntil, reportedAt, cancellationToken);
   }
 
   private async Task _stampRepairWindowsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
-      IReadOnlyList<IntegrityReportObservation>? digests, long windowFrom, long windowUntil,
+      IReadOnlyList<IntegrityReportObservation>? digests, long windowFrom, long windowUntil, DateTimeOffset? reportedAt,
       CancellationToken cancellationToken) {
     if (keys.Count == 0) {
       return;
@@ -1029,8 +1029,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.OriginHi).ToArray() ?? DBNull.Value
       });
+      // #2861 (942): each key's deficit in the window, and the comparison's report instant.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_deficit_events", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = (object?)digests?.Select(o => (object?)o.DeficitEvents ?? DBNull.Value).ToArray() ?? DBNull.Value
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reported_at", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
+        Value = (object?)reportedAt ?? DBNull.Value
+      });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
-      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_origin_los,@p_origin_his)";
+      cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_stream_ids,@p_window_from,@p_window_until,@p_origin_los,@p_origin_his,@p_deficit_events,@p_reported_at)";
 #pragma warning restore S2077
       await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
@@ -1843,6 +1850,37 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable CA1848 // Rare error path; the next re-check asks again.
       _log.LogWarning(ex,
         "Integrity ledger wh_integrity_heal_absent_buckets failed for origin {OriginServiceId}; its rows stay until the next re-check.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_forget_undecided_within_window</c> (migration 942). Null on any failure
+  /// (logged): the caller forgets the keys as before.</remarks>
+  public async Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
+      Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(keys);
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+        cmd.CommandText = "SELECT age_seconds, was_open FROM " +
+          $"{BuildSchemaQualifiedName(schema, "wh_integrity_forget_undecided_within_window")}(@p_origin_service_id,@p_since,@p_through," +
+          "@p_tenant_scopes,@p_event_types,@p_stream_ids)";
+#pragma warning restore S2077
+        _bindDivergenceKeyArrays((Npgsql.NpgsqlCommand)cmd, originServiceId, keys);
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = since });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
+        return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the caller forgets the keys as before.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_forget_undecided_within_window failed for origin {OriginServiceId}; the comparison forgets its undecided keys as before.",
         originServiceId);
 #pragma warning restore CA1848
       return null;
