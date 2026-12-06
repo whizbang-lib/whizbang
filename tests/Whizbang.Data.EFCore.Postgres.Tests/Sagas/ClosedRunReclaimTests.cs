@@ -77,6 +77,9 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
   public Task Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync() => ClosedRunReclaimScenarios.Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync(ConnectionString);
 
   [Test]
+  public Task Scan_ARunWhoseStreamIsArchived_IsNamedWithItsStreamsTenantAsync() => ClosedRunReclaimScenarios.Scan_ARunWhoseStreamIsArchived_IsNamedWithItsStreamsTenantAsync(ConnectionString);
+
+  [Test]
   public Task Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync() => ClosedRunReclaimScenarios.Scan_ReadsOneWindowPerCall_AndResumesWhereItEndedAsync(ConnectionString);
 
   [Test]
