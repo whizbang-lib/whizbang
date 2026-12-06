@@ -330,7 +330,7 @@ public sealed partial class WhizbangInstanceExit : IWhizbangInstanceExit {
       _services.GetService<IWhizbangLifecycleState>()?.Phase.ToString(),
       startedAt is { } started ? (now - started).TotalSeconds : null,
       lastBeat is { } beat ? (now - beat).TotalSeconds : null,
-      [.. _services.GetServices<IReleasesHeldRoles>().SelectMany(r => r.HeldRoles).Order(StringComparer.Ordinal)],
+      [.. _services.GetServices<IReleasesHeldRoles>().SelectMany(r => r.GetHeldRoles()).Order(StringComparer.Ordinal)],
       _services.GetServices<IReleasesHeldWork>().Sum(w => w.HeldLeases),
       _runControl?.Permit.Held ?? 0,
       _services.GetService<ILibraryVersionProvider>()?.LibraryVersion);

@@ -1,0 +1,175 @@
+# Subject-scoped data protection (G1: GDPR crypto-shred)
+
+Design source: docs proposal `proposals/subject-data-protection.md` (2026-07-23). This plan reconciles it with
+the code on develop as of 2026-12-05 and records the owner's decisions of 2026-12-05, which override the
+proposal where they differ. Tracking: #2850, board card "GDPR crypto-shredding
+(G1)" (Release 1.0), ADO Feature 18936.
+
+## Goal
+
+A developer marks the fields that hold a subject's sensitive data. Whizbang encrypts them under a key per
+(subject, class, purpose) held in a shared key store, keeps them unreadable to the database, blocks queries
+the database cannot answer, and erases a subject by destroying keys, reaching the event store, every service's
+projections, broker copies, WAL, replicas and backups.
+
+## Owner decisions (2026-12-05)
+
+1. **One shared key store across services.** Ciphertext travels on the wire as well as at rest, so a single
+   key destroy erases the data in every service and in broker copies (dead-letter queues, retention). Every
+   service resolves keys from the same store. Consequences:
+   - The first provider is the **Whizbang central service** (decision 5). `ISubjectKeyStore` stays the seam so
+     other providers (Azure Key Vault, HashiCorp Vault, AWS KMS) plug in without touching the pipeline.
+   - Erasure is one destroy plus a durable broadcast `SubjectErased` signal; each service drops cached keys
+     and redacts its own projections. Nothing per-service decides whether to erase.
+2. **Projection storage is per field, both modes supported, with a service default.**
+   `[Protected(..., Storage = ProtectedStorage.Plaintext | Ciphertext)]`, with a service-wide default
+   (`Whizbang:DataProtection:DefaultProjectionStorage`, shipped default `Ciphertext`: the easiest path is the
+   safe one). Plaintext fields are queryable and erased by rebuild-redact. Ciphertext fields are erased by the
+   key destroy alone.
+3. **Queries the database cannot answer are blocked, never silently wrong.** A filter, sort, group or join
+   over a ciphertext field is a compile-time error (analyzer over lens queries) and a runtime error in lens
+   query translation (for expressions the analyzer cannot see). Never an empty or misordered result.
+4. **Hashed indexes for lookups.** `[Protected(..., Indexed = true)]` stores a keyed hash (HMAC) beside the
+   ciphertext. Equality lookups on that field are rewritten to the hash comparison. Only equality: range,
+   prefix, sort and LIKE stay blocked. The hash key is per (class, purpose), held in the key store, so a
+   lookup works across subjects. The hash lives only in projection rows, never in the event store, and the
+   erasure cascade clears it (a ciphertext field's hash column is nulled by the cascade even though the
+   ciphertext itself needs no rewrite).
+
+5. **The central service is a 1.0 prerequisite; the key store is its first capability.** A minimal
+   Whizbang central service (#1474) moves from 2.0 into 1.0 to host the shared key store. The rest of #1474
+   stays 2.0. "Optional" (2026-11-30) still holds: a deployment without the central service either plugs in
+   another `ISubjectKeyStore` provider or does not use `[Protected]`; nothing else in Whizbang depends on it.
+6. **Keys never live in the service's own database (owner, 2026-12-05).** A separate-database key provider is
+   an allowed option: keys in a dedicated key database reached over its own connection, usable directly by a
+   deployment without the central service, and the same code serves as one of the central service's backends.
+   It refuses to start when its connection resolves to the database that holds the service's event store or
+   perspectives (same server and database name), so the weak configuration cannot be reached by accident.
+
+## What exists today (seams G1 plugs into)
+
+- **Serialize:** `EnvelopeSerializer.SerializeEnvelope` (`Messaging/EnvelopeSerializer.cs:28`) and the
+  runtime-typed `Dispatcher._serializeToJsonEnvelope` (`Dispatcher.cs:5208`). The event store is filled from
+  the outbox in SQL, so a field encrypted at serialize is ciphertext on the wire, in the outbox and in
+  `wh_event_store` with no SQL change.
+- **Per-property converter precedent:** packed vectors. The generator attaches
+  `properties[i].CustomConverter` (`MessageJsonContextGenerator.cs:1910`, `StoredVectors.cs:73`).
+- **Event-field to column precedent:** `[SupersedingKey]`: a generated accessor registers with
+  `SupersedingEvents`, it is stamped into `EnvelopeMetadata` (`Dispatcher.cs:5313`, `CompositeInboxFanout.cs:461`,
+  `ReceivedInboxMessageBuilder.cs:170`), and SQL copies `metadata->>'sk'` into a column.
+- **Read:** `IEventStore.DeserializeStreamEvents` (EF `EFCoreEventStore.cs:887`, Dapper
+  `DapperPostgresEventStore.cs:569`), called by the perspective drain (`PerspectiveWorker.cs:2218`).
+- **Key wrapping:** `IMessageBodyKeyWrapper` (`Offloads/IMessageBodyKeyWrapper.cs:17`), with
+  `LocalAesKeyWrapper` and `RotatingAesKeyWrapper`, wraps any key with associated-data binding: reused as the
+  KEK for subject DEKs.
+- **Signals:** `ISignalBus` with durable broadcast payload signals (precedent `PartitionAssignmentPublishedSignal`).
+- **Temporal engine:** `IScheduleManager` one-shot schedules. **Rebuild:** `IPerspectiveRebuilder.RebuildStreamsAsync`.
+- **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
+  `SplitModeChangeTrackerHydrator`.
+- **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
+- Next migration: 931. Diagnostics: next free ids from `diagnostic-ids.txt`.
+
+## Alignment with the event body locator plan (`plans/event-body-locator.md`)
+
+That plan (2026-11-19) reserves a **Shredded** body location ("absent, key destroyed", read back as a marker; a
+perspective that needs the content gets an erasure error naming the event) and records erasure as the one
+origin-decided, propagated cleanup. G1 is reconciled with it as follows:
+
+- **Field-level shredding keeps the body Inline.** Destroying a subject key redacts that key's fields; the
+  body, its other fields and its locator are unchanged. Nothing is rewritten.
+- **Shredded is the whole-body case.** When every protected field of a body is under destroyed keys and the
+  type declares that its body is entirely the subject's (`[DataSubject]` events, or an opt-in), the erasure
+  cascade may move the locator to Shredded and drop the ciphertext. That is an optimization over redaction,
+  never required for erasure: the key destroy alone already erased the data.
+- **Layered bodies:** layers of a protected field are encrypted under the same subject key as their base, so
+  shredding the base's key shreds its layers ("erasure follows pointers"). Shared (content-addressed) bodies
+  are never shared across subjects: protected ciphertext differs per key, so two subjects never collapse.
+- **Transport:** that plan says other services always receive a full event. Under G1 the full event carries
+  ciphertext for protected fields; a receiver decrypts through the central service like any reader.
+- **Integrity:** digests hash identities, not payloads, so redaction and Shredded never change a digest.
+  Erasure is origin-decided and propagated, as both plans state.
+
+## The hard constraint: converters are synchronous, key fetches are not
+
+System.Text.Json converters cannot await. Every crypto touchpoint therefore runs inside a **key lease**
+acquired before serialization or deserialization:
+
+- **Write:** a generated accessor (like `[SupersedingKey]`) returns the event's subject ids. Before
+  serializing, the dispatcher resolves the event's refs (subject ids x the type's declared (class, purpose)
+  pairs) with `GetOrCreate` and opens an ambient lease; the generated per-property converter encrypts from it.
+  Subject ids are stamped into metadata (`ds`) and copied by SQL into `wh_event_store.subject_ids uuid[]` with
+  a GIN index (the erasure locator).
+- **Read:** the drain and every event-store read take subject ids from the row (column or metadata) and
+  acquire the lease before deserializing. A ref the lease cannot resolve (erased) reads as redacted.
+- **Gravity:** the lease is acquired by the pipeline, never by callers. A guard test fails if any
+  serialize/deserialize entry point that can carry a protected type runs without one; a protected field
+  serialized with no lease throws rather than writing plaintext.
+
+## Slices (each one PR, code + docs, strict TDD, wired end to end)
+
+### S0. Minimal central service hosting the key store (prerequisite)
+Design plan: `plans/central-service.md` (draft for owner review). Questions it answers:
+- Packaging and hosting: a Whizbang host a deployment runs as its own service.
+- **All services call through the central service.** It is the only component that talks to the key
+  backend, so services never hold backend credentials, and authorization, audit and erasure have one place.
+  Services see `ISubjectKeyStore`, implemented by the central-service client; the interface stays open so a
+  non-Whizbang provider remains possible, but that is not the designed topology.
+- **The backend seam is inside the central service.** It keeps keys through its own provider:
+  by default its own database (`wh_subjects`, DEKs wrapped by a KEK through
+  `IMessageBodyKeyWrapper`, the KEK in e.g. Azure Key Vault), or keys held in a backend such as Azure Key Vault
+  itself. The service API, caching, authorization and audit stay the same whichever backend it uses.
+- Protocol: key fetches are on the drain hot path, so request/response over an authenticated API (HTTP or
+  gRPC), batched (`GetMany`), not request/reply over the message bus. Erasure notifications go out as a durable
+  broadcast signal.
+- Authentication and authorization of calling services (workload identity / mTLS, pluggable), and an audit of
+  every destroy.
+- Availability: what a service does when the central service is unreachable (reads redact or fail? writes of a
+  protected event must fail, never fall back to plaintext); caching bounds that window.
+- Presence detection, so the rest of #1474 can later layer on the same host: central management of operating
+  mode, feature flags and configuration (owner, 2026-12-05), each optional over the per-service baseline.
+S1 tests run against an in-process provider and the central-service provider.
+
+### S1. Protected events, end to end
+Attributes (`[DataSubject]`, `[DataSubjectId]`, `[Protected(DataClass, purpose?, Storage?, Indexed?)]`, open
+`DataClass`); analyzers (protected value used as a stream id or key; `[DataSubjectId]` on a protected member;
+protected member on a type with no subject id). `ISubjectKeyStore` (single and selector operations, dry run)
+the central-service client provider, and the separate-database provider (with its same-database refusal);
+`IFieldCipher` (AES-GCM, envelope `{dek-id, version, alg, nonce}`); `ISubjectKeyCache` with sliding expiry
+and ref-counted leases; generated converters; write and read lease wiring; `subject_ids` column (migration 931).
+**Locks:** the outbox, the wire and `wh_event_store` hold no plaintext for a protected field; a perspective
+applies plaintext; with the key destroyed the event still materializes with that field redacted and other
+keys' fields intact; a protected type serialized outside a lease throws.
+
+### S2. Protected projections and the query guard
+Per-field projection storage (plaintext or ciphertext, service default), ciphertext through the Persistence
+profile, decrypt once per drain batch on load and encrypt once on save. Hashed index columns for `Indexed`
+fields. Lens query guard: analyzer error plus runtime translation error for filter/sort/group/join over a
+ciphertext field; equality on an indexed field rewritten to the hash. **Locks:** every blocked operator
+throws at translation and is flagged at compile time; an indexed equality lookup finds the row; a ciphertext
+column holds no plaintext.
+
+### S3. The erasure cascade
+`EraseSubjectAsync` / `EraseSubjectClassAsync` / `EraseSubjectPurposeAsync` / `EraseManyAsync(selector)`, each
+with dry run (preview equals effect). Destroy keys, broadcast durable `SubjectErased`, every service evicts its
+cache and locates its streams via `subject_ids`: Sourced plaintext fields rebuild-redact, ephemeral rows purge,
+hashed-index columns are nulled, snapshots at or below the erasure are invalidated; audit tombstone. Decide the
+meaning of `Disposition.CryptoShred` for streams here and remove its refusal. **Locks:** the proposal's (a)-(e),
+across two services sharing a key store.
+
+### S4. Scheduled, bulk and retention erasure; telemetry
+Per-(subject, class, purpose) schedules on the temporal engine, retention sweeps as bulk selector erasures, OTel
+meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hit/miss).
+
+### S5. Central-service key backends (companion packages) and backend migration
+Backends behind the central service: Azure Key Vault first, then HashiCorp Vault and AWS KMS. Re-wrap
+migration between backends (key count bounded, data untouched, dual-read cutover); services see no change.
+
+### S6. Key rotation
+KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
+
+## Open questions (GitHub issues labeled `question` when they block a slice)
+
+- Subject id pseudonymization in the key store (HMAC pepper, proposal section) stays an opt-in provider toggle.
+  Confirm it is not wanted in S1.
+- Hashed indexes reveal equality between rows that share a value within a (class, purpose). Acceptable for the
+  opted-in fields; documented.

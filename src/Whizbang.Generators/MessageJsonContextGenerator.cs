@@ -1716,7 +1716,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       foreach (var polyType in ownPolymorphicTypes) {
         var check = polymorphicCheckSnippet
             .Replace("__BASE_TYPE__", polyType.BaseTypeName)
-            .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier);
+            .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.GetUniqueIdentifier());
         sb.AppendLine(check);
         sb.AppendLine();
       }
@@ -4430,7 +4430,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     foreach (var polyType in polymorphicTypes) {
       var field = lazyFieldSnippet
           .Replace("__BASE_TYPE__", polyType.BaseTypeName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier);
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.GetUniqueIdentifier());
       sb.AppendLine(field);
     }
 
@@ -4473,7 +4473,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       // Generate factory method
       var factory = factorySnippet
           .Replace("__BASE_TYPE__", polyType.BaseTypeName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier)
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.GetUniqueIdentifier())
           .Replace("__DERIVED_TYPE_REGISTRATIONS__", registrations.ToString());
       sb.AppendLine(factory);
       sb.AppendLine();

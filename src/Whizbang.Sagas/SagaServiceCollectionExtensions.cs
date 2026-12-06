@@ -165,7 +165,7 @@ public static class SagaServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, SagaClaimPruneStep>());
     // The general expiry prune leaves the saga claims to that step, so a completion claim lives out its
     // retention and a stall claim is never pruned (#999).
-    foreach (var prefix in SagaClaimPruneStep.OwnedClaimPrefixes) {
+    foreach (var prefix in SagaClaimPruneStep.GetOwnedClaimPrefixes()) {
       services.AddRetainedClaimKeyPrefix(prefix);
     }
     return infrastructure;
