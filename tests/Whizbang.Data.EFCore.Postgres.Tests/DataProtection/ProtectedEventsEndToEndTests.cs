@@ -41,7 +41,7 @@ public sealed record ProtectedCustomerRegistered(
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Dispatcher.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreEventStore.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/931_AProtectedEventIsFoundByItsSubjects.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/932_AProtectedEventIsFoundByItsSubjects.sql</code-under-test>
 [Category("Integration")]
 [Category("Postgres")]
 [Category("Shard4")]

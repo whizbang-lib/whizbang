@@ -43,7 +43,7 @@ public sealed record DapperProtectedPatientAdmitted(
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/EventEnvelopeJsonbAdapter.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/931_AProtectedEventIsFoundByItsSubjects.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/932_AProtectedEventIsFoundByItsSubjects.sql</code-under-test>
 [Category("Integration")]
 [Category("Postgres")]
 public class DapperProtectedEventsTests : PostgresTestBase {

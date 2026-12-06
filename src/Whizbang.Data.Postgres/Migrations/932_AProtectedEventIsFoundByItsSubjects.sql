@@ -1,11 +1,68 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Reverses 931_AProtectedEventIsFoundByItsSubjects.sql: restores 927's _emit_event_store_chain, 928's
--- _emit_event_store_chain_for_inbox and 720's wh_append_event, then drops the helper, the index and the column.
+-- Migration: 932_AProtectedEventIsFoundByItsSubjects.sql
+-- Date: 2026-12-06
+-- Description: A protected event is stored tagged with the subjects its protected values belong to (#2850).
+--
+--              Subject-scoped data protection seals each [Protected] member of an event under its subject's key before the
+--              event is stored or sent, and stamps the event's subject ids in its metadata under 'ds'. Erasing a subject
+--              destroys its keys; finding the streams that carried the subject's data needs the subjects on the row, so:
+--
+--                wh_event_store.subject_ids  new, nullable UUID[]: written by each existing insert from the metadata's 'ds';
+--                                 NULL for an event with nothing protected and for history written before this release.
+--                idx_event_store_subject_ids  new partial GIN index on the rows that carry subjects (array containment:
+--                                 subject_ids @> ARRAY[subject]), the erasure locator.
+--                _wh_subject_ids  new: the metadata's 'ds' as a UUID array, NULL when absent or empty.
+--                _emit_event_store_chain             927's definition copied: writes subject_ids.
+--                _emit_event_store_chain_for_inbox   928's definition copied: writes subject_ids.
+--                wh_append_event                     720's definition copied: writes subject_ids.
+--
+--              Cost: nothing extra on the normal path. The ids are read from the metadata each insert already holds and
+--              written by the same insert; an event with nothing protected carries no 'ds' and stores NULL, which the
+--              partial index does not hold.
+--
+--              Rolling deploy: an instance built before this release stamps no 'ds', and its events store NULL, as events
+--              with nothing protected do. Protected events are only written by a release that has this migration.
+--
+-- Reversal: reversible (the down file restores 927's and 928's chains and 720's append, drops the helper, the index and
+--           the column)
+-- Dependencies: 927 (_emit_event_store_chain), 928 (_emit_event_store_chain_for_inbox), 720 (wh_append_event)
 -- Objects: wh_event_store, idx_event_store_subject_ids, _wh_subject_ids, _emit_event_store_chain, _emit_event_store_chain_for_inbox, wh_append_event
+-- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
+--            Migrations/constants.txt at apply time (README rule 12).
+
+ALTER TABLE __SCHEMA__.wh_event_store ADD COLUMN IF NOT EXISTS subject_ids UUID[];
+
+COMMENT ON COLUMN __SCHEMA__.wh_event_store.subject_ids IS
+'932 (#2850): the subjects a protected event''s values belong to (the metadata''s ds), the erasure locator; NULL for an '
+'event with nothing protected and for history written before 932.';
+
+CREATE INDEX IF NOT EXISTS idx_event_store_subject_ids ON __SCHEMA__.wh_event_store USING GIN (subject_ids)
+  WHERE subject_ids IS NOT NULL;
+
+-- ---------------------------------------------------------------------------------------------
+-- _wh_subject_ids: new. The metadata's 'ds' (the subject ids the producer stamped) as a UUID array.
+-- ---------------------------------------------------------------------------------------------
+-- <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedEventsEndToEndTests.cs:AProtectedEvent_IsStoredAndSentAsCiphertext_TaggedWithItsSubjects_AndAPerspectiveAppliesPlaintextAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/DapperProtectedEventsTests.cs:AnOutboxCopy_IsStoredTaggedWithTheSubjectsItsMetadataCarriesAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/DapperProtectedEventsTests.cs:SubjectIds_AbsentEmptyOrPresent_AreReadFromTheMetadataAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_subject_ids(p_metadata JSONB)
+RETURNS UUID[] AS $$
+  SELECT CASE
+    WHEN jsonb_typeof(p_metadata -> 'ds') = 'array' AND jsonb_array_length(p_metadata -> 'ds') > 0
+    THEN ARRAY(SELECT jsonb_array_elements_text(p_metadata -> 'ds')::uuid)
+  END;
+$$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_subject_ids(JSONB) IS
+  'Issue #2850: the subject ids a protected event''s metadata carries under ds, as UUID[]; NULL when absent or empty.';
 
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain');
+-- ---------------------------------------------------------------------------------------------
+-- _emit_event_store_chain: 927's definition copied whole, writing subject_ids (932).
+-- ---------------------------------------------------------------------------------------------
 -- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:EventStore_KeepsTheFingerprintOfEachEventWrittenHere_AndNoneForAMintedOneAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:EventStore_ARetryAfterThePublish_IsASilentNoOpAsync</tests>
@@ -70,6 +127,8 @@ SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventStoreVersionOrderingSqlTests.cs:EmitEventStoreChain_AssignsVersions_InTheOrderTheBatchListsThem_NotByIdOrCreatedAtAsync</tests>
 -- <docs>fundamentals/event-store/optimistic-concurrency</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs</tests>
+-- <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedEventsEndToEndTests.cs:AProtectedEvent_IsStoredAndSentAsCiphertext_TaggedWithItsSubjects_AndAPerspectiveAppliesPlaintextAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._emit_event_store_chain(
   p_outbox_message_ids UUID[],
   p_instance_id UUID,
@@ -242,7 +301,9 @@ BEGIN
       -- a row carrying the flag gets one, so a stray 'sk' on another event is never read.
       CASE WHEN COALESCE(oe.flags, 0) & c_flag_superseding <> 0 THEN oe.metadata::jsonb ->> 'sk' END AS supersede_key,
       -- 352 (#2124): and its superseding group, beside the key, on a flagged row only.
-      CASE WHEN COALESCE(oe.flags, 0) & c_flag_superseding <> 0 THEN oe.metadata::jsonb ->> 'sg' END AS supersede_group
+      CASE WHEN COALESCE(oe.flags, 0) & c_flag_superseding <> 0 THEN oe.metadata::jsonb ->> 'sg' END AS supersede_group,
+      -- 932 (#2850): the subjects a protected event's values belong to, stamped in its metadata ('ds') at dispatch.
+      __SCHEMA__._wh_subject_ids(oe.metadata::jsonb) AS subject_ids
     FROM outbox_events oe
     -- 720 (#2625): the type's vector paths, read only while the gate is open (a one-time filter: closed, no scan).
     LEFT JOIN LATERAL (
@@ -272,7 +333,7 @@ BEGIN
   stored_events AS (
     INSERT INTO __SCHEMA__.wh_event_store (
       event_id, stream_id, aggregate_id, aggregate_type, event_type,
-      scope, version, created_at, flags, supersede_key, supersede_group, derivation_fingerprint
+      scope, version, created_at, flags, supersede_key, supersede_group, derivation_fingerprint, subject_ids
     )
     SELECT
       c.message_id,
@@ -295,7 +356,9 @@ BEGIN
       c.supersede_key,
       c.supersede_group,
       -- 927 (#2832): written by the insert that writes the row.
-      c.derivation_fingerprint
+      c.derivation_fingerprint,
+      -- 932 (#2850): and the subjects, by the same insert.
+      c.subject_ids
     FROM computed c
     -- 296 (#1734): a stream with nothing hot in a batch that held an archived stream may be a new generation, which
     -- continues from its ledger row's last version; any other batch reads nothing more. 840: read once per row as before,
@@ -573,6 +636,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
+-- ---------------------------------------------------------------------------------------------
+-- _emit_event_store_chain_for_inbox: 928's definition copied whole, writing subject_ids (932).
+-- ---------------------------------------------------------------------------------------------
 -- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:InboxChain_AReceivedEventCollidingWithAnEventWrittenHere_IsDeadLetteredAndCompleted_TheStoreUntouchedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:InboxChain_AReceivedCopyOfAnEventAlreadyStored_WithTheSameFingerprint_IsStampedAsBeforeAsync</tests>
@@ -656,6 +722,8 @@ SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.UnpositionedLateEvent.cs:AnUnpositionedCreatingEvent_WhoseIdSortsBetweenTheAppliedUpdates_IsFoldedFirstByTheRewindItDeclaresAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.UnpositionedLateEvent.cs:AnUnpositionedCreatingEvent_WhoseIdSortsBelowTheAppliedUpdates_IsFoldedFirstByTheRewindItDeclaresAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.UnpositionedLateEvent.cs:AnUnpositionedCreatingEvent_WhoseIdSortsAboveTheAppliedUpdates_IsFoldedFirstOnceTheFillPlacesItAsync</tests>
+-- <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedEventsEndToEndTests.cs:AReceivedProtectedEvent_IsStoredTaggedWithItsSubjectsAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._emit_event_store_chain_for_inbox(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
@@ -1119,7 +1187,9 @@ BEGIN
       END AS origin_service_id,
       NULLIF(ie.source_commit_sequence, 0) AS origin_commit_sequence,
       ie.source_stream_version AS origin_stream_version,
-      ie.derivation_fingerprint
+      ie.derivation_fingerprint,
+      -- 932 (#2850): the subjects a protected event's values belong to, stamped in its metadata ('ds') on receipt.
+      __SCHEMA__._wh_subject_ids(ie.metadata::jsonb) AS subject_ids
     FROM storable_events ie
     -- 720 (#2625): the type's vector paths, read only while the gate is open (a one-time filter: closed, no scan).
     LEFT JOIN LATERAL (
@@ -1150,7 +1220,7 @@ BEGIN
     INSERT INTO __SCHEMA__.wh_event_store (
       event_id, stream_id, aggregate_id, aggregate_type, event_type,
       scope, version, created_at, flags, origin_service_id, origin_commit_sequence, supersede_key, supersede_group,
-      origin_stream_version, derivation_fingerprint
+      origin_stream_version, derivation_fingerprint, subject_ids
     )
     SELECT
       c.message_id,
@@ -1176,7 +1246,9 @@ BEGIN
       -- 913 (#2800): the origin's version of a received event; a local one keeps none (its own version is the origin's).
       CASE WHEN c.origin_service_id IS NULL THEN NULL ELSE c.origin_stream_version END,
       -- 928 (#2832): written by the insert that writes the row.
-      c.derivation_fingerprint
+      c.derivation_fingerprint,
+      -- 932 (#2850): and the subjects, by the same insert.
+      c.subject_ids
     FROM computed c
     -- Phase H step 10 slice 4: DO NOTHING with NO constraint specifier so PG handles BOTH the
     -- event_id PK conflict (idempotent re-store) AND the idx_event_store_stream (stream_id, version)
@@ -1642,6 +1714,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 SELECT __SCHEMA__.drop_all_overloads('wh_append_event');
+-- ---------------------------------------------------------------------------------------------
+-- wh_append_event: 720's definition copied whole, writing subject_ids (932).
+-- ---------------------------------------------------------------------------------------------
 -- <docs>data/event-store#packed-vectors</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorStorageSqlTests.cs:WritePath_StoresJsonNumbersWhileTheGateIsClosed_AndPackedVectorsOnceItIsOpenAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorStorageSqlTests.cs:WritePath_AnEventOfATypeWithNoRegisteredPath_IsStoredAsWrittenAsync</tests>
@@ -1682,6 +1757,8 @@ SELECT __SCHEMA__.drop_all_overloads('wh_append_event');
 -- <docs>data/event-store#row-values</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StoredMetadataRowValuesSqlTests.cs:DirectAppend_LeavesOutTheMessageIdInEitherDriversForm_AndTheScopeTheColumnHoldsAsync</tests>
 -- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoredMetadataTests.cs:AppendAsync_StoresTheSlimRow_AndStagesTheFullFormAsync</tests>
+-- <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/DapperProtectedEventsTests.cs:DirectAppend_StoresCiphertext_TaggedWithItsSubjects_AndReadsBackAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_append_event(
   p_event_id UUID,
   p_stream_id UUID,
@@ -1795,7 +1872,7 @@ BEGIN
   -- A separate statement: its snapshot is taken after the lock was granted.
   INSERT INTO __SCHEMA__.wh_event_store (
     event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, created_at, flags, supersede_key,
-    supersede_group
+    supersede_group, subject_ids
   )
   SELECT
     p_event_id,
@@ -1813,7 +1890,9 @@ BEGIN
     p_created_at,
     COALESCE(p_flags, 0),
     v_key,
-    v_group
+    v_group,
+    -- 932 (#2850): the subjects a protected event's values belong to, from the metadata the driver stamped them in.
+    __SCHEMA__._wh_subject_ids(p_metadata)
   RETURNING version, flags INTO v_version, v_flags;
 
   -- 295 (#1729): queue the older events of this key for the reaper.
@@ -1888,9 +1967,3 @@ BEGIN
   RETURN v_version;
 END;
 $$ LANGUAGE plpgsql;
-
-DROP FUNCTION IF EXISTS __SCHEMA__._wh_subject_ids(JSONB);
-DROP INDEX IF EXISTS __SCHEMA__.idx_event_store_subject_ids;
--- RECLAIM: not required. subject_ids is NULL on every event with nothing protected and on all history before 931, and a
---          NULL takes no heap bytes beyond the row's null bitmap; only protected events' rows carry the array.
-ALTER TABLE __SCHEMA__.wh_event_store DROP COLUMN IF EXISTS subject_ids;
