@@ -349,7 +349,7 @@ public class TransportBatchCollectorFailureTests {
         Hops = [
           new MessageHop {
             Type = HopType.Current,
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = clock.GetUtcNow(),
             ServiceInstance = ServiceInstanceInfo.Unknown
           }
         ],

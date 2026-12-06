@@ -55,8 +55,7 @@ internal class NoOpWorkCoordinator : IWorkCoordinator {
       throw failure;
     }
     if (RefusesRow is { } refuses && messages.Any(refuses)) {
-      throw new InvalidOperationException("Failed executing the inbox store.",
-        FakeDbException.WithSqlState("22001", message: "value too long for type character varying(500)"));
+      throw new InvalidOperationException("Failed executing the inbox store.", new RefusedRowException());
     }
     StoreInboxCallCount++;
     StoreInboxBatchSizes.Add(messages.Length);
@@ -113,5 +112,15 @@ internal class NoOpWorkCoordinator : IWorkCoordinator {
       DeadLetterImports.Add(import);
     }
     return Task.FromResult(true);
+  }
+
+  /// <summary>
+  /// The value-too-long error PostgreSQL raises for a row the store cannot take (SQLSTATE 22001). Nested here rather than
+  /// shared, so every test project that links this coordinator builds without linking anything else.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
+    Justification = "A test double thrown and caught in-process; it is never serialized or built from a message.")]
+  private sealed class RefusedRowException() : System.Data.Common.DbException("value too long for type character varying(500)") {
+    public override string? SqlState => "22001";
   }
 }

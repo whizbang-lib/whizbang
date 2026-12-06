@@ -784,7 +784,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
 
   /// <summary>Error-path NACK for each previously successful pending message: requeued for another delivery, or, once
   /// it has reached <see cref="RabbitMQOptions.MaxDeliveryAttempts"/>, sent to the queue's dead-letter exchange, exactly
-  /// as a single failing message is (#2871). Channel-closed exceptions are swallowed — RabbitMQ redelivers automatically.</summary>
+  /// as a single failing message is (#2871). Channel-closed exceptions are swallowed: RabbitMQ redelivers automatically.</summary>
   private async Task _nackFailedBatchAsync(IReadOnlyList<PendingRabbitMessage> successfulPending, Exception ex) {
     foreach (var pending in successfulPending) {
       var deliveryCount = _deliveryCount(pending.Args);

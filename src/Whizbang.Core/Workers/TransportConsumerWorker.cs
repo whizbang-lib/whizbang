@@ -913,7 +913,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     _metrics?.InboxMessagesProcessed.Add(stored.Count);
 
     if (_logger.IsEnabled(LogLevel.Debug)) {
-      _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox — ACKing transport", stored.Count);
+      _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox; ACKing transport", stored.Count);
     }
 
     // Signal the publisher worker to poll immediately so messages are claimed and processed promptly.
