@@ -19,6 +19,7 @@ using Whizbang.Core.Resilience;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
+using Whizbang.Testing.Async;
 using Whizbang.Testing.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -44,6 +45,8 @@ public class TransportConsumerWorkerRecoveryStormTests {
   public async Task ManySimultaneousConnectionErrors_RunExactlyOneRecovery_AndKeepEachSubscriptionsRetryAttemptsAsync(
       CancellationToken cancellationToken) {
     var clock = new FakeTimeProvider(_start);
+    // The worker's timers are counted, so the clock is advanced only once both retry delays are on it (#2889).
+    var timers = new CountingTimeProvider(clock);
     var heldRecoverySubscribe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var billingSecondAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var transport = new ScriptedRecoveryTransport {
@@ -64,7 +67,7 @@ public class TransportConsumerWorkerRecoveryStormTests {
       },
     };
     using var meters = new MeterScope();
-    var worker = _buildWorker(transport, ["orders", "billing"], _resilience(TimeSpan.FromSeconds(30)), clock, meters.Metrics);
+    var worker = _buildWorker(transport, ["orders", "billing"], _resilience(TimeSpan.FromSeconds(30)), timers, meters.Metrics);
     using var recorder = new SubscriptionStatusRecorder(worker);
     using var recoveries = meters.Collect("whizbang.transport.connection_recoveries");
     using var suppressed = meters.Collect("whizbang.transport.connection_recoveries_suppressed");
@@ -72,6 +75,11 @@ public class TransportConsumerWorkerRecoveryStormTests {
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     await recorder.WhenDestinationsReachAsync(SubscriptionStatus.Recovering, destinations: 2).WaitAsync(_guard, cancellationToken);
+    // A destination is Recovering before its retry delay is made, so the change says nothing about the timer. Advanced
+    // before billing's delay is on the clock, that delay would be due one second after the advanced time, which this
+    // test never reaches, and billing would never be subscribed again. No other timer is on the clock yet: the health
+    // monitor starts once every destination has subscribed.
+    await timers.Armed(2).WaitAsync(_guard, cancellationToken);
     clock.Advance(TimeSpan.FromSeconds(1));
     await recorder.WhenChangedToAsync(SubscriptionStatus.Healthy).WaitAsync(_guard, cancellationToken);
     await transport.WhenCalledAsync("billing", 2).WaitAsync(_guard, cancellationToken);
