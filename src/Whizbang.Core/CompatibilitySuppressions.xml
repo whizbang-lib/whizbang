@@ -25,8 +25,7 @@
      read became Get methods, so a caller can see that each call takes a snapshot (SonarCloud S2365):
      IntegrityDomainOwnership.Owners and ConflictedDomains, IntegrityPairGuard.Pairs and
      IWhizbangRunController.HaltedReasons (and WhizbangRunController's) are now GetOwners(), GetConflictedDomains(),
-     GetPairs() and GetHaltedReasons(); DictionaryMemberForms.Registered and PerspectiveDocumentModels.Registered became
-     GetRegistered(), ServiceRegistrationCallbacks.StorageProviders became GetStorageProviders(), and
+     GetPairs() and GetHaltedReasons(); PerspectiveDocumentModels.Registered became GetRegistered(), and
      IReleasesHeldRoles.HeldRoles became GetHeldRoles(). -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
@@ -955,20 +954,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Core.Perspectives.DictionaryMemberForms.get_Registered</Target>
-    <Left>lib/net10.0/Whizbang.Core.dll</Left>
-    <Right>lib/net10.0/Whizbang.Core.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Core.Perspectives.DictionaryMemberForms.get_Registered</Target>
-    <Left>lib/net11.0/Whizbang.Core.dll</Left>
-    <Right>lib/net11.0/Whizbang.Core.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Perspectives.PerspectiveDocumentModels.get_Registered</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
@@ -977,20 +962,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Perspectives.PerspectiveDocumentModels.get_Registered</Target>
-    <Left>lib/net11.0/Whizbang.Core.dll</Left>
-    <Right>lib/net11.0/Whizbang.Core.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Core.ServiceRegistrationCallbacks.get_StorageProviders</Target>
-    <Left>lib/net10.0/Whizbang.Core.dll</Left>
-    <Right>lib/net10.0/Whizbang.Core.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Core.ServiceRegistrationCallbacks.get_StorageProviders</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
