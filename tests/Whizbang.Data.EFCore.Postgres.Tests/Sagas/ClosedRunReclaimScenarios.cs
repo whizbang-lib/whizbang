@@ -410,6 +410,37 @@ internal static class ClosedRunReclaimScenarios {
   }
 
   /// <summary>
+  /// A run whose stream was archived whole has no closing event in the hot store, so the scan named it with no tenant and
+  /// its trigger was published in no scope at all (#2864). It is named with its stream's tenant, which the stream ledger
+  /// keeps for an archived stream; a run whose closing event is hot is still named with that event's tenant.
+  /// </summary>
+  public static async Task Scan_ARunWhoseStreamIsArchived_IsNamedWithItsStreamsTenantAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var archived = Guid.CreateVersion7();
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:{archived}", TimeSpan.FromDays(2));
+    var archivedClosedAt = await _claimedAtAsync(conn, $"saga-closed:{SAGA_NAME}:{archived}");
+    await _executeAsync(conn, """
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, tenant, first_appended_at, last_appended_bucket, last_version, state)
+      VALUES ($1, 'Reclaim.Tests', 'tenant-b', NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days', 4, 'Archived')
+      """, archived);
+    var hot = Guid.CreateVersion7();
+    await _appendClosingEventAsync(conn, hot, """{"t":"tenant-a"}""", $$"""{"SagaName":"{{SAGA_NAME}}"}""");
+    await _executeAsync(conn, """
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, tenant, first_appended_at, last_appended_bucket, last_version, state)
+      VALUES ($1, 'Reclaim.Tests', 'tenant-z', NOW(), NOW(), 1, 'Active')
+      """, hot);
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:{hot}", TimeSpan.FromDays(2));
+
+    var scan = await new PostgresClosedRunReclaimer(ct => _openAsync(connectionString, ct)).ScanClosedRunsAsync(null, 100, CLOSING_TYPE);
+
+    await Assert.That(scan!.Unarmed.Single(r => r.RunId == archived))
+      .IsEqualTo(new UnarmedClosedRun(SAGA_NAME, archived, archivedClosedAt, "tenant-b", Guid.Empty))
+      .Because("the trigger is published in the run's tenant, and the ledger keeps it for a stream archived whole");
+    await Assert.That(scan.Unarmed.Single(r => r.RunId == hot).TenantId).IsEqualTo("tenant-a")
+      .Because("a hot closing event names the tenant it was written in, ahead of the ledger");
+  }
+
+  /// <summary>
   /// One call reads at most its window of closed claims, armed or not, and says where it ended; the next call resumes
   /// after that key, and the call that reads the last of them says it reached the end.
   /// </summary>

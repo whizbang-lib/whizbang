@@ -222,6 +222,253 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
       .Because("an older copy of the same append stays held, so one restore never replays an append twice");
   }
 
+  // ===== A restore starts the waiting append's recovery budget again (#2860) =====
+
+  /// <summary>
+  /// The deployed failure: the newest copy of a waiting append carried the recovery attempts of every earlier copy (the
+  /// budget is the message's, #518), far above the AfterRestore budget, so the restore made it due and the recovery
+  /// worker held it for review before it was ever tried against the restored stream.
+  /// </summary>
+  [Test]
+  public async Task ARestore_StartsTheRecoveryBudgetOfTheDeadLetterItMakesDue_AndItsAppendLandsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET recovery_attempts = 7 WHERE stream_id = @s", ("s", stream));
+    var budget = new DeadLetterRecoveryOptions().PolicyByReason[MessageFailureReason.AwaitingRestore].MaxRecoveryAttempts;
+
+    await _runRestoreStepAsync();
+
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.StreamId == stream);
+    await Assert.That(due.RecoveryAttempts).IsEqualTo(0)
+      .Because("the restore is what the append waited for, so its replay against the restored stream starts a budget of its own");
+    await Assert.That(due.RecoveryAttempts).IsLessThan(budget)
+      .Because("the recovery worker holds a dead letter for review once its attempts reach the budget, before trying it");
+    await Assert.That(await recovery.RecoverAsync(due.DeadLetterId)).IsTrue();
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L])
+      .Because("the waiting append lands on the stream it was restored for");
+  }
+
+  /// <summary>
+  /// The reset leaves the loop guard its count: a stream restored its limit of times for the same waiting append is still
+  /// held for review, and the dead letter it holds is not made due, so its spent attempts stay as they were.
+  /// </summary>
+  [Test]
+  public async Task ARestoreThatStartsTheBudgetAgain_LeavesTheLoopGuardItsCount_AndAHeldAppendKeepsItsAttemptsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var looping = await _streamWithAWaitingAppendAsync(conn);
+    await _refusedAgainAsync(ctx, conn, looping, times: 3);
+    var attempts = await _scalarAsync(conn, "SELECT recovery_attempts FROM wh_dead_letters WHERE stream_id = @s", ("s", looping));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _requestAsync(conn, looping)).IsEqualTo("Failed")
+      .Because("the guard counts the refusals after each restore (failure_count), which starting the budget again leaves alone");
+    await Assert.That(await _deadLetterAsync(conn, looping)).IsEqualTo($"2|0|{AWAITING_RESTORE}");
+    await Assert.That(await _scalarAsync(conn, "SELECT recovery_attempts FROM wh_dead_letters WHERE stream_id = @s", ("s", looping)))
+      .IsEqualTo(attempts).Because("only a restore that makes a dead letter due starts its budget again");
+  }
+
+  /// <summary>
+  /// A dead letter a restore made due while its budget was already spent, and the recovery worker then held for review
+  /// without trying it (a version before the budget started again), lands with no operator step: the next cycle of the
+  /// restore step makes it due again with a fresh budget, once.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendHeldBecauseItsBudgetWasSpentBeforeItsRestore_IsDueAgainOnTheNextCycle_AndLandsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    await _runRestoreStepAsync();
+    var deadLetter = await _onlyDeadLetterIdAsync(conn, stream);
+    await _heldAsExhaustedBeforeTheRestoreAsync(conn, deadLetter);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("0|0")
+      .Because("its stream is back and open, and it was held only because a budget spent before the restore ran out");
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.DeadLetterId == deadLetter);
+    await Assert.That(due.RecoveryAttempts).IsEqualTo(0);
+    await Assert.That(await recovery.RecoverAsync(deadLetter)).IsTrue();
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L])
+      .Because("the waiting append lands on the restored stream without a manual step");
+  }
+
+  /// <summary>
+  /// The revival happens once per restore: a dead letter tried against the restored stream and held again, or held with
+  /// budget to spare (an operator's hold), or refused after its limit of restores, or an older copy, or one whose stream is
+  /// not back, stays held.
+  /// </summary>
+  [Test]
+  public async Task OnlyAWaitingAppendHeldByABudgetSpentBeforeItsRestore_IsDueAgain_OnceAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var triedSince = await _restoredAndHeldAsync(conn);
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET last_recovery_at = NOW() + INTERVAL '1 minute' WHERE dead_letter_id = @id",
+      ("id", triedSince));
+    var operatorHold = await _restoredAndHeldAsync(conn);
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET recovery_attempts = 1 WHERE dead_letter_id = @id", ("id", operatorHold));
+    var pastTheLimit = await _restoredAndHeldAsync(conn);
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET failure_count = 4 WHERE dead_letter_id = @id", ("id", pastTheLimit));
+    var notBack = await _streamWithAWaitingAppendAsync(conn);
+    var notBackLetter = await _onlyDeadLetterIdAsync(conn, notBack);
+    await _executeAsync(conn,
+      "UPDATE wh_archive_restore_requests SET state = 'Failed' WHERE stream_id = @s", ("s", notBack));
+    await _heldAsExhaustedBeforeTheRestoreAsync(conn, notBackLetter);
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET operator_disposition = 0 WHERE dead_letter_id = @id", ("id", notBackLetter));
+    var revived = await _restoredAndHeldAsync(conn);
+    var older = (Guid)TrackedGuid.New();
+    await _executeAsync(conn, """
+      INSERT INTO wh_dead_letters
+        (dead_letter_id, source_table, source_id, stream_id, message_type, envelope, failure_reason, error_text,
+         attempts_when_dlq, dead_lettered_at, generation, recovery_status, operator_disposition, recovery_attempts)
+      SELECT @older, source_table, source_id, stream_id, message_type, envelope, failure_reason, error_text,
+             attempts_when_dlq, dead_lettered_at - INTERVAL '1 hour', generation, 2, 0, 7
+      FROM wh_dead_letters WHERE dead_letter_id = @newest
+      """, ("older", older), ("newest", revived));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, revived)).IsEqualTo("0|0").Because("the control: it is revived");
+    await Assert.That(await _deadLetterStateAsync(conn, triedSince)).IsEqualTo("2|0")
+      .Because("tried against the restored stream and held again: its budget was spent on the restore it waited for");
+    await Assert.That(await _deadLetterStateAsync(conn, operatorHold)).IsEqualTo("2|0")
+      .Because("held with budget to spare, so not by the budget: an operator's hold is left alone");
+    await Assert.That(await _deadLetterStateAsync(conn, pastTheLimit)).IsEqualTo("2|0")
+      .Because("refused again after its limit of restores: the loop guard's count still holds it");
+    await Assert.That(await _deadLetterStateAsync(conn, notBackLetter)).IsEqualTo("2|0")
+      .Because("its stream was not restored, so nothing it waited for has happened");
+    await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|0")
+      .Because("an older copy of the same append stays held, so an append is never replayed twice");
+
+    // Tried and held again by the worker after the revival: the next cycle leaves it held.
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    await Assert.That(await recovery.RecoverAsync(revived)).IsTrue();
+    await _executeAsync(conn, """
+      UPDATE wh_dead_letters SET recovered_at = NULL, recovery_status = 2, next_recovery_at = NULL, recovery_attempts = 3
+      WHERE dead_letter_id = @id
+      """, ("id", revived));
+    await _runRestoreStepAsync();
+    await Assert.That(await _deadLetterStateAsync(conn, revived)).IsEqualTo("2|0")
+      .Because("revived once per restore: an attempt since the restore spent the fresh budget");
+  }
+
+  /// <summary>
+  /// The budget is the host's: with recovery options that give AwaitingRestore no rule of its own, the worker applies the
+  /// Unknown rule, so a waiting append held after spending that budget is held by the budget and is revived.
+  /// </summary>
+  [Test]
+  public async Task WithTheHostsRecoveryOptions_TheBudgetTheWorkerAppliesDecidesWhatIsHeldByTheBudgetAsync() {
+    await using var conn = await _openAsync();
+    var deadLetter = await _restoredAndHeldAsync(conn);
+    await _executeAsync(conn, "UPDATE wh_dead_letters SET recovery_attempts = 1 WHERE dead_letter_id = @id", ("id", deadLetter));
+    var recovery = new DeadLetterRecoveryOptions();
+    _ = recovery.PolicyByReason.Remove(MessageFailureReason.AwaitingRestore);
+    recovery.PolicyByReason[MessageFailureReason.Unknown] = new RecoveryPolicy("OneShotThenHold", 1, TimeSpan.FromHours(1), HoldForReviewAfterExhaustion: true);
+
+    await _runRestoreStepAsync(NullLogger<ArchiveRestoreRequestStep>.Instance, lifecycle: null, recovery);
+
+    await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("0|0")
+      .Because("one attempt spends the one-attempt budget the worker applies, so it was held by the budget");
+  }
+
+  /// <summary>
+  /// An operator's hold is never overridden by the revival: a waiting append an operator held through the recovery
+  /// service's operator hold (the hold endpoint) stays held, while the same row held by the recovery worker is revived.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    IDeadLetterRecoveryService recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var byOperator = await _restoredAndHeldAsync(conn);
+    await recovery.MarkHeldByOperatorAsync(byOperator);
+    var byWorker = await _restoredAndHeldAsync(conn);
+    await recovery.MarkHoldingAsync(byWorker);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, byOperator)).IsEqualTo("2|0")
+      .Because("an operator held it, and nothing automatic overrides an operator's hold");
+    await Assert.That(await _deadLetterStateAsync(conn, byWorker)).IsEqualTo("0|0")
+      .Because("the control: the same row held by the recovery worker's budget is revived");
+  }
+
+  /// <summary>
+  /// The revival does not depend on the restore request surviving its retention: with the request rolled off, the
+  /// stream's ledger says when it was restored, and a waiting append held since is still revived. A stream that is not
+  /// back (archived again) is still left alone.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendWhoseRestoreRequestRolledOff_IsStillRevived_FromItsStreamsRestoreAsync() {
+    await using var conn = await _openAsync();
+    var rolledOff = await _restoredAndHeldAsync(conn);
+    var rolledOffStream = await _streamOfAsync(conn, rolledOff);
+    await _executeAsync(conn, "DELETE FROM wh_archive_restore_requests WHERE stream_id = @s", ("s", rolledOffStream));
+    var archivedAgain = await _restoredAndHeldAsync(conn);
+    var archivedAgainStream = await _streamOfAsync(conn, archivedAgain);
+    await _executeAsync(conn, "DELETE FROM wh_archive_restore_requests WHERE stream_id = @s", ("s", archivedAgainStream));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET state = 'Archived' WHERE stream_id = @s", ("s", archivedAgainStream));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, rolledOff)).IsEqualTo("0|0")
+      .Because("its stream is Active and its ledger says it was restored after the append was last tried");
+    await Assert.That(await _deadLetterStateAsync(conn, archivedAgain)).IsEqualTo("2|0")
+      .Because("its stream is not back, so nothing it waited for has happened");
+  }
+
+  /// <summary>
+  /// A stream restored by a version before the ledger kept the restore's time has none; its restore request, while it
+  /// lasts, says when, so the waiting appends such a restore left held are revived on the first cycle after an upgrade.
+  /// </summary>
+  [Test]
+  public async Task AWaitingAppendRestoredBeforeTheLedgerKeptTheRestoreTime_IsRevivedFromItsRestoreRequestAsync() {
+    await using var conn = await _openAsync();
+    var deadLetter = await _restoredAndHeldAsync(conn);
+    var stream = await _streamOfAsync(conn, deadLetter);
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET restored_at = NULL WHERE stream_id = @s", ("s", stream));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("0|0");
+  }
+
+  /// <summary>
+  /// The restore respects an operator's hold too: a waiting append an operator held while its stream was archived stays
+  /// held for review when the restore makes the others due. The restore still releases it from the request's hold (and
+  /// starts its budget), so the operator's retry is picked up by the recovery worker and lands.
+  /// </summary>
+  [Test]
+  public async Task ARestore_LeavesAWaitingAppendAnOperatorHeld_Held_AndTheOperatorsRetryLandsAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    IDeadLetterRecoveryService recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var deadLetter = await _onlyDeadLetterIdAsync(conn, stream);
+    await recovery.MarkHeldByOperatorAsync(deadLetter);
+    var control = await _streamWithAWaitingAppendAsync(conn);
+    var controlLetter = await _onlyDeadLetterIdAsync(conn, control);
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, deadLetter)).IsEqualTo("2|0")
+      .Because("an operator held it, so the restore leaves it held for review, no longer held by the request");
+    await Assert.That(await _deadLetterStateAsync(conn, controlLetter)).IsEqualTo("0|0")
+      .Because("the control: a waiting append nobody held is made due by its restore");
+    await Assert.That((await recovery.FetchDueAsync(100)).Any(e => e.DeadLetterId == deadLetter)).IsFalse();
+
+    await recovery.ScheduleNextAttemptAsync(deadLetter, DateTimeOffset.UtcNow.AddMinutes(-1));
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.DeadLetterId == deadLetter);
+    await Assert.That(due.RecoveryAttempts).IsEqualTo(0).Because("the restore it waited for started its budget");
+    await Assert.That(await recovery.RecoverAsync(deadLetter)).IsTrue();
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L])
+      .Because("the operator's retry lands on the restored stream");
+  }
+
   // ===== The loop guard =====
 
   [Test]
@@ -277,13 +524,19 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
 
   private Task _runRestoreStepAsync() => _runRestoreStepAsync(NullLogger<ArchiveRestoreRequestStep>.Instance, lifecycle: null);
 
-  // One cycle of the restore step; with the host's lifecycle options when given, as a host that registers them hands them.
-  private async Task _runRestoreStepAsync(Microsoft.Extensions.Logging.ILogger<ArchiveRestoreRequestStep> logger, StreamLifecycleOptions? lifecycle) {
+  // One cycle of the restore step; with the host's lifecycle and recovery options when given, as a host that registers
+  // them hands them.
+  private async Task _runRestoreStepAsync(
+      Microsoft.Extensions.Logging.ILogger<ArchiveRestoreRequestStep> logger, StreamLifecycleOptions? lifecycle,
+      DeadLetterRecoveryOptions? recovery = null) {
     var services = new ServiceCollection();
     services.AddSingleton(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
     services.AddSingleton<IArchiveStore>(_store());
     if (lifecycle is not null) {
       services.AddSingleton(Options.Create(lifecycle));
+    }
+    if (recovery is not null) {
+      services.AddSingleton(Options.Create(recovery));
     }
     await using var provider = services.BuildServiceProvider();
     var step = new ArchiveRestoreRequestStep(new FakeTimeProvider(_t0.AddHours(2)), logger);
@@ -301,6 +554,31 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
       _ = await recovery.RecoverAsync(deadLetter);
     }
   }
+
+  private static async Task<Guid> _streamOfAsync(NpgsqlConnection conn, Guid deadLetter) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT stream_id FROM wh_dead_letters WHERE dead_letter_id = @id";
+    cmd.Parameters.AddWithValue("id", deadLetter);
+    return (Guid)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  // A restored stream whose waiting append was then held for review as an exhausted budget leaves it.
+  private async Task<Guid> _restoredAndHeldAsync(NpgsqlConnection conn) {
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    _ = await _store().RestoreAsync(stream);
+    var deadLetter = await _onlyDeadLetterIdAsync(conn, stream);
+    await _heldAsExhaustedBeforeTheRestoreAsync(conn, deadLetter);
+    return deadLetter;
+  }
+
+  // What a version before #2860 left: the restore made the dead letter due with the attempts of every earlier copy, and
+  // the recovery worker held it for review (mark_dead_letter_holding) before trying it; its last attempt predates the restore.
+  private static Task _heldAsExhaustedBeforeTheRestoreAsync(NpgsqlConnection conn, Guid deadLetter) =>
+    _executeAsync(conn, """
+      UPDATE wh_dead_letters
+      SET recovery_status = 2, next_recovery_at = NULL, recovery_attempts = 7, last_recovery_at = NOW() - INTERVAL '1 day'
+      WHERE dead_letter_id = @id
+      """, ("id", deadLetter));
 
   private static async Task<string> _requestErrorAsync(NpgsqlConnection conn, Guid stream) {
     await using var cmd = conn.CreateCommand();
