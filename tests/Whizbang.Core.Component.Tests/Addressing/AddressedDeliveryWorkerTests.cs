@@ -285,6 +285,46 @@ public class AddressedDeliveryWorkerTests {
   }
 
   [Test]
+  public async Task HostedLoop_AStopDuringAPass_EndsTheLoopAsync(CancellationToken cancellationToken) {
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+    var store = new BlockingBuildStore(new InMemoryConsumerDirectoryStore(time));
+    using var orders = _buildOn(time, store);
+
+    await orders.Worker.StartAsync(cancellationToken);
+    await store.Building.Task.WaitAsync(cancellationToken);
+    await orders.Worker.StopAsync(cancellationToken);
+
+    await Assert.That(orders.Worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue().Because("a stop mid-pass is the normal way out");
+  }
+
+  /// <summary>A store whose rebuild waits until it is canceled.</summary>
+  private sealed class BlockingBuildStore(IConsumerDirectoryStore inner) : IConsumerDirectoryStore {
+    public TaskCompletionSource Building { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task RegisterInstanceKeepSetAsync(InstanceKeepSet keepSet, CancellationToken cancellationToken) =>
+      inner.RegisterInstanceKeepSetAsync(keepSet, cancellationToken);
+
+    public async Task<ServiceKeepSet> BuildServiceKeepSetAsync(string serviceName, TimeSpan shrinkDwell, CancellationToken cancellationToken) {
+      Building.TrySetResult();
+      await Task.Delay(Timeout.Infinite, cancellationToken);
+      return await inner.BuildServiceKeepSetAsync(serviceName, shrinkDwell, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<KeepSetMember>> ReadKeepSetMembersAsync(string serviceName, CancellationToken cancellationToken) =>
+      inner.ReadKeepSetMembersAsync(serviceName, cancellationToken);
+
+    public Task<bool> RecordEntryAsync(ConsumerDirectoryEntry entry, CancellationToken cancellationToken) => inner.RecordEntryAsync(entry, cancellationToken);
+
+    public Task<HeldHashComparison> NoteHeardAsync(string serviceName, string kind, string keepSetHash, int protocolLevel,
+        CancellationToken cancellationToken) =>
+      inner.NoteHeardAsync(serviceName, kind, keepSetHash, protocolLevel, cancellationToken);
+
+    public Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) => inner.LoadAsync(cancellationToken);
+
+    public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+  }
+
+  [Test]
   public async Task HostedLoop_AStopDuringTheDebounce_EndsTheLoopAsync(CancellationToken cancellationToken) {
     using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Empty, new AddressedDeliveryOptions { ChangeDebounceSeconds = 30 });
     var (_, waiting) = _watch(orders.Worker);
