@@ -68,6 +68,7 @@ public static class WhizbangMeters {
     TransportDeadLetterDrainWorker.METER_NAME,
     TransportMetrics.METER_NAME,
     TypeRegistryMetrics.METER_NAME,
+    Whizbang.Core.Addressing.AddressedDeliveryMetrics.METER_NAME,
     WorkCoordinatorMetrics.METER_NAME,
     DbStatementMetrics.METER_NAME,
     SequenceHoldMetrics.METER_NAME,

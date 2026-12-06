@@ -215,6 +215,44 @@ public class PartitionTenuresTests {
     await Assert.That(tenures.OfPerspectiveWrite(kept).HasValue).IsTrue();
   }
 
+  // --- #2873: a stream claimed with no epoch (ownership by map off) is fenced by nothing from an earlier claim ----------
+
+  [Test]
+  public async Task AStreamClaimedWithNoEpoch_KeepsNoTenureFromAnEarlierClaim_UntilAClaimRecordsOneAsync() {
+    var tenures = new PartitionTenures();
+    var stream = (Guid)TrackedGuid.New();
+    var other = (Guid)TrackedGuid.New();
+    var inFlight = (Guid)TrackedGuid.New();
+    var after = (Guid)TrackedGuid.New();
+    var again = (Guid)TrackedGuid.New();
+    _claim(tenures, stream, partition: 17, epoch: 4);
+    tenures.RecordFetchedPerspective(inFlight, stream);
+
+    tenures.RecordClaim(new Dictionary<Guid, long> { [other] = 2 }, new Dictionary<Guid, int> { [other] = 18 }, [stream, other]);
+    tenures.RecordFetchedPerspective(after, stream);
+    tenures.RecordFetched((Guid)TrackedGuid.New(), stream);
+    var offMap = (Stream: tenures.OfStream(stream), Write: tenures.OfPerspectiveWrite(stream), Work: tenures.OfWork(after));
+    tenures.RecordClaim(new Dictionary<Guid, long> { [stream] = 6 }, new Dictionary<Guid, int> { [stream] = 17 }, [stream]);
+    tenures.RecordFetchedPerspective(again, stream);
+
+    await Assert.That(offMap.Stream.HasValue).IsFalse().Because("off map mode no claim carries an epoch");
+    await Assert.That(offMap.Write.HasValue).IsFalse()
+      .Because("off map nothing is fenced, so work in flight from an earlier claim no longer holds the stream's writes");
+    await Assert.That(offMap.Work.HasValue).IsFalse();
+    await Assert.That(tenures.OfStream(other)).IsEqualTo(new PartitionTenure(18, 2)).Because("a stream claimed with an epoch records it");
+    await Assert.That(tenures.OfWork(inFlight)).IsEqualTo(new PartitionTenure(17, 4))
+      .Because("work fetched under the earlier claim keeps the tenure it was fetched under");
+    await Assert.That(tenures.OfStream(stream)).IsEqualTo(new PartitionTenure(17, 6));
+    await Assert.That(tenures.OfWork(again)).IsEqualTo(new PartitionTenure(17, 6));
+    await Assert.That(tenures.OfPerspectiveWrite(stream)).IsEqualTo(new PartitionTenure(17, 4))
+      .Because("back on map, work still in flight from before is judged by its epoch, as #2557 holds");
+  }
+
+  [Test]
+  public async Task RecordClaim_RequiresItsClaimedStreamsAsync() =>
+    await Assert.That(() => new PartitionTenures().RecordClaim(new Dictionary<Guid, long>(), new Dictionary<Guid, int>(), null!))
+      .Throws<ArgumentNullException>();
+
   [Test]
   public async Task TheDefaults_RegisterOneLedgerForTheProcessAsync() {
     var services = new ServiceCollection();

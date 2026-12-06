@@ -72,13 +72,18 @@ public static class TenureFill {
       : request;
   }
 
-  /// <summary>Records what a claim returned.</summary>
+  /// <summary>
+  /// Records what a claim returned: each stream's tenure, and every stream it returned with no epoch (#2873), so nothing
+  /// on a stream claimed while ownership by map is off is fenced by an epoch from an earlier claim.
+  /// </summary>
   /// <param name="tenures">The ledger, when registered.</param>
   /// <param name="batch">The claim.</param>
   /// <returns><paramref name="batch"/>.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TenureFillTests.cs:RecordClaim_OfAStreamClaimedWithNoEpoch_LeavesNothingOnItFencedByAnEarlierClaimAsync</tests>
   public static WorkBatch RecordClaim(PartitionTenures? tenures, WorkBatch batch) {
     ArgumentNullException.ThrowIfNull(batch);
-    tenures?.RecordClaim(batch.StreamEpochs, batch.StreamPartitions);
+    tenures?.RecordClaim(batch.StreamEpochs, batch.StreamPartitions,
+      batch.PerspectiveStreamIds.Concat(batch.OutboxStreamIds).Concat(batch.InboxStreamIds));
     return batch;
   }
 

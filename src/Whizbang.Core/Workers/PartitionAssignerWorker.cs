@@ -182,9 +182,12 @@ public sealed partial class PartitionAssignerWorker : BackgroundService {
   }
 
   /// <summary>
-  /// One evaluation of a tenure: read the candidates, judge them, publish when that calls for it, and otherwise renew
-  /// the lease while the alive-lock is held. Returns false when the tenure has ended (the fence refused the publish).
+  /// One evaluation of a tenure: read the candidates and the published map, judge them, publish when that calls for it
+  /// (or when the map this tenure published is no longer the published one, #2873), and otherwise renew the lease while
+  /// the alive-lock is held. Returns false when the tenure has ended (the fence refused the publish).
   /// </summary>
+  /// <tests>tests/Whizbang.Partitioning.Tests/PartitionAssignerWorkerTests.cs:Tick_WhenThePublishedMapIsGone_PublishesItAgainAtOnce_AndAsksForTheSwitchAgainAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionAssignerWorkerPostgresTests.cs:ALoneAssigner_WhoseMapIsRemovedUnderIt_PublishesItAgainOnItsNextTick_AndOwnsEveryPartitionAgainAsync</tests>
   /// <param name="grant">The tenure's grant; its epoch fences the publish.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>Whether the tenure continues.</returns>
@@ -197,8 +200,19 @@ public sealed partial class PartitionAssignerWorker : BackgroundService {
     var candidates = await _store.ReadCandidatesAsync(cancellationToken).ConfigureAwait(false);
     var members = PartitionAssigner.LiveMembers(candidates, self);
     // #2558: a tenure continues from the published map, whoever published it, so a failover alone moves nothing.
-    _map ??= PartitionMap.FromPublished((await _store.ReadAsync(cancellationToken).ConfigureAwait(false))?.Assignment);
+    var stored = (await _store.ReadAsync(cancellationToken).ConfigureAwait(false))?.Assignment;
+    _map ??= PartitionMap.FromPublished(stored);
     var published = LastPublished;
+    if (published is not null && (stored is null || stored.Epoch != published.Epoch || stored.Revision != published.Revision)) {
+      // #2873: the map this tenure published is gone or was replaced (the service's tables reset under it, say). Every
+      // claimer waits for a valid map, so it is published again now, not at the next membership change or backstop; the
+      // switch may have gone with it, so it is asked for again. A newer epoch's map means a deposed tenure, whose publish
+      // the role epoch refuses.
+      LogPublishedMapGone(_logger, published.Epoch, published.Revision);
+      published = null;
+      Volatile.Write(ref _published, null);
+      Volatile.Write(ref _ownershipByMapOn, false);
+    }
     var sincePublished = published is null ? TimeSpan.MaxValue : _time.GetElapsedTime(Volatile.Read(ref _publishedAtTimestamp));
     var evaluation = PartitionAssigner.Evaluate(members, published, epoch, sincePublished, _unsettledFor(members, published), _options);
 
@@ -309,6 +323,10 @@ public sealed partial class PartitionAssignerWorker : BackgroundService {
   [LoggerMessage(EventId = 10, Level = LogLevel.Warning,
     Message = "Completed {Count} partition handover(s) past their {Deadline} deadline: their old owner did not acknowledge, so its late writes are fenced and the new owner replays what it held.")]
   static partial void LogHandoversExpired(ILogger logger, int count, TimeSpan deadline);
+
+  [LoggerMessage(EventId = 11, Level = LogLevel.Warning,
+    Message = "The partition assignment {Epoch}:{Revision} this assigner published is no longer the published one (removed or replaced under it); publishing it again now, so claims do not wait for a valid map.")]
+  static partial void LogPublishedMapGone(ILogger logger, long epoch, long revision);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "This instance is the partition assigner at epoch {Epoch}.")]
   static partial void LogBecameAssigner(ILogger logger, long epoch);

@@ -132,7 +132,7 @@ public static class ServiceCollectionExtensions {
         PerspectiveRegistry = Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Registered,
         // What each table's model declares, read with the options the stores read with (#1874).
         DeclaredKeyTables = Whizbang.Data.Postgres.Perspectives.DeclaredKeyTable.ForSerializedModels(
-          Whizbang.Core.Perspectives.PerspectiveDocumentModels.Registered, jsonOptions),
+          Whizbang.Core.Perspectives.PerspectiveDocumentModels.GetRegistered(), jsonOptions),
         ManagedObjects = managedObjects is null
           ? null
           : ManagedSchemaHostPass.Declared(ManagedSchemaObjectSet.FromDeclarations(managedObjects), sp),
@@ -328,7 +328,7 @@ public static class ServiceCollectionExtensions {
       new PostgresSchemaInitializer(connectionString, perspectiveSchemaSql) {
         PerspectiveRegistry = Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Registered,
         DeclaredKeyTables = Whizbang.Data.Postgres.Perspectives.DeclaredKeyTable.ForSerializedModels(
-          Whizbang.Core.Perspectives.PerspectiveDocumentModels.Registered, jsonOptions),
+          Whizbang.Core.Perspectives.PerspectiveDocumentModels.GetRegistered(), jsonOptions),
         Instance = sp.GetRequiredService<IServiceInstanceProvider>(),
         // #2126: the registration records the connection mode and the liveness window the rule judges it by.
         RegistrationLiveness = Whizbang.Data.Postgres.InstanceRegistrationLiveness.Of(sp),

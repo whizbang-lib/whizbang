@@ -104,6 +104,14 @@ public sealed class TransportMetrics {
   /// <summary>Total inbox batch flushes.</summary>
   public PassiveCounter<long> InboxBatchFlushes { get; }
 
+  /// <summary>
+  /// Transport batch flushes that failed and were kept for a retry. Tagged by <c>error_type</c>, the failure's root
+  /// exception type (the one carrying a SQLSTATE when there is one).
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#failed-flushes-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorFailureTests.cs:FailedFlush_IsCountedByErrorTypeAsync</tests>
+  public PassiveCounter<long> InboxBatchFlushFailures { get; }
+
   // Gauges
 
   /// <summary>Currently active transport subscriptions.</summary>
@@ -189,6 +197,7 @@ public sealed class TransportMetrics {
     InboxBatchSize = meter.CreateHistogram<double>("whizbang.transport.inbox.batch.size", "{messages}", "Messages per inbox batch flush");
     InboxBatchWaitDuration = meter.CreateHistogram<double>("whizbang.transport.inbox.batch.wait.duration", "ms", "Time first message in batch waited before flush");
     InboxBatchFlushes = meter.CreatePassiveCounter<long>("whizbang.transport.inbox.batch.flushes", description: "Total inbox batch flushes");
+    InboxBatchFlushFailures = meter.CreatePassiveCounter<long>("whizbang.transport.inbox.batch.flush_failures", description: "Transport batch flushes that failed and were kept for a retry, tagged by error_type");
 
     ActiveSubscriptions = meter.CreatePassiveUpDownCounter<int>("whizbang.transport.active_subscriptions", description: "Currently active transport subscriptions");
 

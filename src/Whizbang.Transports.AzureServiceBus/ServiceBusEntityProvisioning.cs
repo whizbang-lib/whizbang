@@ -5,6 +5,7 @@ using System.Linq;
 using Azure;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Extensions.Logging;
+using Whizbang.Core.Addressing;
 
 namespace Whizbang.Transports.AzureServiceBus;
 
@@ -298,6 +299,106 @@ internal static partial class ServiceBusEntityProvisioning {
       return false;
     }
   }
+
+  /// <summary>The rule admitting a message addressed to the subscribing service (#2847).</summary>
+  internal const string ADDRESSED_TO_SELF_RULE_NAME = "addressed-to-self";
+
+  /// <summary>The rule admitting a message addressed to every service (#2847).</summary>
+  internal const string ADDRESSED_BROADCAST_RULE_NAME = "addressed-broadcast";
+
+  /// <summary>
+  /// Converges a subscription on addressed delivery's two fixed correlation rules (#2847): <c>whizbang.to.&lt;recipient&gt;</c>
+  /// = true and <c>whizbang.broadcast</c> = true, each a boolean (C13). Add before remove: both rules stand before any
+  /// other rule (the match-all <c>$Default</c> included) is deleted, so every prefix of the call sequence admits at least
+  /// what the subscription needs. Rules already in place are not written again; a rule of ours with the wrong filter is
+  /// repaired in place. Correlation rules add no per-send charge.
+  /// </summary>
+  /// <param name="adminClient">The management-plane client.</param>
+  /// <param name="topicName">The topic.</param>
+  /// <param name="subscriptionName">The subscription.</param>
+  /// <param name="recipient">The subscribing service's normalized name.</param>
+  /// <param name="logger">Logger.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns><see langword="true"/> when the subscription is in the state wanted; <see langword="false"/> when a
+  /// failure was logged (the subscription keeps whatever it matched).</returns>
+  /// <docs>messaging/addressed-delivery#the-handshake</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusAddressedRulesTests.cs</tests>
+  internal static async Task<bool> ApplyAddressedRulesAsync(
+      IServiceBusAdminClient adminClient,
+      string topicName,
+      string subscriptionName,
+      string recipient,
+      ILogger logger,
+      CancellationToken cancellationToken) {
+    (string Name, string Property)[] desired = [
+      (ADDRESSED_TO_SELF_RULE_NAME, AddressedDeliveryHeaders.RecipientFor(recipient)),
+      (ADDRESSED_BROADCAST_RULE_NAME, AddressedDeliveryHeaders.BROADCAST),
+    ];
+    try {
+      var existing = new List<RuleProperties>();
+      await foreach (var rule in adminClient.GetRulesAsync(topicName, subscriptionName, cancellationToken)) {
+        existing.Add(rule);
+      }
+      foreach (var (name, property) in desired) {
+        var ours = existing.Find(rule => rule.Name == name);
+        if (ours is null) {
+          await _createOrRepairAddressedAsync(adminClient, topicName, subscriptionName, name, property, cancellationToken);
+        } else if (!_isAddressedRule(ours.Filter, property)) {
+          ours.Filter = _addressedFilter(property);
+          await adminClient.UpdateRuleAsync(topicName, subscriptionName, ours, cancellationToken);
+        }
+      }
+      // Both rules stand: everything else goes, the match-all $Default first among them.
+      foreach (var other in existing.Where(rule => rule.Name is not (ADDRESSED_TO_SELF_RULE_NAME or ADDRESSED_BROADCAST_RULE_NAME))) {
+        try {
+          await adminClient.DeleteRuleAsync(topicName, subscriptionName, other.Name, cancellationToken);
+        } catch (RequestFailedException ex) when (ex.Status == 404) {
+          // Removed by another instance between the read and the delete: the state this call wanted.
+        }
+      }
+      LogAddressedRules(logger, topicName, subscriptionName, recipient);
+      return true;
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogAddressedRulesFailed(logger, ex, topicName, subscriptionName);
+      return false;
+    }
+  }
+
+  private static CorrelationRuleFilter _addressedFilter(string property) {
+    var filter = new CorrelationRuleFilter();
+    filter.ApplicationProperties[property] = true;
+    return filter;
+  }
+
+  private static bool _isAddressedRule(RuleFilter filter, string property) =>
+    filter is CorrelationRuleFilter correlation
+    && correlation.ApplicationProperties.Count == 1
+    && correlation.ApplicationProperties.TryGetValue(property, out var value)
+    && value is true;
+
+  /// <summary>Creates one addressed rule, or repairs it in place when another instance created it first.</summary>
+  private static async Task _createOrRepairAddressedAsync(
+      IServiceBusAdminClient adminClient, string topicName, string subscriptionName, string name, string property,
+      CancellationToken cancellationToken) {
+    try {
+      await adminClient.CreateRuleAsync(topicName, subscriptionName, new CreateRuleOptions(name, _addressedFilter(property)), cancellationToken);
+    } catch (RequestFailedException ex) when (ex.Status == 409) {
+      await foreach (var rule in adminClient.GetRulesAsync(topicName, subscriptionName, cancellationToken)) {
+        if (rule.Name == name) {
+          rule.Filter = _addressedFilter(property);
+          await adminClient.UpdateRuleAsync(topicName, subscriptionName, rule, cancellationToken);
+        }
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Information,
+    Message = "Subscription {TopicName}/{SubscriptionName} admits what is addressed to {Recipient} or broadcast, by two correlation rules")]
+  private static partial void LogAddressedRules(ILogger logger, string topicName, string subscriptionName, string recipient);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "Failed to apply the addressed rules to {TopicName}/{SubscriptionName}; the subscription keeps delivering what its current rules match, and the listener ignores what is not for it")]
+  private static partial void LogAddressedRulesFailed(ILogger logger, Exception exception, string topicName, string subscriptionName);
 
   /// <summary>The match-all <c>$Default</c> rule every subscription is created with.</summary>
   private const string DEFAULT_RULE_NAME = "$Default";

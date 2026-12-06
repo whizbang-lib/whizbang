@@ -64,6 +64,9 @@ public class CollectiveReplayApplierCoverageTests {
 
   /// <summary>Inert event store, unless a case hands it collective streams to read back.</summary>
   private sealed class NoOpEventStore(IReadOnlyDictionary<Guid, List<MessageEnvelope<IEvent>>>? streams = null) : IEventStore {
+    /// <summary>When set, each read observes only its enumerator's token and ignores the one passed to the read (#2869).</summary>
+    public EnumeratorTokenOnlyRead? EnumeratorTokenOnly { get; init; }
+
     public Task AppendAsync<TMessage>(Guid streamId, MessageEnvelope<TMessage> envelope,
       CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -81,7 +84,9 @@ public class CollectiveReplayApplierCoverageTests {
     public IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
       Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes,
       CancellationToken cancellationToken = default) =>
-      (streams?.GetValueOrDefault(streamId) ?? []).ToAsyncEnumerable();
+      EnumeratorTokenOnly is { } read
+        ? read.Of(streams?.GetValueOrDefault(streamId) ?? [], CancellationToken.None)
+        : (streams?.GetValueOrDefault(streamId) ?? []).ToAsyncEnumerable();
 
     public Task<List<MessageEnvelope<TMessage>>> GetEventsBetweenAsync<TMessage>(
       Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken = default) =>
@@ -248,6 +253,22 @@ public class CollectiveReplayApplierCoverageTests {
     await Assert.That(async () => await applier.InterleaveAfterAsync(typeof(ProbeModel), [], null!, CancellationToken.None)).ThrowsExactly<ArgumentNullException>();
   }
 
+  // #2869: a merge canceled while it reads the collective streams stops reading, even from a store whose read observes
+  // only the token its enumerator is given.
+  [Test]
+  public async Task InterleaveAfterAsync_CancelledWhileItReadsTheCollectiveStreams_StopsReadingAsync() {
+    using var cancellation = new CancellationTokenSource();
+    var read = new EnumeratorTokenOnlyRead(cancellation);
+    var (applier, _, _) = _twoCollectives(enumeratorTokenOnly: read);
+
+    await Assert.That(async () => await applier.InterleaveAfterAsync(
+        typeof(ProbeModel), [], new CollectiveReplayStart("tenant-a"), cancellation.Token))
+      .Throws<OperationCanceledException>();
+
+    await Assert.That(read.ReadAfterCancellation).IsEqualTo(0)
+      .Because("each stream is read with the merge's token, so no collective is read after it is canceled");
+  }
+
   // #1970: a replay that folds no collective has nothing to ask the live sink's progress about.
   [Test]
   public async Task InterleaveAfterAsync_WhenTheStartFollowsNoCollective_ReadsNoReachAsync() {
@@ -312,7 +333,8 @@ public class CollectiveReplayApplierCoverageTests {
   // One registered collective for ProbeModel in tenant-a, twice: committed at 5 and at 15, each its own stream.
   private static (CollectiveReplayApplier Applier, MessageEnvelope<IEvent> Before, MessageEnvelope<IEvent> After) _twoCollectives(
       Func<IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyDictionary<Guid, CollectiveApplyReach>>>? reach = null,
-      RecordingExecutor? executor = null) {
+      RecordingExecutor? executor = null,
+      EnumeratorTokenOnlyRead? enumeratorTokenOnly = null) {
     var before = new MessageEnvelope<IEvent>(MessageId.New(), new ProbeCollectiveEvent(), []) { LocalCommitSequence = 5 };
     var after = new MessageEnvelope<IEvent>(MessageId.New(), new ProbeCollectiveEvent(), []) { LocalCommitSequence = 15 };
     var streams = new Dictionary<Guid, List<MessageEnvelope<IEvent>>> {
@@ -333,7 +355,7 @@ public class CollectiveReplayApplierCoverageTests {
     }).ToList();
     var services = new ServiceCollection().AddSingleton(new ProbeHandler()).BuildServiceProvider();
     var applier = new CollectiveReplayApplier(
-      [_entry], services, new NoOpEventStore(streams), new FakeEventStoreQuery(records),
+      [_entry], services, new NoOpEventStore(streams) { EnumeratorTokenOnly = enumeratorTokenOnly }, new FakeEventStoreQuery(records),
       executor is null ? [] : new ICollectiveInMemoryExecutor[] { executor }, archivedStreams: null, reach);
     return (applier, before, after);
   }

@@ -10,9 +10,7 @@ namespace Whizbang.Core.Tests.Observability;
 /// A fake clock that reports each timer armed on it, so a test can wait for a worker to start waiting and then advance
 /// the clock past the wait, instead of sleeping.
 /// </summary>
-/// <param name="start">The clock's starting time; 2026-01-01 UTC when omitted.</param>
-internal sealed class ArmedTimerClock(DateTimeOffset? start = null)
-    : FakeTimeProvider(start ?? new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)) {
+internal sealed class ArmedTimerClock() : FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)) {
   private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
 
   public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {

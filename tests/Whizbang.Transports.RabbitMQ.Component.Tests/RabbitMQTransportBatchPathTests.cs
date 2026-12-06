@@ -203,6 +203,31 @@ public class RabbitMQTransportBatchPathTests {
       .Because("Per-item pre-serialized bytes MUST be sent as-is — re-serializing would defeat the upstream post-serialize hook chain.");
   }
 
+  /// <summary>
+  /// #2847 (C13): an addressed-delivery stamp is a boolean <see langword="true"/> header on both publish paths, because a
+  /// headers binding compares typed values: a string "true" would match nothing.
+  /// </summary>
+  [Test]
+  public async Task RabbitStamp_IsBooleanTrue_OnTheSingleAndTheBatchPathAsync() {
+    var channel = new RecordingChannel();
+    var connection = new FakeConnection(() => Task.FromResult<IChannel>(channel));
+    var transport = await RabbitTestWire.NewInitializedTransportAsync(connection);
+    var stamps = new Dictionary<string, JsonElement> {
+      ["whizbang.addressed"] = JsonElement.Parse("true"),
+      ["whizbang.to.billing"] = JsonElement.Parse("true"),
+    };
+
+    await transport.PublishAsync(RabbitTestWire.NewEnvelope(), new TransportDestination("batch-exchange", "orders.placed", stamps));
+    _ = await transport.PublishBatchAsync([_newItem(RabbitTestWire.NewEnvelope(), perItemMetadata: stamps)],
+      new TransportDestination("batch-exchange"));
+
+    foreach (var headers in channel.Published.Select(published => published.Properties.Headers!)) {
+      await Assert.That(headers["whizbang.addressed"]).IsTypeOf<bool>();
+      await Assert.That((bool)headers["whizbang.to.billing"]!).IsTrue();
+    }
+    await Assert.That(channel.Published.Count).IsEqualTo(2);
+  }
+
   [Test]
   public async Task PublishBatchAsync_PerItemMetadataOverridesDestinationMetadataAsync() {
     var channel = new RecordingChannel();

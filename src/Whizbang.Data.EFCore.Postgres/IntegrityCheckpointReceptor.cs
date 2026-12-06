@@ -41,6 +41,11 @@ public sealed partial class IntegrityCheckpointReceptor(
     using var span = IntegrityTracing.StartAudit(IntegrityTracing.KIND_CHECKPOINT, message.OriginServiceName, default);
     await using var scope = scopeFactory.CreateAsyncScope();
     var services = scope.ServiceProvider;
+    // #2847: the addressed-delivery drift net (C18) reads the origin's keep-set hash whatever integrity's own settings
+    // say; the fleet ignores this service's own checkpoint and a hash it already holds.
+    if (services.GetService<Whizbang.Core.Addressing.IAddressedDeliveryFleet>() is { } fleet) {
+      await fleet.ObservePeerHashAsync(message.OriginServiceName, message.DirectoryHash, cancellationToken).ConfigureAwait(false);
+    }
     var coordinator = services.GetService<IWorkCoordinator>();
     var tracker = services.GetService<IntegrityGapTracker>();
     var dispatcher = services.GetService<IDispatcher>();

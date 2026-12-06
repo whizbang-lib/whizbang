@@ -7,6 +7,11 @@ ConnectionPool:MinPoolSize
 ConnectionPool:Timeout
 ConnectionStrings:*
 ServiceName
+Whizbang:AddressedDelivery:ChangeDebounceSeconds
+Whizbang:AddressedDelivery:Enabled
+Whizbang:AddressedDelivery:HandshakeTimeoutSeconds
+Whizbang:AddressedDelivery:MaxKeepSetBytes
+Whizbang:AddressedDelivery:ShrinkDwellMinutes
 Whizbang:Application:DeployNumber
 Whizbang:Application:Version
 Whizbang:Archive:AzureBlob:AccessTier
@@ -591,6 +596,8 @@ Whizbang:Transports:AzureServiceBus:AutoProvisionInfrastructure
 Whizbang:Transports:AzureServiceBus:BackoffMultiplier
 Whizbang:Transports:AzureServiceBus:Batch
 Whizbang:Transports:AzureServiceBus:Batch:BatchSize
+Whizbang:Transports:AzureServiceBus:Batch:FailureLogIntervalMs
+Whizbang:Transports:AzureServiceBus:Batch:MaxRetryDelayMs
 Whizbang:Transports:AzureServiceBus:Batch:MaxWaitMs
 Whizbang:Transports:AzureServiceBus:Batch:SlideMs
 Whizbang:Transports:AzureServiceBus:Consumer
@@ -635,6 +642,8 @@ Whizbang:Transports:RabbitMQ:AutoDeclareDeadLetterExchange
 Whizbang:Transports:RabbitMQ:BackoffMultiplier
 Whizbang:Transports:RabbitMQ:Batch
 Whizbang:Transports:RabbitMQ:Batch:BatchSize
+Whizbang:Transports:RabbitMQ:Batch:FailureLogIntervalMs
+Whizbang:Transports:RabbitMQ:Batch:MaxRetryDelayMs
 Whizbang:Transports:RabbitMQ:Batch:MaxWaitMs
 Whizbang:Transports:RabbitMQ:Batch:SlideMs
 Whizbang:Transports:RabbitMQ:Consumer

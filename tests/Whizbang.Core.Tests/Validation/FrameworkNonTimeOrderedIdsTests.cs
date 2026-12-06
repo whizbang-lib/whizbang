@@ -112,6 +112,17 @@ public class FrameworkNonTimeOrderedIdsTests {
     await Assert.That(_entry("src/Whizbang.Core/Locks/LockEvents.cs:For").Use).IsEqualTo(NonTimeOrderedIdUse.StreamId);
   }
 
+  [Test]
+  public async Task AddressedDeliveryStream_IsAV5OfTheServiceName_AndListedAsAStreamIdAsync() {
+    var id = Whizbang.Core.Addressing.AddressedDeliveryControlTopic.StreamFor("Orders");
+
+    await Assert.That(id.Version).IsEqualTo(5);
+    await Assert.That(Whizbang.Core.Addressing.AddressedDeliveryControlTopic.StreamFor("orders")).IsEqualTo(id)
+      .Because("every instance of a service names its handshake session the same way");
+    await Assert.That(_entry("src/Whizbang.Core/Addressing/AddressedDeliveryHandshake.cs:StreamFor").Use)
+      .IsEqualTo(NonTimeOrderedIdUse.StreamId);
+  }
+
   private sealed class UnusedScheduleManager : IScheduleManager {
     public Task<ScheduleHandle> CreateAsync(ScheduleDefinition definition, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();

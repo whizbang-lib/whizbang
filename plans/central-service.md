@@ -1,0 +1,161 @@
+# Central service, minimal 1.0 version: the shared subject key store
+
+Status: **reviewed** (owner answers 2026-12-06; no open questions). Prerequisite S0 of `plans/subject-data-protection.md`.
+Issues: #2852 (this work), #2850 (subject-scoped data protection), #1474 (the central service in general).
+
+## Goal
+
+One optional Whizbang service that every other service in a deployment calls to obtain, create and destroy
+subject keys. It is the only component that talks to the key backend, so services hold no backend credentials,
+and authorization, audit and erasure each have one place. Later, still optional, the same host carries central
+operating mode, feature flags and configuration (#1474, owner 2026-12-05).
+
+## Decisions already made (2026-12-05)
+
+- Every service reaches keys through the central service. `ISubjectKeyStore` stays open for a non-Whizbang
+  provider, but that is not the designed topology.
+- The key backend is a seam inside the central service: a separate key database (DEKs wrapped by a KEK through
+  `IMessageBodyKeyWrapper`) or a backend such as Azure Key Vault.
+- Keys never live in a service's own database. A separate-database provider is also usable directly, without
+  the central service, and refuses to start against the service's own database.
+- Optional: a deployment without the central service (or the separate-database provider) does not use
+  `[Protected]`; nothing else in Whizbang depends on it.
+
+## What exists today (survey, develop 2026-12-05)
+
+- **No standalone host, no service-to-service HTTP client, no gRPC, no service-to-service authentication, no
+  Key Vault package.** All of it is new.
+- **Hosting:** `AddWhizbang()` (`Core/ServiceCollectionExtensions.cs:64`), `AddWhizbangAspNet()` and opt-in
+  endpoint mappers in `Whizbang.Hosting.AspNet` (`MapWhizbangOperatingState`, dead-letter, locks, startup
+  status). Operator endpoints are unauthenticated by default; the application adds `.RequireAuthorization()`.
+- **Credentials precedent:** `Whizbang.Storage.AzureBlob` uses whatever `Azure.Core.TokenCredential` is in DI
+  (managed or workload identity).
+- **Outbound HTTP:** `OperatingModeHttpMessageHandlerBuilderFilter` gates every `IHttpClientFactory` client by
+  operating capability (#2714). The key client must be classified deliberately (see Operating mode).
+- **Cross-service messaging:** only the operating-mode control topic on the broker
+  (`OperatingModeControlTopic`, one subscription per service). `ISignalBus` (NOTIFY plus `wh_signals`) reaches
+  only instances that share a database.
+- **Presence:** every roster (`wh_service_instances`, roles, capabilities) is per database; nothing detects a
+  central service.
+- **Key wrapping:** `IMessageBodyKeyWrapper`, `LocalAesKeyWrapper`, `RotatingAesKeyWrapper`, configured by
+  `AddWhizbangBodyCipherFromConfiguration`.
+
+## Design
+
+### Packages
+- **`Whizbang.Central`** (server, a library): `AddWhizbangCentral(...)` and `MapWhizbangCentral()`. The
+  deployment hosts it in its own ASP.NET app, like every Whizbang service; Whizbang ships a library, not an
+  application. A sample host shows the dedicated shape.
+- **Any service can BE the central service (owner, 2026-12-06).** `AddWhizbangCentral()` composes into an
+  existing Whizbang service, which then takes on the central role and endpoints alongside its own work. Rules:
+  - That service's own protected data goes through the key store **in process** (no HTTP call to itself); its
+    `ISubjectKeyStore` resolves to the local implementation, and it follows the erasure log in process.
+  - Keys still live in the separate key database or backend, never in that service's own database (the same
+    refusal as the separate-database provider).
+  - Exactly one service in a deployment holds the role; other services point their client at its address. A
+    service that registers both `AddWhizbangCentral()` and a client pointing elsewhere fails at startup.
+  - Its instances share the role (stateless over the key database), so scaling it scales the central service.
+  - Tests cover both shapes: a dedicated host and an application service that also hosts the role.
+- **`Whizbang.Central.Client`**: `AddWhizbangCentralClient(...)` registers the `ISubjectKeyStore` the
+  data-protection pipeline uses, plus its cache, health check and erasure-feed follower.
+- **`Whizbang.DataProtection.KeyDatabase`** (name open): the separate-database key backend. The central
+  service uses it as its default backend; a deployment without the central service registers it directly as
+  its `ISubjectKeyStore`. One implementation, two placements.
+
+### Protocol
+- HTTP/2 with JSON (source-generated, AOT-safe), minimal API endpoints under `/whizbang/central/keys`.
+  Recommended over gRPC: nothing in Whizbang uses gRPC, and JSON keeps one serializer and AOT story.
+- Every call is **batched**: `get-or-create` and `get` take a set of `(subject, class, purpose)` refs and
+  return what exists, matching the drain-time prefetch. `describe` and `destroy` take a selector; `destroy`
+  supports dry run and returns the removed set as its audit record; a fully open selector is refused.
+- DEKs return to authorized callers over TLS, unwrapped (callers encrypt and decrypt locally; crypto as a
+  remote call would put a round trip on every field). The cache, sliding expiry and in-use leases live in the
+  client, as in the data-protection plan.
+
+### Authentication and authorization (owner, 2026-12-06: Whizbang-issued service tokens)
+- **The central service is the token issuer.** It signs short-lived access tokens (JWT, ES256, about 15
+  minutes) naming the calling service, and publishes its public keys at a well-known endpoint so tokens can
+  be verified without a call back. The signing key is wrapped by the backend's KEK like any other key and
+  rotates with an overlap window (old keys stay published until their last token expires).
+- **Enrollment:** each service gets a **service credential**: a key pair whose private half stays with the
+  service (decided 2026-12-06) that an operator registers through a Whizbang CLI command and an
+  operator endpoint. The client exchanges the credential for an access token at `/whizbang/central/token`
+  by presenting a short-lived assertion signed with its private key, and refreshes before expiry. Only public
+  keys are stored, and a credential can be revoked, which stops new tokens immediately; access tokens die within their lifetime.
+- **Pluggable token source:** the client gets tokens through `ICentralTokenSource`. The default is the
+  Whizbang credential exchange above. **Cloud identity tokens are accepted too** (decided 2026-12-06): the
+  server is configured with trusted external issuers (for example Entra workload identity, used through a
+  `TokenCredential` source on the client), and each external identity is mapped to an enrolled service and
+  its grants. An external token for an identity with no mapping is refused.
+- **Transport:** TLS required; mTLS works underneath without code from us.
+- **Authorization per operation:** each service credential carries grants (`keys:read`, `keys:create`,
+  `keys:destroy`, `keys:describe`), set at enrollment and carried in the token. Destroy is expected to be granted narrowly (the service
+  that handles erasure requests), read and create broadly.
+- **Safe default:** no grant, no access; a credential is enrolled with read and create unless destroy or
+  describe is asked for explicitly, and the endpoints never run without a validated token. This differs on purpose from the operator endpoints,
+  which are open by default: these endpoints hand out keys.
+- **Audit:** every destroy, with caller identity and the removed set, in the central database; key access
+  counted per caller identity (metrics, not a row per call).
+
+### Erasure reaching every service
+No cross-service signal channel exists, so the central service owns the record of erasures:
+- **Erasure feed (source of truth):** each destroy appends to an ordered erasure log with a sequence number.
+  Every key response carries the current sequence. A client that sees a sequence above its own pulls the
+  feed from its cursor, evicts the named keys and starts its local cascade (rebuild-redact, purge, hashed
+  index clearing). A service that was down catches up on its next call; nothing is lost when a notification
+  is missed.
+- **Push for speed (later slice):** an optional notification on the broker, like the operating-mode control
+  topic, so idle services learn promptly. It only triggers the pull; the feed stays authoritative.
+- Within a service, the instance that pulls the feed fans out to its own instances over the existing
+  per-database signal bus (`SubjectErased`, durable).
+
+### Unavailable is not erased
+The client distinguishes an **erased** key (the central service answered: destroyed) from an **unavailable**
+one (no answer). Only erased redacts.
+- **Write** of a protected event while unavailable: the dispatch fails with a clear error. Never plaintext.
+- **Read** while unavailable: cached keys keep working within their TTL and leases; beyond that, the drain of
+  a stream that needs a missing key stops and retries (the stream is held, like any transient failure), and
+  never writes a redacted projection.
+- Startup: a service whose message types declare `[Protected]` fields does not become ready until a key store
+  is registered and reachable (a startup stage; a test fails when a protected type exists with no key store).
+
+### Operating mode (decided 2026-12-06)
+Key fetches are needed to read and write protected data in every mode in which a service still processes
+messages, so the key client is classified as infrastructure, not as an outbound call that the messaging hold
+blocks (exempt from `OperatingModeHttpMessageHandlerBuilderFilter`, with a test that fails if it is gated).
+Destroy follows the mode's rules for writes.
+
+### Availability
+The server is stateless over its database: run more than one instance behind a load balancer. The central
+database's own backups hold wrapped DEKs only (the KEK lives in the backend), and a destroyed key is
+physically deleted so it does not survive in later backups beyond their retention, which is documented.
+
+### Presence
+The client is configured with the central service's address; there is no discovery. Its health check reports
+reachability and the erasure-feed lag. "Is the central service present" for later capabilities is answered by
+whether the client is registered.
+
+## Slices
+
+- **C1.** Server and client packages (dedicated host and hosted inside an application service), the separate-database backend (with its own-database refusal), batched
+  key API, service-token issuer (enrollment CLI and endpoint, token exchange, signing-key rotation, revocation,
+  per-operation grants), destroy audit, erasure feed with sequence
+  piggybacking and client catch-up, unavailable-versus-erased handling, startup readiness gate, sample host.
+  Integration tests run two services and a central service against real Postgres, including a service that
+  was down during an erasure.
+- **C2.** Broker push for erasure notifications.
+- **C3 (with data-protection S5).** Azure Key Vault backend.
+
+Data-protection S1 depends on C1.
+
+## Questions for review
+
+1. Decided 2026-12-06: HTTP/2 with JSON.
+2. Decided 2026-12-06: Whizbang-issued service tokens; credentials are **key pairs** (the service holds the
+   private key and proves possession with a signed assertion; only the public key is enrolled, so nothing
+   secret crosses the wire or sits in the central database); **cloud identity tokens are accepted too**
+   (a configured external issuer, for example workload identity through `TokenCredential`, mapped to an
+   enrolled service and its grants).
+3. Decided 2026-12-06: library plus a sample host; no container image in 1.0.
+4. Decided 2026-12-06: key access is infrastructure, allowed whenever the service still processes anything;
+   destroy follows the mode's rules for writes.

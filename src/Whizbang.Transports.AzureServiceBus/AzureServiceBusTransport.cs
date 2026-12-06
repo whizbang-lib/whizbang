@@ -2466,8 +2466,42 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
     // Converge an event subscription on the event types this service opts out of (#2175)
     converged &= await _applyExcludedEventTypesFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
+
+    // Give a subscription for addressed messages its two fixed correlation rules (#2847)
+    converged &= await _applyAddressedRulesFromMetadataAsync(destination, topicName, subscriptionName, cancellationToken);
     return converged;
   }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Subscription {TopicName}/{SubscriptionName} is for addressed messages, but this transport cannot write its rules (the emulator, no management client, or AutoProvisionInfrastructure off), so it receives every message and the listener ignores what is not addressed to it")]
+  private static partial void LogAddressedRulesNotApplied(ILogger logger, string topicName, string subscriptionName);
+
+  /// <summary>
+  /// Gives a subscription for addressed messages (#2847: the addressed-delivery control topic) its two fixed correlation
+  /// rules. Only a destination carrying <see cref="TransportSubscriptionBuilder.AddressedRecipientMetadataKey"/> is
+  /// touched. The emulator matches no application property at all (phase 0), so there, and without the management
+  /// plane, the subscription keeps receiving everything: over-delivery the listener absorbs.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-handshake</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusAddressedRulesTests.cs</tests>
+  private async Task<bool> _applyAddressedRulesFromMetadataAsync(
+    TransportDestination destination,
+    string topicName,
+    string subscriptionName,
+    CancellationToken cancellationToken
+  ) {
+    if (destination.Metadata?.TryGetValue(TransportSubscriptionBuilder.AddressedRecipientMetadataKey, out var element) != true
+        || element.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(element.GetString())) {
+      return true;
+    }
+    if (_isEmulator || _adminClient == null || !_options.AutoProvisionInfrastructure) {
+      LogAddressedRulesNotApplied(_logger, topicName, subscriptionName);
+      return true;
+    }
+    return await ServiceBusEntityProvisioning.ApplyAddressedRulesAsync(
+      _adminClient, topicName, subscriptionName, element.GetString()!, _logger, cancellationToken);
+  }
+
 
   /// <summary>
   /// Converges an event subscription on the subjects its destination excludes (#2175). Only an event destination

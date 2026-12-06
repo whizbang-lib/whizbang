@@ -2,6 +2,41 @@
   "version": 1,
   "types": [
     {
+      "pinnedId": "6a28799e-253e-48af-9b00-24c3b9494164",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryHello",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "0b26d18d-41a3-49d6-b6d8-2d01ab815e7a",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryHere",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "edaeda67-f8af-446f-bcad-efb906627640",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryKeepSet",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "eab42269-a21f-465c-a22c-e4fba6d4e657",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryRetired",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "0d8ec67e-c175-4d75-ae4d-e350a2848b35",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryRetirementApplied",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "b6f3c2a1-7d84-4e59-9c0b-2a1f8e6d3b70",
       "clrTypeName": "Whizbang.Core.Archival.ScheduledPrefixTruncate",
       "kind": "command",

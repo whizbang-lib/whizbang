@@ -83,11 +83,9 @@ public sealed partial class WhizbangRunController : IWhizbangRunController, IDis
   }
 
   /// <inheritdoc />
-  public IReadOnlyCollection<RunHaltReason> HaltedReasons {
-    get {
-      lock (_reasons) {
-        return [.. _reasons.Order()];
-      }
+  public IReadOnlyCollection<RunHaltReason> GetHaltedReasons() {
+    lock (_reasons) {
+      return [.. _reasons.Order()];
     }
   }
 
