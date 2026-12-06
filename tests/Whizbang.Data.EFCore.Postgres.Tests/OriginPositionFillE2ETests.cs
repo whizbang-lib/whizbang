@@ -50,8 +50,11 @@ public class OriginPositionFillE2ETests : EFCoreTestBase {
     await _auditAsync(h);
     await _sealEpochsAsync(h);
 
-    await Assert.That(await h.SealAsync()).IsEqualTo(0L)
-      .Because("the first window holds events the consumer has only without a position: it stays undecided");
+    // #2865: the seal may advance through the proven prefix of the window (the unpositioned events can be placed by
+    // identity when a narrowed window holds exactly them), but never through the stream's positioned event.
+    var positionedAt = long.Parse(await _sequencesAsync(h.Origin, ids[5..]), CultureInfo.InvariantCulture);
+    await Assert.That(await h.SealAsync()).IsLessThanOrEqualTo(positionedAt)
+      .Because("the window holds events the consumer has only without a position: it is not proven through the stream's events");
     await Assert.That(await _archiveAsync(h, stream)).IsEqualTo(ArchiveStatus.AWAITING_SEAL)
       .Because("the stream holds a positioned event from the origin above the seal, and the seal cannot move");
 

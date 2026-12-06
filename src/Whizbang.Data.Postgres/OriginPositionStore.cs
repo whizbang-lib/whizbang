@@ -36,9 +36,10 @@ public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid>
 /// <param name="TenantScope">#2588: the tenant scope it is stored under (null when unscoped or not held).</param>
 /// <param name="EventType">#2588: its stored type name, when the origin holds it.</param>
 /// <param name="StreamId">#2588: its stream, when the origin holds it.</param>
+/// <param name="SlotPlace">#2865: for a superseding event it holds, where it counts the key in its own lane.</param>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 public sealed record OriginPositionLookup(Guid EventId, string State, long? CommitSequence, string? TenantScope = null,
-  string? EventType = null, Guid? StreamId = null);
+  string? EventType = null, Guid? StreamId = null, long? SlotPlace = null);
 
 /// <summary>What applying one origin's position answer did (#2544).</summary>
 /// <param name="Filled">Positions filled (only ever NULL ones).</param>
@@ -169,6 +170,56 @@ public sealed class OriginPositionStore {
   }
 
   /// <summary>
+  /// #2865: the next batch of received copies, of one audited origin, that count a superseding key at an inherited place
+  /// its origin has not confirmed, not asked within <paramref name="recheckAfter"/> (<c>wh_place_check_ask</c>); marks
+  /// them asked. Their origin's answer carries the key's place (<see cref="OriginPosition.SlotPlace"/>).
+  /// </summary>
+  /// <param name="batchSize">The most copies the batch names.</param>
+  /// <param name="recheckAfter">How long an unanswered check waits before it is asked again.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, or null when no copy is due.</returns>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPlaceCheckSqlTests.cs</tests>
+  public async Task<OriginPositionAsk?> AskPlacesAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_place_check_ask($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(batchSize);
+    command.Parameters.AddWithValue(recheckAfter);
+    command.Parameters.AddWithValue(now);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      return null;
+    }
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
+  }
+
+  /// <summary>
+  /// #2865: applies the places one origin answered (<c>wh_apply_origin_places</c>): each answered copy that counts its
+  /// key at another place moves to the origin's, and the sealed epochs of both places are refolded.
+  /// </summary>
+  /// <param name="originServiceId">The answering origin.</param>
+  /// <param name="places">The answered events and the places the origin counts their keys at.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The copies moved.</returns>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPlaceCheckSqlTests.cs</tests>
+  public async Task<int> ApplyPlacesAsync(Guid originServiceId, IReadOnlyList<(Guid EventId, long Place)> places, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(places);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_apply_origin_places($1, $2, $3, $4)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = places.Select(p => p.EventId).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = places.Select(p => p.Place).ToArray() });
+    command.Parameters.AddWithValue(now);
+    return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  /// <summary>
   /// #2818: counts a repeated unknown answer for each of <paramref name="unknown"/> this service already recorded as unknown
   /// to <paramref name="originServiceId"/>, and resolves each that has now been answered unknown at least
   /// <paramref name="answersBeforeResolution"/> times (<c>wh_origin_position_resolve_unknown</c>): it is excluded from
@@ -293,7 +344,7 @@ public sealed class OriginPositionStore {
   private async Task<List<OriginPositionLookup>> _storedPositionsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id FROM {_prefix}wh_origin_positions_of($1)", connection);
+      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id, slot_place FROM {_prefix}wh_origin_positions_of($1)", connection);
     var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
     var lookups = new List<OriginPositionLookup>();
@@ -301,7 +352,7 @@ public sealed class OriginPositionStore {
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
         reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-        reader.IsDBNull(5) ? null : reader.GetGuid(5)));
+        reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.IsDBNull(6) ? null : reader.GetInt64(6)));
     }
     return lookups;
   }
@@ -316,8 +367,15 @@ public sealed class OriginPositionStore {
     var matches = LegacyCompositeChildIds.Match(unknown,
       await _legacyCandidatesAsync(unknown, cancellationToken).ConfigureAwait(false),
       LegacyCompositeChildIds.Renderings(catalog, askerRenderings));
+    if (matches.Count == 0) {
+      return lookups;
+    }
+    // #2865: a superseding child's key place is answered under the legacy id too, read from the child's own id.
+    var places = (await _storedPositionsAsync([.. matches.Values.Select(c => c.EventId).Distinct()], cancellationToken)
+      .ConfigureAwait(false)).ToDictionary(l => l.EventId, l => l.SlotPlace);
     return lookups.ConvertAll(l => matches.TryGetValue(l.EventId, out var child)
-      ? new OriginPositionLookup(l.EventId, child.State, child.CommitSequence, child.TenantScope, child.EventType, child.StreamId)
+      ? new OriginPositionLookup(l.EventId, child.State, child.CommitSequence, child.TenantScope, child.EventType, child.StreamId,
+          places[child.EventId])
       : l);
   }
 

@@ -130,6 +130,31 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2868 with #2865: an origin answers a superseding event with the place its own lane counts the event's key at, so an
+  /// asker whose copy sits at another place takes this one and stops asking. An asker holding a composite child under its
+  /// pre-#2266 id asks under that id; the origin places it through its own copy of the child, and that copy's key place is
+  /// part of the answer. Without it the asker's place check never confirms, and it asks again every recheck interval.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_ALegacyChildIdOfASupersedingEvent_CarriesItsKeysPlaceAsync() {
+    await using var conn = await _openAsync();
+    var composite = TrackedGuid.New().Value;
+    var copy = await _writeAsync(conn, _originCopy(composite, 0), composite, TrackedGuid.New().Value, 1);
+    await _execAsync(conn, "UPDATE wh_event_store SET supersede_key = 'k-1' WHERE event_id = @id", ("id", copy));
+    await _execAsync(conn, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+    var store = new OriginPositionStore(_connection());
+    var asked = _legacy(composite, 0);
+
+    var own = (await store.PositionsOfAsync([copy], CancellationToken.None)).Single();
+    var answer = (await store.PositionsOfAsync([asked], new Catalog(typeof(string)), CancellationToken.None)).Single();
+
+    await Assert.That(own.SlotPlace.HasValue).IsTrue().Because("precondition: the origin's own copy counts its key at a place");
+    await Assert.That(answer.State).IsEqualTo("positioned");
+    await Assert.That(answer.SlotPlace).IsEqualTo(own.SlotPlace)
+      .Because("the legacy id names the same event, so it is answered with the same key place");
+  }
+
+  /// <summary>
   /// #2868: a receiver on another build of the contract assembly hashed another version, which the origin cannot render;
   /// the asker sends its own rendering, and the origin recomputes with it, with or without a catalog of its own.
   /// </summary>

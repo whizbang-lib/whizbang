@@ -499,6 +499,7 @@ Whizbang:StreamIntegrity:SealRecheck:OnDrift
 Whizbang:StreamIntegrity:SealRecheck:RecheckEvery
 Whizbang:StreamIntegrity:SealRecheck:Schedule
 Whizbang:StreamIntegrity:StartupAuditMaxJitterSeconds
+Whizbang:StreamIntegrity:UnauditedOriginRetentionDays
 Whizbang:StreamIntegrity:UnownedTypeOriginSilenceDays
 Whizbang:StreamIntegrity:VerifiedPercentGaugeEnabled
 Whizbang:StreamLifecycle:Enabled

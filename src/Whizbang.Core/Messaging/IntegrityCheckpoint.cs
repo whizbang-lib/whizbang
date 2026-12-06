@@ -422,6 +422,19 @@ public sealed class StreamIntegrityOptions {
   public int MaxAskSkipMinutes { get; set; } = 60;
 
   /// <summary>
+  /// How long, in days, this service keeps its integrity state for an origin it no longer audits (default 30, #2866). An
+  /// origin is no longer audited when no checkpoint from it announced a request address (it is not known here, or known
+  /// without one): its seal cannot advance and holds no cut. Once nothing has been heard from it for this long (its last
+  /// checkpoint, or its seal's last move when no checkpoint was ever recorded), the maintenance cycle forgets its seal, its
+  /// drill cursors, its pending checkpoint gaps and its known-origin row, and logs each origin it forgot. An origin that
+  /// returns starts fresh: its next checkpoint makes it known again and its audit verifies from the beginning. An origin
+  /// this service audits is never forgotten. 0 or less never forgets, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-no-longer-audited-is-forgotten</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnauditedOriginForgettingTests.cs</tests>
+  public int UnauditedOriginRetentionDays { get; set; } = 30;
+
+  /// <summary>
   /// Run the FIRST deep audit shortly after startup (default true) instead of waiting a full
   /// interval — historical divergence (a consumer that drifted before this boot) heals minutes
   /// after a deploy, not a day later. The startup audit fires after a 30-second floor plus a

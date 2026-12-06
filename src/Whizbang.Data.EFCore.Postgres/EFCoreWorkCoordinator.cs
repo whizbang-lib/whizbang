@@ -4041,6 +4041,67 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>One primary-key read of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_seal_pin</c>, migration 948).</remarks>
+  public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT seal, fold_lo, fold_hi, fold_count, exclusion_lo, exclusion_hi, exclusion_count, pinned_at " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_seal_pin")}(@p_origin)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        return (IntegritySealPin?)null;
+      }
+      return new IntegritySealPin(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
+        reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
+        await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false));
+    }, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>One upsert of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_record_seal_pin</c>, migration 948).</remarks>
+  public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(pin);
+    return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_record_seal_pin")}(@p_origin, @p_seal, @p_lo, @p_hi, @p_count, @p_xlo, @p_xhi, @p_xcount, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", pin.Seal));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", pin.FoldLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", pin.FoldHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", pin.FoldCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xlo", pin.ExclusionLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xhi", pin.ExclusionHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xcount", pin.ExclusionCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", pin.PinnedAt));
+      return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_resolve_double_counted_slot</c> (migration 963).</remarks>
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bucket's key (origin, tenant, type, stream), the difference's two lanes, the clock and cancellation.")]
+  public Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+      Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+      CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_resolve_double_counted_slot")}(@p_origin, @p_tenant, @p_type, @p_stream, @p_lo, @p_hi, @p_now)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", slotLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", slotHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
+      // The function always answers a boolean.
+      return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task<IntegrityAskDecision> IntegrityDecideOriginAskAsync(
       Guid originServiceId, DateTimeOffset now, TimeSpan maxSkip, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {

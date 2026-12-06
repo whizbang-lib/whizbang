@@ -310,6 +310,7 @@ Whizbang:StreamIntegrity:SealRecheck:OnDrift=Refold
 Whizbang:StreamIntegrity:SealRecheck:RecheckEvery=7.00:00:00
 Whizbang:StreamIntegrity:SealRecheck:Schedule=0 3 * * *
 Whizbang:StreamIntegrity:StartupAuditMaxJitterSeconds=300
+Whizbang:StreamIntegrity:UnauditedOriginRetentionDays=30
 Whizbang:StreamIntegrity:UnownedTypeOriginSilenceDays=7
 Whizbang:StreamIntegrity:VerifiedPercentGaugeEnabled=true
 Whizbang:StreamLifecycle:Enabled=false
