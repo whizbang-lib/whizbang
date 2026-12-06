@@ -212,6 +212,11 @@ public class PgSharedNotifyConnectionProbeIntegrationTests : EFCoreTestBase {
     }
     await Assert.That(gate.IsAvailable).IsTrue();
 
+    // Availability comes from the probe on its own channel; the LISTEN for this subscriber's channel
+    // is issued later by the dispatch loop. A NOTIFY sent before that LISTEN is lost, so wait on the
+    // gate's own signal that the channel is listened.
+    await gate.WaitForChannelListenedAsync("wh_slice33_3_test", cts.Token);
+
     // Emit a notification on the subscriber's channel from a separate connection.
     await using var dbContext = CreateDbContext();
     var conn = (NpgsqlConnection)dbContext.Database.GetDbConnection();
@@ -252,9 +257,9 @@ public class PgSharedNotifyConnectionProbeIntegrationTests : EFCoreTestBase {
     var sub = new RecordingSubscription("wh_slice33_3_after_start");
     using var subHandle = gate.Subscribe(sub);
 
-    // Tiny settle delay to let the async LISTEN complete before we NOTIFY. Without this
-    // we'd race the LISTEN issuance against the pg_notify on a separate conn.
-    await Task.Delay(200, cts.Token);
+    // Subscribe only registers intent; the dispatch loop issues LISTEN later. A NOTIFY sent before
+    // that LISTEN is lost, so wait on the gate's own signal rather than a settle delay.
+    await gate.WaitForChannelListenedAsync("wh_slice33_3_after_start", cts.Token);
 
     await using var dbContext = CreateDbContext();
     var conn = (NpgsqlConnection)dbContext.Database.GetDbConnection();
