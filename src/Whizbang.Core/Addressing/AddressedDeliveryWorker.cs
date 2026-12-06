@@ -51,7 +51,8 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   internal AddressedDeliveryWorker(
       AddressedDeliveryHandshake handshake, ITransport transport, IEnvelopeSerializer serializer, IServiceInstanceProvider instance,
       IReceptorRegistry runtimeRegistry, IOptions<AddressedDeliveryOptions> options, TimeProvider time, AddressedDeliveryMetrics metrics,
-      Func<bool> announcesAtStart, Func<bool> holdsTheRole, ILogger<AddressedDeliveryWorker> logger) {
+      Func<bool> announcesAtStart, Func<bool> holdsTheRole, ILogger<AddressedDeliveryWorker> logger,
+      Whizbang.Core.RunControl.WhizbangRunPermit runPermit) {
     _handshake = handshake ?? throw new ArgumentNullException(nameof(handshake));
     _transport = transport ?? throw new ArgumentNullException(nameof(transport));
     _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
@@ -63,7 +64,14 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     _announcesAtStart = announcesAtStart ?? throw new ArgumentNullException(nameof(announcesAtStart));
     _holdsTheRole = holdsTheRole ?? throw new ArgumentNullException(nameof(holdsTheRole));
     _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    RunPermit = runPermit ?? throw new ArgumentNullException(nameof(runPermit));
   }
+
+  /// <summary>The instance's run permit, which the subscription obeys (#2045).</summary>
+  public Whizbang.Core.RunControl.WhizbangRunPermit RunPermit { get; }
+
+  /// <summary>Whether the subscription is open and receiving.</summary>
+  public bool IsReceiving => _subscription is { IsActive: true };
 
   /// <summary>Completes once this service's subscription to the control topic is open: a hello is said only after it,
   /// so no reply arrives before the subscription that receives it exists.</summary>

@@ -56,7 +56,8 @@ public class AddressedDeliveryWorkerTests {
 
   private static Service _build(
       ITransport bus, string name, Func<KeepSet> keepSet, AddressedDeliveryOptions? options = null, IConsumerDirectoryStore? store = null,
-      bool announcesAtStart = true, bool holdsTheRole = true, ILogger<AddressedDeliveryWorker>? logger = null) {
+      bool announcesAtStart = true, bool holdsTheRole = true, ILogger<AddressedDeliveryWorker>? logger = null,
+      Whizbang.Core.RunControl.WhizbangRunPermit? permit = null) {
     options ??= new AddressedDeliveryOptions { ChangeDebounceSeconds = 0 };
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     store ??= new InMemoryConsumerDirectoryStore(time);
@@ -71,7 +72,8 @@ public class AddressedDeliveryWorkerTests {
       Options.Create(options), time, metrics, NullLogger<AddressedDeliveryHandshake>.Instance);
     var registry = new Registry();
     var worker = new AddressedDeliveryWorker(handshake, transport, new EnvelopeSerializer(), instance, registry, Options.Create(options), time,
-      metrics, () => announcesAtStart, () => holdsTheRole, logger ?? NullLogger<AddressedDeliveryWorker>.Instance);
+      metrics, () => announcesAtStart, () => holdsTheRole, logger ?? NullLogger<AddressedDeliveryWorker>.Instance,
+      permit ?? new Whizbang.Core.RunControl.WhizbangRunPermit());
     return new Service {
       Name = name,
       Directory = directory,
@@ -232,7 +234,7 @@ public class AddressedDeliveryWorkerTests {
       Registry = registry,
       Metrics = metrics,
       Worker = new AddressedDeliveryWorker(handshake, tee, new EnvelopeSerializer(), instance, registry, Options.Create(options), time, metrics,
-        () => false, () => true, NullLogger<AddressedDeliveryWorker>.Instance),
+        () => false, () => true, NullLogger<AddressedDeliveryWorker>.Instance, new Whizbang.Core.RunControl.WhizbangRunPermit()),
     };
   }
 
@@ -255,6 +257,31 @@ public class AddressedDeliveryWorkerTests {
 
     await Assert.That(failure).IsTypeOf<InvalidOperationException>();
     await Assert.That(retried.Set!.Generation).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task HostedLoop_TheSubscriptionObeysTheRunPermit_PausedWhileItIsClosed_AndResumedWhenItReopensAsync(
+      CancellationToken cancellationToken) {
+    // #2045: a paused, stood-down or stopping instance receives nothing on the control topic.
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    using var orders = _build(new InProcessTransport(), "orders", () => KeepSet.Empty, permit: permit);
+    var (_, waiting) = _watch(orders.Worker);
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Paused, cancellationToken);
+    await Assert.That(orders.Worker.IsReceiving).IsFalse().Because("not subscribed yet");
+
+    await orders.Worker.StartAsync(cancellationToken);
+    await waiting.WaitAsync(cancellationToken);
+    var pausedAtStart = orders.Worker.IsReceiving;
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Running, cancellationToken);
+    var resumed = orders.Worker.IsReceiving;
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Paused, cancellationToken);
+    var paused = orders.Worker.IsReceiving;
+    await orders.Worker.StopAsync(cancellationToken);
+
+    await Assert.That(pausedAtStart).IsFalse().Because("a subscription opened while the permit is closed starts paused");
+    await Assert.That(resumed).IsTrue();
+    await Assert.That(paused).IsFalse();
+    await Assert.That(orders.Worker.RunPermit).IsSameReferenceAs(permit);
   }
 
   [Test]
@@ -388,8 +415,8 @@ public class AddressedDeliveryWorkerTests {
       skip == 0 ? null! : orders.Handshake, skip == 1 ? null! : new InProcessTransport(), skip == 2 ? null! : new EnvelopeSerializer(),
       skip == 3 ? null! : instance, skip == 4 ? null! : new Registry(), skip == 5 ? null! : options, skip == 6 ? null! : time,
       skip == 7 ? null! : orders.Metrics, skip == 8 ? null! : () => true, skip == 9 ? null! : () => true,
-      skip == 10 ? null! : NullLogger<AddressedDeliveryWorker>.Instance);
-    for (var i = 0; i < 11; i++) {
+      skip == 10 ? null! : NullLogger<AddressedDeliveryWorker>.Instance, skip == 11 ? null! : new Whizbang.Core.RunControl.WhizbangRunPermit());
+    for (var i = 0; i < 12; i++) {
       var skip = i;
       await Assert.That(() => make(skip)).Throws<ArgumentNullException>();
     }

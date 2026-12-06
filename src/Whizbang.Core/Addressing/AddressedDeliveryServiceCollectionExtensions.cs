@@ -71,7 +71,9 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       // Says hello at start only where no role election decides who speaks for the service.
       () => !ElectsTheMaintainer(sp),
       () => MaintainerDuty.IsThisInstancesTurn(sp),
-      sp.GetService<ILogger<AddressedDeliveryWorker>>() ?? NullLogger<AddressedDeliveryWorker>.Instance));
+      sp.GetService<ILogger<AddressedDeliveryWorker>>() ?? NullLogger<AddressedDeliveryWorker>.Instance,
+      // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
+      sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() ?? new Whizbang.Core.RunControl.WhizbangRunPermit()));
     services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<AddressedDeliveryWorker>());
     // The existing role election picks the instance that says hello for the service (2026-12-06, item 1).
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IDutyAcquisitionHandler, AddressedDeliveryHelloOnAcquisition>(
