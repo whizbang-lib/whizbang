@@ -215,6 +215,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_OutsideARebuild_MergesTheCollectivesAfterTheStart_OnlyAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_WithNoStreamEvents_ReturnsTheCollectivesAloneAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_RefusesNullArgumentsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_CancelledWhileItReadsTheCollectiveStreams_StopsReadingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/CollectiveReplayRebuildIntegrationTests.cs:Rewind_FromASnapshot_DoesNotFoldAgainACollectiveCommittedBeforeItAsync</tests>
   public Task<IReadOnlyList<MessageEnvelope<IEvent>>> InterleaveAfterAsync(
       Type modelType,
@@ -275,6 +276,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
           .ReadPolymorphicAsync(streamId, null, collectiveTypes, cancellationToken)
           .Where(e => e.Payload is ICollectiveEvent)
           .Where(start.Follows)
+          .WithCancellation(cancellationToken)
           .ConfigureAwait(false)) {
         collectives.Add(envelope);
       }
@@ -353,6 +355,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_ForAModelWithNoFanOut_OrAStartWithNoTenant_ReturnsTheEventsUntouchedAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_MergesByCommitOrder_NeverByEventIdAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_PutsAReceivedStreamsFanOutsInItsProducersOrderAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:InterleaveFanOutsAsync_CancelledWhileItReadsTheKeysStream_StopsReadingAsync</tests>
   /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-commit-order</docs>
   public async Task<IReadOnlyList<MessageEnvelope<IEvent>>> InterleaveFanOutsAsync(
       Type modelType,
@@ -372,6 +375,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
         .ReadPolymorphicAsync(keyStreamId, null, types, cancellationToken)
         .Where(e => e.GetCurrentScope()?.Scope.TenantId == tenantId)
         .Where(start.Follows)
+        .WithCancellation(cancellationToken)
         .ConfigureAwait(false)) {
       read.Add(envelope);
     }

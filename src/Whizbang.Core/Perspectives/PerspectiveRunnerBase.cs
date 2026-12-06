@@ -3436,7 +3436,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var read = firstPass && run.From.ReadThroughArchiveAfterVersion is long afterVersion
         ? _eventStore.ReadPolymorphicThroughArchiveAsync(streamId, anchorEventId, afterVersion, eventTypes, cancellationToken)
         : _eventStore.ReadPolymorphicAsync(streamId, anchorEventId, eventTypes, cancellationToken);
-    await foreach (var envelope in read) {
+    await foreach (var envelope in read.WithCancellation(cancellationToken)) {
       events.Add(envelope);
     }
     // #2152: the first of the stream's own events the replay reads, across every pass.
@@ -4328,7 +4328,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var events = floor is { ArchivedThroughVersion: not null, SnapshotVersion: int afterVersion }
         ? _eventStore.ReadPolymorphicThroughArchiveAsync(streamId, floor.SnapshotEventId, afterVersion, _handledEventTypes, cancellationToken)
         : _eventStore.ReadPolymorphicAsync(streamId, floor?.SnapshotEventId, _handledEventTypes, cancellationToken);
-    await foreach (var envelope in events) {
+    await foreach (var envelope in events.WithCancellation(cancellationToken)) {
       read.Add(envelope);
     }
     if (read.Find(e => e.MessageId.Value == boundaryEventId) is not { LocalStreamVersion: long boundaryVersion }) {
