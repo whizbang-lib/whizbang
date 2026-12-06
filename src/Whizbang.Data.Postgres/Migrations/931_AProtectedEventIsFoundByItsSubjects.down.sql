@@ -5,6 +5,7 @@
 -- _emit_event_store_chain_for_inbox and 720's wh_append_event, then drops the helper, the index and the column.
 -- Objects: wh_event_store, idx_event_store_subject_ids, _wh_subject_ids, _emit_event_store_chain, _emit_event_store_chain_for_inbox, wh_append_event
 
+SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain');
 -- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:EventStore_KeepsTheFingerprintOfEachEventWrittenHere_AndNoneForAMintedOneAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:EventStore_ARetryAfterThePublish_IsASilentNoOpAsync</tests>
@@ -571,6 +572,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
 -- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:InboxChain_AReceivedEventCollidingWithAnEventWrittenHere_IsDeadLetteredAndCompleted_TheStoreUntouchedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs:InboxChain_AReceivedCopyOfAnEventAlreadyStored_WithTheSameFingerprint_IsStampedAsBeforeAsync</tests>
@@ -1639,6 +1641,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+SELECT __SCHEMA__.drop_all_overloads('wh_append_event');
 -- <docs>data/event-store#packed-vectors</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorStorageSqlTests.cs:WritePath_StoresJsonNumbersWhileTheGateIsClosed_AndPackedVectorsOnceItIsOpenAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorStorageSqlTests.cs:WritePath_AnEventOfATypeWithNoRegisteredPath_IsStoredAsWrittenAsync</tests>

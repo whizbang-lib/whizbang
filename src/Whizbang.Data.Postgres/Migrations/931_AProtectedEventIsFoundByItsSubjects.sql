@@ -59,6 +59,7 @@ $$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
 COMMENT ON FUNCTION __SCHEMA__._wh_subject_ids(JSONB) IS
   'Issue #2850: the subject ids a protected event''s metadata carries under ds, as UUID[]; NULL when absent or empty.';
 
+SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain');
 -- ---------------------------------------------------------------------------------------------
 -- _emit_event_store_chain: 927's definition copied whole, writing subject_ids (931).
 -- ---------------------------------------------------------------------------------------------
@@ -634,6 +635,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
 -- ---------------------------------------------------------------------------------------------
 -- _emit_event_store_chain_for_inbox: 928's definition copied whole, writing subject_ids (931).
 -- ---------------------------------------------------------------------------------------------
@@ -1711,6 +1713,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+SELECT __SCHEMA__.drop_all_overloads('wh_append_event');
 -- ---------------------------------------------------------------------------------------------
 -- wh_append_event: 720's definition copied whole, writing subject_ids (931).
 -- ---------------------------------------------------------------------------------------------

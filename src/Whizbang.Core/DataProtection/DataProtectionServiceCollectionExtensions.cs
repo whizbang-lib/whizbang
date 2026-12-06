@@ -48,7 +48,7 @@ public static class DataProtectionServiceCollectionExtensions {
     services.TryAddSingleton<IFieldCipher, AesGcmFieldCipher>();
     services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Startup.IStartupStep, SubjectKeyStoreStartupStep>(
-      sp => new SubjectKeyStoreStartupStep(sp.GetService<ISubjectKeyStore>())));
+      sp => new SubjectKeyStoreStartupStep(sp.GetService<ISubjectKeyStore>(), sp.GetService<Messaging.IEventTypeProvider>() ?? Messaging.NullEventTypeProvider.Instance)));
   }
 
   // Whizbang:DataProtection:KeyCache:Ttl, read as a time span; the default when absent.

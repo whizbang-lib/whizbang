@@ -6,33 +6,34 @@ using Whizbang.Core.Startup;
 namespace Whizbang.Core.DataProtection;
 
 /// <summary>
-/// The <c>SubjectKeyStore</c> startup step (#2850): a service whose messages have <c>[Protected]</c> members and that
-/// registers no subject key store fails start, naming the types, so it never becomes ready and then fails each protected
-/// write one at a time. A service with no protected types skips it.
+/// The <c>SubjectKeyStore</c> startup step (#2850): a service whose perspectives read events with <c>[Protected]</c>
+/// members and that registers no subject key store fails start, naming the types, so it never becomes ready and then fails
+/// every protected row of every drain. A service that reads no protected event skips it; a protected write in a service
+/// with no key store is refused message by message (<see cref="ProtectedPayloadLeases"/>).
 /// </summary>
+/// <remarks>
+/// The check is scoped to the event types this service reads (<see cref="Messaging.IEventTypeProvider"/>), not to every
+/// protected type loaded in the process: several services hosted in one process each answer for their own reads.
+/// </remarks>
 /// <param name="store">The registered key store, or <see langword="null"/>.</param>
+/// <param name="eventTypes">The event types this service's perspectives read.</param>
 /// <docs>fundamentals/security/subject-data-protection#registration</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs</tests>
-public sealed class SubjectKeyStoreStartupStep(ISubjectKeyStore? store) : IStartupStep {
+public sealed class SubjectKeyStoreStartupStep(ISubjectKeyStore? store, Messaging.IEventTypeProvider eventTypes) : IStartupStep {
   /// <summary>The step's name.</summary>
   public const string STEP_NAME = "SubjectKeyStore";
 
   private readonly ISubjectKeyStore? _store = store;
-  private readonly Func<IReadOnlyList<Type>> _protectedTypes = ProtectedTypes.Types;
-
-  /// <summary>Creates the step over a given set of protected types.</summary>
-  internal SubjectKeyStoreStartupStep(ISubjectKeyStore? store, Func<IReadOnlyList<Type>> protectedTypes) : this(store) {
-    _protectedTypes = protectedTypes;
-  }
+  private readonly Messaging.IEventTypeProvider _eventTypes = eventTypes ?? throw new ArgumentNullException(nameof(eventTypes));
 
   /// <inheritdoc />
   public StartupStepDescriptor Descriptor { get; } = new() { Name = STEP_NAME, Blocking = true };
 
   /// <inheritdoc />
   public ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) {
-    var protectedTypes = _protectedTypes();
+    List<Type> protectedTypes = [.. _eventTypes.GetEventTypes().Where(ProtectedTypes.IsProtected)];
     if (protectedTypes.Count == 0) {
-      return ValueTask.FromResult(new StartupStepReport(StartupStepOutcome.Skipped, "No message type has protected members."));
+      return ValueTask.FromResult(new StartupStepReport(StartupStepOutcome.Skipped, "No event this service reads has protected members."));
     }
     if (_store is null) {
       throw new ProtectedDataException(
