@@ -46,7 +46,7 @@ public static class RequiredCapabilities {
   }
 
   /// <summary>Every capability a recorded receptor needs (#2714): what the operating mode's locks are kept for.</summary>
-  public static IReadOnlyCollection<string> All => [.. _byReceptor.Values.Distinct(StringComparer.OrdinalIgnoreCase)];
+  public static IReadOnlyCollection<string> GetAll() => [.. _byReceptor.Values.Distinct(StringComparer.OrdinalIgnoreCase)];
 
   /// <summary>The capability <paramref name="receptorType"/> needs, or null when it declares none.</summary>
   /// <param name="receptorType">The receptor.</param>

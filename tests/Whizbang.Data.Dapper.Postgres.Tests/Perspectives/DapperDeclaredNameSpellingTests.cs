@@ -50,7 +50,7 @@ public class DapperDeclaredNameSpellingTests : PostgresTestBase {
     Whizbang.Generated.PerspectiveSchemas.Entries.Where(e => e.Key == nameof(DapperDeclaredPictureProjection))];
 
   private static IReadOnlyList<DeclaredKeyTable> _tables() =>
-    DeclaredKeyTable.ForSerializedModels(PerspectiveDocumentModels.Registered.Where(m => m.Table == TABLE), _options);
+    DeclaredKeyTable.ForSerializedModels(PerspectiveDocumentModels.GetRegistered().Where(m => m.Table == TABLE), _options);
 
   private Task _startAsync(ILogger? logger = null) =>
     new PostgresSchemaInitializer(ConnectionString, _entries()) { DeclaredKeyTables = _tables(), Logger = logger }
@@ -60,7 +60,7 @@ public class DapperDeclaredNameSpellingTests : PostgresTestBase {
 
   [Test]
   public async Task TheGeneratedSchema_RegistersTheModelItsTableStoresAsync() {
-    await Assert.That(PerspectiveDocumentModels.Registered.Any(m => m.Table == TABLE && m.Model == typeof(DapperDeclaredPicture)))
+    await Assert.That(PerspectiveDocumentModels.GetRegistered().Any(m => m.Table == TABLE && m.Model == typeof(DapperDeclaredPicture)))
       .IsTrue().Because("the driver needs the model's type to know which names it declares, and reflection is not an option");
     await Assert.That(_tables().Single().Columns.Single(c => c.Column == "data").Shape.Describe()).Contains("\"x\"!")
       .Because("the model's declared names come from the serializer's metadata for the registered type");

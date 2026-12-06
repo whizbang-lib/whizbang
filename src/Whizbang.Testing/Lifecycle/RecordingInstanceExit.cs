@@ -8,7 +8,7 @@ namespace Whizbang.Testing.Lifecycle;
 /// <summary>
 /// An <see cref="IWhizbangInstanceExit"/> for tests (#2126): records every exit requested of it and completes the first at
 /// once, without halting, logging, recording or stopping anything. A test that hand-builds a worker gives it this and
-/// asserts on <see cref="Requests"/>, or waits for <see cref="FirstRequest"/>: the exit's own signal, never a delay.
+/// asserts on <see cref="GetRequests"/>, or waits for <see cref="FirstRequest"/>: the exit's own signal, never a delay.
 /// </summary>
 /// <docs>operations/startup/instance-exits</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/StartupStageHostLifecycleTests.cs</tests>
@@ -17,12 +17,11 @@ public sealed class RecordingInstanceExit : IWhizbangInstanceExit {
   private readonly List<InstanceExitRequest> _requests = [];
   private readonly TaskCompletionSource<InstanceExitRequest> _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-  /// <summary>Every request, in order, including the ones the first made redundant.</summary>
-  public IReadOnlyList<InstanceExitRequest> Requests {
-    get {
-      lock (_gate) {
-        return [.. _requests];
-      }
+  /// <summary>Every request, in order, including the ones the first made redundant. Each call takes a new snapshot.</summary>
+  /// <returns>A snapshot of the requests recorded so far.</returns>
+  public IReadOnlyList<InstanceExitRequest> GetRequests() {
+    lock (_gate) {
+      return [.. _requests];
     }
   }
 

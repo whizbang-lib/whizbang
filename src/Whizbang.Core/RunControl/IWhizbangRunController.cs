@@ -41,7 +41,7 @@ public interface IWhizbangRunController {
   RunHaltReason? HaltedFor { get; }
 
   /// <summary>Every reason that holds the permit closed; empty while the instance runs.</summary>
-  IReadOnlyCollection<RunHaltReason> HaltedReasons { get; }
+  IReadOnlyCollection<RunHaltReason> GetHaltedReasons();
 
   /// <summary>Halts the instance for <paramref name="reason"/>. Returns once the settled phase is written.</summary>
   /// <param name="reason">Why.</param>
@@ -98,10 +98,11 @@ public interface IReleasesHeldRoles {
 
   /// <summary>
   /// The roles this holds right now, for the exit's account of what the instance held (#2126). Empty by default, for a
-  /// releaser that does not name its roles.
+  /// releaser that does not name its roles. Each call takes a new snapshot.
   /// </summary>
+  /// <returns>A snapshot of the roles held at the time of the call.</returns>
   /// <tests>tests/Whizbang.Core.Component.Tests/RunControl/WhizbangInstanceExitTests.cs:TheEntry_StatesWhatTheInstanceHeld_ReadBeforeTheHaltReleasedItAsync</tests>
-  IReadOnlyCollection<string> HeldRoles => [];
+  IReadOnlyCollection<string> GetHeldRoles() => [];
 }
 
 /// <summary>
