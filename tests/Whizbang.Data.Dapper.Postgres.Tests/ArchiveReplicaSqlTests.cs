@@ -60,15 +60,15 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
       "SELECT wh_archive_location_id('memory', 'memory://account', 'default', @container, true)", new { container });
 
   // A manifest row written the way every release since 353 writes one: a location and a path, no locator.
-  private static Task _manifestRowAsync(NpgsqlConnection connection, Guid stream, long firstVersion, long location, string path) =>
-    connection.ExecuteAsync(
+  private static async Task _manifestRowAsync(NpgsqlConnection connection, Guid stream, long firstVersion, long location, string path) =>
+    _ = await connection.ExecuteAsync(
       "INSERT INTO wh_archive_manifest (stream_id, first_version, last_version, event_count, location_id, relative_path, byte_length, sha256, origin_generation) " +
       "VALUES (@stream, @firstVersion, @firstVersion, 1, @location, @path, 10, @sha, 0)",
       new { stream, firstVersion, location, path, sha = SHA });
 
   private static async Task<List<string>> _copiesAsync(NpgsqlConnection connection, Guid stream) =>
     [.. await connection.QueryAsync<string>(
-      "SELECT concat_ws('|', first_version, location_id, relative_path, sha256, verified_at IS NOT NULL) FROM wh_archive_object_copies " +
+      "SELECT concat_ws('|', first_version, location_id, relative_path, sha256, (verified_at IS NOT NULL)::text) FROM wh_archive_object_copies " +
       "WHERE stream_id = @stream ORDER BY first_version, location_id", new { stream })];
 
   private static async Task<List<string>> _queuedAsync(NpgsqlConnection connection, Guid stream) =>
@@ -84,7 +84,7 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
 
     await _manifestRowAsync(connection, stream, 1, home, $"{stream:D}/1-1-a.jsonl.br");
 
-    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{home}|{stream:D}/1-1-a.jsonl.br|{SHA}|True"])
+    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{home}|{stream:D}/1-1-a.jsonl.br|{SHA}|true"])
       .Because("an instance that knows nothing of replicas writes only the manifest row; its home copy is recorded for it");
   }
 
@@ -100,7 +100,7 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
 
     var legacy = await connection.ExecuteScalarAsync<long>(
       "SELECT location_id FROM wh_archive_locations WHERE container = 'legacy' AND account_endpoint IS NULL");
-    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{legacy}|{stream:D}/1-1-a.jsonl.br|{SHA}|True"]);
+    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{legacy}|{stream:D}/1-1-a.jsonl.br|{SHA}|true"]);
   }
 
   [Test]
@@ -117,7 +117,7 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
 
     await Assert.That(first).IsGreaterThanOrEqualTo(1L);
     await Assert.That(again).IsEqualTo(0L).Because("a re-run finds every object recorded");
-    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{home}|a|{SHA}|True"]);
+    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{home}|a|{SHA}|true"]);
     await Assert.That(await connection.ExecuteScalarAsync<bool>(
       "SELECT bool_and(c.verified_at = m.archived_at AND c.copied_at = m.archived_at) FROM wh_archive_object_copies c " +
       "JOIN wh_archive_manifest m USING (stream_id, first_version) WHERE c.stream_id = @stream", new { stream }))
@@ -179,7 +179,7 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
 
     await connection.ExecuteAsync("SELECT _wh_merge_archive_location(@from, @to)", new { from, to });
 
-    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{to}|a|{SHA}|True", $"2|{to}|b|{SHA}|True"]);
+    await Assert.That(await _copiesAsync(connection, stream)).IsEquivalentTo([$"1|{to}|a|{SHA}|true", $"2|{to}|b|{SHA}|true"]);
     await Assert.That(await _queuedAsync(connection, stream)).IsEmpty()
       .Because("the copy dropped is the same object in what is now the same location: deleting it would delete the live one");
     await Assert.That(await connection.ExecuteScalarAsync<bool>("SELECT backfilling FROM wh_archive_locations WHERE location_id = @to", new { to }))
