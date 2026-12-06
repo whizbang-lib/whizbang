@@ -191,9 +191,10 @@ public class ArchiveReplicaSqlTests : PostgresTestBase {
     await using var connection = await _openAsync();
     const string sql = "SELECT replica_location_id, is_backfilling, is_paused, was_created FROM wh_register_archive_replica('memory', 'memory://account', 'default', @container)";
 
-    var empty = await connection.QuerySingleAsync<(long Id, bool Backfilling, bool Paused, bool Created)>(sql, new { container = "first" });
-    await Assert.That(empty.Backfilling).IsFalse().Because("an archive that holds no object has nothing to fill");
-    await Assert.That(empty.Created).IsTrue();
+    var (_, firstBackfilling, _, firstCreated) =
+      await connection.QuerySingleAsync<(long Id, bool Backfilling, bool Paused, bool Created)>(sql, new { container = "first" });
+    await Assert.That(firstBackfilling).IsFalse().Because("an archive that holds no object has nothing to fill");
+    await Assert.That(firstCreated).IsTrue();
 
     var stream = await _archivedStreamAsync();
     await _manifestRowAsync(connection, stream, 1, await _locationAsync(connection, "primary"), "a");

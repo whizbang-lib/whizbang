@@ -145,19 +145,17 @@ internal static class AzureBlobStorageConfiguration {
       options.AccessTier = AzureBlobArchiveOptions.Online(new AccessTier(accessTier))
         ?? throw TierRefused(sectionName, accessTier, AzureBlobArchiveOptions.RefusalFor(new AccessTier(accessTier))!);
     }
-    // #2870: the replica repair step's budget, and the replicas themselves, by index, so the new section's entry i
-    // overrides the earlier section's entry i key by key.
+    // #2870: the replica repair step's budget, and the replicas themselves, by their position in the list, so the new
+    // section's entry n overrides the earlier section's entry n key by key.
     options.RepairMaxObjectsPerRun = _int(section, sectionName, nameof(AzureBlobArchiveOptions.RepairMaxObjectsPerRun), options.RepairMaxObjectsPerRun);
     options.RepairMaxBytesPerRun = _long(section, sectionName, nameof(AzureBlobArchiveOptions.RepairMaxBytesPerRun), options.RepairMaxBytesPerRun);
+    var position = 0;
     foreach (var replica in section.GetSection(REPLICAS).GetChildren()) {
-      var key = $"{sectionName}:{REPLICAS}:{replica.Key}";
-      if (!int.TryParse(replica.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var index)) {
-        throw new InvalidOperationException($"{key}: {REPLICAS} is a list; its entries are numbered from 0.");
-      }
-      while (options.Replicas.Count <= index) {
+      if (options.Replicas.Count == position) {
         options.Replicas.Add(new AzureBlobArchiveReplicaOptions());
       }
-      _bindReplica(replica, key, options.Replicas[index]);
+      _bindReplica(replica, $"{sectionName}:{REPLICAS}:{replica.Key}", options.Replicas[position]);
+      position++;
     }
   }
 

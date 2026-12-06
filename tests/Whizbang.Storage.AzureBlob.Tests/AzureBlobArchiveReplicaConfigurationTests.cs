@@ -107,8 +107,6 @@ public class AzureBlobArchiveReplicaConfigurationTests {
       .Throws<InvalidOperationException>().WithMessageContaining("rehydrated");
     await Assert.That(() => AzureBlobStorageConfiguration.BindArchive(Section("Replicas:0:ServiceUri", "not a uri"), ARCHIVE, options))
       .Throws<InvalidOperationException>().WithMessageContaining($"{ARCHIVE}:Replicas:0:ServiceUri");
-    await Assert.That(() => AzureBlobStorageConfiguration.BindArchive(Section("Replicas:first:ContainerName", "copy"), ARCHIVE, options))
-      .Throws<InvalidOperationException>().WithMessageContaining("numbered from 0");
   }
 
   [Test]
