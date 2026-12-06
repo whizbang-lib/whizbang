@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core;
+using Whizbang.Core.Archival;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -18,8 +19,10 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <summary>
 /// The ORIGIN's side of filling missing origin positions (#2544): answers a received <see cref="RequestOriginPositions"/>
 /// with this service's commit sequence for each asked event it wrote (from its store, or its archive table when the
-/// store no longer holds it), the events it holds but has not stamped yet, and the events it cannot place. Published to
-/// the asker's address, targeted at the asker, like a manifest answer.
+/// store no longer holds it), the events it holds but has not stamped yet, and the events it cannot place. While its object
+/// archive is still reading back the positions of objects written before the archive kept them, an event it finds nowhere
+/// is answered not stamped yet rather than unknown, so the asker asks again on its next lap (#2863). Published to the
+/// asker's address, targeted at the asker, like a manifest answer.
 /// </summary>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillE2ETests.cs</tests>
@@ -41,7 +44,11 @@ public sealed partial class RequestOriginPositionsReceptor(
       return;
     }
     var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
-    var lookups = await new OriginPositionStore(database).PositionsOfAsync(message.EventIds, cancellationToken).ConfigureAwait(false);
+    // #2863: while the object archive still reads back positions it archived before it kept them, an event found nowhere
+    // is answered not placed yet rather than unknown.
+    var lookups = await new OriginPositionStore(database)
+      .PositionsOfAsync(message.EventIds, services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
+      .ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
     var answer = new OriginPositionsAnswer {
@@ -131,8 +138,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     if (result.FirstSkippedRewind is { } first) {
       LogRewindsSkipped(logger, result.RewindsSkipped, first.PerspectiveName, first.StreamId, first.TriggerEventId);
     }
+    // #2862: an unknown answer the fill did not record was recorded before: the origin answered it unknown again.
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
-      message.NotYetStamped.Count, result.UnknownRecorded, result.StreamsReordered, result.PerspectivesRewound);
+      message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
+      result.StreamsReordered, result.PerspectivesRewound);
   }
 
   /// <summary>
@@ -182,10 +191,11 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Justification = "A generated structured log message: each value is its own searchable property.")]
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Filled {Filled} of {Answered} origin position(s) answered by '{OriginServiceName}' ({OriginServiceId}); " +
-              "{NotYet} not stamped there yet (asked again next lap), {Unknown} unknown there (not asked again); " +
-              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544)")]
+              "{NotYet} not stamped there yet (asked again next lap), {Unknown} newly unknown there, {Repeated} answered " +
+              "unknown again (each asked again only after the recheck interval); " +
+              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544, #2862)")]
   static partial void LogFilled(ILogger logger, int filled, int answered, string? originServiceName, Guid originServiceId,
-    int notYet, int unknown, int reordered, int rewound);
+    int notYet, int unknown, int repeated, int reordered, int rewound);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Skipped {Count} rewind(s) the filled positions asked for: no event at or after the changed version that the " +

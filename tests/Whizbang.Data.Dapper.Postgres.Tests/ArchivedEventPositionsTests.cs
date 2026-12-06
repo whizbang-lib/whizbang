@@ -522,4 +522,46 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
     await Assert.That(new StreamIntegrityOptions().ArchivedPositionIndex.BatchSize).IsEqualTo(ArchivedPositionIndexStep.BATCH_SIZE)
       .Because("the step's documented default and the option's default are one number");
   }
+
+  /// <summary>
+  /// #2863: an origin whose maintenance step is still reading back objects archived before the archive kept positions
+  /// cannot yet tell an event it archived from one it never wrote. Answering unknown then makes the asker record the event
+  /// as one the origin cannot place, count it toward its resolution and ask it only once a day; answering "not placed
+  /// yet" makes it ask again on its next lap, once the read-back has reached the object. Once every object of its
+  /// location is read back, an event it holds nowhere is unknown again.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_WhileObjectsAwaitTheirPositions_AnEventNotFoundIsNotPlacedYet_NotUnknownAsync() {
+    var (stream, ids) = await _seedAsync(3);
+    var never = Guid.CreateVersion7();
+    var coordinator = _coordinator(_objects());
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    var store = new OriginPositionStore(_database());
+    IReadOnlyList<Guid> asked = [.. ids, never];
+
+    var whileReading = await store.PositionsOfAsync(asked, coordinator, CancellationToken.None);
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsTrue();
+    _ = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+    var afterReading = (await store.PositionsOfAsync(asked, coordinator, CancellationToken.None)).ToDictionary(l => l.EventId);
+
+    await Assert.That(whileReading.Select(l => l.State).Distinct()).IsEquivalentTo(["unstamped"])
+      .Because("until the read-back has reached every object, an event found nowhere may still be in one of them");
+    await Assert.That((await _askAsync([never])).Single().State).IsEqualTo("unknown")
+      .Because("without the archive store the lookup cannot know, and answers as before");
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsFalse();
+    await Assert.That(ids.Select(id => afterReading[id].State).Distinct()).IsEquivalentTo(["archived"]);
+    await Assert.That(afterReading[never].State).IsEqualTo("unknown")
+      .Because("once every object is read back, an event held nowhere is one this origin never wrote");
+  }
+
+  [Test]
+  public async Task HasObjectsAwaitingPositions_IsFalse_ForADatabaseThatNeverWroteToTheLocationAsync() {
+    var coordinator = _coordinator(_objects("never-written"));
+
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsFalse()
+      .Because("the read-back reads only the configured location, so nothing there can be awaited");
+    await Assert.That(async () => await new OriginPositionStore(_database()).PositionsOfAsync(null!, coordinator, CancellationToken.None))
+      .Throws<ArgumentNullException>();
+  }
 }

@@ -21,7 +21,18 @@ namespace Whizbang.Data.Postgres;
 /// <c>skipped (...)</c>.</param>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AsksEachOriginInBoundedBatches_CountsAndLogsEachAsync</tests>
-public readonly record struct OriginPositionFillCycle(int Batches, long Requested, string Status);
+public readonly record struct OriginPositionFillCycle(int Batches, long Requested, string Status) {
+  /// <summary>
+  /// #2862: held events the cycle's batches passed without asking, because their origin answered them unknown within the
+  /// recheck interval. A cycle that asked nothing and passed some found nothing it could ask yet, not nothing to fill.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public int PassedUnknown { get; init; }
+
+  /// <summary>#2862: held events the cycle's batches passed without asking, because no integrity digest counts them.</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public int PassedIneligible { get; init; }
+}
 
 /// <summary>
 /// The maintenance step that asks origins for the commit sequences of the events this service received from them without
@@ -34,9 +45,12 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
 /// then takes up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/> batches of
 /// <see cref="OriginPositionFillOptions.BatchSize"/> held rows (<see cref="OriginPositionStore.AskAsync"/>), each one
 /// origin's next rows after its durable cursor, and sends each as a <see cref="RequestOriginPositions"/> directed at that
-/// origin's announced request address, the way the audit sends a manifest request. Once one origin's count reaches
-/// <see cref="OriginPositionFillOptions.CatchUpBacklog"/>, the cycle takes up to
-/// <see cref="OriginPositionFillOptions.CatchUpMaxBatchesPerCycle"/> batches of the same size instead (#2817). The origin answers with
+/// origin's announced request address, the way the audit sends a manifest request. A batch asks only about events an
+/// integrity digest counts and not answered unknown within the recheck interval; it reads past the rest, up to
+/// <see cref="OriginPositionFillOptions.MaxRowsReadPerBatch"/> rows, and the cycle logs what it passed (#2862). Once one
+/// origin's count reaches <see cref="OriginPositionFillOptions.CatchUpBacklog"/>, the cycle sends what drains the whole
+/// backlog within <see cref="OriginPositionFillOptions.CatchUpTarget"/> at the maintenance interval, at most
+/// <see cref="OriginPositionFillOptions.CatchUpMaxBatchesPerCycle"/> batches of the same size (#2817, #2862). The origin answers with
 /// <see cref="OriginPositionsAnswer"/>; the answer's receptor fills the positions. A batch whose origin this service does
 /// not audit (no request address) is not sent: its rows are asked again on the walk's next lap.
 /// </para>
@@ -77,15 +91,29 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// <inheritdoc />
   public async Task RunAsync(MaintenanceRunContext context) {
     ArgumentNullException.ThrowIfNull(context);
-    _ = await FillAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+    _ = await FillAsync(context.Services, context.Interval, context.CancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Runs one cycle and says what it did.</summary>
+  /// <summary>Runs one cycle, sized as for a single cycle in the catch-up target, and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: the database through <see cref="PostgresArchiveConnection"/>,
   /// the options, the origins this service audits (<see cref="IntegrityGapTracker"/>), and the wire.</param>
   /// <param name="cancellationToken">Cancellation; set at shutdown.</param>
   /// <returns>What the cycle did.</returns>
-  public async Task<OriginPositionFillCycle> FillAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task<OriginPositionFillCycle> FillAsync(IServiceProvider services, CancellationToken cancellationToken) =>
+    FillAsync(services, TimeSpan.Zero, cancellationToken);
+
+  /// <summary>
+  /// Runs one cycle and says what it did. #2862: a catching-up cycle sends the requests that drain the whole backlog within
+  /// <see cref="OriginPositionFillOptions.CatchUpTarget"/> at <paramref name="interval"/>, the maintenance cycle's interval.
+  /// </summary>
+  /// <param name="services">The maintenance cycle's services: the database through <see cref="PostgresArchiveConnection"/>,
+  /// the options, the origins this service audits (<see cref="IntegrityGapTracker"/>), and the wire.</param>
+  /// <param name="interval">The maintenance cycle's interval; zero or less sizes a catching-up cycle as the only one in the
+  /// target.</param>
+  /// <param name="cancellationToken">Cancellation; set at shutdown.</param>
+  /// <returns>What the cycle did.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Step_ACatchingUpCycle_SendsWhatDrainsTheBacklogWithinTheTarget_BetweenTheBaseAndTheCapAsync</tests>
+  public async Task<OriginPositionFillCycle> FillAsync(IServiceProvider services, TimeSpan interval, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     var integrity = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
     var options = integrity.OriginPositionFill;
@@ -115,25 +143,26 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       .ToDictionary(o => o.OriginServiceId, o => (Name: o.OriginServiceName, Topic: o.RequestTopic!));
     var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
 
-    var budget = _budget(options, unfilled);
-    var batches = 0;
-    long requested = 0;
+    var budget = _budget(options, unfilled, interval);
+    var walk = new WalkTally();
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
     var exclusions = new IntegrityExclusionStore(services.GetRequiredService<PostgresArchiveConnection>());
     var exclusionsCaughtUp = false;
-    while (batches < budget) {
+    while (walk.Batches < budget) {
       OriginPositionAsk? ask = null;
       if (!exclusionsCaughtUp) {
         ask = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
         exclusionsCaughtUp = ask is null;
       }
-      ask ??= await store.AskAsync(options.BatchSize, options.LapPause, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken)
+      // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch.
+      ask ??= await store.AskAsync(options.BatchSize, options.MaxRowsReadPerBatch, options.LapPause, options.UnknownRecheckAfter,
+          clock.GetUtcNow(), cancellationToken)
         .ConfigureAwait(false);
       if (ask is null) {
-        return new OriginPositionFillCycle(batches, requested, CAUGHT_UP);
+        return _ended(walk, CAUGHT_UP);
       }
-      batches++;
+      walk.Count(ask);
       if (ask.EventIds.Count == 0) {
         continue;
       }
@@ -158,22 +187,55 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       await transport.PublishAsync(serialized.JsonEnvelope,
         IntegrityControlDestination.For(origin.Topic, ask.OriginServiceId, typeof(RequestOriginPositions), integrity),
         serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
-      requested += ask.EventIds.Count;
+      walk.Requested += ask.EventIds.Count;
       metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin.Name));
       LogAsked(_logger, ask.EventIds.Count, origin.Name, ask.OriginServiceId, ask.LapEnded);
     }
-    return new OriginPositionFillCycle(batches, requested, BUDGET);
+    return _ended(walk, BUDGET);
   }
 
-  // #2817: the base budget, or the catch-up budget (never smaller) once one origin's backlog reaches the mark. The batch
-  // size is the same either way, so each answer's fill stays as small as a normal one; only the requests per cycle grow.
-  private int _budget(OriginPositionFillOptions options, IReadOnlyList<(Guid OriginServiceId, long Unfilled)> unfilled) {
+  // What the cycle's batches took and passed (#2862).
+  private sealed class WalkTally {
+    public int Batches { get; private set; }
+    public long Requested { get; set; }
+    public int PassedUnknown { get; private set; }
+    public int PassedIneligible { get; private set; }
+
+    public void Count(OriginPositionAsk ask) {
+      Batches++;
+      PassedUnknown += ask.PassedUnknown;
+      PassedIneligible += ask.PassedIneligible;
+    }
+  }
+
+  // #2862: one line per cycle saying what it asked and what it passed, so a cycle that asked nothing because every held
+  // event was answered unknown reads apart from one with nothing to fill.
+  private OriginPositionFillCycle _ended(WalkTally walk, string status) {
+    if (walk.Requested == 0 && walk.PassedUnknown == 0 && walk.PassedIneligible == 0) {
+      LogNothingToFill(_logger, status);
+    } else {
+      LogCycle(_logger, status, walk.Requested, walk.Batches, walk.PassedUnknown, walk.PassedIneligible);
+    }
+    return new OriginPositionFillCycle(walk.Batches, walk.Requested, status) {
+      PassedUnknown = walk.PassedUnknown,
+      PassedIneligible = walk.PassedIneligible,
+    };
+  }
+
+  // #2817: the base budget, or a catch-up budget once one origin's backlog reaches the mark. #2862: the catch-up budget is
+  // what drains the whole backlog within CatchUpTarget at the cycle's interval, never below the base and never above
+  // CatchUpMaxBatchesPerCycle. The batch size is the same either way, so each answer's fill stays as small as a normal one;
+  // only the requests per cycle grow.
+  private int _budget(OriginPositionFillOptions options, IReadOnlyList<(Guid OriginServiceId, long Unfilled)> unfilled, TimeSpan interval) {
     var (largestOrigin, largestUnfilled) = unfilled.OrderByDescending(u => u.Unfilled).FirstOrDefault();
     if (largestUnfilled < options.CatchUpBacklog) {
       return options.MaxBatchesPerCycle;
     }
-    var budget = Math.Max(options.MaxBatchesPerCycle, options.CatchUpMaxBatchesPerCycle);
-    LogCatchingUp(_logger, budget, largestOrigin, largestUnfilled, options.CatchUpBacklog);
+    var cycles = interval > TimeSpan.Zero ? Math.Max(1, (long)(options.CatchUpTarget / interval)) : 1;
+    var backlog = unfilled.Sum(u => u.Unfilled);
+    var needed = (backlog + ((long)options.BatchSize * cycles) - 1) / ((long)options.BatchSize * cycles);
+    var budget = (int)Math.Clamp(needed, options.MaxBatchesPerCycle, Math.Max(options.MaxBatchesPerCycle, options.CatchUpMaxBatchesPerCycle));
+    LogCatchingUp(_logger, budget, largestOrigin, largestUnfilled, options.CatchUpBacklog, backlog, options.CatchUpTarget);
     return budget;
   }
 
@@ -195,8 +257,22 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   [LoggerMessage(EventId = 3, Level = LogLevel.Debug, Message = "Origin position fill {Status}")]
   static partial void LogSkipped(ILogger logger, string status);
 
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property.")]
   [LoggerMessage(EventId = 4, Level = LogLevel.Information,
     Message = "Origin position fill catching up: this cycle sends up to {Budget} request(s), as origin {OriginServiceId} " +
-              "holds {Unfilled} received event(s) without a position, at or above the catch-up mark of {CatchUpBacklog} (#2817)")]
-  static partial void LogCatchingUp(ILogger logger, int budget, Guid originServiceId, long unfilled, long catchUpBacklog);
+              "holds {Unfilled} received event(s) without a position, at or above the catch-up mark of {CatchUpBacklog}; " +
+              "{Backlog} in all, sized to drain within {CatchUpTarget} (#2817, #2862)")]
+  static partial void LogCatchingUp(ILogger logger, int budget, Guid originServiceId, long unfilled, long catchUpBacklog, long backlog,
+    TimeSpan catchUpTarget);
+
+  [LoggerMessage(EventId = 5, Level = LogLevel.Information,
+    Message = "Origin position fill {Status}: asked about {Requested} received event(s) in {Batches} batch(es); passed " +
+              "{PassedUnknown} already answered unknown (asked again after the recheck interval) and {PassedIneligible} " +
+              "that no integrity comparison reads (never asked) (#2862)")]
+  static partial void LogCycle(ILogger logger, string status, long requested, int batches, int passedUnknown, int passedIneligible);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
+    Message = "Origin position fill {Status}: nothing to fill (#2862)")]
+  static partial void LogNothingToFill(ILogger logger, string status);
 }

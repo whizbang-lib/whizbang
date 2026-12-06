@@ -697,6 +697,30 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     return (indexed, passEnded);
   }
 
+  /// <summary>
+  /// Whether an object of <see cref="ConfiguredLocation"/> still awaits the read-back of its events' positions (#2863): an
+  /// object listed before the archive kept positions (<c>wh_archive_manifest.positions_indexed</c> false), which
+  /// <see cref="IndexArchivedPositionsAsync"/> has not read yet. Until it has, the origin cannot tell an event it archived
+  /// into such an object from one it never wrote, so its position answer says "not placed yet" instead of "unknown". False
+  /// when this database never wrote to the location: the read-back reads only there.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True while at least one such object is left to read.</returns>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_AnEventNotFoundIsNotPlacedYet_NotUnknownAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:HasObjectsAwaitingPositions_IsFalse_ForADatabaseThatNeverWroteToTheLocationAsync</tests>
+  public async Task<bool> HasObjectsAwaitingPositionsAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+      return false;
+    }
+    // A probe of the read-back's partial index (800), empty once every object is read.
+    await using var command = new NpgsqlCommand(
+      $"SELECT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND NOT positions_indexed)", connection);
+    command.Parameters.AddWithValue(location);
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
   // #2727: the objects of the configured location the read-back still has to read, for the remaining gauge; none when
   // this database never wrote there. A count over the walk's partial index, empty once caught up.
   internal async Task<long> CountObjectsToIndexAsync(CancellationToken cancellationToken) {
