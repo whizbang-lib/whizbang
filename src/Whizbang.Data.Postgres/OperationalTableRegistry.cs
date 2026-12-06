@@ -146,7 +146,7 @@ public static class OperationalTableRegistry {
       sweptHere: true),
     _state("wh_integrity_pending_gaps", "origins: replaced per origin"),
     _state("wh_integrity_reattribution", "one cursor per re-attribution walk"),
-    _state("wh_integrity_seal_pins", "origins: one pin each, replaced per origin and forgotten with an origin no longer audited (#2865)"),
+    _state("wh_integrity_seal_narrowing_pins", "origins: one pin each, replaced per origin and forgotten with an origin no longer audited (#2865)"),
     _state("wh_integrity_seals", "origins"),
     _rolling("wh_lifecycle_completions", OperationalCategory.Deliveries, "own retention: LifecycleCompletionRetentionDays (7), daily partitions"),
     _state("wh_lock_history",

@@ -67,7 +67,7 @@ public class UnauditedOriginForgettingTests : EFCoreTestBase {
     await Assert.That((byId[noAddress].SealedThrough, byId[noAddress].LastHeardAt, byId[noAddress].Known))
       .IsEqualTo((7L, _now.AddDays(-31), true)).Because("the later of its last checkpoint and its seal's last move");
     await Assert.That(byId[knownOnly].SealedThrough).IsEqualTo(0L);
-    foreach (var table in new[] { "wh_integrity_seals", "wh_integrity_known_origins", "wh_integrity_drill_cursors", "wh_integrity_pending_gaps", "wh_integrity_seal_pins" }) {
+    foreach (var table in new[] { "wh_integrity_seals", "wh_integrity_known_origins", "wh_integrity_drill_cursors", "wh_integrity_pending_gaps", "wh_integrity_seal_narrowing_pins" }) {
       await Assert.That(await _scalarAsync(conn, $"SELECT COUNT(*) FROM {table}")).IsEqualTo(0L)
         .Because($"{table} keeps nothing of an origin this service forgot");
     }
@@ -94,7 +94,7 @@ public class UnauditedOriginForgettingTests : EFCoreTestBase {
       .ForgetAsync(services, CancellationToken.None);
 
     await Assert.That(forgotten).IsEmpty();
-    foreach (var table in new[] { "wh_integrity_seals", "wh_integrity_known_origins", "wh_integrity_drill_cursors", "wh_integrity_pending_gaps", "wh_integrity_seal_pins" }) {
+    foreach (var table in new[] { "wh_integrity_seals", "wh_integrity_known_origins", "wh_integrity_drill_cursors", "wh_integrity_pending_gaps", "wh_integrity_seal_narrowing_pins" }) {
       await Assert.That(await _scalarAsync(conn, $"SELECT COUNT(*) FROM {table}")).IsEqualTo(1L)
         .Because("the audit still asks this origin: its seal holds cuts and it must not restart from the beginning");
     }

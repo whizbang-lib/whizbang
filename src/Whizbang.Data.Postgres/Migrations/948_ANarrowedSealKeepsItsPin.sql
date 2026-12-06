@@ -9,7 +9,7 @@
 --              Narrowing a window that did not match from the seal ends at the first unproven position, which is the
 --              seal itself: every position below it is proven, and it is not. Until it is repaired, every audit found the
 --              same window unmatched and narrowed it again, about log2 of its width in asks to reach the same answer.
---              wh_integrity_seal_pins keeps, per origin, the seal it was pinned at, this service's own fold of that one
+--              wh_integrity_seal_narrowing_pins keeps, per origin, the seal it was pinned at, this service's own fold of that one
 --              position then (its two digest lanes and its count), what its integrity exclusions (663) remove there or
 --              leave pending then, and when. The origin's settled history below its head
 --              does not change without a new generation, which lowers the seal; so while the seal and this fold are as
@@ -24,10 +24,10 @@
 --
 -- Reversal: reversible (the down file drops the table and the two functions and restores 939's forgetting)
 -- Dependencies: 939 (wh_integrity_forget_unaudited_origins)
--- Objects: wh_integrity_seal_pins, wh_integrity_seal_pin, wh_integrity_record_seal_pin, wh_integrity_forget_unaudited_origins
+-- Objects: wh_integrity_seal_narrowing_pins, wh_integrity_seal_pin, wh_integrity_record_seal_pin, wh_integrity_forget_unaudited_origins
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
-CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_integrity_seal_pins (
+CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_integrity_seal_narrowing_pins (
   origin_service_id UUID        NOT NULL PRIMARY KEY,
   seal              BIGINT      NOT NULL,   -- the seal when pinned, which is the first unproven position
   fold_lo           BIGINT      NOT NULL,   -- this service's fold of that position, lane 0
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_integrity_seal_pins (
   pinned_at         TIMESTAMPTZ NOT NULL
 );
 
-COMMENT ON TABLE __SCHEMA__.wh_integrity_seal_pins IS
+COMMENT ON TABLE __SCHEMA__.wh_integrity_seal_narrowing_pins IS
   '948 (#2865): per origin, the first unproven position narrowing stopped at (the seal then) and this service''s fold of it, so the next audit narrows again only when the seal or that fold moved, or the pin aged out.';
 
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_seal_pin');
@@ -51,7 +51,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_seal_pin(p_origin UUID)
 RETURNS TABLE(seal BIGINT, fold_lo BIGINT, fold_hi BIGINT, fold_count BIGINT, exclusion_lo BIGINT, exclusion_hi BIGINT,
               exclusion_count BIGINT, pinned_at TIMESTAMPTZ) AS $$
   SELECT p.seal, p.fold_lo, p.fold_hi, p.fold_count, p.exclusion_lo, p.exclusion_hi, p.exclusion_count, p.pinned_at
-  FROM __SCHEMA__.wh_integrity_seal_pins p WHERE p.origin_service_id = p_origin;
+  FROM __SCHEMA__.wh_integrity_seal_narrowing_pins p WHERE p.origin_service_id = p_origin;
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_seal_pin(UUID) IS
@@ -63,7 +63,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_record_seal_pin(
   p_origin UUID, p_seal BIGINT, p_fold_lo BIGINT, p_fold_hi BIGINT, p_fold_count BIGINT,
   p_exclusion_lo BIGINT, p_exclusion_hi BIGINT, p_exclusion_count BIGINT, p_pinned_at TIMESTAMPTZ)
 RETURNS VOID AS $$
-  INSERT INTO __SCHEMA__.wh_integrity_seal_pins AS p
+  INSERT INTO __SCHEMA__.wh_integrity_seal_narrowing_pins AS p
     (origin_service_id, seal, fold_lo, fold_hi, fold_count, exclusion_lo, exclusion_hi, exclusion_count, pinned_at)
   VALUES (p_origin, p_seal, p_fold_lo, p_fold_hi, p_fold_count, p_exclusion_lo, p_exclusion_hi, p_exclusion_count, p_pinned_at)
   ON CONFLICT (origin_service_id) DO UPDATE SET
@@ -115,7 +115,7 @@ RETURNS TABLE(origin_service_id UUID, sealed_through BIGINT, last_heard_at TIMES
   ),
   pins AS (
     -- 948: and the pin narrowing left for it.
-    DELETE FROM __SCHEMA__.wh_integrity_seal_pins p USING stale x WHERE p.origin_service_id = x.origin_service_id
+    DELETE FROM __SCHEMA__.wh_integrity_seal_narrowing_pins p USING stale x WHERE p.origin_service_id = x.origin_service_id
   )
   SELECT x.origin_service_id, COALESCE(x.sealed_through, 0), x.last_heard_at, x.known FROM stale x ORDER BY x.origin_service_id;
 $$ LANGUAGE sql VOLATILE;

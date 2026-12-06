@@ -3945,7 +3945,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
-  /// <remarks>One primary-key read of <c>wh_integrity_seal_pins</c> (<c>wh_integrity_seal_pin</c>, migration 948).</remarks>
+  /// <remarks>One primary-key read of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_seal_pin</c>, migration 948).</remarks>
   public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
@@ -3963,7 +3963,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
-  /// <remarks>One upsert of <c>wh_integrity_seal_pins</c> (<c>wh_integrity_record_seal_pin</c>, migration 948).</remarks>
+  /// <remarks>One upsert of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_record_seal_pin</c>, migration 948).</remarks>
   public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(pin);
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {

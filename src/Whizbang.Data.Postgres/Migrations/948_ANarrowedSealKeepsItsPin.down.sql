@@ -49,4 +49,4 @@ $$ LANGUAGE sql VOLATILE;
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_forget_unaudited_origins(TIMESTAMPTZ) IS
   '939 (#2866): forgets the seal, drill cursors, pending checkpoint gaps and known-origin row of every origin this service does not audit (not known, or known without a request address) and has not heard from since p_heard_before (its last checkpoint, else its seal''s last move); returns one row per origin forgotten. An audited origin is never touched; a returning origin starts fresh.';
 
-DROP TABLE IF EXISTS __SCHEMA__.wh_integrity_seal_pins;
+DROP TABLE IF EXISTS __SCHEMA__.wh_integrity_seal_narrowing_pins;

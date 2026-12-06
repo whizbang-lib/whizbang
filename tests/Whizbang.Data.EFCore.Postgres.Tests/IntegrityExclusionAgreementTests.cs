@@ -210,7 +210,7 @@ public class IntegrityExclusionAgreementTests : EFCoreTestBase {
 
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
     await Assert.That(await h.SealAsync()).IsEqualTo(pendingAt).Because("precondition: undecided from the pending mark on");
-    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_integrity_seal_pins")).IsEqualTo(1L)
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_integrity_seal_narrowing_pins")).IsEqualTo(1L)
       .Because("precondition: the narrowing stopped there and pinned it");
 
     _ = await h.RunConsumerPositionFillAsync();
