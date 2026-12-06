@@ -373,6 +373,35 @@ public class TransportConsumerWorkerUnstorableMessageTests {
   }
 
   [Test]
+  public async Task StoreRefusesAMessageWithNoSqlState_ItIsDeadLetteredNamingNone_AndCountedAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var bad = _probeEnvelope("no-stream");
+    var probeType = EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+    // A refusal raised before any SQL runs (the storage-time empty stream id guard) carries no SQLSTATE.
+    var coordinator = new NoOpWorkCoordinator {
+      FailNextInboxStore = new EmptyStreamIdException(bad.MessageId.Value, probeType),
+    };
+    var metrics = new TransportMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider()
+        .GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp, metrics: metrics);
+
+    await transport.DeliverBatchAsync([new TransportMessage(bad, probeType)]);
+
+    await Assert.That(coordinator.DeadLetterImports.Select(d => d.MessageId)).IsEquivalentTo([bad.MessageId.Value]);
+    var custody = coordinator.DeadLetterImports[0];
+    await Assert.That(custody.BrokerReason).IsEqualTo(nameof(MessageFailureReason.InboxStoreFailed));
+    await Assert.That(custody.BrokerDescription).Contains("SQLSTATE none")
+      .Because("a refusal with no SQLSTATE says so rather than leaving the field empty");
+    await Assert.That(custody.BrokerDescription).Contains(nameof(EmptyStreamIdException));
+    await Assert.That(metrics.InboxMessagesFailed.Total).IsEqualTo(1L)
+      .Because("each refused message is counted as a failed inbox message");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
   public async Task AStoredDelivery_IsStoredInOneCall_AsBeforeAsync() {
     var options = JsonContextRegistry.CreateCombinedOptions();
     var coordinator = new NoOpWorkCoordinator { RefusesRow = _ => false };
@@ -509,7 +538,8 @@ public class TransportConsumerWorkerUnstorableMessageTests {
   }
 
   private static async Task<(TransportConsumerWorker Worker, BatchTransport Transport)> _startAsync(
-      IServiceProvider sp, ILogger<TransportConsumerWorker>? logger = null, DeadLetterLoggingOptions? deadLetterLogging = null) {
+      IServiceProvider sp, ILogger<TransportConsumerWorker>? logger = null, DeadLetterLoggingOptions? deadLetterLogging = null,
+      TransportMetrics? metrics = null) {
     var transport = new BatchTransport();
     var options = new TransportConsumerOptions();
     options.Destinations.Add(new TransportDestination(TOPIC, SUBSCRIPTION));
@@ -520,7 +550,7 @@ public class TransportConsumerWorkerUnstorableMessageTests {
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       jsonOptions: new JsonSerializerOptions(),
       orderedProcessor: new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance, parallelizeStreams: false),
-      metrics: null,
+      metrics: metrics,
       logger: logger ?? NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
       routingOptions: Options.Create(new RoutingOptions()),

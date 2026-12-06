@@ -150,6 +150,8 @@ public class InboxStoreIsolationTests {
   public async Task AnythingElse_IsNotAMessageRefusalAsync() {
     await Assert.That(InboxStoreIsolation.IsElementRefusal(FakeDbException.WithSqlState(null))).IsFalse();
     await Assert.That(InboxStoreIsolation.IsElementRefusal(FakeDbException.WithSqlState("42P01"))).IsFalse();
+    await Assert.That(InboxStoreIsolation.IsElementRefusal(FakeDbException.WithSqlState("22"))).IsFalse()
+      .Because("a code that is not a five-character SQLSTATE names no class, so it is not read as one");
     await Assert.That(InboxStoreIsolation.IsElementRefusal(new InvalidOperationException("no cause"))).IsFalse();
   }
 
