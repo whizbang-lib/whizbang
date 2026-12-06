@@ -1496,7 +1496,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       try {
         await EvaluateAcceptorGovernorsAsync();
       } catch (Exception ex) {
-        // The loop must survive any sweep failure — a dead loop silently freezes every pool
+        // The loop must survive any sweep failure: a dead loop silently freezes every pool
         // at its last size, which is the standing army this feature exists to remove.
         _logger.LogError(ex, "Adaptive acceptor evaluation sweep failed; will retry on the next interval");
       }
