@@ -218,6 +218,7 @@ WHIZ708 | active | Whizbang.Core | Undeclared operating capability
 WHIZ709 | active | Whizbang.Core | Operating mode request refused: it would loosen past a source it does not own
 WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
 WHIZ711 | active | Whizbang.Data.EFCore.Postgres.Generators | DbContext overrides OnConfiguring
+WHIZ712 | active | Whizbang.Core | Restored copy not rebound automatically: it shares its source's broker
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

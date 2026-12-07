@@ -167,6 +167,19 @@ public sealed class ConfigureOperatingModeOptions(IConfiguration? configuration)
     _bindFence(configuration.GetSection(EnvironmentFenceOptions.SECTION), options.Fence);
   }
 
+  /// <summary>
+  /// AutoRebindFrom binds from one comma-separated value (an environment variable, <c>sand,dev,qa</c>) or from a list;
+  /// each id is trimmed and empty ones are dropped.
+  /// </summary>
+  private static void _bindAutoRebindFrom(IConfigurationSection section, IList<string> environments) {
+    var values = section.Value is { } single ? [single] : section.GetChildren().Select(child => child.Value);
+    foreach (var id in values.SelectMany(value => (value ?? string.Empty).Split(',')).Select(id => id.Trim())) {
+      if (id.Length > 0) {
+        environments.Add(id);
+      }
+    }
+  }
+
   private static void _bindFence(IConfigurationSection section, EnvironmentFenceOptions fence) {
     var onRestore = section[nameof(EnvironmentFenceOptions.OnRestoreDetected)]?.Trim();
     if (string.Equals(onRestore, nameof(RestoreResponse.RefuseStart), StringComparison.OrdinalIgnoreCase)) {
@@ -177,6 +190,7 @@ public sealed class ConfigureOperatingModeOptions(IConfiguration? configuration)
     if (bool.TryParse(section[nameof(EnvironmentFenceOptions.RebindEnvironment)], out var rebind)) {
       fence.RebindEnvironment = rebind;
     }
+    _bindAutoRebindFrom(section.GetSection(nameof(EnvironmentFenceOptions.AutoRebindFrom)), fence.AutoRebindFrom);
     foreach (var entry in section.GetSection(nameof(EnvironmentFenceOptions.ProtectedNamespaces)).GetChildren()) {
       var ns = entry[nameof(ProtectedNamespace.Namespace)];
       var owner = entry[nameof(ProtectedNamespace.Owner)];

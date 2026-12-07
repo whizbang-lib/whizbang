@@ -640,7 +640,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       : await _fence.EvaluateAsync(
         claimForRestoredCopy: fenceOptions.OnRestoreDetected != RestoreResponse.RefuseStart || fenceOptions.RebindEnvironment,
         cancellationToken).ConfigureAwait(false);
-    result = await _rebindByConfigurationAsync(result, fenceOptions.RebindEnvironment, cancellationToken).ConfigureAwait(false);
+    result = await _rebindByConfigurationAsync(result, fenceOptions, cancellationToken).ConfigureAwait(false);
     if (result is { Isolates: true }) {
       LogFenceIsolates(_logger, OperatingModeDiagnostics.Describe(result));
       await _emitRestoreDetectedAsync(result, cancellationToken).ConfigureAwait(false);
@@ -668,28 +668,64 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
 
   /// <summary>
   /// Whizbang:EnvironmentFence:RebindEnvironment: applies only when the fence finds a mismatch (one audited rebind, a
-  /// new binding id); while it stays set and finds nothing to rebind, every start warns.
+  /// new binding id); while it stays set and finds nothing to rebind, every start warns. Without it,
+  /// Whizbang:EnvironmentFence:AutoRebindFrom rebinds a restored copy between two listed environments the same way.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceAutoRebindTests.cs</tests>
   private async Task<EnvironmentFenceResult?> _rebindByConfigurationAsync(
-      EnvironmentFenceResult? result, bool rebind, CancellationToken cancellationToken) {
-    if (!rebind || _fence is null) {
+      EnvironmentFenceResult? result, EnvironmentFenceOptions options, CancellationToken cancellationToken) {
+    if (_fence is null) {
       return result;
     }
-    if (result is not { Isolates: true }) {
-      LogRebindLeftSet(_logger, OperatingModeDiagnostics.RebindLeftSet.ToString());
+    string reason;
+    if (options.RebindEnvironment) {
+      if (result is not { Isolates: true }) {
+        LogRebindLeftSet(_logger, OperatingModeDiagnostics.RebindLeftSet.ToString());
+        return result;
+      }
+      reason = EnvironmentFenceOptions.SECTION + ":RebindEnvironment";
+    } else if (_autoRebindReason(result, options) is { } automatic) {
+      reason = automatic;
+    } else {
       return result;
     }
-    var rebound = await _fence.RebindAsync(EnvironmentFenceOptions.SECTION + ":RebindEnvironment", CONFIGURATION, cancellationToken)
+    var rebound = await _fence.RebindAsync(reason, CONFIGURATION, cancellationToken).ConfigureAwait(false);
+    LogRebound(_logger, CONFIGURATION, reason, rebound.BindingId, _inputs.Configuration.Mode);
+    await _emitReboundAsync(result!.Recorded.BindingId, rebound.BindingId, CONFIGURATION, reason, cancellationToken)
       .ConfigureAwait(false);
-    LogRebound(_logger, CONFIGURATION, EnvironmentFenceOptions.SECTION + ":RebindEnvironment", rebound.BindingId, _inputs.Configuration.Mode);
-    await _emitReboundAsync(result.Recorded.BindingId, rebound.BindingId, CONFIGURATION,
-      EnvironmentFenceOptions.SECTION + ":RebindEnvironment", cancellationToken).ConfigureAwait(false);
     if (_store is not null) {
       await _bestEffortAsync(ct => _store.RecordAsync(OperatingStateSource.Fence, OperatingModes.ISOLATED, _inputs.Configuration.Mode,
         "environment rebound by configuration", CONFIGURATION, ct), cancellationToken).ConfigureAwait(false);
     }
     return await _fence.EvaluateAsync(cancellationToken).ConfigureAwait(false);
   }
+
+  /// <summary>
+  /// The audit reason for an automatic rebind, or null when none applies: only a restored copy whose recorded
+  /// environment id and configured environment id are both listed (ordinal, trimmed), and never a copy on its source's
+  /// broker or on a broker whose marker cannot be read, since claiming that broker would cut off the source.
+  /// </summary>
+  private string? _autoRebindReason(EnvironmentFenceResult? result, EnvironmentFenceOptions options) {
+    if (result is not { Verdict: EnvironmentFenceVerdict.RestoredCopy } || options.AutoRebindFrom.Count == 0) {
+      return null;
+    }
+    var from = result.Recorded.Identity.EnvironmentId;
+    var to = result.Current.EnvironmentId;
+    if (!_listed(options.AutoRebindFrom, from) || !_listed(options.AutoRebindFrom, to)) {
+      return null;
+    }
+    if (result.Provisional is null && result.Broker is BrokerMarkerCheck.Matches or BrokerMarkerCheck.Unverifiable) {
+      LogAutoRebindSkipped(_logger, OperatingModeDiagnostics.AutoRebindSkipped.ToString(), from!, to!,
+        result.Current.BrokerNamespace ?? "(none)",
+        result.Broker == BrokerMarkerCheck.Matches ? "the broker is the source environment's" : "the broker's marker cannot be read");
+      return null;
+    }
+    return EnvironmentFenceOptions.SECTION + ":AutoRebindFrom: restored from '" + from + "' into '" + to + "'";
+  }
+
+  private static bool _listed(IList<string> environments, string? environmentId) =>
+    environmentId is not null
+    && environments.Any(listed => string.Equals(listed?.Trim(), environmentId, StringComparison.Ordinal));
 
   private Task _emitRestoreDetectedAsync(EnvironmentFenceResult result, CancellationToken cancellationToken) {
     var identity = _identity();
@@ -1001,6 +1037,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   [LoggerMessage(EventId = 13, Level = LogLevel.Warning,
     Message = "{Diagnostic}: Whizbang:EnvironmentFence:RebindEnvironment is still true, and the fence finds nothing to rebind")]
   static partial void LogRebindLeftSet(ILogger logger, string diagnostic);
+
+  [LoggerMessage(EventId = 20, Level = LogLevel.Warning,
+    Message = "{Diagnostic}: a copy restored from '{From}' into '{To}' was not rebound automatically: {Why} ({BrokerNamespace}). It stays Isolated; give it its own broker namespace, or rebind it with Whizbang:EnvironmentFence:RebindEnvironment")]
+  static partial void LogAutoRebindSkipped(ILogger logger, string diagnostic, string from, string to, string brokerNamespace, string why);
 
   [LoggerMessage(EventId = 15, Level = LogLevel.Information, Message = "Operating mode from {Source}: {Mode}")]
   static partial void LogSourceLine(ILogger logger, string source, string mode);
