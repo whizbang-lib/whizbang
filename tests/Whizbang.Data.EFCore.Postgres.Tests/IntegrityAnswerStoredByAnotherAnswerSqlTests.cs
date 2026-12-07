@@ -224,12 +224,16 @@ public class IntegrityAnswerStoredByAnotherAnswerSqlTests : EFCoreTestBase {
       NpgsqlConnection conn, Guid stream, Guid origin, long originSequence, DateTimeOffset receivedAt) {
     var eventId = TrackedGuid.New().Value;
     await using var cmd = conn.CreateCommand();
+    // One statement: positional parameters bind to a single statement.
     cmd.CommandText = """
-      INSERT INTO wh_event_store
-        (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at,
-         origin_service_id, origin_commit_sequence)
-      VALUES ($1, $2, $2, 'Upstream', normalize_event_type($3), 1, nextval('wh_commit_seq'), 0, $6, $4, $5);
-      INSERT INTO wh_message_deduplication (message_id, first_seen_at, observation_count) VALUES ($1, $6, 1);
+      WITH stored AS (
+        INSERT INTO wh_event_store
+          (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at,
+           origin_service_id, origin_commit_sequence)
+        VALUES ($1, $2, $2, 'Upstream', normalize_event_type($3), 1, nextval('wh_commit_seq'), 0, $6, $4, $5)
+        RETURNING event_id
+      )
+      INSERT INTO wh_message_deduplication (message_id, first_seen_at, observation_count) SELECT event_id, $6, 1 FROM stored
       """;
     cmd.Parameters.Add(new NpgsqlParameter { Value = eventId });
     cmd.Parameters.Add(new NpgsqlParameter { Value = stream });
