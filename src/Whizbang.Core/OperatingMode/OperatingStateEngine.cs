@@ -716,7 +716,8 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     }
     if (result.Provisional is null && result.Broker is BrokerMarkerCheck.Matches or BrokerMarkerCheck.Unverifiable) {
       LogAutoRebindSkipped(_logger, OperatingModeDiagnostics.AutoRebindSkipped.ToString(), from!, to!,
-        result.Current.BrokerNamespace ?? "(none)",
+        // A marker verdict (Matches, Unverifiable) exists only with a broker marker, which always names its namespace.
+        result.Current.BrokerNamespace!,
         result.Broker == BrokerMarkerCheck.Matches ? "the broker is the source environment's" : "the broker's marker cannot be read");
       return null;
     }
@@ -725,7 +726,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
 
   private static bool _listed(IList<string> environments, string? environmentId) =>
     environmentId is not null
-    && environments.Any(listed => string.Equals(listed?.Trim(), environmentId, StringComparison.Ordinal));
+    && environments.Any(listed => string.Equals(listed.Trim(), environmentId, StringComparison.Ordinal));
 
   private Task _emitRestoreDetectedAsync(EnvironmentFenceResult result, CancellationToken cancellationToken) {
     var identity = _identity();
