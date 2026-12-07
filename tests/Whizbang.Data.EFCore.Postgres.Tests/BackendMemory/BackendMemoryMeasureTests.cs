@@ -185,6 +185,51 @@ public class BackendMemoryMeasureTests : EFCoreTestBase {
     await File.WriteAllTextAsync(path, text, cancellationToken);
   }
 
+  /// <summary>
+  /// The per-call time and the backend memory of each probe statement in <c>WHIZBANG_MEMORY_PROBES</c> (lines of
+  /// <c>label|sql|session settings</c>), before and after the SQL file <c>WHIZBANG_MEMORY_EXPERIMENT</c> names is
+  /// applied, in one run, so a rewrite is priced on the same machine and database as the definition it replaces.
+  /// </summary>
+  [Test]
+  [Explicit]
+  [Timeout(30 * 60 * 1000)]
+  public async Task Measure_StatementCostAsync(CancellationToken cancellationToken) {
+    var probes = (await File.ReadAllLinesAsync(Environment.GetEnvironmentVariable("WHIZBANG_MEMORY_PROBES")!, cancellationToken))
+      .Where(l => l.Contains('|', StringComparison.Ordinal)).Select(l => l.Split('|')).ToList();
+    var experiment = Environment.GetEnvironmentVariable("WHIZBANG_MEMORY_EXPERIMENT");
+    for (var round = 0; round < 2; round++) {
+      _line(round == 0 ? "== before" : $"== after {Path.GetFileName(experiment)}");
+      if (round == 1) {
+        await using var ddl = new NpgsqlConnection(ConnectionString);
+        await ddl.OpenAsync(cancellationToken);
+        await using var apply = new NpgsqlCommand(await File.ReadAllTextAsync(experiment!, cancellationToken), ddl);
+        await apply.ExecuteNonQueryAsync(cancellationToken);
+      }
+      foreach (var probe in probes) {
+        await using var session = await BackendMemorySession.OpenAsync(ConnectionString,
+          string.IsNullOrWhiteSpace(probe[2]) ? null : probe[2], cancellationToken);
+        var start = await session.ReadAsync(cancellationToken);
+        for (var i = 0; i < 10; i++) {
+          await session.ExecuteAsync(probe[1], cancellationToken);
+        }
+        var samples = new List<double>();
+        for (var i = 0; i < 300; i++) {
+          var clock = Stopwatch.StartNew(); // review-checks:allow: a measurement records elapsed time; nothing waits on it
+          await session.ExecuteAsync(probe[1], cancellationToken);
+          samples.Add(clock.Elapsed.TotalMilliseconds * 1000);
+        }
+        samples.Sort();
+        var end = await session.ReadAsync(cancellationToken);
+        _line(string.Create(CultureInfo.InvariantCulture,
+          $"  {probe[0],-48} p50={samples[150],7:F0}us p90={samples[270],7:F0}us mean={samples.Average(),7:F0}us " +
+          $"backend+={_mb(end.TotalBytes - start.TotalBytes)} plans={_mb(end.PlanBytes)}/{end.CachedStatements}stmt"));
+      }
+    }
+    var text = _report.ToString();
+    Console.WriteLine(text);
+    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "backend-memory-cost.txt"), text, cancellationToken);
+  }
+
   private async Task _timedHotAsync(string label, string? options, CancellationToken cancellationToken) {
     await using var session = await BackendMemorySession.OpenAsync(ConnectionString, options, cancellationToken);
     await session.Workload.HotPathAsync(3, cancellationToken);
