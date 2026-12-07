@@ -215,9 +215,11 @@ public class ProtectedDocumentFieldConverterTests {
   }
 
   [Test]
-  public async Task Read_OfAMessagesSealedForm_InADocument_ThrowsAsync() {
+  [Arguments("")]
+  [Arguments(",\"sub\":\"00000000-0000-0000-0000-000000000001\"")]
+  public async Task Read_OfAMessagesSealedForm_InADocument_ThrowsAsync(string partialKey) {
     var (leases, _, _) = _leases();
-    const string json = """{"AccountId":"00000000-0000-0000-0000-000000000001","Email":{"dek":"00000000-0000-0000-0000-000000000002","ver":1,"alg":"A256GCM","nonce":"AA==","ct":"AA=="},"Nickname":null,"Score":1,"Region":"GB"}""";
+    var json = $$"""{"AccountId":"00000000-0000-0000-0000-000000000001","Email":{"dek":"00000000-0000-0000-0000-000000000002","ver":1,"alg":"A256GCM","nonce":"AA==","ct":"AA=="{{partialKey}}},"Nickname":null,"Score":1,"Region":"GB"}""";
 
     await Assert.That(async () => await _readAsync<Account>(leases, json))
       .Throws<ProtectedDataException>()

@@ -131,8 +131,13 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     return await _lens(scope).GetByIdAsync(account);
   }
 
-  private static EFCorePostgresLensQuery<ProtectedAccountModel> _lens(AsyncServiceScope scope) =>
-    new(scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>(), "protected_account");
+  private static EFCorePostgresLensQuery<ProtectedAccountModel> _lens(AsyncServiceScope scope) {
+    var context = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
+    return new(context, _tableOf(context));
+  }
+
+  private static string _tableOf(DbContext context) =>
+    context.Model.FindEntityType(typeof(PerspectiveRow<ProtectedAccountModel>))!.GetTableName()!;
 
   // An event appended to the stream and the perspective rebuilt over it: the perspective pipeline applying the stream.
   private static async Task _applyAsync(ServiceProvider provider, ProtectedAccountOpened opened) {
@@ -146,12 +151,13 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     }
     var rebuilder = new PerspectiveRebuilder(provider.GetRequiredService<IServiceScopeFactory>(), provider.GetRequiredService<ILogger<PerspectiveRebuilder>>());
     var result = await rebuilder.RebuildStreamsAsync(PERSPECTIVE, [opened.AccountId], CancellationToken.None);
-    await Assert.That(result.Success).IsTrue().Because(result.Error ?? string.Empty);
+    await Assert.That(result.Success).IsTrue()
+      .Because((result.Error ?? string.Empty) + " " + string.Join(" | ", provider.GetRequiredService<FailureLog>().Entries));
   }
 
   private async Task<string> _rowTextAsync(Guid account) {
     await using var context = CreateDbContext();
-    var table = context.Model.FindEntityType(typeof(PerspectiveRow<ProtectedAccountModel>))!.GetTableName();
+    var table = _tableOf(context);
     await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     return await connection.ExecuteScalarAsync<string>($"SELECT row_to_json(t)::text FROM \"{table}\" t WHERE id = @account", new { account }) ?? "";
@@ -159,7 +165,9 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
 
   private async Task<ServiceProvider> _serviceAsync(string? defaultStorage) {
     var services = new ServiceCollection();
-    services.AddLogging();
+    var failures = new FailureLog();
+    services.AddSingleton(failures);
+    services.AddLogging(builder => builder.AddProvider(failures));
     var settings = new Dictionary<string, string?>();
     if (defaultStorage is not null) {
       settings["Whizbang:DataProtection:DefaultProjectionStorage"] = defaultStorage;
@@ -170,8 +178,10 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     services.AddScoped<DbContext>(sp => sp.GetRequiredService<WorkCoordinationDbContext>());
     services.AddScoped<IEventStore>(sp => new EFCoreEventStore<WorkCoordinationDbContext>(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddScoped<IEventStoreQuery>(sp => new EFCoreFilterableEventStoreQuery(sp.GetRequiredService<WorkCoordinationDbContext>()));
-    services.AddScoped<IPerspectiveStore<ProtectedAccountModel>>(sp =>
-      new EFCorePostgresPerspectiveStore<ProtectedAccountModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "protected_account"));
+    services.AddScoped<IPerspectiveStore<ProtectedAccountModel>>(sp => {
+      var context = sp.GetRequiredService<WorkCoordinationDbContext>();
+      return new EFCorePostgresPerspectiveStore<ProtectedAccountModel>(context, _tableOf(context));
+    });
     services.AddScoped<ProtectedAccountPerspective>();
     var assembly = typeof(ProtectedProjectionsTests).Assembly;
     services.AddScoped(assembly.GetTypes().Single(t => t.Name == "ProtectedAccountPerspectiveRunner"));
@@ -186,5 +196,26 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     var provider = services.BuildServiceProvider();
     await provider.GetRequiredService<PostgresSubjectKeyStore>().EnsureSchemaAsync();
     return provider;
+  }
+
+  /// <summary>Keeps every warning and error logged, with its exception, so a failed apply says why.</summary>
+  private sealed class FailureLog : ILoggerProvider, ILogger {
+    public System.Collections.Concurrent.ConcurrentQueue<string> Entries { get; } = new();
+
+    public ILogger CreateLogger(string categoryName) => this;
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (IsEnabled(logLevel)) {
+        Entries.Enqueue(formatter(state, exception) + " " + exception);
+      }
+    }
+
+    public void Dispose() {
+      // Nothing held.
+    }
   }
 }

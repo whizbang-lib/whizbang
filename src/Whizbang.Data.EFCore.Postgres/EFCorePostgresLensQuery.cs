@@ -158,6 +158,8 @@ internal sealed class UnfilteredScopedAccess<TModel>(DbContext context) : IScope
 
   public IQueryable<PerspectiveRow<TModel>> Query {
     get {
+      // #2918: the rows this query materializes open their sealed members with the service's keys.
+      Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
       if (_isSplitMode) {
         SplitModeChangeTrackerHydrator.EnsureHooked(context);
         return LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());
@@ -182,6 +184,8 @@ internal sealed class FilteredScopedAccess<TModel>(DbContext context, ScopeFilte
   public IQueryable<PerspectiveRow<TModel>> Query {
     get {
       IQueryable<PerspectiveRow<TModel>> baseQuery;
+      // #2918: the rows this query materializes open their sealed members with the service's keys.
+      Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
       if (_isSplitMode) {
         SplitModeChangeTrackerHydrator.EnsureHooked(context);
         baseQuery = LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());

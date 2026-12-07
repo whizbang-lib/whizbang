@@ -260,6 +260,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     _handledEventTypes = traits.EventTypes;
     ArgumentNullException.ThrowIfNull(dependencies.ServiceProvider);
     _serviceProvider = dependencies.ServiceProvider;
+    // #2918: the flow that resolves a runner applies, snapshots and saves its models; their protected members are sealed
+    // and opened with the service's keys, whoever drives the runner (the drain, a rebuild, a rewind, maintenance).
+    global::Whizbang.Core.DataProtection.ProtectedDocuments.Use(
+      global::Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(_serviceProvider));
     _timeProvider = _serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
     ArgumentNullException.ThrowIfNull(dependencies.Logger);
     _logger = dependencies.Logger;

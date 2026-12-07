@@ -604,6 +604,12 @@ public partial class PerspectiveWorker(
   /// attached to a listener that outlives the worker; removing it in this method's own <c>finally</c> leaves none.
   /// </remarks>
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+    // #2918: every model this worker loads, applies, snapshots and saves seals and opens its protected members with the
+    // service's keys; named once here, so every flow the worker starts inherits them.
+    using (var keysScope = _scopeFactory.CreateScope()) {
+      Whizbang.Core.DataProtection.ProtectedDocuments.Use(
+        Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(keysScope.ServiceProvider));
+    }
     // Slice 7a: hook the perspective NOTIFY signal so we wake on every new
     // wh_perspective_events insert instead of polling at PollingIntervalMilliseconds.
     var listensForSignals = _perspectiveNotificationListener.IsConfigured;

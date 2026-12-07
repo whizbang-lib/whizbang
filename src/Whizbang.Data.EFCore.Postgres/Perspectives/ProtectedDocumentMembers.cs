@@ -40,9 +40,6 @@ public static class ProtectedDocumentMembers {
   /// <exception cref="ProtectedDataException">A protected member is not a scalar the document maps.</exception>
   public static void Apply(ModelBuilder modelBuilder) {
     ArgumentNullException.ThrowIfNull(modelBuilder);
-    if (!ProtectedTypes.Any) {
-      return;
-    }
     var documents = modelBuilder.Model.GetEntityTypes()
       .SelectMany(static entityType => entityType.GetComplexProperties())
       .Select(static complex => complex.ComplexType)

@@ -169,6 +169,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   /// </para>
   /// </remarks>
   private async Task<TModel?> _loadAsync(Guid id, CancellationToken cancellationToken) {
+    // #2918: the model's protected members open with the service's keys, whoever reads through the store.
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
     if (PerspectiveTableRedirect.IsActive && PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) is { } shadow) {
       return await _absentFromStagingAsync(shadow, id, cancellationToken)
         ? null
@@ -296,6 +298,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   public async Task<IReadOnlyDictionary<Guid, PerspectiveStoredRow<TModel>>?> ReadForApplyManyAsync(
       IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streamIds);
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
     if (!PerspectiveRowVersionSql.Supports(_context)) {
       return null;
     }
@@ -417,6 +420,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       PerspectiveMetadata metadata,
       PerspectiveRowVersion expectedVersion,
       CancellationToken cancellationToken = default) {
+    // #2918: every write funnels through here; the model's protected members are sealed with the service's keys.
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
     try {
       return await _upsertStrategy.TryUpsertPerspectiveRowAsync(
           _context, _tableName, streamId, model, metadata, scope, forceUpdateScope, expectedVersion, cancellationToken);
