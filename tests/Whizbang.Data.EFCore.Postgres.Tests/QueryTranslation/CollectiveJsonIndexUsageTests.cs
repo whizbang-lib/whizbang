@@ -100,7 +100,8 @@ public class CollectiveJsonIndexUsageTests {
   }
 
   /// <summary>The name the schema gives a key's ordered index.</summary>
-  private static string _indexFor(string key) => $"idx_{PREFIX}_{key.ToLowerInvariant()}_json";
+  private static string _indexFor(string key) =>
+    JsonIndexSql.OrderedIndex(_declaredIndexes().Single(i => i.JsonKey == key), TABLE, PREFIX)!.Value.Name;
 
   [Before(Test)]
   public async Task SetupAsync() {
@@ -288,33 +289,38 @@ public class CollectiveJsonIndexUsageTests {
         }
       case "datetimeoffset": {
           var stamp = _targetStamp;
+          var bound = stamp.AddDays(-1);
           var values = new List<DateTimeOffset> { stamp };
           return ("Stamp", [("equality", r => r.Data.Stamp == stamp), ("contains", r => values.Contains(r.Data.Stamp)),
-          ("ordering", r => r.Data.Stamp > stamp.AddDays(-1))]);
+          ("ordering", r => r.Data.Stamp > bound)]);
         }
       case "datetime": {
           var at = _targetAt;
+          var bound = at.AddDays(-1);
           var values = new List<DateTime> { at };
           return ("At", [("equality", r => r.Data.At == at), ("contains", r => values.Contains(r.Data.At)),
-          ("ordering", r => r.Data.At > at.AddDays(-1))]);
+          ("ordering", r => r.Data.At > bound)]);
         }
       case "dateonly": {
           var day = _targetDay;
+          var bound = day.AddDays(-1);
           var values = new List<DateOnly> { day };
           return ("Day", [("equality", r => r.Data.Day == day), ("contains", r => values.Contains(r.Data.Day)),
-          ("ordering", r => r.Data.Day > day.AddDays(-1))]);
+          ("ordering", r => r.Data.Day > bound)]);
         }
       case "timeonly": {
           var clock = _targetClock;
+          var bound = clock.AddHours(-1);
           var values = new List<TimeOnly> { clock };
           return ("Clock", [("equality", r => r.Data.Clock == clock), ("contains", r => values.Contains(r.Data.Clock)),
-          ("ordering", r => r.Data.Clock > clock.AddHours(-1))]);
+          ("ordering", r => r.Data.Clock > bound)]);
         }
       case "timespan": {
           var span = _targetSpan;
+          var bound = span.Subtract(TimeSpan.FromDays(1));
           var values = new List<TimeSpan> { span };
           return ("Span", [("equality", r => r.Data.Span == span), ("contains", r => values.Contains(r.Data.Span)),
-          ("ordering", r => r.Data.Span > span.Subtract(TimeSpan.FromDays(1)))]);
+          ("ordering", r => r.Data.Span > bound)]);
         }
       default:
         return ("Optional", [("null test", r => r.Data.Optional == null)]);
@@ -357,13 +363,27 @@ public class CollectiveJsonIndexUsageTests {
   }
 
   /// <summary>
+  /// A Guid member compared with a strong id, which converts to a Guid implicitly, binds the id's Guid and is answered by
+  /// the member's index.
+  /// </summary>
+  [Test]
+  public async Task ACollectiveEquality_OfAGuidMemberWithAStrongId_BindsTheIdsGuidAsync() {
+    var id = TestOrderId.From(_targetReference);
+
+    var (found, sql, plan) = await _collectiveAsync(r => r.Data.Reference == id);
+
+    await Assert.That(found).IsEquivalentTo([TARGET]).Because(sql);
+    await Assert.That(plan).Contains(_indexFor("Reference"), StringComparison.Ordinal).Because($"{sql}\n{plan}");
+  }
+
+  /// <summary>
   /// The guard between the analyzer and the compiler: for every index the collective index analyzer counts as backing a
   /// collective filter, the expression the compiler compares is the expression the index is built over, for an equality
   /// and, where the member orders, for an ordering. A new member type or a new cast that breaks the agreement fails here.
   /// </summary>
   [Test]
   public async Task EveryIndexTheAnalyzerCounts_IsOverTheExpressionTheCompilerComparesAsync() {
-    var counted = _declaredIndexes().Where(i => i.Ordered && !i.CaseInsensitive).ToList();
+    var counted = _declaredIndexes().Where(JsonIndexSql.AnswersCollectiveFilter).ToList();
     var mismatches = new List<string>();
 
     foreach (var type in _memberTypes) {
