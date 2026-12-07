@@ -86,4 +86,15 @@ public sealed class HeavyWorkOptions {
   /// </summary>
   /// <remarks>Configuration key <c>Whizbang:HeavyWork:MaxWait</c>.</remarks>
   public TimeSpan MaxWait { get; set; } = TimeSpan.FromMinutes(1);
+
+  /// <summary>
+  /// After a start, how many maintenance passes heavy steps are put off, at most, drawn at random per start (#2914): a
+  /// restart or an upgrade of a whole fleet otherwise ran every database's catch-up work (a rewrite, a re-walk a
+  /// migration sent back to the start) in its first pass, together. Default 3: a heavy step first runs on pass 2, 3 or
+  /// 4. 0 runs heavy steps from the first pass. At least 0.
+  /// </summary>
+  /// <remarks>Configuration key <c>Whizbang:HeavyWork:StartupDeferralPasses</c>.</remarks>
+  /// <docs>operations/infrastructure/storage-maintenance#heavy-work-after-a-start</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/HeavyStepStartupDeferralTests.cs</tests>
+  public int StartupDeferralPasses { get; set; } = 3;
 }

@@ -78,6 +78,8 @@ public class HeavyMaintenanceStepTests {
     if (admission is not null) {
       services.AddSingleton(admission);
     }
+    // #2914: a heavy step is put off a drawn number of passes after a start; these cases are about admission alone.
+    services.AddSingleton(Options.Create(new HeavyWorkOptions { StartupDeferralPasses = 0 }));
     foreach (var step in steps) {
       services.AddSingleton(step);
     }
