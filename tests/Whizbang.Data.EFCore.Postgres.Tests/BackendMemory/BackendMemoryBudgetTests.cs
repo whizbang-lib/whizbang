@@ -16,6 +16,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.BackendMemory;
 [NotInParallel("backend-memory")]
 public class BackendMemoryBudgetTests : EFCoreTestBase {
   private const int HOT_ITERATIONS = 5;
+  private const long HOT_PATH_BUDGET_BYTES = 24L * 1024 * 1024;
+  private const int HOT_PATH_FUNCTION_BUDGET = 55;
+  private const int HOT_PATH_STATEMENT_BUDGET = 600;
 
   // Functions only the maintenance pass and the integrity sweep run. A hot-path backend that compiled one of them is a
   // backend the hot path pulled heavy work onto.
@@ -35,6 +38,25 @@ public class BackendMemoryBudgetTests : EFCoreTestBase {
     await Assert.That(session.Workload.Failures).IsEmpty();
     await Assert.That(hot.CompiledFunctions().Keys.Intersect(_heavyFunctions)).IsEmpty()
       .Because("the hot path's backends are the many pooled ones; heavy work belongs on the maintenance lane's slot");
+  }
+
+  /// <summary>
+  /// The hot path's per-backend footprint, measured at about 19.6 MB of memory contexts in 47 compiled functions and
+  /// about 520 cached statements: every pooled backend that has run the hot path once holds it, so the server's memory
+  /// is this figure times its backends. The budget has headroom over the measurement; growth past it is a change that
+  /// must say what it costs every backend.
+  /// </summary>
+  [Test]
+  public async Task AHotPathOnlyBackend_StaysInsideItsMemoryBudgetAsync(CancellationToken cancellationToken) {
+    await using var session = await BackendMemorySession.OpenAsync(ConnectionString, cancellationToken: cancellationToken);
+
+    await session.Workload.HotPathAsync(HOT_ITERATIONS, cancellationToken);
+    var hot = await session.ReadAsync(cancellationToken);
+
+    await Assert.That(session.Workload.Failures).IsEmpty();
+    await Assert.That(hot.TotalBytes).IsLessThan(HOT_PATH_BUDGET_BYTES);
+    await Assert.That(hot.CompiledFunctions().Count).IsLessThanOrEqualTo(HOT_PATH_FUNCTION_BUDGET);
+    await Assert.That(hot.CachedStatements).IsLessThanOrEqualTo(HOT_PATH_STATEMENT_BUDGET);
   }
 
   /// <summary>

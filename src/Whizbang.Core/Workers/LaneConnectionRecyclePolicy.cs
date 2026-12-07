@@ -40,7 +40,8 @@ public sealed class LaneConnectionRecyclePolicy {
   /// <param name="heavyCycleEnded">True when the cycle that just ended ran heavy work.</param>
   /// <returns>True to close the connection, so the backend and everything it cached are freed.</returns>
   public bool ShouldRecycle(TimeSpan connectionAge, bool heavyCycleEnded) =>
-    connectionAge < TimeSpan.Zero && heavyCycleEnded == Settings.RecycleAfterHeavyCycle;
+    (heavyCycleEnded && Settings.RecycleAfterHeavyCycle)
+    || (Settings.MaxLifetime > TimeSpan.Zero && connectionAge >= Settings.MaxLifetime);
 }
 
 /// <summary>
@@ -71,7 +72,8 @@ public sealed record LaneConnectionRecycleSettings(bool RecycleAfterHeavyCycle, 
   /// <returns>The settings.</returns>
   /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxLifetimeSeconds"/> is negative.</exception>
   public static LaneConnectionRecycleSettings From(bool recycleAfterHeavyCycle, int maxLifetimeSeconds) {
-    return new(recycleAfterHeavyCycle, TimeSpan.FromMinutes(maxLifetimeSeconds));
+    ArgumentOutOfRangeException.ThrowIfNegative(maxLifetimeSeconds);
+    return new(recycleAfterHeavyCycle, TimeSpan.FromSeconds(maxLifetimeSeconds));
   }
 
   /// <summary>
@@ -82,5 +84,7 @@ public sealed record LaneConnectionRecycleSettings(bool RecycleAfterHeavyCycle, 
   /// <param name="section">The configuration section the keys are under.</param>
   /// <returns>One message per invalid key; empty when the values are valid.</returns>
   public static IReadOnlyList<string> Validate(int maxLifetimeSeconds, string section) =>
-    maxLifetimeSeconds > 0 && section.Length == 0 ? [section] : [];
+    maxLifetimeSeconds < 0
+      ? [$"{section}:{MAX_LIFETIME_SECONDS_KEY} must be 0 (no cap) or more seconds; it is {maxLifetimeSeconds}."]
+      : [];
 }
