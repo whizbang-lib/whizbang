@@ -8,10 +8,12 @@ namespace Whizbang.Core.Tests.Helpers;
 /// <see cref="Type.Name"/> (#2548). The call runs in pairs: once as it is, and once right after a full collection; the
 /// difference is what that collection cost it. A path that reads a type's name only when a log level is enabled costs
 /// nothing extra with the level off, while one that reads it eagerly rebuilds the name after every collection, so the
-/// difference is positive in every pair. The probe answers with the smallest difference of all the pairs: work that
+/// difference is positive in every pair. The probe answers with the median difference of all the pairs: work that
 /// happens once on the measuring thread (the runtime compiling a method it has just tiered up, or loading a type) lands
-/// in one pair, and says nothing about the call. Nothing here depends on timing: the collections are forced and sit
-/// outside the measured window, and everything else the call allocates is the same in both halves of a pair.
+/// in one pair, and says nothing about the call, whichever half of the pair it lands in. In the collected half it raises
+/// that pair; in the uncollected half it lowers that pair to zero, which the smallest difference, the answer before
+/// #2857, read as no rebuild at all. Nothing here depends on timing: the collections are forced and sit outside the
+/// measured window, and everything else the call allocates is the same in both halves of a pair.
 /// <para>
 /// A collection the probe did not ask for (another thread's, in a parallel suite) can empty the weak cache just before
 /// or during the run that should find it full, which then rebuilds too and makes the pair read as zero. The uncollected
@@ -27,11 +29,11 @@ internal static class WeakNameCacheProbe {
   public const int MAX_ATTEMPTS = RUNS * 10;
 
   /// <summary>
-  /// The fewest extra bytes the call allocated on this thread right after a collection, over <see cref="RUNS"/> pairs
+  /// The median extra bytes the call allocated on this thread right after a collection, over <see cref="RUNS"/> pairs
   /// of runs (each pair: once as it is, once after a collection); zero when no weak cache is rebuilt.
   /// </summary>
   /// <param name="call">The call, run synchronously on the measuring thread.</param>
-  /// <returns>The extra bytes a collection costs the call, in the pair where it cost the least; never negative.</returns>
+  /// <returns>The extra bytes a collection costs the call, the median over the pairs; never negative.</returns>
   /// <exception cref="InvalidOperationException">
   /// Collections kept reaching the uncollected runs, so fewer than <see cref="RUNS"/> of <see cref="MAX_ATTEMPTS"/> counted.
   /// </exception>
@@ -44,11 +46,11 @@ internal static class WeakNameCacheProbe {
   /// </summary>
   /// <param name="call">The call, run synchronously on the measuring thread.</param>
   /// <param name="runtime">What collects, counts collections and meters allocations.</param>
-  /// <returns>The extra bytes a collection costs the call, in the pair where it cost the least; never negative.</returns>
+  /// <returns>The extra bytes a collection costs the call, the median over the pairs; never negative.</returns>
   public static long ExtraBytesAfterCollections(Action call, ProbeRuntime runtime) {
     call();
     call();
-    var least = long.MaxValue;
+    var extras = new long[RUNS];
     var pairs = 0;
     var attempts = 0;
     while (pairs < RUNS) {
@@ -60,10 +62,10 @@ internal static class WeakNameCacheProbe {
         continue;
       }
       var withCollection = _measureCollected(call, runtime);
-      least = Math.Min(least, Math.Max(0, withCollection - withoutCollection));
-      pairs++;
+      extras[pairs++] = Math.Max(0, withCollection - withoutCollection);
     }
-    return least;
+    Array.Sort(extras);
+    return extras[RUNS / 2];
   }
 
   /// <summary>Consumes <paramref name="valueTask"/>, which must already have completed successfully on this thread.</summary>
