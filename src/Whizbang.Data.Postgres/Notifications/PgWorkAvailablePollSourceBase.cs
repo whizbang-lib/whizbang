@@ -84,6 +84,12 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     Reschedule(nowAvailable ? _relaxedInterval : _tightInterval);
   }
 
+  /// <summary>The instance's shared database-unavailable state (RED stub).</summary>
+  public IDatabaseAvailability? DatabaseAvailability { get; init; }
+
+  /// <summary>The notification data source this probe opens connections from, or null for its own connection string.</summary>
+  internal INotificationDataSource? NotificationDataSource => _notificationDataSource;
+
   /// <summary>
   /// The schema-ready gate. While it is closed a tick detects nothing and sends no query: the tables the detection
   /// reads may not exist yet, and nothing claims work before the gate opens anyway (#1636). Null detects on every

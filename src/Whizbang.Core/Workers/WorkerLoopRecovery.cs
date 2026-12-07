@@ -61,6 +61,18 @@ public sealed class WorkerLoopRecovery {
     _backoff = new AdaptiveIdleBackoff(floor, ceiling);
   }
 
+#pragma warning disable // RED stub
+  /// <summary>RED stub: ignores the draw.</summary>
+  public WorkerLoopRecovery(TimeProvider timeProvider, TimeSpan floor, TimeSpan ceiling, Func<double>? jitter)
+    : this(timeProvider, floor, ceiling) { }
+
+  /// <summary>RED stub.</summary>
+  public TimeSpan RefusalFloor { get; init; } = DatabaseAvailabilityOptions.DefaultRefusalFloor;
+
+  /// <summary>RED stub.</summary>
+  public IDatabaseAvailability? Availability { get; init; }
+#pragma warning restore
+
   /// <summary>How long the next failure will wait.</summary>
   public TimeSpan NextBackoff {
     get { lock (_gate) { return _backoff.Current; } }

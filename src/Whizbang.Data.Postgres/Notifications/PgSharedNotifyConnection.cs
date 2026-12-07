@@ -887,6 +887,12 @@ public sealed partial class PgSharedNotifyConnection(
     public const string POLLING_ONLY = "polling_only";
   }
 
+#pragma warning disable // RED stub
+  internal Func<double>? ReconnectJitter { get; set; }
+
+  internal TimeSpan ComputeReconnectDelay(int attempt, Exception failure) => _computeBackoff(attempt);
+#pragma warning restore
+
   private TimeSpan _computeBackoff(int attempt) {
     var ms = _options.ListenReconnectInitialDelay.TotalMilliseconds
       * Math.Pow(_options.ListenReconnectBackoffMultiplier, attempt - 1);

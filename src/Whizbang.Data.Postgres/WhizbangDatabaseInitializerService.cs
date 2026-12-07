@@ -81,6 +81,11 @@ internal sealed partial class WhizbangDatabaseInitializerService(
   private readonly (CancellationTokenSource Source, CancellationToken Token) _stop = _newStop();
   private bool _disposed;
 
+#pragma warning disable // RED stub
+  internal Func<double>? RetryJitter { get; init; }
+  internal Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
+#pragma warning restore
+
   private static (CancellationTokenSource Source, CancellationToken Token) _newStop() {
     var source = new CancellationTokenSource();
     return (source, source.Token);
@@ -189,7 +194,7 @@ internal sealed partial class WhizbangDatabaseInitializerService(
           foreach (var observer in _observers) {
             await observer.OnAttemptFailedAsync(attempt, ex, _stop.Token).ConfigureAwait(false);
           }
-          await Task.Delay(delay, _timeProvider, _stop.Token).ConfigureAwait(false);
+          await (Delay is { } seam ? seam(delay, _stop.Token) : Task.Delay(delay, _timeProvider, _stop.Token)).ConfigureAwait(false);
         } catch (OperationCanceledException) {
           return;   // host shutdown ends the loop; the gate stays closed.
         }

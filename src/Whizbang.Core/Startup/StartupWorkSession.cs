@@ -78,6 +78,14 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
   /// </summary>
   internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; }
 
+#pragma warning disable // RED stub
+  /// <summary>RED stub.</summary>
+  internal Func<double>? Jitter { get; init; }
+
+  /// <summary>RED stub.</summary>
+  public Whizbang.Core.Workers.IDatabaseAvailability? Availability { get; init; }
+#pragma warning restore
+
   /// <summary>Whether this session holds a heavy-start permit now.</summary>
   public bool HoldsPermit { get; private set; }
 

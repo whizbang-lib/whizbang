@@ -27,6 +27,13 @@ public sealed partial class PostgresConnectionRetry {
     _logger = logger;
   }
 
+#pragma warning disable // RED stub
+  public PostgresConnectionRetry(PostgresOptions options, ILogger? logger, TimeProvider? timeProvider, Func<double>? jitter)
+    : this(options, logger) { }
+
+  internal TimeSpan NextWait(TimeSpan currentDelay, Exception? failure) => currentDelay;
+#pragma warning restore
+
   [LoggerMessage(Level = LogLevel.Debug, Message = "Attempting PostgreSQL connection (attempt {Attempt})")]
   private static partial void LogConnectionAttempt(ILogger logger, int attempt);
 

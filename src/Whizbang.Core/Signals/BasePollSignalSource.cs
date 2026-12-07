@@ -33,6 +33,27 @@ public abstract class BasePollSignalSource<TSignal>(
   private ITimer? _timer;
   private readonly Lock _timerGate = new();
 
+#pragma warning disable // RED stub
+
+  /// <summary>The random draw a failed tick's wait is taken with (RED stub).</summary>
+  public Func<double>? FailureJitter { get; init; }
+
+  /// <summary>Whether the last tick failed (RED stub).</summary>
+  protected bool IsBackingOff => false;
+
+  /// <summary>Ticks skipped because the previous tick was still running (RED stub).</summary>
+  public long SkippedOverlappingTicks => 0;
+
+  /// <summary>The running timer tick's task (RED stub).</summary>
+  internal Task CurrentTick => Task.CompletedTask;
+
+  /// <summary>Called when a tick fails (RED stub).</summary>
+  protected virtual TimeSpan OnTickFailed(Exception exception) => TimeSpan.Zero;
+
+  /// <summary>Called when a tick succeeds after failures (RED stub).</summary>
+  protected virtual void OnTickRecovered() { }
+#pragma warning restore
+
   /// <inheritdoc />
   public TimeSpan Interval {
     get { lock (_timerGate) { return _interval; } }
@@ -146,3 +167,11 @@ public abstract class BasePollSignalSource<TSignal>(
     _timer?.Change(effective, effective);
   }
 }
+
+#pragma warning disable // RED stub
+/// <summary>RED stub.</summary>
+public static class PollFailureBackoff {
+  /// <summary>RED stub.</summary>
+  public static readonly TimeSpan DEFAULT_CEILING = TimeSpan.Zero;
+}
+#pragma warning restore
