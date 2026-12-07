@@ -226,4 +226,15 @@ public class PollSignalSourceFailureBackoffTests {
     await Assert.That(source.Interval).IsEqualTo(TimeSpan.FromMinutes(10));
     await Assert.That(PollFailureBackoff.DEFAULT_CEILING).IsEqualTo(TimeSpan.FromMinutes(1));
   }
+
+  [Test]
+  public async Task ABackoffBelowAMillisecond_IsRaisedToOneSoTheTimerNeverGetsAZeroPeriodAsync() {
+    var source = await _startedAsync(TimeSpan.FromTicks(1), draw: 0d);
+    source.Fail = new InvalidOperationException("down");
+
+    await Assert.That(async () => await source.TickForTestsAsync(CancellationToken.None)).Throws<InvalidOperationException>();
+
+    await Assert.That(source.Interval).IsEqualTo(TimeSpan.FromMilliseconds(1))
+      .Because("a zero period would disable the timer, and a source that stops polling never recovers");
+  }
 }
