@@ -187,8 +187,9 @@ public class CompositeCommitLockOrderSqlTests : EFCoreTestBase {
     await using var cmd = watch.CreateCommand();
     cmd.CommandText = "SELECT count(*) FROM pg_stat_activity WHERE pid = @pid AND wait_event_type = 'Lock'";
     cmd.Parameters.AddWithValue(nameof(pid), pid);
-    var deadline = DateTimeOffset.UtcNow + _signalDeadline;
-    while (DateTimeOffset.UtcNow < deadline) {
+    // A safety net only, never a timing assumption: the loop ends on the signal or on the premise breaking.
+    using var bound = new CancellationTokenSource(_signalDeadline);
+    while (!bound.IsCancellationRequested) {
       if (running.IsCompleted) {
         throw new InvalidOperationException(
           $"The commit finished ({await running ?? "committed"}) without waiting on the held row; the test's premise is broken.");
