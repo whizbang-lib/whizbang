@@ -38,6 +38,22 @@ public partial class MigrationOrderSourceGuardTests {
   [GeneratedRegex(@"\(\\d\{3\}\)_|\bName\.AsSpan\(0,\s*3\)|\b(?:file|name|fileName)\[\.\.3\]|Substring\(0,\s*3\)")]
   private static partial Regex _threeDigitNumber();
 
+  // A comparison of two strings as text: string.CompareOrdinal(a, b), with its arguments.
+  [GeneratedRegex(@"string\.CompareOrdinal\(((?:[^()]|\([^()]*\))*)\)")]
+  private static partial Regex _compareOrdinal();
+
+  // x.CompareTo(...) on something named for a migration, its name or its file.
+  [GeneratedRegex(@"\b\w*(?:Name|name|Migration|migration|File|file)\w*\??\.CompareTo\(")]
+  private static partial Regex _compareTo();
+
+  // An ordering by a key selector, as text: .OrderBy(x => key, StringComparer.Ordinal), with the key.
+  [GeneratedRegex(@"\.(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending)\(\s*\w+\s*=>\s*([^,()]*(?:\([^()]*\))?[^,()]*),\s*StringComparer\.Ordinal(?:IgnoreCase)?\s*\)")]
+  private static partial Regex _orderedAsText();
+
+  // What makes an argument or a key a migration's: its name, its file, or a number prefix such as "224_".
+  [GeneratedRegex(@"\.Name\b|\bname\b|Migration|\bfile\b|\bFile\b|""\d+_")]
+  private static partial Regex _migrationNamed();
+
   [Test]
   public async Task EveryListOfMigrations_IsOrderedByTheOneRuleAsync() {
     var offenders = new List<string>();
@@ -75,6 +91,36 @@ public partial class MigrationOrderSourceGuardTests {
 
     await Assert.That(offenders).IsEmpty()
       .Because("a migration number has three or more digits; match it with (\\d{3,})_ or read the digits before the first '_'");
+  }
+
+  [Test]
+  public async Task NoMigrationNameIsComparedOrSortedAsTextAsync() {
+    // A name compared or sorted as text puts 1006_ before 224_: string.CompareOrdinal(m.Name, "224_") >= 0 leaves out
+    // every four-digit migration, and an OrderBy(m => m.Name, StringComparer.Ordinal).Last() reads a superseded body.
+    // Read in every file that lists migrations or is named for them.
+    var offenders = new List<string>();
+    foreach (var (path, text) in _sources()) {
+      if (!_listsMigrations().IsMatch(text) && !Path.GetFileName(path).Contains("Migration", StringComparison.Ordinal)) {
+        continue;
+      }
+      foreach (Match m in _compareOrdinal().Matches(text)) {
+        if (_migrationNamed().IsMatch(m.Groups[1].Value)) {
+          offenders.Add($"{path}:{_lineOf(text, m.Index)} {m.Value}");
+        }
+      }
+      foreach (Match m in _compareTo().Matches(text)) {
+        offenders.Add($"{path}:{_lineOf(text, m.Index)} {m.Value}");
+      }
+      foreach (Match m in _orderedAsText().Matches(text)) {
+        if (_migrationNamed().IsMatch(m.Groups[1].Value)) {
+          offenders.Add($"{path}:{_lineOf(text, m.Index)} {m.Value}");
+        }
+      }
+    }
+
+    await Assert.That(offenders).IsEmpty()
+      .Because("a migration's name orders by its number; compare it with MigrationFileOrder.Instance.Compare and order by it "
+        + "with MigrationFileOrder.Instance, or take the provider's list, which is already in run order");
   }
 
   private static IEnumerable<(string Path, string Text)> _sources() {
