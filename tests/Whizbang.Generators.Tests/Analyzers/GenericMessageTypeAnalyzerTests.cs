@@ -102,4 +102,21 @@ public class GenericMessageTypeAnalyzerTests {
     await Assert.That(diagnostics).Count().IsEqualTo(1);
     await Assert.That(diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("GenericCommand<T>");
   }
+
+  /// <summary>A concrete generic struct message is reported like a class or record (#2894).</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AGenericStructMessage_IsReportedAsync() {
+    const string source = """
+      using Whizbang.Core;
+      namespace Shop;
+      public record struct GenericValueChanged<T>(T Value) : IEvent;
+      """;
+
+    var diagnostics = (await AnalyzerTestHelper.GetDiagnosticsAsync<GenericMessageTypeAnalyzer>(source))
+      .Where(d => d.Id == ID).ToList();
+
+    await Assert.That(diagnostics).Count().IsEqualTo(1);
+    await Assert.That(diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("GenericValueChanged<T>");
+  }
 }
