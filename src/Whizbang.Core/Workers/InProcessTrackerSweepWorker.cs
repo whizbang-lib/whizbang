@@ -88,9 +88,7 @@ public sealed partial class InProcessTrackerSweepWorker(
   /// <param name="stoppingToken">Ends the loop when the host stops.</param>
   internal async Task SweepUntilStoppedAsync(PeriodicTimer timer, CancellationToken stoppingToken) {
     try {
-      // Ends only when the host stops: the timer is never disposed while the loop runs, so a tick is never false.
-      while (true) {
-        _ = await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false);
+      while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false)) {
         Swept(SweepOnce());
       }
     } catch (OperationCanceledException) {
