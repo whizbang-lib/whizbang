@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Startup;
 
@@ -32,8 +33,17 @@ namespace Whizbang.Core.Startup;
 /// </para>
 /// <para>
 /// Nothing here is fatal and nothing here weakens what ran before (rolling-deploy integrity): with no ledger, no
-/// instance id, a schema whose functions an older release never installed, or a ledger call that fails, each unit runs
-/// directly, as before the cap existed. Only the work's own failure reaches the caller, after its claim is released.
+/// instance id, a schema whose functions an older release never installed, or a ledger call that fails with a defect,
+/// each unit runs directly, as before the cap existed. Only the work's own failure reaches the caller, after its claim
+/// is released.
+/// </para>
+/// <para>
+/// <strong>Fail closed while the database is failing (#2915).</strong> A ledger call that fails with a transient
+/// database failure (a refused or lost connection, too many connections, a server starting up) is asked again after a
+/// full-jitter backoff (at least the refusal floor for a refused connection, and what is left of the instance's shared
+/// unavailability window), never answered by running the heavy work without a permit: a server refusing connections is
+/// exactly the moment the cap exists for, and uncapped heavy work then is what keeps it down. The wait runs until the
+/// database answers or the start is canceled.
 /// </para>
 /// </remarks>
 /// <docs>operations/startup/startup-pipeline#heavy-startup-work</docs>
@@ -48,6 +58,7 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
   private readonly ILogger _logger;
   private bool? _available;
   private bool _permitSettled;
+  private FullJitterBackoff? _failureBackoff;
 
   /// <summary>Creates a session for one start.</summary>
   /// <param name="ledger">The database's side; null runs every unit directly, as before the cap existed.</param>
@@ -78,13 +89,17 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
   /// </summary>
   internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; }
 
-#pragma warning disable // RED stub
-  /// <summary>RED stub.</summary>
+  /// <summary>
+  /// The random draw a failed ledger call's wait is taken with, in [0, 1); null draws at random. A test fixes it.
+  /// </summary>
   internal Func<double>? Jitter { get; init; }
 
-  /// <summary>RED stub.</summary>
-  public Whizbang.Core.Workers.IDatabaseAvailability? Availability { get; init; }
-#pragma warning restore
+  /// <summary>
+  /// The instance's shared database-unavailable state; null keeps the session's own backoff only. A transient ledger
+  /// failure is reported to it and its window is waited out.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/StartupWorkSessionFailClosedTests.cs</tests>
+  public IDatabaseAvailability? Availability { get; init; }
 
   /// <summary>Whether this session holds a heavy-start permit now.</summary>
   public bool HoldsPermit { get; private set; }
@@ -149,7 +164,8 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
       CancellationToken cancellationToken) {
     StartupWorkClaim claim;
     try {
-      claim = await _ledger!.ClaimAsync(name, fingerprint, instanceId, _passApplied, cancellationToken).ConfigureAwait(false);
+      claim = await _askAsync(ct => _ledger!.ClaimAsync(name, fingerprint, instanceId, _passApplied, ct), cancellationToken)
+        .ConfigureAwait(false);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogClaimFailed(_logger, ex, name);
       await work(cancellationToken).ConfigureAwait(false);
@@ -193,7 +209,7 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
       return known;
     }
     try {
-      _available = await _ledger.IsAvailableAsync(cancellationToken).ConfigureAwait(false);
+      _available = await _askAsync(_ledger.IsAvailableAsync, cancellationToken).ConfigureAwait(false);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogAvailabilityFailed(_logger, ex);
       _available = false;
@@ -211,8 +227,8 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
     while (true) {
       StartupPermitAnswer answer;
       try {
-        answer = await _ledger!.TryAcquirePermitAsync(instanceId, _options.MaxConcurrentHeavyStarts, cancellationToken)
-          .ConfigureAwait(false);
+        answer = await _askAsync(ct => _ledger!.TryAcquirePermitAsync(instanceId, _options.MaxConcurrentHeavyStarts, ct),
+          cancellationToken).ConfigureAwait(false);
       } catch (Exception ex) when (ex is not OperationCanceledException) {
         LogPermitFailed(_logger, ex);
         return;
@@ -237,6 +253,36 @@ public sealed partial class StartupWorkSession : IAsyncDisposable {
       await Delay(_options.PermitPollInterval, cancellationToken).ConfigureAwait(false);
     }
   }
+
+  /// <summary>
+  /// Asks the ledger, asking again after a jittered backoff for as long as the answer is a transient database failure;
+  /// any other failure reaches the caller, which degrades as before.
+  /// </summary>
+  private async Task<T> _askAsync<T>(Func<CancellationToken, Task<T>> ask, CancellationToken cancellationToken) {
+    while (true) {
+      try {
+        var answer = await ask(cancellationToken).ConfigureAwait(false);
+        _failureBackoff?.Reset();
+        Availability?.ReportSuccess();
+        return answer;
+      } catch (Exception ex) when (ex is not OperationCanceledException && Workers.TransientDatabaseFailure.IsTransient(ex)) {
+        _failureBackoff ??= new FullJitterBackoff(_options.PermitPollInterval, _failureCeiling(_options.PermitPollInterval), Jitter);
+        var wait = _failureBackoff.Next(DatabaseAvailabilityOptions.RefusalFloorFor(ex, DatabaseAvailabilityOptions.DefaultRefusalFloor));
+        var shared = Availability?.ReportFailure(ex) ?? TimeSpan.Zero;
+        wait = shared > wait ? shared : wait;
+        LogLedgerUnavailable(_logger, ex, wait);
+        await Delay(wait, cancellationToken).ConfigureAwait(false);
+      }
+    }
+  }
+
+  private static TimeSpan _failureCeiling(TimeSpan interval) => interval > _maxFailureWait ? interval : _maxFailureWait;
+
+  private static readonly TimeSpan _maxFailureWait = TimeSpan.FromMinutes(1);
+
+  [LoggerMessage(EventId = 10, Level = LogLevel.Warning,
+    Message = "The startup work record could not be reached; heavy startup work waits {Wait} and asks again rather than running uncapped")]
+  static partial void LogLedgerUnavailable(ILogger logger, Exception exception, TimeSpan wait);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Startup work {Work} already ran for this build; skipped")]

@@ -547,7 +547,7 @@ public sealed partial class PgSharedNotifyConnection(
         }
         attempt++;
         MarkUnavailable(ex.Message);
-        var delay = _computeBackoff(attempt);
+        var delay = ComputeReconnectDelay(attempt, ex);
         LogReconnect(_logger, ex.Message, resolution.Source, _options.ConnectionStringKey ?? "(unset)", delay.TotalSeconds);
         try {
           await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
@@ -887,11 +887,23 @@ public sealed partial class PgSharedNotifyConnection(
     public const string POLLING_ONLY = "polling_only";
   }
 
-#pragma warning disable // RED stub
+  /// <summary>
+  /// The random draw each reconnect wait is taken with, in [0, 1); null draws at random. A test fixes it.
+  /// </summary>
   internal Func<double>? ReconnectJitter { get; set; }
 
-  internal TimeSpan ComputeReconnectDelay(int attempt, Exception failure) => _computeBackoff(attempt);
-#pragma warning restore
+  /// <summary>
+  /// The wait before reconnect <paramref name="attempt"/> (#2915): a full-jitter draw under the exponential backoff, at
+  /// least the refusal floor when the server refused the connection, so a fleet whose LISTEN connections dropped
+  /// together does not reconnect together.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/ConnectionRetryJitterTests.cs</tests>
+  internal TimeSpan ComputeReconnectDelay(int attempt, Exception failure) {
+    var floor = Whizbang.Core.Workers.DatabaseAvailabilityOptions.RefusalFloorFor(
+      failure, Whizbang.Core.Workers.DatabaseAvailabilityOptions.DefaultRefusalFloor);
+    var draw = (ReconnectJitter ?? Whizbang.Core.Workers.FullJitterBackoff.RandomDraw)();
+    return Whizbang.Core.Workers.FullJitterBackoff.Draw(_computeBackoff(attempt), floor, draw);
+  }
 
   private TimeSpan _computeBackoff(int attempt) {
     var ms = _options.ListenReconnectInitialDelay.TotalMilliseconds

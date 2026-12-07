@@ -78,8 +78,7 @@ public sealed class TransientDatabaseFailure {
   /// that made it refuse, so these ask for a longer floor (<see cref="DatabaseAvailabilityOptions.RefusalFloor"/>).
   /// </summary>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DatabaseAvailabilityTests.cs:RefusesConnections_TooManyConnectionsAndNotYetAccepting_AreRefusalsAsync</tests>
-#pragma warning disable // RED stub
-  public bool RefusesConnections => throw new NotImplementedException();
+  public bool RefusesConnections => SqlState is "53300" or "57P03";
 
   /// <summary>
   /// Whether the failure says the database is unavailable to this instance (a lost or refused connection, a server out
@@ -87,8 +86,7 @@ public sealed class TransientDatabaseFailure {
   /// <see cref="IDatabaseAvailability"/> backs off for.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DatabaseAvailabilityTests.cs:MeansDatabaseUnavailable_OnlyConnectionAndResourceFailuresAsync</tests>
-  public bool MeansDatabaseUnavailable => throw new NotImplementedException();
-#pragma warning restore
+  public bool MeansDatabaseUnavailable => Reason is CONNECTION_LOST or INSUFFICIENT_RESOURCES;
 
   /// <summary>
   /// Classifies an exception as a transient database failure when one is anywhere in it.

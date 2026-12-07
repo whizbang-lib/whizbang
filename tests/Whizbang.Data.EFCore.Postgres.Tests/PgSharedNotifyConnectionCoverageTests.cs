@@ -727,7 +727,10 @@ public class PgSharedNotifyConnectionBackoffCoverageTests {
       cfg,
       new ServiceInstanceProvider(cfg),
       logger,
-      connectionStringFallback: null);
+      connectionStringFallback: null) {
+      // #2915: reconnect waits are drawn with jitter; the top of the window is the backoff itself.
+      ReconnectJitter = () => 1d,
+    };
 
     await worker.StartAsync(CancellationToken.None);
     try {

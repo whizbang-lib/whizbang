@@ -202,6 +202,7 @@ Whizbang:Routing:PoisonMessages:MaxDeliveryAttempts=10
 Whizbang:Routing:PoisonMessages:MaxDurableObservations=10
 Whizbang:SchemaInitialization:DispatchMaxWait=00:05:00
 Whizbang:SchemaInitialization:InitRetryDelay=00:00:30
+Whizbang:SchemaInitialization:InitRetryMaxDelay=00:05:00
 Whizbang:SchemaInitialization:NonBlockingSchemaInit=true
 Whizbang:ShowBanner=true
 Whizbang:SignalBus:MissedDoorbellThreshold=3

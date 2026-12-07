@@ -10,29 +10,54 @@ namespace Whizbang.Data.Postgres;
 /// Handles PostgreSQL connection establishment with retry and exponential backoff.
 /// Also supports waiting for schema to be fully initialized before returning success.
 /// </summary>
+/// <remarks>
+/// Each wait is a full-jitter draw under the scheduled delay (#2915), at least the refusal floor for a refused connection
+/// (too many connections, or a server not yet accepting them), so instances that failed together do not retry together.
+/// </remarks>
 /// <docs>data/postgres#connection-retry</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PostgresConnectionRetryTests.cs</tests>
 public sealed partial class PostgresConnectionRetry {
   private readonly PostgresOptions _options;
   private readonly ILogger? _logger;
+  private readonly TimeProvider _time;
+  private readonly Func<double> _jitter;
 
   /// <summary>
   /// Creates a new connection retry handler.
   /// </summary>
   /// <param name="options">PostgreSQL options containing retry configuration.</param>
   /// <param name="logger">Optional logger for retry attempts.</param>
-  public PostgresConnectionRetry(PostgresOptions options, ILogger? logger = null) {
+  public PostgresConnectionRetry(PostgresOptions options, ILogger? logger = null)
+    : this(options, logger, timeProvider: null, jitter: null) { }
+
+  /// <summary>Creates a retry handler on an explicit clock and random draw.</summary>
+  /// <param name="options">PostgreSQL options containing retry configuration.</param>
+  /// <param name="logger">Optional logger for retry attempts.</param>
+  /// <param name="timeProvider">The clock waits are taken on; null is the system clock.</param>
+  /// <param name="jitter">The random draw each wait is taken with, in [0, 1); null draws at random.</param>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/ConnectionRetryJitterTests.cs</tests>
+  public PostgresConnectionRetry(PostgresOptions options, ILogger? logger, TimeProvider? timeProvider, Func<double>? jitter) {
     ArgumentNullException.ThrowIfNull(options);
     _options = options;
     _logger = logger;
+    _time = timeProvider ?? TimeProvider.System;
+    _jitter = jitter ?? Whizbang.Core.Workers.FullJitterBackoff.RandomDraw;
   }
 
-#pragma warning disable // RED stub
-  public PostgresConnectionRetry(PostgresOptions options, ILogger? logger, TimeProvider? timeProvider, Func<double>? jitter)
-    : this(options, logger) { }
-
-  internal TimeSpan NextWait(TimeSpan currentDelay, Exception? failure) => currentDelay;
-#pragma warning restore
+  /// <summary>
+  /// The wait before the next attempt: a full-jitter draw under the scheduled <paramref name="currentDelay"/>, at least
+  /// the refusal floor when <paramref name="failure"/> is a refused connection.
+  /// </summary>
+  /// <param name="currentDelay">The scheduled delay, the bound of the draw.</param>
+  /// <param name="failure">What the attempt threw, or null when the schema was not ready yet.</param>
+  /// <returns>The wait.</returns>
+  internal TimeSpan NextWait(TimeSpan currentDelay, Exception? failure) {
+    var floor = failure is null
+      ? TimeSpan.Zero
+      : Whizbang.Core.Workers.DatabaseAvailabilityOptions.RefusalFloorFor(
+          failure, Whizbang.Core.Workers.DatabaseAvailabilityOptions.DefaultRefusalFloor);
+    return Whizbang.Core.Workers.FullJitterBackoff.Draw(currentDelay, floor, _jitter());
+  }
 
   [LoggerMessage(Level = LogLevel.Debug, Message = "Attempting PostgreSQL connection (attempt {Attempt})")]
   private static partial void LogConnectionAttempt(ILogger logger, int attempt);
@@ -92,7 +117,7 @@ public sealed partial class PostgresConnectionRetry {
         if (_shouldRethrowAfterRetry(ex, attempt, currentDelay)) {
           throw;
         }
-        await Task.Delay(currentDelay, cancellationToken).ConfigureAwait(false);
+        await Task.Delay(NextWait(currentDelay, ex), _time, cancellationToken).ConfigureAwait(false);
         currentDelay = CalculateNextDelay(currentDelay);
       }
     }
@@ -131,14 +156,14 @@ public sealed partial class PostgresConnectionRetry {
           LogSchemaNotReady(_logger, attempt, currentDelay.TotalMilliseconds);
         }
 
-        await Task.Delay(currentDelay, cancellationToken).ConfigureAwait(false);
+        await Task.Delay(NextWait(currentDelay, failure: null), _time, cancellationToken).ConfigureAwait(false);
         currentDelay = CalculateNextDelay(currentDelay);
       } catch (Exception ex) when (IsTransientException(ex)) {
         if (_logger is not null) {
           LogRetrying(_logger, ex, attempt, currentDelay.TotalMilliseconds);
         }
 
-        await Task.Delay(currentDelay, cancellationToken).ConfigureAwait(false);
+        await Task.Delay(NextWait(currentDelay, ex), _time, cancellationToken).ConfigureAwait(false);
         currentDelay = CalculateNextDelay(currentDelay);
       }
     }

@@ -1,6 +1,5 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED stub
 
 namespace Whizbang.Core.Workers;
 
@@ -49,7 +48,7 @@ public sealed class FullJitterBackoff {
     }
     Initial = initial;
     Ceiling = ceiling;
-    _jitter = jitter ?? _sharedJitter;
+    _jitter = jitter ?? RandomDraw;
   }
 
   /// <summary>The bound of the first wait.</summary>
@@ -64,7 +63,9 @@ public sealed class FullJitterBackoff {
   /// <summary>The bound the next wait is drawn under: <see cref="Initial"/> doubled per attempt, capped at the ceiling.</summary>
   public TimeSpan Bound {
     get {
-      throw new NotImplementedException();
+      var doublings = Math.Min(Attempts, MAX_DOUBLINGS);
+      var ticks = Initial.Ticks * Math.Pow(2, doublings);
+      return ticks >= Ceiling.Ticks ? Ceiling : TimeSpan.FromTicks((long)ticks);
     }
   }
 
@@ -75,17 +76,34 @@ public sealed class FullJitterBackoff {
   /// </param>
   /// <returns>The wait.</returns>
   public TimeSpan Next(TimeSpan floor = default) {
-    throw new NotImplementedException();
+    var bound = Bound;
+    Attempts++;
+    return Draw(bound, floor, _jitter());
+  }
+
+  /// <summary>
+  /// One full-jitter draw: <paramref name="fraction"/> of the way from the floor to the larger of the bound and twice
+  /// the floor (from zero to the bound when there is no floor).
+  /// </summary>
+  /// <param name="bound">The bound the wait is drawn under.</param>
+  /// <param name="floor">The shortest wait; zero or negative for none.</param>
+  /// <param name="fraction">The draw, clamped to [0, 1].</param>
+  /// <returns>The wait.</returns>
+  public static TimeSpan Draw(TimeSpan bound, TimeSpan floor, double fraction) {
+    var low = floor > TimeSpan.Zero ? floor : TimeSpan.Zero;
+    var high = low > TimeSpan.Zero && bound < low + low ? low + low : bound;
+    if (high < low) {
+      high = low;
+    }
+    return low + TimeSpan.FromTicks((long)((high - low).Ticks * Math.Clamp(fraction, 0d, 1d)));
   }
 
   /// <summary>Ends the run of failures: the next wait is drawn under <see cref="Initial"/> again.</summary>
-  public void Reset() => throw new NotImplementedException();
+  public void Reset() => Attempts = 0;
 
-  public static TimeSpan Draw(TimeSpan bound, TimeSpan floor, double fraction) => throw new NotImplementedException();
-
-  public static double RandomDraw() => throw new NotImplementedException();
-
+  /// <summary>A uniform draw in [0, 1) from <see cref="Random.Shared"/>: the default for every jittered wait.</summary>
+  /// <returns>The draw.</returns>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2245:Using pseudorandom number generators (PRNGs) is security-sensitive",
     Justification = "The draw spreads retry timing across a fleet; predictability carries no security impact.")]
-  private static double _sharedJitter() => Random.Shared.NextDouble();
+  public static double RandomDraw() => Random.Shared.NextDouble();
 }

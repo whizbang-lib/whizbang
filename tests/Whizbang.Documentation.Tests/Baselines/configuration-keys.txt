@@ -357,6 +357,7 @@ Whizbang:Schema:Reconcile:Mode
 Whizbang:Schema:Reconcile:Pins:*
 Whizbang:SchemaInitialization:DispatchMaxWait
 Whizbang:SchemaInitialization:InitRetryDelay
+Whizbang:SchemaInitialization:InitRetryMaxDelay
 Whizbang:SchemaInitialization:MigrationTimeout
 Whizbang:SchemaInitialization:NonBlockingSchemaInit
 Whizbang:Scope:CorrelationIdHeaderName

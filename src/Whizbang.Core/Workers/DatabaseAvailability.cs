@@ -1,6 +1,5 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
-#pragma warning disable // RED stub
 
 using System.Globalization;
 using Microsoft.Extensions.Options;
@@ -91,7 +90,10 @@ public sealed class DatabaseAvailabilityOptions {
   /// <param name="refusalFloor">The floor a refused connection asks for.</param>
   /// <returns>The floor.</returns>
   public static TimeSpan RefusalFloorFor(Exception exception, TimeSpan refusalFloor) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(exception);
+    return TransientDatabaseFailure.TryClassify(exception, out var failure) && failure.RefusesConnections
+      ? refusalFloor
+      : TimeSpan.Zero;
   }
 }
 
@@ -103,7 +105,18 @@ public sealed class DatabaseAvailabilityOptions {
 public sealed class DatabaseAvailabilityOptionsValidator : IValidateOptions<DatabaseAvailabilityOptions> {
   /// <inheritdoc />
   public ValidateOptionsResult Validate(string? name, DatabaseAvailabilityOptions options) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(options);
+    var failures = new List<string>();
+    if (options.InitialBackoff <= TimeSpan.Zero) {
+      failures.Add(_failure(nameof(options.InitialBackoff), "must be greater than zero", options.InitialBackoff));
+    }
+    if (options.MaxBackoff < options.InitialBackoff) {
+      failures.Add(_failure(nameof(options.MaxBackoff), "must be at least InitialBackoff", options.MaxBackoff));
+    }
+    if (options.RefusalFloor < TimeSpan.Zero) {
+      failures.Add(_failure(nameof(options.RefusalFloor), "must not be negative", options.RefusalFloor));
+    }
+    return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 
   private static string _failure(string key, string rule, object value) =>
@@ -144,18 +157,48 @@ public sealed class DatabaseAvailability : IDatabaseAvailability {
   /// <inheritdoc />
   public TimeSpan WaitBeforeAttempt {
     get {
-      throw new NotImplementedException();
+      lock (_gate) {
+        return _available ? TimeSpan.Zero : _remaining(_time.GetUtcNow());
+      }
     }
   }
 
   /// <inheritdoc />
   public TimeSpan ReportFailure(Exception exception) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(exception);
+    if (!TransientDatabaseFailure.TryClassify(exception, out var failure) || !failure.MeansDatabaseUnavailable) {
+      return TimeSpan.Zero;
+    }
+    bool changed;
+    TimeSpan wait;
+    lock (_gate) {
+      var now = _time.GetUtcNow();
+      changed = _available;
+      _available = false;
+      wait = _remaining(now);
+      if (wait == TimeSpan.Zero) {
+        // No window open, or the last one passed and this attempt failed again: a new, longer window.
+        wait = _backoff.Next(failure.RefusesConnections ? _refusalFloor : TimeSpan.Zero);
+        _retryAt = now + wait;
+      }
+    }
+    if (changed) {
+      AvailabilityChanged?.Invoke(false);
+    }
+    return wait;
   }
 
   /// <inheritdoc />
   public void ReportSuccess() {
-    throw new NotImplementedException();
+    lock (_gate) {
+      if (_available) {
+        return;
+      }
+      _available = true;
+      _retryAt = default;
+      _backoff.Reset();
+    }
+    AvailabilityChanged?.Invoke(true);
   }
 
   private TimeSpan _remaining(DateTimeOffset now) => _retryAt > now ? _retryAt - now : TimeSpan.Zero;
