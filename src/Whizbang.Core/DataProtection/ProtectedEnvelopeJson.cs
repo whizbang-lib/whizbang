@@ -19,6 +19,7 @@ internal static class ProtectedEnvelopeJson {
   private const string SUBJECT = "sub";
   private const string DATA_CLASS = "cls";
   private const string PURPOSE = "pur";
+  private const string HASH = "h";
 
   /// <summary>Whether <paramref name="element"/> is a sealed value rather than a plaintext one.</summary>
   public static bool IsEnvelope(JsonElement element) =>
@@ -43,8 +44,11 @@ internal static class ProtectedEnvelopeJson {
     return new SubjectKeyRef(subject.GetGuid(), dataClass.GetString()!, purpose);
   }
 
-  /// <summary>Writes <paramref name="envelope"/>, naming <paramref name="key"/> when it is a document's.</summary>
-  public static void Write(Utf8JsonWriter writer, ProtectedFieldEnvelope envelope, SubjectKeyRef? key) {
+  /// <summary>
+  /// Writes <paramref name="envelope"/>, naming <paramref name="key"/> when it is a document's, and the keyed hash of an
+  /// indexed document member.
+  /// </summary>
+  public static void Write(Utf8JsonWriter writer, ProtectedFieldEnvelope envelope, SubjectKeyRef? key, string? hash = null) {
     writer.WriteStartObject();
     writer.WriteString(DEK, envelope.DekId);
     writer.WriteNumber(VERSION, envelope.KeyVersion);
@@ -57,6 +61,9 @@ internal static class ProtectedEnvelopeJson {
       if (named.Purpose is { } purpose) {
         writer.WriteString(PURPOSE, purpose);
       }
+    }
+    if (hash is not null) {
+      writer.WriteString(HASH, hash);
     }
     writer.WriteEndObject();
   }

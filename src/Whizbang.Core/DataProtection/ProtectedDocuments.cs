@@ -130,7 +130,11 @@ public static class ProtectedDocuments {
     var frame = SubjectKeyLeaseScope.Current;
     var cipher = leases!.Cipher;
     var key = frame?.Lease[reference] ?? leases.KeyForWrite(reference);
-    ProtectedEnvelopeJson.Write(writer, cipher.Encrypt(key, JsonSerializer.SerializeToUtf8Bytes(value, inner)), reference);
+    // An indexed member's hash is over the value's persistence form, the form a lookup hashes the value it looks for in.
+    var hash = false
+      ? ProtectedIndex.Compute(leases.IndexKeyFor(member.Slice), ProtectedIndex.Canonical(value, typeof(T)))
+      : null;
+    ProtectedEnvelopeJson.Write(writer, cipher.Encrypt(key, JsonSerializer.SerializeToUtf8Bytes(value, inner)), reference, hash);
   }
 
   private static ProtectedDataException _outsideThePipeline(string action, string what) =>

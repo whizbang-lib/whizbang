@@ -50,4 +50,30 @@ public class SubjectKeyStoreDefaultsTests {
 
     await Assert.That(async () => await store.DestroyPurposeAsync(_subject, DataClass.PersonalData, "")).Throws<ArgumentException>();
   }
+
+  [Test]
+  public async Task AStoreThatHoldsNoIndexKeys_RefusesThem_NamingWhyAsync() {
+    ISubjectKeyStore store = new NoIndexKeys();
+
+    await Assert.That(async () => await store.GetOrCreateIndexKeysAsync([new ProtectedIndexSlice("Other", null)]))
+      .Throws<NotSupportedException>().WithMessageContaining("Indexed = true");
+  }
+
+  /// <summary>A store that implements only the required operations.</summary>
+  private sealed class NoIndexKeys : ISubjectKeyStore {
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+  }
 }

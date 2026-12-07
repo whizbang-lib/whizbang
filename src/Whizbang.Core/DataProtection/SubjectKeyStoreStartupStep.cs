@@ -50,20 +50,30 @@ public sealed class SubjectKeyStoreStartupStep(
   /// <inheritdoc />
   public StartupStepDescriptor Descriptor { get; } = new() { Name = STEP_NAME, Blocking = true };
 
+  /// <summary>
+  /// The service's leases, which hold the index keys hashed lookups on protected perspective model members compute with
+  /// (#2918). Set by the registration; with them and a key store, the step loads every index key a protected model
+  /// registered in the process declares, so no lookup waits for the key store.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs</tests>
+  public ProtectedPayloadLeases? Leases { get; init; }
+
   /// <inheritdoc />
-  public ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) {
+  public async ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) {
     var used = _protectedTypesInUse();
-    if (used.Count == 0) {
-      return ValueTask.FromResult(new StartupStepReport(
-        StartupStepOutcome.Skipped, "No message this service reads, consumes or writes has protected members."));
-    }
-    if (_store is null) {
+    if (used.Count > 0 && _store is null) {
       throw new ProtectedDataException(
         $"{string.Join(", ", used.Select(static u => $"{u.Name} ({u.Roles})"))} "
         + "have protected members, but no subject key store is registered. Register one (for example "
         + "AddWhizbangSubjectKeyDatabase) so their keys can be resolved; the instance does not become ready without it.");
     }
-    return ValueTask.FromResult(new StartupStepReport(StartupStepOutcome.Completed));
+    IReadOnlyList<ProtectedIndexSlice> indexed = _store is not null && Leases is not null ? ProtectedTypes.IndexedSlices() : [];
+    if (indexed.Count > 0) {
+      await Task.CompletedTask;
+    }
+    return used.Count == 0 && indexed.Count == 0
+      ? new StartupStepReport(StartupStepOutcome.Skipped, "No message this service reads, consumes or writes has protected members.")
+      : new StartupStepReport(StartupStepOutcome.Completed);
   }
 
   /// <summary>

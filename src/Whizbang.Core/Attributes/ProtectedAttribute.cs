@@ -61,4 +61,14 @@ public sealed class ProtectedAttribute(string dataClass, string? purpose = null)
   /// <docs>fundamentals/security/subject-data-protection#protected-projections</docs>
   /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
   public ProtectedStorage Storage { get; init; }
+
+  /// <summary>
+  /// On a perspective model member stored as ciphertext: also store a keyed hash (HMAC, a key per data class and purpose,
+  /// held in the key store) beside the sealed value, so an equality lookup (<c>==</c>, <c>!=</c>, or <c>Contains</c> over a
+  /// list of values) finds the row. Range, prefix, sort and pattern queries stay refused. The hash lives only in the
+  /// projection row, never in the event store or on the wire, and reveals which rows share a value.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#hashed-lookups</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public bool Indexed { get; init; }
 }

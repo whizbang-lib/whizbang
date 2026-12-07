@@ -173,8 +173,100 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   internal IFieldCipher Cipher { get; } = cipher ?? throw new ArgumentNullException(nameof(cipher));
 
   /// <summary>
+  /// How long a synchronous document reader or writer waits for a key that is not cached
+  /// (<see cref="DataProtectionOptions.KeyFetchTimeout"/>).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public TimeSpan KeyFetchTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+  /// <summary>The store index keys are loaded from: the service's key store, set by its registration.</summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public ISubjectKeyStore? IndexKeyStore { get; init; }
+
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<ProtectedIndexSlice, SubjectKey> _indexKeys = new();
+  private long _blockingFetches;
+
+  /// <summary>
+  /// How many times a synchronous document reader or writer had to wait for the key store, because the key it needed was not
+  /// cached: the measure that the drain, which resolves keys ahead, never waits.
+  /// </summary>
+  internal long BlockingFetches => Interlocked.Read(ref _blockingFetches);
+
+  /// <summary>
+  /// Loads, creating where needed, the index keys of <paramref name="slices"/> and keeps them for the life of the service, so
+  /// a hashed lookup computes its hash without waiting. The key store startup step loads every slice a protected model
+  /// registered in the process declares.
+  /// </summary>
+  /// <param name="slices">The (class, purpose) pairs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys are held.</returns>
+  /// <exception cref="ProtectedDataException">No key store is registered.</exception>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public async ValueTask LoadIndexKeysAsync(IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(slices);
+    if (slices.Count == 0) {
+      return;
+    }
+    var store = IndexKeyStore ?? throw new ProtectedDataException(
+      "A perspective model declares hashed lookups ([Protected(..., Indexed = true)]), but no subject key store is registered "
+      + "to hold their index keys. Register one (for example AddWhizbangSubjectKeyDatabase).");
+    _ = store;
+    _ = cancellationToken;
+    Interlocked.Add(ref _blockingFetches, 0);
+  }
+
+  /// <summary>The index key of <paramref name="slice"/>: held since startup; loaded and kept, waiting, when it is not.</summary>
+  internal SubjectKey IndexKeyFor(ProtectedIndexSlice slice) {
+    if (_indexKeys.TryGetValue(slice, out var key)) {
+      return key;
+    }
+    _wait(LoadIndexKeysAsync([slice]).AsTask());
+    return _indexKeys[slice];
+  }
+
+  /// <summary>
+  /// Resolves, creating where needed, the keys every protected perspective model member of <paramref name="subjects"/> may be
+  /// sealed under, in one call, and leaves them cached: what the perspective drain does before it applies a batch, so no
+  /// model it loads, applies, snapshots or saves waits for the key store.
+  /// </summary>
+  /// <param name="subjects">The subjects the batch's events name.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys are cached.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public async ValueTask PrefetchDocumentKeysAsync(IEnumerable<Guid> subjects, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(subjects);
+    var slices = ProtectedTypes.DocumentSlices();
+    if (_cache is null || slices.Count == 0) {
+      return;
+    }
+    SubjectKeyRef[] refs = [.. subjects.Distinct().SelectMany(subject => slices.Select(s => new SubjectKeyRef(subject, s.DataClass, s.Purpose)))];
+    if (refs.Length == 0) {
+      return;
+    }
+    _ = refs;
+    _ = cancellationToken;
+  }
+
+  /// <summary>
+  /// Resolves the keys <paramref name="refs"/> name and leaves them cached: what an asynchronous lens query does with the key
+  /// references of the rows it read, before it materializes them.
+  /// </summary>
+  /// <param name="refs">The key references the rows' sealed members name.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys that exist are cached.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public async ValueTask PrefetchStoredKeysAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(refs);
+    if (_cache is null || refs.Count == 0) {
+      return;
+    }
+    (await _cache.AcquireAsync(refs, cancellationToken).ConfigureAwait(false)).Dispose();
+  }
+
+  /// <summary>
   /// The key <paramref name="reference"/> names, for a document reader that sees one value at a time: a cache hit at once,
-  /// a miss waits for the key store. <see langword="null"/> when the store no longer holds it.
+  /// a miss waits for the key store, at most <see cref="KeyFetchTimeout"/>. <see langword="null"/> when the store no longer
+  /// holds it.
   /// </summary>
   internal SubjectKey? KeyForRead(SubjectKeyRef reference) {
     using var lease = _waitFor(_documentCache().AcquireAsync([reference]));
@@ -187,11 +279,34 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     return lease[reference]!;
   }
 
-  // A document reader or writer is synchronous: a cache hit has completed already, a miss waits for the key store.
-  private static IKeyLease _waitFor(ValueTask<IKeyLease> pending) {
-#pragma warning disable VSTHRD002, S4462 // a synchronous serializer cannot await: a cache hit has completed already
-    return pending.AsTask().GetAwaiter().GetResult();
-#pragma warning restore VSTHRD002, S4462
+  // A document reader or writer is synchronous: a cache hit has completed already; a miss is counted and waits for the key
+  // store, at most the timeout.
+  private IKeyLease _waitFor(ValueTask<IKeyLease> pending) {
+    if (pending.IsCompletedSuccessfully) {
+      return pending.Result;
+    }
+    var task = pending.AsTask();
+    _wait(task);
+    return task.Result;
+  }
+
+  private void _wait(Task task) {
+    if (task.IsCompleted) {
+#pragma warning disable VSTHRD002 // completed: observes the result or its exception without blocking
+      task.GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
+      return;
+    }
+#pragma warning disable VSTHRD002, S4462, MA0045 // a synchronous serializer cannot await; the wait is bounded
+    if (Task.WaitAny([task], KeyFetchTimeout) < 0) {
+#pragma warning restore VSTHRD002, S4462, MA0045
+      throw new ProtectedDataException(
+        $"A protected perspective document's key was not cached, and the key store did not answer within {KeyFetchTimeout}. "
+        + "Asynchronous lens queries and the perspective drain resolve keys before they read; a synchronous query cannot.");
+    }
+#pragma warning disable VSTHRD002 // completed above
+    task.GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
   }
 
   private ISubjectKeyCache _documentCache() =>

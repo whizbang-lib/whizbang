@@ -21,12 +21,26 @@ public sealed class DataProtectionOptions {
   /// </summary>
   public ProtectedStorage DefaultProjectionStorage { get; set; } = ProtectedStorage.Ciphertext;
 
+  /// <summary>
+  /// How long a synchronous document reader or writer waits for a key that is not cached
+  /// (<c>Whizbang:DataProtection:KeyFetchTimeout</c>, default 10 seconds). The perspective drain and asynchronous lens queries
+  /// resolve keys ahead, so they never wait here; a synchronous query over a subject whose key is not cached does, and fails
+  /// with <see cref="ProtectedDataException"/> once this passes rather than hold its thread.
+  /// </summary>
+  public TimeSpan KeyFetchTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
   /// <summary>The settings <paramref name="configuration"/> holds, or the defaults for each one it does not.</summary>
   /// <param name="configuration">The configuration, or <see langword="null"/> for the defaults.</param>
   /// <returns>The settings.</returns>
   /// <exception cref="InvalidOperationException">A value names no storage.</exception>
   internal static DataProtectionOptions Read(IConfiguration? configuration) {
     var options = new DataProtectionOptions();
+    if (configuration?[KEY_FETCH_TIMEOUT_KEY] is { } timeout) {
+      _ = TimeSpan.TryParse(timeout, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+        && parsed > TimeSpan.Zero
+        ? parsed
+        : throw new InvalidOperationException($"{KEY_FETCH_TIMEOUT_KEY} is '{timeout}', which is not a positive time span.");
+    }
     if (configuration?[DEFAULT_PROJECTION_STORAGE_KEY] is not { } configured) {
       return options;
     }
@@ -40,4 +54,5 @@ public sealed class DataProtectionOptions {
   }
 
   private const string DEFAULT_PROJECTION_STORAGE_KEY = SECTION + ":" + nameof(DefaultProjectionStorage);
+  private const string KEY_FETCH_TIMEOUT_KEY = SECTION + ":" + nameof(KeyFetchTimeout);
 }

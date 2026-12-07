@@ -16,6 +16,24 @@ internal sealed class FakeSubjectKeyStore : ISubjectKeyStore {
 
   public IReadOnlyCollection<SubjectKeyRef> Held => _keys.Keys;
 
+  private readonly Dictionary<ProtectedIndexSlice, SubjectKey> _indexKeys = [];
+
+  public int IndexKeyCalls { get; private set; }
+
+  public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
+      IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) {
+    IndexKeyCalls++;
+    var result = new Dictionary<ProtectedIndexSlice, SubjectKey>();
+    foreach (var slice in slices) {
+      if (!_indexKeys.TryGetValue(slice, out var held)) {
+        held = SubjectKey.CreateRandom();
+        _indexKeys[slice] = held;
+      }
+      result[slice] = held;
+    }
+    return ValueTask.FromResult<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>>(result);
+  }
+
   public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(
       IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
     GetOrCreateManyCalls++;

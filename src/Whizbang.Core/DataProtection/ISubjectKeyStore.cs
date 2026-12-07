@@ -59,6 +59,23 @@ public interface ISubjectKeyStore {
   ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(
     SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default);
 
+  /// <summary>
+  /// The index keys of <paramref name="slices"/>, creating and keeping a new key for each one that has none (#2918). An index
+  /// key belongs to a (class, purpose), not a subject: it keys the hash a hashed lookup on a protected perspective model
+  /// member compares, so one key serves every subject, and no subject's erasure destroys it. A provider that holds no index
+  /// keys refuses, so a service whose models declare hashed lookups fails to start rather than store them unhashed.
+  /// </summary>
+  /// <param name="slices">The (class, purpose) pairs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Every requested key.</returns>
+  /// <exception cref="NotSupportedException">The provider holds no index keys.</exception>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreDefaultsTests.cs</tests>
+  ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
+      IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException(
+      $"{TypeNameFormatter.DisplayName(GetType())} holds no index keys, which hashed lookups on protected perspective model "
+      + "members ([Protected(..., Indexed = true)]) need: use a key store that holds them, such as the key database.");
+
   /// <summary>The key for one (subject, class, purpose), creating it on first use.</summary>
   /// <param name="key">The key reference.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
