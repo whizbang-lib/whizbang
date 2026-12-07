@@ -158,7 +158,7 @@ public partial class ClaimPathsDecideThroughTheOwnershipTableGuardTests {
     var directory = Path.Combine(_repositoryRoot(), "src", "Whizbang.Data.Postgres", "Migrations");
     return Directory.EnumerateFiles(directory, "*.sql")
       .Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal))
-      .Order(StringComparer.Ordinal)
+      .Order(MigrationFileOrder.Instance)
       .Select(f => (Path.GetFileName(f), File.ReadAllText(f)));
   }
 

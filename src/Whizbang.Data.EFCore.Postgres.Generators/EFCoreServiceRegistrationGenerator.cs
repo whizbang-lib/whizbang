@@ -2944,7 +2944,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     foreach (var resourceName in assembly.GetManifestResourceNames()
         .Where(name => name.StartsWith(resourcePrefix, StringComparison.Ordinal)
                     && name.EndsWith(".sql", StringComparison.Ordinal))
-        .OrderBy(name => name, StringComparer.Ordinal)) {
+        .OrderBy(name => name[resourcePrefix.Length..], MigrationResourceOrder.Instance)) {
       // Non-null by contract: the name came from GetManifestResourceNames on this same assembly,
       // so a guard here would be a branch no input can reach.
       using var stream = assembly.GetManifestResourceStream(resourceName)!;
@@ -2993,7 +2993,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     // Get all embedded SQL migration files
     var migrationResources = assembly.GetManifestResourceNames()
         .Where(name => name.StartsWith(resourcePrefix, StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.Ordinal))
-        .OrderBy(name => name, StringComparer.Ordinal)
+        .OrderBy(name => name[resourcePrefix.Length..], MigrationResourceOrder.Instance)
         .ToArray();
 
     // DIAGNOSTIC: Report what we found (informational level)
