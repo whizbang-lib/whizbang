@@ -19,14 +19,25 @@ public sealed class DataProtectionOptions {
   /// <see cref="ProtectedStorage.Ciphertext"/>). Changing it on a running service is safe: readers accept both stored forms,
   /// new writes take the new one, and a rebuild converts the rows already written.
   /// </summary>
-  public ProtectedStorage DefaultProjectionStorage { get; set; }
+  public ProtectedStorage DefaultProjectionStorage { get; set; } = ProtectedStorage.Ciphertext;
 
   /// <summary>The settings <paramref name="configuration"/> holds, or the defaults for each one it does not.</summary>
   /// <param name="configuration">The configuration, or <see langword="null"/> for the defaults.</param>
   /// <returns>The settings.</returns>
   /// <exception cref="InvalidOperationException">A value names no storage.</exception>
   internal static DataProtectionOptions Read(IConfiguration? configuration) {
-    _ = configuration;
-    return new();
+    var options = new DataProtectionOptions();
+    if (configuration?[DEFAULT_PROJECTION_STORAGE_KEY] is not { } configured) {
+      return options;
+    }
+    options.DefaultProjectionStorage = Enum.TryParse<ProtectedStorage>(configured, ignoreCase: true, out var storage)
+      && storage != ProtectedStorage.ServiceDefault && Enum.IsDefined(storage)
+      ? storage
+      : throw new InvalidOperationException(
+        $"{DEFAULT_PROJECTION_STORAGE_KEY} is '{configured}', which names no projection storage: set it to "
+        + $"'{nameof(ProtectedStorage.Ciphertext)}' or '{nameof(ProtectedStorage.Plaintext)}'.");
+    return options;
   }
+
+  private const string DEFAULT_PROJECTION_STORAGE_KEY = SECTION + ":" + nameof(DefaultProjectionStorage);
 }

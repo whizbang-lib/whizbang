@@ -30,7 +30,13 @@ public sealed record ProtectedMember(string Name, string DataClass, string? Purp
   /// <param name="serviceDefault">The service's <c>Whizbang:DataProtection:DefaultProjectionStorage</c>.</param>
   /// <returns><see cref="Attributes.ProtectedStorage.Plaintext"/> or <see cref="Attributes.ProtectedStorage.Ciphertext"/>.</returns>
   /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
-  public Attributes.ProtectedStorage StorageUnder(Attributes.ProtectedStorage serviceDefault) => Storage == serviceDefault ? Storage : Attributes.ProtectedStorage.ServiceDefault;
+  public Attributes.ProtectedStorage StorageUnder(Attributes.ProtectedStorage serviceDefault) {
+    if (Storage != Attributes.ProtectedStorage.ServiceDefault) {
+      return Storage;
+    }
+    // A default that is itself unset is the shipped one.
+    return serviceDefault == Attributes.ProtectedStorage.Plaintext ? Attributes.ProtectedStorage.Plaintext : Attributes.ProtectedStorage.Ciphertext;
+  }
 }
 
 /// <summary>

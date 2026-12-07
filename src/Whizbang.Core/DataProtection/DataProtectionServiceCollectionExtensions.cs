@@ -35,7 +35,9 @@ public static class DataProtectionServiceCollectionExtensions {
     AddProtectedPayloadDefaults(services);
     // The defaults may already hold leases built with no key store; these are the service's leases now.
     services.Replace(ServiceDescriptor.Singleton(sp => new ProtectedPayloadLeases(
-      sp.GetRequiredService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>())));
+      sp.GetRequiredService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
+      DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
+    }));
     return services;
   }
 
@@ -46,7 +48,10 @@ public static class DataProtectionServiceCollectionExtensions {
   /// </summary>
   internal static void AddProtectedPayloadDefaults(IServiceCollection services) {
     services.TryAddSingleton<IFieldCipher, AesGcmFieldCipher>();
-    services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()));
+    services.TryAddSingleton(sp => Options.Create(DataProtectionOptions.Read(sp.GetService<IConfiguration>())));
+    services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
+      DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
+    });
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Startup.IStartupStep, SubjectKeyStoreStartupStep>(
       sp => new SubjectKeyStoreStartupStep(
         sp.GetService<ISubjectKeyStore>(), sp.GetService<Messaging.IEventTypeProvider>() ?? Messaging.NullEventTypeProvider.Instance,

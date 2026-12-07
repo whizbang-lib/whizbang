@@ -73,6 +73,7 @@ public class ProtectedStorageTests {
   [Test]
   [Arguments("ServiceDefault")]
   [Arguments("Encrypted")]
+  [Arguments("7")]
   public async Task AConfiguredDefault_ThatNamesNoStorage_IsRefused_NamingTheKeyAsync(string configured) {
     var configuration = new ConfigurationBuilder()
       .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DataProtection:DefaultProjectionStorage"] = configured })
