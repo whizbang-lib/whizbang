@@ -137,6 +137,7 @@ Whizbang:HeavyWork:MaxBackendShare=0.8
 Whizbang:HeavyWork:MaxConcurrent=3
 Whizbang:HeavyWork:MaxWait=00:01:00
 Whizbang:HeavyWork:RetryDelay=00:00:15
+Whizbang:HeavyWork:StartupDeferralPasses=3
 Whizbang:Housekeeping:MaxConsecutiveDeferrals=6
 Whizbang:Housekeeping:MaxDeferral=01:00:00
 Whizbang:Housekeeping:SettledCooldown=00:02:00

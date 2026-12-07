@@ -270,6 +270,7 @@ public static class OperationalTableRegistry {
       "work in flight: each change is deleted by the fold that takes it in, and the maintenance fold runs whoever asks (#2351)"),
     _state("wh_unsequenced_digest_totals", "origins, tenants and types: one row each (#2351)"),
     _state("wh_vector_unpack_request", "configuration: an operator's unpack request before a downgrade, at most one row (#2627)"),
+    _state("wh_work_table_vacuums", "work tables: one row per work table the framework vacuums (#2914)"),
     _state("wh_written_here_restoration", "one cursor: the one-off return of events written here to the local lane (#2573)"),
   ];
 

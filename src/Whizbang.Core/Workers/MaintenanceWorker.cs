@@ -753,6 +753,10 @@ public sealed partial class MaintenanceWorker(
       await step.RunAsync(context).ConfigureAwait(false);
       return;
     }
+    if (context.Pass < _firstHeavyPass(context.Services)) {
+      LogHeavyStepPutOffAfterStart(_logger, step.Name, context.Pass);
+      return;
+    }
     var (admitted, lease) = await _admitAsync(context.Services, heavy.HeavyWorkKind, context.CancellationToken).ConfigureAwait(false);
     if (!admitted) {
       LogHeavyWorkDeferred(_logger, step.Name, heavy.HeavyWorkKind);
@@ -762,6 +766,22 @@ public sealed partial class MaintenanceWorker(
       await step.RunAsync(context).ConfigureAwait(false);
     }
   }
+
+  /// <summary>
+  /// The first pass after a start on which heavy steps run (#2914): 2 plus a share of
+  /// <see cref="HeavyWorkOptions.StartupDeferralPasses"/> drawn once per start, so a fleet restarted or upgraded together
+  /// does not run every database's catch-up work in its first pass; 1 when the deferral is 0.
+  /// </summary>
+  private long _firstHeavyPass(IServiceProvider services) {
+    if (_firstHeavyPassDrawn == 0) {
+      var passes = (services.GetService<IOptions<HeavyWorkOptions>>()?.Value ?? new HeavyWorkOptions()).StartupDeferralPasses;
+      _firstHeavyPassDrawn = passes <= 0 ? 1 : 2 + (long)(Random.NextDouble() * passes);
+    }
+    return _firstHeavyPassDrawn;
+  }
+
+  // #2914: drawn on the first heavy step of this process; 0 until then.
+  private long _firstHeavyPassDrawn;
 
   /// <summary>
   /// Asks the server-wide admission of heavy work (#2913) to run <paramref name="kind"/>: admitted, with a lease to
@@ -1908,6 +1928,10 @@ public sealed partial class MaintenanceWorker(
   [LoggerMessage(EventId = 59, Level = LogLevel.Warning,
     Message = "Maintenance step {StepName} failed; the remaining steps still ran and it retries next cycle")]
   private static partial void LogMaintenanceStepFailed(ILogger logger, string stepName, Exception exception);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Heavy maintenance step {Step} put off on pass {Pass} after the start, so a fleet started together does not catch up at once")]
+  private static partial void LogHeavyStepPutOffAfterStart(ILogger logger, string step, long pass);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Maintenance {Work} deferred to a later cycle: the database server is too busy for heavy work ({Kind})")]

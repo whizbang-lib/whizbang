@@ -60,6 +60,10 @@ public sealed class HeavyWorkOptionsValidator : IValidateOptions<HeavyWorkOption
     if (options.RetryDelay <= TimeSpan.Zero) {
       failures.Add(_failure(nameof(options.RetryDelay), "must be greater than zero", options.RetryDelay));
     }
+    if (options.StartupDeferralPasses < 0) {
+      failures.Add(_failure(nameof(options.StartupDeferralPasses), "must not be negative; 0 runs heavy steps from the first pass",
+        options.StartupDeferralPasses));
+    }
     if (options.MaxWait < TimeSpan.Zero) {
       failures.Add(_failure(nameof(options.MaxWait), "must not be negative; 00:00:00 asks once", options.MaxWait));
     }

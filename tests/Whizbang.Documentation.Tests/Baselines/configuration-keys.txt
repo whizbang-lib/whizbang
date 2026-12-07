@@ -209,6 +209,7 @@ Whizbang:HeavyWork:MaxBackendShare
 Whizbang:HeavyWork:MaxConcurrent
 Whizbang:HeavyWork:MaxWait
 Whizbang:HeavyWork:RetryDelay
+Whizbang:HeavyWork:StartupDeferralPasses
 Whizbang:Housekeeping:MaxConsecutiveDeferrals
 Whizbang:Housekeeping:MaxDeferral
 Whizbang:Housekeeping:SettledCooldown
