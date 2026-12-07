@@ -403,6 +403,9 @@ public static class PostgresDriverExtensions {
         // #2503: the archive coordinator when a storage provider selected an object store (it moves objects only; the
         // transaction is the driver's), otherwise the table store.
         selector.Services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(PostgresArchiveStores.Create);
+        // TURNKEY: #2870: the archive replicas' repair step and the backfill command's receptor; nothing without replicas.
+        // <docs>fundamentals/events/archive-store#repairing-replicas</docs>
+        selector.Services.AddWhizbangArchiveReplicas();
         // TURNKEY: the maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever
         // archive store is registered, under the maintainer duty.
         // <docs>fundamentals/events/archive-store#restore-requests</docs>

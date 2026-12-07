@@ -56,7 +56,7 @@ internal sealed class InMemoryArchiveObjectStore : IArchiveObjectStore {
   public void Seed(string path, byte[] bytes, DateTimeOffset? createdOn = null) => _objects[path] = (bytes, createdOn ?? _clock.GetUtcNow());
 
   public Task PrepareAsync(CancellationToken cancellationToken = default) {
-    _request("prepare", null, Fault.None, () => { });
+    _request("prepare", null, Faults("prepare", null), () => { });
     return Task.CompletedTask;
   }
 
@@ -95,6 +95,14 @@ internal sealed class InMemoryArchiveObjectStore : IArchiveObjectStore {
 
   private void _request(string operation, string? path, Fault fault, Action apply) {
     Requests.Enqueue(path is null ? operation : $"{operation} {path}");
+    if (fault == Fault.Unexpected) {
+      // Outside the provider contract: a fault in the provider's own logic, not a storage failure.
+      throw new InvalidOperationException("injected provider fault");
+    }
+    if (fault == Fault.NoEffect) {
+      // Reported as done, and nothing changed: a store that lost the request after acknowledging it.
+      return;
+    }
     if (fault == Fault.Before) {
       // Refused before it reached storage: a failure with no provider error inside.
       Interlocked.Increment(ref Faulted);
@@ -112,5 +120,7 @@ internal sealed class InMemoryArchiveObjectStore : IArchiveObjectStore {
     None,
     Before,
     After,
+    NoEffect,
+    Unexpected,
   }
 }

@@ -53,6 +53,13 @@
       "formerNames": []
     },
     {
+      "pinnedId": "5d0c8a52-1b47-4e2f-9a63-7c2e81f4b0d9",
+      "clrTypeName": "Whizbang.Core.Commands.System.ArchiveReplicaBackfillCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "5b8636e8-5c28-4520-8013-bf1e95b7f783",
       "clrTypeName": "Whizbang.Core.Commands.System.CancelPerspectiveRebuildCommand",
       "kind": "command",

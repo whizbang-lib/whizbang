@@ -133,7 +133,7 @@ public sealed class StartupHostedServiceAuditTests {
     "OriginPositionReceptorRegistrar",
     "RebuildCommandReceptorRegistrar", "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar",
     "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "DefaultBackupTickRegistrar",
-    "OffloadedBodyKeyRewrapReceptorRegistrar",
+    "OffloadedBodyKeyRewrapReceptorRegistrar", "ArchiveReplicaBackfillReceptorRegistrar",
     // Refuses to start a host with a registered saga service that has no abandon timeframe (#2693); reads registrations.
     "SagaAbandonDeclarationCheck",
     "IdleActivityTouchHookBinder",

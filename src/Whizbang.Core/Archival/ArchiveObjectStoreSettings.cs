@@ -60,6 +60,28 @@ public sealed record ArchiveObjectStoreSettings {
   /// <docs>operations/deployment/restoring-an-environment-with-an-archive#a-deletion-delay</docs>
   public TimeSpan? DeleteAfter { get; init; }
 
+  /// <summary>The most objects one run of the replica repair step copies when none is configured (#2870).</summary>
+  public const int DEFAULT_REPAIR_MAX_OBJECTS_PER_RUN = 100;
+
+  /// <summary>The most bytes one run of the replica repair step copies when none is configured: 256 MiB (#2870).</summary>
+  public const long DEFAULT_REPAIR_MAX_BYTES_PER_RUN = 256L * 1024 * 1024;
+
+  /// <summary>
+  /// The most objects one run of the replica repair step copies (#2870), across every replica: the rate limit that keeps
+  /// a backfill from competing with live archiving and reads. A backfill resumes where the last run stopped.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/ArchiveReplicaContractTests.cs:Settings_RepairBudget_DefaultsToAHundredObjectsAnd256MiBPerRun_AndRefusesLessThanOneAsync</tests>
+  public int RepairMaxObjectsPerRun { get; init; } = DEFAULT_REPAIR_MAX_OBJECTS_PER_RUN;
+
+  /// <summary>
+  /// The most bytes one run of the replica repair step copies (#2870). A run always copies at least one object, so an
+  /// object larger than the budget is still copied, alone.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/ArchiveReplicaContractTests.cs:Settings_RepairBudget_DefaultsToAHundredObjectsAnd256MiBPerRun_AndRefusesLessThanOneAsync</tests>
+  public long RepairMaxBytesPerRun { get; init; } = DEFAULT_REPAIR_MAX_BYTES_PER_RUN;
+
   /// <summary>
   /// Why a coordinator cannot run with these settings, or <see langword="null"/> when it can.
   /// </summary>
@@ -71,6 +93,12 @@ public sealed record ArchiveObjectStoreSettings {
     }
     if (MaxEventsPerChunk < 1) {
       return $"MaxEventsPerChunk is {MaxEventsPerChunk}; it is 1 or more.";
+    }
+    if (RepairMaxObjectsPerRun < 1) {
+      return $"RepairMaxObjectsPerRun is {RepairMaxObjectsPerRun}; it is 1 or more.";
+    }
+    if (RepairMaxBytesPerRun < 1) {
+      return $"RepairMaxBytesPerRun is {RepairMaxBytesPerRun}; it is 1 or more.";
     }
     return RefusalForLocationMismatch(LocationMismatch) ?? RefusalForDeleteAfter(DeleteAfter);
   }

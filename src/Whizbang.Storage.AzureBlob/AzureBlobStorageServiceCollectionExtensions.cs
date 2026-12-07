@@ -101,9 +101,22 @@ public static class AzureBlobStorageServiceCollectionExtensions {
     if (options.Archive is not { } archive) {
       return new ArchiveObjectStoreSelection(null, options.ArchiveReason);
     }
+    var credential = services.GetService<TokenCredential>();
     var container = AzureBlobStorageConfiguration.CreateContainerClient(
-      archive.ServiceUri, archive.ConnectionString, archive.ContainerName, services.GetService<TokenCredential>(), "archive");
-    return new ArchiveObjectStoreSelection(new AzureBlobArchiveObjectStore(container, archive), options.ArchiveReason);
+      archive.ServiceUri, archive.ConnectionString, archive.ContainerName, credential, "archive");
+    var store = new AzureBlobArchiveObjectStore(container, archive);
+    // #2870: each replica is a store of its own location, written with the archive's settings.
+    var replicas = new List<ArchiveReplica>(archive.Replicas.Count);
+    foreach (var replica in archive.Replicas) {
+      var replicaOptions = archive.ForReplica(replica);
+      var replicaContainer = AzureBlobStorageConfiguration.CreateContainerClient(
+        replica.ServiceUri, replica.ConnectionString, replicaOptions.ContainerName, credential, "archive replica");
+      replicas.Add(new ArchiveReplica(new AzureBlobArchiveObjectStore(replicaContainer, replicaOptions), replica.Required));
+    }
+    if (ArchiveReplica.RefusalFor(store.Location, replicas) is { } refusal) {
+      throw new InvalidOperationException($"{AzureBlobStorageOptions.ARCHIVE_SECTION}:{nameof(AzureBlobArchiveOptions.Replicas)}: {refusal}");
+    }
+    return new ArchiveObjectStoreSelection(store, options.ArchiveReason) { Replicas = replicas };
   }
 
   // The store a claim's provider name resolves to: the one Whizbang:Storage:AzureBlob:Offloads configures, or one of the

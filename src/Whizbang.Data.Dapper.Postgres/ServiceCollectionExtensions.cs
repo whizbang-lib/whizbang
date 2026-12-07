@@ -604,6 +604,8 @@ public static class ServiceCollectionExtensions {
     // #2503: the archive coordinator when a storage provider selected an object store (it moves objects only; the
     // transaction is the driver's), otherwise the table store.
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(PostgresArchiveStores.Create);
+    // #2870: the replicas' repair step and the backfill command's receptor; nothing without replicas.
+    services.AddWhizbangArchiveReplicas();
     // The maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever archive store
     // is registered.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(
