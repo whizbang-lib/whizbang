@@ -155,7 +155,7 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
   private static string? _unstorable(INamedTypeSymbol model, ProtectedDataResolver.Attributed member) {
     foreach (var promoting in _promotingAttributes) {
       if (ProtectedDataResolver.AttributeOf(model, member.Property, promoting) is { } marked) {
-        _ = marked;
+        return $"is promoted to a column ([{TypeNameUtilities.SimpleName(marked.AttributeClass!).Replace("Attribute", string.Empty)}])";
       }
     }
     var type = member.Property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
@@ -165,8 +165,7 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
       or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Single
       or SpecialType.System_Double or SpecialType.System_Decimal
       || System.Array.Exists(_sealableTypes, name => TypeNameUtilities.IsFullyQualifiedNamed(type, name));
-    _ = scalar;
-    return null;
+    return scalar ? null : $"is a '{TypeNameUtilities.MinimallyQualified(member.Property.Type)}', which a document cannot hold sealed";
   }
 
   private const string I_EVENT = "global::Whizbang.Core.IEvent";

@@ -130,7 +130,7 @@ public class ProtectedQueryAnalyzer : DiagnosticAnalyzer {
         || row.TypeArguments.FirstOrDefault() is not INamedTypeSymbol document
         || model.GetSymbolInfo(node, cancellationToken).Symbol is not IPropertySymbol member
         || ProtectedDataResolver.AttributeOf(document, member, ProtectedDataResolver.PROTECTED_ATTRIBUTE) is not { } attribute
-        || ProtectedDataResolver.StorageOf(attribute) != PLAINTEXT) {
+        || ProtectedDataResolver.StorageOf(attribute) == PLAINTEXT) {
       return null;
     }
     return new SealedMember(TypeNameUtilities.SimpleName(document), member.Name, ProtectedDataResolver.IndexedOf(attribute));
