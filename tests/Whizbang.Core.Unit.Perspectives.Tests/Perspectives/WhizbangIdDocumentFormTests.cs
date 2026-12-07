@@ -174,13 +174,22 @@ public class WhizbangIdDocumentFormTests {
   /// The form is read once for every strongly-typed id a document write serializes, so reading it allocates nothing:
   /// inside a scope that names several schemas, inside one that names one, and outside any (#2518).
   /// </summary>
+  /// <remarks>
+  /// The count is this thread's allocated bytes, so it holds only while nothing but the read runs on the thread. This
+  /// assembly runs with tiered compilation off (its project file): every method on the read path is compiled once,
+  /// fully optimized, by the warm read, and none is promoted mid-loop, which does runtime work on the calling thread
+  /// that was counted against the read under CPU load. The test asserts both: the setting holds, and no method was
+  /// compiled on this thread while a read was counted.
+  /// </remarks>
   [Test]
   public async Task ReadingTheForm_AllocatesNothing_WhateverTheScopeAsync() {
+    await Assert.That(AppContext.TryGetSwitch("System.Runtime.TieredCompilation", out var tiered) && !tiered).IsTrue()
+      .Because("precondition: the project turns tiered compilation off, so no method is promoted while a read is counted");
     var database = $"alloc-{TrackedGuid.New().Value}";
     WhizbangIdDocumentForm.Open(database, "orders");
     WhizbangIdDocumentForm.Open(database, "audit");
 
-    long several, one, unscoped;
+    Reading several, one, unscoped;
     using (WhizbangIdDocumentForm.WritingTo(database, ["orders", "audit"])) {
       several = _allocatedReading(10_000);
     }
@@ -189,26 +198,38 @@ public class WhizbangIdDocumentFormTests {
     }
     unscoped = _allocatedReading(10_000);
 
-    await Assert.That(several).IsEqualTo(0L).Because("the document write path reads the form once per id");
-    await Assert.That(one).IsEqualTo(0L);
-    await Assert.That(unscoped).IsEqualTo(0L);
+    await Assert.That((several.Compiled, one.Compiled, unscoped.Compiled)).IsEqualTo((0L, 0L, 0L))
+      .Because("precondition: nothing was compiled on this thread while a read was counted");
+    await Assert.That(several.Allocated).IsEqualTo(0L).Because("the document write path reads the form once per id");
+    await Assert.That(one.Allocated).IsEqualTo(0L);
+    await Assert.That(unscoped.Allocated).IsEqualTo(0L);
   }
 
-  /// <summary>The bytes this thread allocates reading the form <paramref name="reads"/> times, after one warm read.</summary>
+  /// <summary>The bytes one thread allocated over a counted run of reads, and the methods compiled on it meanwhile.</summary>
+  private readonly record struct Reading(long Allocated, long Compiled);
+
+  /// <summary>
+  /// The bytes this thread allocates reading the form <paramref name="reads"/> times, after one warm read that compiles
+  /// everything the read calls, and the methods compiled on this thread while they were counted.
+  /// </summary>
   /// <remarks>
-  /// Compiled fully optimized once, at entry: a tiered loop of this length is replaced on the stack mid-loop, and that
-  /// compilation runs on this thread, where any type it loads is counted against the read it interrupts.
+  /// Compiled fully optimized once, at entry, whatever the runtime's tiering: a tiered loop of this length is replaced
+  /// on the stack mid-loop, and that compilation runs on this thread.
   /// </remarks>
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-  private static long _allocatedReading(int reads) {
+  private static Reading _allocatedReading(int reads) {
+    // The warm read, and a first call of each counter, so the count covers the reads alone.
     var open = WhizbangIdDocumentForm.WritesUuidString;
+    _ = GC.GetAllocatedBytesForCurrentThread();
+    var compiled = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true);
     var before = GC.GetAllocatedBytesForCurrentThread();
     for (var i = 0; i < reads; i++) {
       open &= WhizbangIdDocumentForm.WritesUuidString;
     }
     var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    compiled = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true) - compiled;
     GC.KeepAlive(open);
-    return allocated;
+    return new Reading(allocated, compiled);
   }
 
   [Test]
