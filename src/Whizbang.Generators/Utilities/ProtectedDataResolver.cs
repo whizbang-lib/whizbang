@@ -91,6 +91,10 @@ internal static class ProtectedDataResolver {
   public static int StorageOf(AttributeData attribute) =>
     attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Storage").Value.Value is int storage ? storage : 0;
 
+  /// <summary>Whether a <c>[Protected]</c> attribute asks for a hashed lookup (<c>Indexed = true</c>).</summary>
+  public static bool IndexedOf(AttributeData attribute) =>
+    attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Indexed").Value.Value is true;
+
   /// <summary>The subject a <c>[Protected]</c> attribute names with <c>Subject</c>, or <see langword="null"/>.</summary>
   public static string? SubjectOf(AttributeData attribute) =>
     attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Subject").Value.Value as string;
@@ -122,7 +126,7 @@ internal static class ProtectedDataResolver {
       subjects.Select(static s => new ProtectedSubjectInfo(s.Property.Name, JsonNameOf(s.Property))).ToArray(),
       protectedMembers.Select(m => new ProtectedMemberInfo(
         m.Property.Name, DataClassOf(m.Attribute), PurposeOf(m.Attribute), SubjectIndexOf(m.Attribute, subjects),
-        StorageOf(m.Attribute))).ToArray(),
+        StorageOf(m.Attribute), IndexedOf(m.Attribute))).ToArray(),
       isDocument);
   }
 
@@ -145,6 +149,6 @@ internal sealed record ProtectedSubjectInfo(string Name, string JsonName);
 
 /// <summary>
 /// One protected member: its CLR name, class, purpose, the index of its subject (-1 when unknown) and its declared
-/// projection storage (the enum's value, 0 for the service default).
+/// projection storage (the enum's value, 0 for the service default), and whether it asks for a hashed lookup.
 /// </summary>
-internal sealed record ProtectedMemberInfo(string Name, string DataClass, string? Purpose, int SubjectIndex, int Storage);
+internal sealed record ProtectedMemberInfo(string Name, string DataClass, string? Purpose, int SubjectIndex, int Storage, bool Indexed);

@@ -132,9 +132,9 @@ public class ProtectedDataGeneratorTests {
 
       public sealed record AccountModel {
         [DataSubjectId] public Guid AccountId { get; init; }
-        [Protected(DataClass.PersonalData, purpose: "Contact")] public string? Email { get; init; }
+        [Protected(DataClass.PersonalData, purpose: "Contact", Indexed = true)] public string? Email { get; init; }
         [Protected(DataClass.PersonalData, Storage = ProtectedStorage.Plaintext)] public string? Nickname { get; init; }
-        [Protected(DataClass.Financial, Storage = ProtectedStorage.Ciphertext)] public int Score { get; init; }
+        [Protected(DataClass.Financial, Storage = ProtectedStorage.Ciphertext, Indexed = true)] public int Score { get; init; }
         public string Region { get; init; } = "";
       }
 
@@ -144,16 +144,16 @@ public class ProtectedDataGeneratorTests {
       """);
 
     await Assert.That(context).Contains(
-      "new global::Whizbang.Core.DataProtection.ProtectedDocumentFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Email\", \"PersonalData\", \"Contact\", 0)");
+      "new global::Whizbang.Core.DataProtection.ProtectedDocumentFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Email\", \"PersonalData\", \"Contact\", 0) { Indexed = true }");
     await Assert.That(context).Contains(
       "new global::Whizbang.Core.DataProtection.ProtectedMember(\"Nickname\", \"PersonalData\", null, 0) { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Plaintext }");
     await Assert.That(context).Contains(
-      "new global::Whizbang.Core.DataProtection.ProtectedMember(\"Score\", \"Financial\", null, 0) { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Ciphertext }");
+      "new global::Whizbang.Core.DataProtection.ProtectedMember(\"Score\", \"Financial\", null, 0) { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Ciphertext, Indexed = true }");
     await Assert.That(context).Contains("].Get = global::Whizbang.Core.DataProtection.ProtectedDocuments.Owned(properties[");
     await Assert.That(context).DoesNotContain("ProtectedMember(\"Region\"");
     await Assert.That(context).DoesNotContain("ProtectedFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Email\"")
       .Because("a model member is stored by the document converter, never the message one");
-    await Assert.That(initializer).Contains("ProtectedTypes.Register(typeof(global::TestApp.AccountModel)");
+    await Assert.That(initializer).Contains("ProtectedTypes.RegisterDocument(typeof(global::TestApp.AccountModel)");
   }
 
   [Test]
@@ -171,7 +171,9 @@ public class ProtectedDataGeneratorTests {
 
     await Assert.That(context).Contains("ProtectedDocumentFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"LastNote\", \"Health\", null, 0)");
     await Assert.That(context).Contains("ProtectedFieldConverter<string>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Note\", \"Health\", null, 0)");
-    await Assert.That(initializer).Contains("ProtectedTypes.Register(typeof(global::TestApp.ChartPerspective.Chart)");
+    await Assert.That(initializer).Contains("ProtectedTypes.RegisterDocument(typeof(global::TestApp.ChartPerspective.Chart)");
+    await Assert.That(initializer).Contains("ProtectedTypes.Register(typeof(global::TestApp.PatientSeen)")
+      .Because("a message registers as a message, never a document");
     await Assert.That(context.Split("ProtectedDocuments.Owned").Length - 1).IsEqualTo(1);
   }
 }

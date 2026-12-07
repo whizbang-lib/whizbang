@@ -21,6 +21,7 @@ namespace Whizbang.Generators.Tests;
 public class ProtectedDataAnalyzerTests {
   private const string HEADER = """
     using System;
+    using System.Collections.Generic;
     using Whizbang.Core;
     using Whizbang.Core.Attributes;
     using Whizbang.Core.ValueObjects;
@@ -178,6 +179,41 @@ public class ProtectedDataAnalyzerTests {
 
     await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["WHIZ149", "WHIZ146"]);
     await Assert.That(diagnostics.Single(d => d.Id == "WHIZ146").GetMessage(CultureInfo.InvariantCulture)).Contains("Memo");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AProtectedModelMember_ThatIsPromotedOrNotAScalar_ReportsWHIZ153Async() {
+    var diagnostics = await _diagnosticsAsync("""
+      public sealed record Opened([property: StreamId] Guid Id) : IEvent;
+      public sealed record Address(string Street);
+      public enum Tier { Basic, Gold }
+      public sealed record Profile {
+        [DataSubjectId] public Guid OwnerId { get; init; }
+        [Protected(DataClass.PersonalData), Whizbang.Core.Perspectives.PhysicalField] public string? Promoted { get; init; }
+        [Protected(DataClass.PersonalData)] public Address? Home { get; init; }
+        [Protected(DataClass.PersonalData)] public List<string>? Aliases { get; init; }
+        [Protected(DataClass.PersonalData)] public Tier Level { get; init; }
+        [Protected(DataClass.PersonalData)] public string? Name { get; init; }
+        [Protected(DataClass.PersonalData)] public DateTime? Born { get; init; }
+        [Protected(DataClass.Financial)] public decimal Balance { get; init; }
+        [Protected(DataClass.Financial)] public Guid Account { get; init; }
+      }
+      public sealed class ProfilePerspective : Whizbang.Core.Perspectives.IPerspectiveFor<Profile, Opened> {
+        public Profile Apply(Profile current, Opened @event) => current;
+      }
+      public sealed class NotAModel {
+        [DataSubjectId] public Guid OwnerId { get; init; }
+        [Protected(DataClass.PersonalData)] public List<string>? Ignored { get; init; }
+      }
+      """);
+
+    var found = diagnostics.Where(d => d.Id == "WHIZ153").Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
+    await Assert.That(found.Length).IsEqualTo(4);
+    await Assert.That(found).Contains(m => m.Contains("'Promoted'") && m.Contains("[PhysicalField]"));
+    await Assert.That(found).Contains(m => m.Contains("'Home'"));
+    await Assert.That(found).Contains(m => m.Contains("'Aliases'"));
+    await Assert.That(found).Contains(m => m.Contains("'Level'"));
   }
 
   [Test]

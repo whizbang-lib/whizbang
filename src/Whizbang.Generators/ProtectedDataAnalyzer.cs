@@ -96,7 +96,7 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
   /// <tests>tests/Whizbang.Generators.Tests/ProtectedDataAnalyzerTests.cs:AProtectedMemberOutsideACommandOrEvent_ReportsWHIZ147Async</tests>
   public static readonly DiagnosticDescriptor ProtectedOutsideMessage = new(
     id: "WHIZ147",
-    title: "Protected member outside a command or event",
+    title: "Protected member outside a command, event or perspective model",
     messageFormat: "'{0}' is [Protected] on '{1}', which is not a command, an event or a perspective model. Protected "
       + "members are encrypted on those: move the value onto one, or mark the member that holds it there.",
     category: CATEGORY,
@@ -118,9 +118,56 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
     isEnabledByDefault: true,
     description: "Subject keys and the stored erasure locator are keyed by a UUID.");
 
+  /// <summary>
+  /// WHIZ153: Error. A <c>[Protected]</c> member of a perspective model cannot be stored sealed in its document: it is
+  /// promoted to a column (<c>[PhysicalField]</c>, <c>[VectorField]</c>), or its type is not a scalar a document holds sealed.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz153</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ProtectedDataAnalyzerTests.cs:AProtectedModelMember_ThatIsPromotedOrNotAScalar_ReportsWHIZ153Async</tests>
+  public static readonly DiagnosticDescriptor UnstorableProtectedMember = new(
+    id: "WHIZ153",
+    title: "Protected model member cannot be stored sealed",
+    messageFormat: "Protected member '{0}' of perspective model '{1}' {2}. A protected model member is a scalar stored in the "
+      + "document (a string, a number, a Boolean, a Guid, a date or a time), where the pipeline seals it.",
+    category: CATEGORY,
+    defaultSeverity: DiagnosticSeverity.Error,
+    isEnabledByDefault: true,
+    description: "A promoted column is written from the model's value directly and an object is not one sealed value, so "
+      + "either would put the protected value where the sealing converter does not reach.",
+    customTags: WellKnownDiagnosticTags.CompilationEnd);
+
   /// <inheritdoc />
   public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-    [ProtectedWithoutSubject, ProtectedSubjectId, ProtectedIdentifier, AmbiguousSubject, ProtectedOutsideMessage, SubjectIdType];
+    [ProtectedWithoutSubject, ProtectedSubjectId, ProtectedIdentifier, AmbiguousSubject, ProtectedOutsideMessage, SubjectIdType,
+      UnstorableProtectedMember];
+
+  private static readonly string[] _promotingAttributes = [
+    "global::Whizbang.Core.Perspectives.PhysicalFieldAttribute",
+    "global::Whizbang.Core.Perspectives.VectorFieldAttribute",
+  ];
+
+  private static readonly string[] _sealableTypes = [
+    "global::System.Guid", "global::System.DateTime", "global::System.DateTimeOffset", "global::System.DateOnly",
+    "global::System.TimeOnly", "global::System.TimeSpan",
+  ];
+
+  // What stops a model's protected member being stored sealed, or null when nothing does.
+  private static string? _unstorable(INamedTypeSymbol model, ProtectedDataResolver.Attributed member) {
+    foreach (var promoting in _promotingAttributes) {
+      if (ProtectedDataResolver.AttributeOf(model, member.Property, promoting) is { } marked) {
+        _ = marked;
+      }
+    }
+    var type = member.Property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+      ? nullable.TypeArguments[0]
+      : member.Property.Type;
+    var scalar = type.SpecialType is SpecialType.System_String or SpecialType.System_Boolean or SpecialType.System_Byte
+      or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Single
+      or SpecialType.System_Double or SpecialType.System_Decimal
+      || System.Array.Exists(_sealableTypes, name => TypeNameUtilities.IsFullyQualifiedNamed(type, name));
+    _ = scalar;
+    return null;
+  }
 
   private const string I_EVENT = "global::Whizbang.Core.IEvent";
   private const string I_COMMAND = "global::Whizbang.Core.ICommand";
@@ -139,6 +186,12 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
         foreach (var (type, declared) in pending) {
           if (models.ContainsKey(type)) {
             _analyzeSubjects(end.ReportDiagnostic, type, declared);
+            foreach (var member in declared) {
+              if (_unstorable(type, member) is { } reason) {
+                end.ReportDiagnostic(Diagnostic.Create(UnstorableProtectedMember, _location(member), member.Property.Name,
+                  TypeNameUtilities.SimpleName(type), reason));
+              }
+            }
             continue;
           }
           foreach (var member in declared) {
