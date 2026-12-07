@@ -1,10 +1,10 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 932_AClosedRunOfAnArchivedStreamIsArmedInItsTenant.sql (#2864): wh_scan_closed_saga_runs goes back to its
+-- The reverse of 933_AClosedRunOfAnArchivedStreamIsArmedInItsTenant.sql (#2864): wh_scan_closed_saga_runs goes back to its
 -- 904 definition, which names a run whose closing event is not in the hot store with no tenant. Nothing was written.
 
--- ── wh_scan_closed_saga_runs: its last word before 932 (904), whole ──
+-- ── wh_scan_closed_saga_runs: its last word before 933 (904), whole ──
 SELECT __SCHEMA__.drop_all_overloads('wh_scan_closed_saga_runs');
 
 -- <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>

@@ -1,16 +1,16 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration: 933_ALedgerRowCoversEveryWindowItDivergedIn.down.sql
--- Restores wh_integrity_stamp_repair_windows to its last word before 933 (097) and wh_integrity_prove_recheck_window to
--- its last word before 933 (907), then drops the window digest columns 933 added. A row keeps the window it has.
+-- Down migration: 934_ALedgerRowCoversEveryWindowItDivergedIn.down.sql
+-- Restores wh_integrity_stamp_repair_windows to its last word before 934 (097) and wh_integrity_prove_recheck_window to
+-- its last word before 934 (907), then drops the window digest columns 934 added. A row keeps the window it has.
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
--- The digest stamp 933 added goes; 097's six-argument stamp takes its place again.
+-- The digest stamp 934 added goes; 097's six-argument stamp takes its place again.
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_window_digests');
 
--- wh_integrity_stamp_repair_windows: its last word before 933 (097).
+-- wh_integrity_stamp_repair_windows: its last word before 934 (097).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_windows');
 -- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:Stamp_ABucketThatDivergesInTwoWindows_KeepsOneWindowCoveringBothAsync</tests>
@@ -43,7 +43,7 @@ $$;
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_stamp_repair_windows IS
 'Persists the compared [from, until] origin-sequence window onto the keyed ledger rows: the dispatch context the paced repair drain sends with, without the in-flight manifest.';
 
--- wh_integrity_prove_recheck_window: its last word before 933 (907).
+-- wh_integrity_prove_recheck_window: its last word before 934 (907).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_prove_recheck_window');
 
 -- What one stream-level re-check answer proves of the origin's per-stream ledger rows (#2815). Answers one row per row it
@@ -127,7 +127,7 @@ $$;
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(UUID, BIGINT, BIGINT, TEXT[], TEXT[], UUID[], TEXT[], UUID, UUID, UUID[], UUID[]) IS
 '907 (#2815): of the origin''s per-stream ledger rows whose window starts inside a re-check answer''s slice, removes as healed the rows the slice proves over their whole window and moves the window start of the rest it proves to the slice''s end; a row is proven by a bucket that matched in the slice, or, inside a page with stated bounds, by not being named when it is a deficit or this service holds nothing of its stream.';
 
--- RECLAIM: not required: the two columns are 8-byte nullable values set only on rows a comparison stamped after 933,
+-- RECLAIM: not required: the two columns are 8-byte nullable values set only on rows a comparison stamped after 934,
 --          and the ledger is capped (090), so the dropped bytes are bounded by the cap.
 ALTER TABLE __SCHEMA__.wh_integrity_ledger
   DROP COLUMN IF EXISTS window_lo,

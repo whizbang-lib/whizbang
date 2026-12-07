@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
@@ -318,6 +319,135 @@ public class TransportConsumerWorkerUnstorableMessageTests {
   }
 
   // ==========================================================================================
+  // #2871: a message the inbox store refuses is dead-lettered; the delivery's other messages are stored
+  // ==========================================================================================
+
+  [Test]
+  public async Task StoreRefusesOneMessage_ItIsDeadLetteredAndTheRestStored_TheBatchSucceedsAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var bad = _probeEnvelope("refused-by-the-store");
+    var good = _probeEnvelope("fine");
+    var other = _probeEnvelope("also-fine");
+    var coordinator = new NoOpWorkCoordinator { RefusesRow = m => m.MessageId == bad.MessageId.Value };
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp);
+    var probeType = EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+
+    await transport.DeliverBatchAsync([
+      new TransportMessage(good, probeType), new TransportMessage(bad, probeType), new TransportMessage(other, probeType)]);
+
+    await Assert.That(coordinator.StoredMessages.Select(m => m.MessageId))
+      .IsEquivalentTo([good.MessageId.Value, other.MessageId.Value], CollectionOrdering.Matching)
+      .Because("one message the store refuses must not send the whole delivery back to the transport");
+    await Assert.That(coordinator.DeadLetterImports.Count).IsEqualTo(1);
+    var custody = coordinator.DeadLetterImports[0];
+    await Assert.That(custody.MessageId).IsEqualTo(bad.MessageId.Value);
+    await Assert.That(custody.BrokerReason).IsEqualTo(nameof(MessageFailureReason.InboxStoreFailed));
+    await Assert.That(custody.BrokerDescription).Contains("22001");
+    await Assert.That(custody.BrokerDescription).Contains("value too long");
+    await Assert.That(custody.EnvelopeJson).Contains("refused-by-the-store")
+      .Because("the body is kept, so recovery can store the message once the cause is fixed");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task StoreRefusesOneMessage_WithPoisonDetection_ItIsDeadLetteredAndTheRestStoredAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var bad = _probeEnvelope("refused-by-the-store");
+    var good = _probeEnvelope("fine");
+    var coordinator = new NoOpWorkCoordinator { RefusesRow = m => m.MessageId == bad.MessageId.Value };
+    await using var sp = _provider(coordinator, options, s => s.AddSingleton<IPoisonMessageDetector>(new PoisonMessageDetector(
+      Options.Create(new PoisonMessageOptions { Enabled = true }),
+      NullLogger<PoisonMessageDetector>.Instance,
+      new System.Diagnostics.Metrics.Meter("Whizbang.Core.Tests.InboxStoreRefusal"))));
+    var (worker, transport) = await _startAsync(sp);
+    var probeType = EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+
+    await transport.DeliverBatchAsync([new TransportMessage(bad, probeType), new TransportMessage(good, probeType)]);
+
+    await Assert.That(coordinator.StoredMessages.Select(m => m.MessageId)).IsEquivalentTo([good.MessageId.Value]);
+    await Assert.That(coordinator.DeadLetterImports.Select(d => d.MessageId)).IsEquivalentTo([bad.MessageId.Value]);
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task StoreRefusesAMessageWithNoSqlState_ItIsDeadLetteredNamingNone_AndCountedAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var bad = _probeEnvelope("no-stream");
+    var probeType = EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+    // A refusal raised before any SQL runs (the storage-time empty stream id guard) carries no SQLSTATE.
+    var coordinator = new NoOpWorkCoordinator {
+      FailNextInboxStore = new EmptyStreamIdException(bad.MessageId.Value, probeType),
+    };
+    var metrics = new TransportMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider()
+        .GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp, metrics: metrics);
+
+    await transport.DeliverBatchAsync([new TransportMessage(bad, probeType)]);
+
+    await Assert.That(coordinator.DeadLetterImports.Select(d => d.MessageId)).IsEquivalentTo([bad.MessageId.Value]);
+    var custody = coordinator.DeadLetterImports[0];
+    await Assert.That(custody.BrokerReason).IsEqualTo(nameof(MessageFailureReason.InboxStoreFailed));
+    await Assert.That(custody.BrokerDescription).Contains("SQLSTATE none")
+      .Because("a refusal with no SQLSTATE says so rather than leaving the field empty");
+    await Assert.That(custody.BrokerDescription).Contains(nameof(EmptyStreamIdException));
+    await Assert.That(metrics.InboxMessagesFailed.Total).IsEqualTo(1L)
+      .Because("each refused message is counted as a failed inbox message");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task AStoredDelivery_IsStoredInOneCall_AsBeforeAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var coordinator = new NoOpWorkCoordinator { RefusesRow = _ => false };
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp);
+    var probeType = EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+
+    await transport.DeliverBatchAsync([
+      new TransportMessage(_probeEnvelope("a"), probeType), new TransportMessage(_probeEnvelope("b"), probeType)]);
+
+    await Assert.That(coordinator.StoreInboxAttemptSizes).IsEquivalentTo([2])
+      .Because("the success path is unchanged: one store call for the delivery, nothing split or re-checked");
+    await Assert.That(coordinator.DeadLetterImports).IsEmpty();
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task StoreRefusesAMessageAndCustodyIsUnavailable_TheBatchFailsAfterStoringTheRestAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var bad = _probeEnvelope("refused-by-the-store");
+    var good = _probeEnvelope("fine");
+    var coordinator = new NoOpWorkCoordinator {
+      RefusesRow = m => m.MessageId == bad.MessageId.Value,
+      RefuseDeadLetterImports = true,
+    };
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp);
+    var probeType = EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+
+    Exception? reported = null;
+    try {
+      await transport.DeliverBatchAsync([new TransportMessage(bad, probeType), new TransportMessage(good, probeType)]);
+    } catch (TransportBatchFailedException ex) {
+      reported = ex;
+    }
+
+    await Assert.That(coordinator.StoredMessages.Select(m => m.MessageId)).IsEquivalentTo([good.MessageId.Value]);
+    await Assert.That(reported).IsNotNull()
+      .Because("a refused message with neither a row nor custody is never reported to the transport as handled");
+    await Assert.That(reported!.InnerException!.Message).Contains(bad.MessageId.Value.ToString());
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  // ==========================================================================================
   // Helpers
   // ==========================================================================================
 
@@ -408,7 +538,8 @@ public class TransportConsumerWorkerUnstorableMessageTests {
   }
 
   private static async Task<(TransportConsumerWorker Worker, BatchTransport Transport)> _startAsync(
-      IServiceProvider sp, ILogger<TransportConsumerWorker>? logger = null, DeadLetterLoggingOptions? deadLetterLogging = null) {
+      IServiceProvider sp, ILogger<TransportConsumerWorker>? logger = null, DeadLetterLoggingOptions? deadLetterLogging = null,
+      TransportMetrics? metrics = null) {
     var transport = new BatchTransport();
     var options = new TransportConsumerOptions();
     options.Destinations.Add(new TransportDestination(TOPIC, SUBSCRIPTION));
@@ -419,7 +550,7 @@ public class TransportConsumerWorkerUnstorableMessageTests {
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       jsonOptions: new JsonSerializerOptions(),
       orderedProcessor: new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance, parallelizeStreams: false),
-      metrics: null,
+      metrics: metrics,
       logger: logger ?? NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
       routingOptions: Options.Create(new RoutingOptions()),

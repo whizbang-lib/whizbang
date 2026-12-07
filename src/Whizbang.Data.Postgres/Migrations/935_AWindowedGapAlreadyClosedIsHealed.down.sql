@@ -1,86 +1,14 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 934_AWindowedGapAlreadyClosedIsHealed.sql
--- Date: 2026-12-05
--- Description: A windowed ledger row whose gap has already closed is healed instead of being marked, and a named missing
---              event marks only a row whose window is one comparison's (#2861).
---
---              798 folds a row again before an answer that brought nothing marks it, and heals it when this service's
---              stored digest equals the origin digest the row recorded. It skipped a row with a window, because the
---              stored digest is of the whole stream and the row recorded the digest of its window. Such a row whose
---              gap had closed (ordinary delivery, or a checkpoint that overtook data in transit) was marked unhealable,
---              and pinned the origin's seal.
---
---              1. _wh_integrity_window_matches_origin (new): whether this service's fold of one stream bucket over a
---                 window of the origin's sequences equals the origin's digest of that window. It is the comparison's
---                 own fold (wh_compute_stream_digests_window_streams, 924, with the eligibility rule version 2 and the
---                 slot rule), counted with no settle wait, so an event stored by the time of the call counts.
---              2. wh_integrity_record_bundle_answer_with_heals: 798's, copied whole with the delta. Before a row is
---                 marked, a per-stream row with a window whose origin digest is known (window_lo, 933) is folded again
---                 over its window, and removed as healed when the fold equals it. A row whose window joins several
---                 comparisons has no known digest and is not folded: an answer that covers all of it and brings nothing
---                 marks it, as before. And an answer that carried the row's named missing event (#2103) marks the row
---                 only when its window is one comparison's (no window, or a known window digest): the event names what
---                 one comparison found missing, not what a joined window is missing.
---              3. wh_integrity_mark_unhealable_covered_batch: 357's, copied whole with the same named-event delta, for
---                 the reconcile's mark.
---
---              Every caller keeps its signature and result, so a release still running during a rolling deploy reaches
---              the corrected rules through the calls it already makes.
---
---              Cost: the fold runs only for a per-stream row with a known window digest, of a bucket the bundle carried
---              whole with every event present, before the row would be marked: one read of the stream's events in the
---              window through the store's (stream_id, version) index.
---
--- Reversal: reversible (the down file restores 798's and 357's definitions and drops the helper; rows already healed stay
---           healed, and a later comparison reports any that diverge again)
--- Dependencies: 357 (_wh_integrity_answer_covers, wh_integrity_mark_unhealable_covered_batch, copied with the delta above),
---               798 (wh_integrity_record_bundle_answer_with_heals, copied with the delta above,
---               _wh_integrity_local_matches_origin), 924 (wh_compute_stream_digests_window_streams), 933 (window_lo,
---               window_hi)
--- Objects: _wh_integrity_window_matches_origin, wh_integrity_record_bundle_answer_with_heals,
---          wh_integrity_mark_unhealable_covered_batch
+-- Down migration: 935_AWindowedGapAlreadyClosedIsHealed.down.sql
+-- Restores wh_integrity_record_bundle_answer_with_heals to its last word before 935 (798) and
+-- wh_integrity_mark_unhealable_covered_batch to its last word before 935 (357), and drops the helper 935 added. Rows
+-- already healed stay healed.
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
--- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- _wh_integrity_window_matches_origin: this service's fold of a bucket over a window against the origin's (#2861).
-SELECT __SCHEMA__.drop_all_overloads('_wh_integrity_window_matches_origin');
-
--- Whether this service's fold of the stream bucket (p_tenant_scope, p_event_type, p_stream_id) over the origin's
--- sequences [p_window_from, p_window_until) equals the origin digest given. An origin digest of zero records no event
--- and matches nothing, and a bucket of which this service holds nothing in the window matches nothing. The fold is the
--- comparison's own (924), with no settle wait.
--- <docs>resilience/stream-integrity#a-windowed-gap-already-closed-is-healed</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:WindowMatchesOrigin_IsTheComparisonsFoldOfTheWindow_AndZeroMatchesNothingAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._wh_integrity_window_matches_origin(
-  p_origin_service_id UUID,
-  p_tenant_scope      TEXT,
-  p_event_type        TEXT,
-  p_stream_id         UUID,
-  p_window_from       BIGINT,
-  p_window_until      BIGINT,
-  p_origin_lo         BIGINT,
-  p_origin_hi         BIGINT
-) RETURNS BOOLEAN
-LANGUAGE sql STABLE
-AS $$
-  SELECT NOT (p_origin_lo = 0 AND p_origin_hi = 0)
-     AND COALESCE((
-       SELECT bool_and(f.digest_lo = p_origin_lo AND f.digest_hi = p_origin_hi)
-       FROM __SCHEMA__.wh_compute_stream_digests_window_streams(
-              p_origin_service_id, ARRAY[p_event_type], p_window_from, p_window_until, ARRAY[p_stream_id],
-              'infinity'::timestamptz, 0) f
-       WHERE f.tenant = p_tenant_scope AND f.event_type = p_event_type), false);
-$$;
-
-COMMENT ON FUNCTION __SCHEMA__._wh_integrity_window_matches_origin(UUID, TEXT, TEXT, UUID, BIGINT, BIGINT, BIGINT, BIGINT) IS
-'934 (#2861): whether this service''s fold of one stream bucket over the origin''s sequences [p_window_from, p_window_until) (the comparison''s own fold, 924, with no settle wait) equals the origin digest given; a zero origin digest, or a bucket held nowhere in the window, matches nothing. Reads only.';
-
--- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- wh_integrity_record_bundle_answer_with_heals: 798's, copied whole with the 934 delta (a windowed gap already closed is
--- healed; a named missing event marks only a row whose window is one comparison's).
+-- wh_integrity_record_bundle_answer_with_heals: its last word before 935 (798).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_bundle_answer_with_heals');
 
 -- What a committed redelivery bundle answered, judged when its children commit. Per (stream, tenant, type) bucket:
@@ -171,13 +99,6 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_bundle_answer_with_hea
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:RecordBundleAnswer_ARowAlreadyMarked_IsHealedWhenItsFoldMatches_WithoutClosingItTwiceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:RecordBundleAnswer_ARowWithAWindow_IsNotHealedByTheWholeHistoryFoldAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:RecordBundleAnswer_ABucketTheAnswerBroughtAnEventFor_IsNotHealedAtCommitAsync</tests>
--- <docs>resilience/stream-integrity#a-windowed-gap-already-closed-is-healed</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_AWindowedRowWhoseGapAlreadyClosed_IsHealedNotMarkedAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_AWindowedRowWhoseWindowFoldDiffers_IsStillMarkedAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_ARowWhoseWindowJoinsTwoComparisons_IsNotFoldedByEitherDigestAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_TheNamedMissingEventOfOneComparison_DoesNotMarkARowWhoseWindowJoinsTwoAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_TheNamedMissingEventOfARowWithOneComparisonsWindow_StillMarksItAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:RecordBundleAnswer_ARedeliveryOfOneWindowsStoredSlice_DoesNotMarkABucketThatDivergedInTwoAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_record_bundle_answer_with_heals(
   p_origin_service_id UUID,
   p_event_ids         UUID[],
@@ -470,9 +391,7 @@ BEGIN
   -- transit), and marking it would leave it open for good. Only buckets the bundle carried whole with every event present
   -- are folded, and a type lane only when every event of its (tenant, type) in the bundle was present, or when the
   -- completed whole-type answer settles it; a row with a window recorded the digest of its window, which this fold does
-  -- not measure. Found by primary key, as the rows above. 934 (#2861): a per-stream row with a window whose origin digest
-  -- is known (933) is folded over its window instead, and healed the same way when that fold equals it; a row whose
-  -- window digest is not known (its window joins several comparisons) is not folded.
+  -- not measure. Found by primary key, as the rows above.
   SELECT array_agg(c.tenant_scope), array_agg(c.event_type), array_agg(c.stream_id)
   INTO v_heal_tenants, v_heal_types, v_heal_streams
   FROM (
@@ -496,14 +415,9 @@ BEGIN
     JOIN __SCHEMA__.wh_integrity_ledger l
       ON l.origin_service_id = p_origin_service_id
      AND l.tenant_scope = k.tenant AND l.event_type = k.etype AND l.stream_id = k.sid
-    WHERE CASE WHEN l.window_from IS NULL OR l.window_until IS NULL
-               THEN __SCHEMA__._wh_integrity_local_matches_origin(
-                      p_origin_service_id, l.tenant_scope, l.event_type, l.stream_id, l.origin_lo, l.origin_hi)
-               WHEN l.stream_id <> __EMPTY_UUID__::uuid AND l.window_lo IS NOT NULL AND l.window_hi IS NOT NULL
-               THEN __SCHEMA__._wh_integrity_window_matches_origin(
-                      p_origin_service_id, l.tenant_scope, l.event_type, l.stream_id, l.window_from, l.window_until,
-                      l.window_lo, l.window_hi)
-               ELSE false END
+    WHERE (l.window_from IS NULL OR l.window_until IS NULL)
+      AND __SCHEMA__._wh_integrity_local_matches_origin(
+            p_origin_service_id, l.tenant_scope, l.event_type, l.stream_id, l.origin_lo, l.origin_hi)
   ) c;
 
   -- Only when a row was found: the rows are locked in primary key order first, as above, and removed as healed.
@@ -556,15 +470,9 @@ BEGIN
            OR (v_complete AND t.sid = __EMPTY_UUID__::uuid
                AND __SCHEMA__._wh_integrity_answer_covers(v_p_known, v_p_from, v_p_to,
                                                           l.window_from, l.window_until, l.missing_event_id, NULL))
-           -- 934 (#2861): the named missing event counts only for a row whose window is one comparison's.
            OR (NOT (v_complete AND t.sid = __EMPTY_UUID__::uuid)
                AND __SCHEMA__._wh_integrity_answer_covers(p_answer_window_known, p_answer_from, p_answer_to,
-                                                          l.window_from, l.window_until,
-                                                          CASE WHEN l.stream_id = __EMPTY_UUID__::uuid
-                                                                 OR l.window_from IS NULL OR l.window_until IS NULL
-                                                                 OR l.window_lo IS NOT NULL
-                                                               THEN l.missing_event_id END,
-                                                          p_event_ids)))
+                                                          l.window_from, l.window_until, l.missing_event_id, p_event_ids)))
     RETURNING l.tenant_scope AS tenant, l.event_type AS etype, l.stream_id AS sid, t.reason
   )
   SELECT o.sid, o.tenant, o.etype, o.present, o.absent, o.refused, o.adoptable, o.reason, o.cured_open
@@ -592,15 +500,12 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_bundle_answer_with_heals(UUID, UUID[], BIGINT[], TIMESTAMPTZ, BOOLEAN, BIGINT, BIGINT, UUID[], BOOLEAN, UUID, INTEGER, INTEGER, BOOLEAN) IS
-'934 (#2861): a per-stream row with a window whose origin digest is known (window_lo, 933) is folded over its window before it is marked, and removed as healed when that fold equals it; a row whose window joins several comparisons is not folded; the row''s named missing event counts toward the mark only when its window is one comparison''s. 798 (#2699): before a row compared over the whole history is marked, this service''s stored digest of its bucket (the stream, or every stream of the type for a type lane) is folded again, and a row whose fold equals the origin digest it recorded is removed as healed instead (healed: true when it was still open, false when a mark had already closed it); only a bucket the bundle carried whole with every event present, or a type lane a completed whole-type answer settles, is folded. 530 (#2340, #2341): a bundle that names its answer (p_answer_id, p_bundle_index, and on the last bundle p_bundle_count) is judged with the rest of the answer, whatever order its bundles commit in: a bundle of an answer to named streams (p_answers_whole_type false) neither answers nor marks a type lane; a bundle of a whole-type answer is recorded in wh_integrity_answer_progress, answers its type lanes at once only when it brought something, and the bundle that completes the count answers every type lane of the answer no bundle answered and marks those the union of the answer''s windows covered, that were awaiting it and that its last bundle did not carry in part. A bundle that names no answer is judged as 431 judged it. 431 (#2311): a bundle that says more of its answer follows (p_answer_continues) and changed nothing neither answers nor marks the type lanes it carried, which keep waiting for the rest of the answer; only the answer''s last bundle marks a type lane, and a bundle that brought something answers it, so a later bundle of the answer cannot mark it. 410 (#2149): a stream named in p_partial_streams (carried by the bundle only in part) is answered but never marked unchanged, and the type lane of a (tenant, type) with such a stream in the bundle is not marked. 383 (#2211): a bundle that changed nothing and says its answered window also marks the type lane of each (tenant, type) it carried whose whole-type request was awaiting the answer, when that window covered the one the request asked for (stamped by wh_integrity_mark_answer_pending), and returns it with zero counts, so a whole-type request whose answer brings nothing new is not granted again. 369: the bundle''s children are gathered into arrays by one statement, with no temporary table, so a call on a freshly reset pooled connection writes nothing to the system catalog. 357 (#2143): a bucket of a bundle that changed nothing is marked unhealable only when the answer covered its deficit: the answered window (p_answer_from exclusive, p_answer_to inclusive) includes the row''s compared window, or the bundle carried the row''s named missing event; p_answer_window_known false (an origin or caller that does not say) marks as before. Other buckets are answered and stay repairable. 333 (#2093): the covered ledger rows are found by primary key (no ledger scan), and a row already answered with no answer pending is not rewritten. 320 (#2029, #2033): records a committed redelivery bundle''s answer when its children commit. Per bucket: the events present in the event store, absent (the bundle stores them), refused as truncated (252) and adoptable; the covered ledger rows and their type lane stop waiting (answered); and every refused bucket is marked unhealable, returned with the reason so each is reported once.';
+'798 (#2699): before a row compared over the whole history is marked, this service''s stored digest of its bucket (the stream, or every stream of the type for a type lane) is folded again, and a row whose fold equals the origin digest it recorded is removed as healed instead (healed: true when it was still open, false when a mark had already closed it); only a bucket the bundle carried whole with every event present, or a type lane a completed whole-type answer settles, is folded. 530 (#2340, #2341): a bundle that names its answer (p_answer_id, p_bundle_index, and on the last bundle p_bundle_count) is judged with the rest of the answer, whatever order its bundles commit in: a bundle of an answer to named streams (p_answers_whole_type false) neither answers nor marks a type lane; a bundle of a whole-type answer is recorded in wh_integrity_answer_progress, answers its type lanes at once only when it brought something, and the bundle that completes the count answers every type lane of the answer no bundle answered and marks those the union of the answer''s windows covered, that were awaiting it and that its last bundle did not carry in part. A bundle that names no answer is judged as 431 judged it. 431 (#2311): a bundle that says more of its answer follows (p_answer_continues) and changed nothing neither answers nor marks the type lanes it carried, which keep waiting for the rest of the answer; only the answer''s last bundle marks a type lane, and a bundle that brought something answers it, so a later bundle of the answer cannot mark it. 410 (#2149): a stream named in p_partial_streams (carried by the bundle only in part) is answered but never marked unchanged, and the type lane of a (tenant, type) with such a stream in the bundle is not marked. 383 (#2211): a bundle that changed nothing and says its answered window also marks the type lane of each (tenant, type) it carried whose whole-type request was awaiting the answer, when that window covered the one the request asked for (stamped by wh_integrity_mark_answer_pending), and returns it with zero counts, so a whole-type request whose answer brings nothing new is not granted again. 369: the bundle''s children are gathered into arrays by one statement, with no temporary table, so a call on a freshly reset pooled connection writes nothing to the system catalog. 357 (#2143): a bucket of a bundle that changed nothing is marked unhealable only when the answer covered its deficit: the answered window (p_answer_from exclusive, p_answer_to inclusive) includes the row''s compared window, or the bundle carried the row''s named missing event; p_answer_window_known false (an origin or caller that does not say) marks as before. Other buckets are answered and stay repairable. 333 (#2093): the covered ledger rows are found by primary key (no ledger scan), and a row already answered with no answer pending is not rewritten. 320 (#2029, #2033): records a committed redelivery bundle''s answer when its children commit. Per bucket: the events present in the event store, absent (the bundle stores them), refused as truncated (252) and adoptable; the covered ledger rows and their type lane stop waiting (answered); and every refused bucket is marked unhealable, returned with the reason so each is reported once.';
 
--- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- wh_integrity_mark_unhealable_covered_batch: 357's, copied whole with the 934 delta (a named missing event marks only a
--- row whose window is one comparison's).
+-- wh_integrity_mark_unhealable_covered_batch: its last word before 935 (357).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_mark_unhealable_covered_batch');
 -- <docs>resilience/stream-integrity#an-answer-marks-only-what-it-covered</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerCoverageSqlTests.cs:MarkUnhealable_WithAWindow_MarksOnlyTheRowsTheAnswerCoveredAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_TheNamedMissingEventOfOneComparison_DoesNotMarkARowWhoseWindowJoinsTwoAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_mark_unhealable_covered_batch(
   p_origin_service_id UUID,
   p_tenant_scopes     TEXT[],
@@ -627,17 +532,13 @@ BEGIN
     AND l.event_type = k.etype
     AND l.stream_id = k.sid
     AND l.unhealable_at IS NULL
-    -- 934 (#2861): the named missing event counts only for a row whose window is one comparison's.
     AND __SCHEMA__._wh_integrity_answer_covers(true, p_answer_from, p_answer_to,
-                                               l.window_from, l.window_until,
-                                               CASE WHEN l.stream_id = __EMPTY_UUID__::uuid
-                                                      OR l.window_from IS NULL OR l.window_until IS NULL
-                                                      OR l.window_lo IS NOT NULL
-                                                    THEN l.missing_event_id END,
-                                               p_event_ids)
+                                               l.window_from, l.window_until, l.missing_event_id, p_event_ids)
   RETURNING l.tenant_scope, l.event_type, l.stream_id;
 END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_mark_unhealable_covered_batch(UUID, TEXT[], TEXT[], UUID[], TIMESTAMPTZ, BIGINT, BIGINT, UUID[]) IS
-'934 (#2861): the row''s named missing event counts toward the mark only when its window is one comparison''s (no window, or a known window digest). 357 (#2143): wh_integrity_mark_unhealable_batch for an answer whose window is known: marks only the tracked rows whose deficit the answer covered (_wh_integrity_answer_covers) and returns the rows this call marked, so each is reported once.';
+'357 (#2143): wh_integrity_mark_unhealable_batch for an answer whose window is known: marks only the tracked rows whose deficit the answer covered (_wh_integrity_answer_covers) and returns the rows this call marked, so each is reported once.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_integrity_window_matches_origin');

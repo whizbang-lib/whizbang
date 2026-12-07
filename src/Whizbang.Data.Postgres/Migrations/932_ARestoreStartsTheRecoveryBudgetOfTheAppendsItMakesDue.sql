@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 931_ARestoreStartsTheRecoveryBudgetOfTheAppendsItMakesDue.sql
+-- Migration: 932_ARestoreStartsTheRecoveryBudgetOfTheAppendsItMakesDue.sql
 -- Date: 2026-12-05
 -- Description: A restore that makes a waiting append's dead letter due starts its recovery budget again, and a waiting
 --              append an earlier version held because its budget was spent before its restore is made due again, once
@@ -62,7 +62,7 @@
 --              after attempts against the restored stream. Its operator hold endpoint holds a row without recording the
 --              operator; such a row, with attempts spent, can be revived once.
 --
---              Number 931: 930 is the highest on develop.
+--              Number 932: 930 is the highest on develop.
 --
 -- Dependencies: 900 (last word of _wh_complete_archive_restore; failure_count; wh_hold_looping_restore_requests),
 --               271 (wh_archive_restore_requests), 260 (wh_stream_lifecycle), 120 (wh_dead_letters_source_lookup_idx),
@@ -83,19 +83,19 @@ ALTER TABLE __SCHEMA__.wh_dead_letters ADD COLUMN IF NOT EXISTS held_by_operator
 ALTER TABLE __SCHEMA__.wh_stream_lifecycle ADD COLUMN IF NOT EXISTS restored_at TIMESTAMPTZ NULL;
 
 COMMENT ON COLUMN __SCHEMA__.wh_dead_letters.held_by_operator IS
-  '931 (#2860): an operator held this dead letter for review (the hold endpoint); nothing automatic makes it due again.';
+  '932 (#2860): an operator held this dead letter for review (the hold endpoint); nothing automatic makes it due again.';
 COMMENT ON COLUMN __SCHEMA__.wh_stream_lifecycle.restored_at IS
-  '931 (#2860): when the stream was last restored from its archive (_wh_complete_archive_restore); null for a stream '
-  'never restored, or restored by a version before 931.';
+  '932 (#2860): when the stream was last restored from its archive (_wh_complete_archive_restore); null for a stream '
+  'never restored, or restored by a version before 932.';
 
--- ── _wh_complete_archive_restore: last word 900, copied whole; 931 starts the budget of each dead letter it makes due ──
+-- ── _wh_complete_archive_restore: last word 900, copied whole; 932 starts the budget of each dead letter it makes due ──
 SELECT __SCHEMA__.drop_all_overloads('_wh_complete_archive_restore');
 
 -- Called by every restore of a stream (wh_restore_archived_stream), whoever asked for it: the stream's request is
 -- Restored, its AwaitingRestore dead letters are made due for the dead-letter recovery worker (recovery_status Pending,
 -- operator_disposition None, next_recovery_at now), and its snapshots' archive marks are cleared. 900 (#2802): only the
 -- newest dead letter of each waiting append is made due; an older copy of the same append, which an earlier version
--- added each time the append was refused again, stays held, so one restore never replays an append twice. 931 (#2860):
+-- added each time the append was refused again, stays held, so one restore never replays an append twice. 932 (#2860):
 -- the dead letter made due starts its recovery budget again (recovery_attempts 0), one an operator held stays held for
 -- review (released from the request's hold, so the operator's retry is fetched), and the stream ledger keeps the
 -- restore's time (restored_at).
@@ -116,13 +116,13 @@ BEGIN
   WHERE r.stream_id = p_stream_id
     AND r.state <> 'Restored';
 
-  -- 931 (#2860): an operator's hold (held_by_operator) stays a hold for review, released from the request's hold so the
+  -- 932 (#2860): an operator's hold (held_by_operator) stays a hold for review, released from the request's hold so the
   -- operator's retry is fetched; every row the restore releases starts its budget again.
   UPDATE __SCHEMA__.wh_dead_letters dl
   SET recovery_status = CASE WHEN dl.held_by_operator THEN 2 ELSE 0 END,   -- held for review, or Pending
       operator_disposition = 0,     -- None
       next_recovery_at = CASE WHEN dl.held_by_operator THEN NULL ELSE NOW() END,
-      recovery_attempts = 0         -- 931 (#2860): the restore it waited for starts its budget again
+      recovery_attempts = 0         -- 932 (#2860): the restore it waited for starts its budget again
   WHERE dl.stream_id = p_stream_id
     AND dl.failure_reason = c_reason_awaiting
     AND dl.recovered_at IS NULL
@@ -140,7 +140,7 @@ BEGIN
   WHERE sn.stream_id = p_stream_id
     AND sn.archived_through_version IS NOT NULL;
 
-  -- 931 (#2860): when the stream was restored, kept where the restore request's retention cannot take it.
+  -- 932 (#2860): when the stream was restored, kept where the restore request's retention cannot take it.
   UPDATE __SCHEMA__.wh_stream_lifecycle l
   SET restored_at = NOW()
   WHERE l.stream_id = p_stream_id;
@@ -150,10 +150,10 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._wh_complete_archive_restore(UUID) IS
   'Completes a restore of a stream (#1738): its restore request Restored, its AwaitingRestore dead letters due for the '
   'recovery worker, its snapshots'' archive marks cleared. Called by wh_restore_archived_stream. 900 (#2802): only the '
-  'newest dead letter of each waiting append is made due. 931 (#2860): each starts its recovery budget again, one an '
+  'newest dead letter of each waiting append is made due. 932 (#2860): each starts its recovery budget again, one an '
   'operator held stays held for review, and the stream ledger keeps the restore''s time.';
 
--- ── mark_dead_letter_held_by_operator: new in 931 ──
+-- ── mark_dead_letter_held_by_operator: new in 932 ──
 SELECT __SCHEMA__.drop_all_overloads('mark_dead_letter_held_by_operator');
 
 -- An operator's hold (the dead-letter hold endpoint): HoldForReview, as mark_dead_letter_holding holds a row, and recorded
@@ -174,17 +174,17 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.mark_dead_letter_held_by_operator(UUID) IS
-  '931 (#2860): an operator''s hold: HoldForReview, recorded as the operator''s (held_by_operator), which nothing '
+  '932 (#2860): an operator''s hold: HoldForReview, recorded as the operator''s (held_by_operator), which nothing '
   'automatic overrides.';
 
--- ── wh_revive_restored_awaiting_dead_letters: new in 931 ──
+-- ── wh_revive_restored_awaiting_dead_letters: new in 932 ──
 SELECT __SCHEMA__.drop_all_overloads('wh_revive_restored_awaiting_dead_letters');
 
 -- The restore step calls this each cycle before it claims requests. Makes due again, with recovery_attempts 0, at most
 -- p_limit waiting appends an earlier version held for review because a budget spent before their restore ran out: the
 -- newest AwaitingRestore dead letter of its message, held with no operator disposition, not by an operator, and with at
 -- least p_budget attempts, whose stream is Active and was restored (the ledger's restored_at, or for a restore before
--- 931 its Restored request's time) after the append was last tried, refused fewer than p_max_restores times after a
+-- 932 its Restored request's time) after the append was last tried, refused fewer than p_max_restores times after a
 -- restore (the loop guard's count; a limit below 1 reads as 1). Oldest first, rows held by another session skipped.
 -- Returns how many it made due.
 -- <docs>fundamentals/events/archive-store#restore-requests</docs>
@@ -208,7 +208,7 @@ BEGIN
     SELECT dl.dead_letter_id
     FROM __SCHEMA__.wh_dead_letters dl
     JOIN __SCHEMA__.wh_stream_lifecycle l ON l.stream_id = dl.stream_id AND l.state = 'Active'
-    -- A restore before 931 left no restored_at; its request says when, while it lasts.
+    -- A restore before 932 left no restored_at; its request says when, while it lasts.
     LEFT JOIN __SCHEMA__.wh_archive_restore_requests r ON r.stream_id = dl.stream_id AND r.state = 'Restored'
     CROSS JOIN LATERAL (SELECT COALESCE(l.restored_at, r.updated_at) AS at) restored
     WHERE dl.failure_reason = c_reason_awaiting
@@ -241,7 +241,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_revive_restored_awaiting_dead_letters(INTEGER, INTEGER, INTEGER, TIMESTAMPTZ) IS
-  '931 (#2860): makes due again, with a fresh budget, up to p_limit waiting appends held for review because a budget '
+  '932 (#2860): makes due again, with a fresh budget, up to p_limit waiting appends held for review because a budget '
   'spent before their restore ran out (newest copy, no operator disposition, not an operator''s hold, attempts >= '
   'p_budget, stream Active and restored, by the ledger or its Restored request, after it was last tried, under the loop '
   'guard''s limit). Once per restore. Returns how many.';

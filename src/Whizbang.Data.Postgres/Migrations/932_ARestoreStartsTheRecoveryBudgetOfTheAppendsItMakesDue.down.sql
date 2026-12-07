@@ -1,16 +1,16 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 931_ARestoreStartsTheRecoveryBudgetOfTheAppendsItMakesDue.sql (#2860): _wh_complete_archive_restore goes
+-- The reverse of 932_ARestoreStartsTheRecoveryBudgetOfTheAppendsItMakesDue.sql (#2860): _wh_complete_archive_restore goes
 -- back to its 900 definition, which leaves a dead letter's recovery attempts as they are, and the revival of waiting
 -- appends held by a budget spent before their restore is dropped, with the operator's hold and the two columns that say
 -- who held a dead letter and when a stream was restored. A dead letter already given a fresh budget keeps it. The hold
--- endpoint of a version before 931 holds through mark_dead_letter_holding and never calls the operator's hold.
+-- endpoint of a version before 932 holds through mark_dead_letter_holding and never calls the operator's hold.
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_revive_restored_awaiting_dead_letters(INTEGER, INTEGER, INTEGER, TIMESTAMPTZ);
 DROP FUNCTION IF EXISTS __SCHEMA__.mark_dead_letter_held_by_operator(UUID);
 
--- ── _wh_complete_archive_restore: its last word before 931 (900), whole ──
+-- ── _wh_complete_archive_restore: its last word before 932 (900), whole ──
 SELECT __SCHEMA__.drop_all_overloads('_wh_complete_archive_restore');
 
 -- Called by every restore of a stream (wh_restore_archived_stream), whoever asked for it: the stream's request is

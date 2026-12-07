@@ -16,7 +16,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// service folds the bucket over that window again. A row whose window joins several comparisons has no such digest, and
 /// the one event a single comparison found missing does not describe it.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/934_AWindowedGapAlreadyClosedIsHealed.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/935_AWindowedGapAlreadyClosedIsHealed.sql</code-under-test>
 /// <docs>resilience/stream-integrity#a-windowed-gap-already-closed-is-healed</docs>
 public partial class IntegrityLedgerWindowUnionSqlTests {
   [Test]

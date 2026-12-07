@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 932_AClosedRunOfAnArchivedStreamIsArmedInItsTenant.sql
+-- Migration: 933_AClosedRunOfAnArchivedStreamIsArmedInItsTenant.sql
 -- Date: 2026-12-05
 -- Description: The closed-run scan names a run whose stream is archived with its stream's tenant, so the reclaim trigger
 --              the stranded-saga sweep arms for it is published in the run's tenant (#2864).
@@ -27,14 +27,14 @@
 --
 --              Rolling deploys: the signature and the columns are unchanged; an older instance reads the same shape.
 --
---              Number 932: 931 is this change's other half (#2860), and 933 and above belong to other branches.
+--              Number 933: 932 is this change's other half (#2860), and 934 and above belong to other branches.
 --
 -- Dependencies: 904 (wh_scan_closed_saga_runs), 260 (wh_stream_lifecycle.tenant)
 -- Objects: wh_scan_closed_saga_runs
 -- Reversal: reversible (the down file restores 904's definition; nothing is written)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
--- ── wh_scan_closed_saga_runs: last word 904, copied whole; 932 names an archived run with its stream's tenant ──
+-- ── wh_scan_closed_saga_runs: last word 904, copied whole; 933 names an archived run with its stream's tenant ──
 SELECT __SCHEMA__.drop_all_overloads('wh_scan_closed_saga_runs');
 
 -- <docs>fundamentals/sagas/closing-the-books#reclaim-trigger-armed-once</docs>
@@ -76,7 +76,7 @@ LANGUAGE sql STABLE AS $$
          r.run_id,
          r.claimed_at,
          r.reclaim_armed,
-         -- 932 (#2864): a closing event not in the hot store (the stream archived whole) leaves the ledger's tenant.
+         -- 933 (#2864): a closing event not in the hot store (the stream archived whole) leaves the ledger's tenant.
          CASE WHEN e.found THEN NULLIF(e.scope ->> 't', '') ELSE NULLIF(l.tenant, '') END,
          CASE WHEN e.entity ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
               THEN e.entity::uuid END
@@ -97,4 +97,4 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_scan_closed_saga_runs(TEXT, INTEGER, TEXT) IS
-'One window of saga runs'' retained closed claims after p_after (at most p_window, armed or not), each with whether its reclaim claim is held, and for one that is not, its closing event''s tenant and entity. Read only; the stranded-saga sweep arms the missing triggers (#2762). 932 (#2864): a run whose closing event is not in the hot store (its stream archived whole) is named with the stream ledger''s tenant.';
+'One window of saga runs'' retained closed claims after p_after (at most p_window, armed or not), each with whether its reclaim claim is held, and for one that is not, its closing event''s tenant and entity. Read only; the stranded-saga sweep arms the missing triggers (#2762). 933 (#2864): a run whose closing event is not in the hot store (its stream archived whole) is named with the stream ledger''s tenant.';

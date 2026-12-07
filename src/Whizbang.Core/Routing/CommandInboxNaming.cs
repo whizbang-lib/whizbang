@@ -67,7 +67,22 @@ public static class CommandInboxNaming {
   /// <docs>fundamentals/dispatcher/routing#service-control-inbox</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs:ServiceControlTopicFor_IsTheServicesOwnLowercaseControlEntityAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs:ServiceControlTopicFor_ReplacesCharactersAnEntityNameCannotCarryAsync</tests>
-  public static string ServiceControlTopicFor(string serviceName) {
+  public static string ServiceControlTopicFor(string serviceName) =>
+    SERVICE_CONTROL_TOPIC_PREFIX + NormalizeServiceName(serviceName);
+
+  /// <summary>
+  /// A service's name in the one form every broker-facing use of it takes (#2847): trimmed, lowercase, with every
+  /// character a broker entity or property name cannot carry (anything but letters, digits, <c>.</c>, <c>-</c> and
+  /// <c>_</c>) replaced by <c>-</c>. The service's control inbox (<see cref="ServiceControlTopicFor"/>) and the
+  /// addressed-delivery recipient property (<c>whizbang.to.&lt;service&gt;</c>) are both built from it, so a publisher's
+  /// stamp and a subscription's rule cannot disagree about a name.
+  /// </summary>
+  /// <param name="serviceName">The service's name.</param>
+  /// <returns>The normalized name.</returns>
+  /// <exception cref="ArgumentException">Thrown when the service name is null or whitespace.</exception>
+  /// <docs>messaging/addressed-delivery#service-names</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs:NormalizeServiceName_IsTheFormTheControlInboxAndTheRecipientPropertyShareAsync</tests>
+  public static string NormalizeServiceName(string serviceName) {
     ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
     var lowered = serviceName.Trim().ToLowerInvariant();
     var chars = new char[lowered.Length];
@@ -75,7 +90,7 @@ public static class CommandInboxNaming {
       var c = lowered[i];
       chars[i] = char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '-';
     }
-    return SERVICE_CONTROL_TOPIC_PREFIX + new string(chars);
+    return new string(chars);
   }
 
   /// <summary>

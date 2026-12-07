@@ -121,16 +121,27 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   public async Task OnceTheIndexesAreBuilt_TheWalkAndItsProbesReadTheStreamOrderIndexesAsync() {
     await using var s = await _scenarioAsync();
     await s.QueueAsync(s.Stream, [.. Enumerable.Range(1, 300).Select(v => (long)v)]);
-    // A queue of other streams beside it, so the planner prices the table as a queue and not as a page it may scan whole.
+    // A queue of other streams beside it, so the planner prices the table as a queue and not as a page it may scan whole,
+    // in the shape both indexes are for (#2887): each stream's events fan out to several perspectives, each with a history
+    // on the stream, and a stream holds more work than one claim takes. A probe then reads one range of
+    // idx_perspective_stream_probe, where idx_perspective_stream_order would read every perspective's rows of the stream
+    // and the unique key every version of the perspective, and the walk stops at the bound in the stream's order instead
+    // of reading the stream whole to sort it. With one perspective and one version per stream, all three indexes priced a
+    // probe at one row and the planner took whichever had the shallower tree after the page splits of that run's random
+    // ids; with streams no deeper than the bound, reading the whole stream and sorting it is the cheaper walk.
     await s.ExecAsync("""
       INSERT INTO wh_perspective_events
         (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, priority, stream_version)
-      SELECT gen_random_uuid(), gen_random_uuid(), 'claim_order_background', gen_random_uuid(), 0, 1, 0, NOW(), 150, 1
-      FROM generate_series(1, 20000)
+      SELECT gen_random_uuid(), stream.id, 'claim_order_background_' || perspective, event.id, 0, 1, 0, NOW(), 150, event.version
+      FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 200)) AS stream
+      CROSS JOIN LATERAL (
+        SELECT gen_random_uuid() AS id, version FROM generate_series(1, 10) AS version WHERE stream.id IS NOT NULL) AS event
+      CROSS JOIN generate_series(1, 10) AS perspective
       """);
     await s.ExecAsync("VACUUM (ANALYZE) wh_perspective_events");
 
-    var plans = await s.ClaimPlansAsync(maxRows: 50);
+    // A tenth of a background stream's 100 rows.
+    var plans = await s.ClaimPlansAsync(maxRows: 10);
 
     var claim = plans.Single(p => p.Contains("Update on wh_perspective_events", StringComparison.Ordinal));
     await Assert.That(claim).Contains("Index Scan using idx_perspective_stream_order on wh_perspective_events pe")

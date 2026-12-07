@@ -36,7 +36,7 @@
 --              6. wh_integrity_prove_recheck_window: 942's, with the delta: a moved row drops the proven windows' state
 --                 with them, and a row every window of which it still holds is given up on is given up on.
 --
---              Number 943: 931 to 941 are taken by changes in flight, and 942 is this branch's.
+--              Number 943: 932 to 941 are taken by changes in flight, and 942 is this branch's.
 --
 -- Reversal: lossy (the down file restores 942's stamp and proof and 405's report decision, drops the helpers and the
 --           five columns; the windows' digests and marks are lost)
@@ -122,7 +122,7 @@ COMMENT ON FUNCTION __SCHEMA__._wh_integrity_every_part_marked(BIGINT[], TIMESTA
 -- wh_integrity_stamp_repair_window_digests: 942's, copied with the 943 delta (each window's own digests and mark).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_window_digests');
 
--- Stamps the compared window [p_window_from, p_window_until) onto the keyed ledger rows (933: the union with the row's
+-- Stamps the compared window [p_window_from, p_window_until) onto the keyed ledger rows (934: the union with the row's
 -- window, the window digest when the stamped window is the whole window; 942: the windows the row joins with each one's
 -- deficit, a whole-history row keeping its whole history). 943: each window also keeps the origin's and this service's
 -- digests the comparison reported for it (p_origin_los/his, p_local_los/his) and whether it is given up on; the stamped
@@ -225,10 +225,10 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_stamp_repair_window_digests(UUID, TEXT[], TEXT[], UUID[], BIGINT, BIGINT, BIGINT[], BIGINT[], BIGINT[], TIMESTAMPTZ, BIGINT[], BIGINT[]) IS
-'943 (#2861): each window the row joins also keeps the digests its comparison reported (origin and local) and whether it is given up on; the stamped window replaces the windows it contains, unmarked. 942 (#2861): the windows the row joins with each one''s deficit (deficit_events their sum); a row an earlier whole-history comparison recorded keeps no window. 933 (#2861): the union with the row''s window, with the window digest when the stamped window is the whole window.';
+'943 (#2861): each window the row joins also keeps the digests its comparison reported (origin and local) and whether it is given up on; the stamped window replaces the windows it contains, unmarked. 942 (#2861): the windows the row joins with each one''s deficit (deficit_events their sum); a row an earlier whole-history comparison recorded keeps no window. 934 (#2861): the union with the row''s window, with the window digest when the stamped window is the whole window.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- wh_integrity_stamp_repair_windows: 097's signature, the stamp above with nothing stated (933, 942, 943).
+-- wh_integrity_stamp_repair_windows: 097's signature, the stamp above with nothing stated (934, 942, 943).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_stamp_repair_windows');
 -- <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.cs:Stamp_ABucketThatDivergesInTwoWindows_KeepsOneWindowCoveringBothAsync</tests>
@@ -373,7 +373,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_prove_recheck_window');
 
 -- What one windowed comparison's answer proves of the origin's per-stream ledger rows (#2815). Answers one row per row it
 -- removed (healed true, with the row's age in seconds and whether it was still open) and one per row it moved on (healed
--- false). 933 (#2861): the removal and the move each judge the row's window again as they reach the row, so a row a
+-- false). 934 (#2861): the removal and the move each judge the row's window again as they reach the row, so a row a
 -- comparison widened while this answer waited for it keeps what this slice did not prove. The matched buckets are read
 -- by primary key; the origin's rows are scanned (090 caps the ledger) only for a page that judges unnamed streams.
 -- <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
@@ -441,14 +441,14 @@ BEGIN
     USING proven p
     WHERE l.origin_service_id = p_origin_service_id AND l.tenant_scope = p.tenant_scope
       AND l.event_type = p.event_type AND l.stream_id = p.stream_id
-      -- 933 (#2861): judged on the row as the removal finds it, which a comparison may have widened since it was read.
+      -- 934 (#2861): judged on the row as the removal finds it, which a comparison may have widened since it was read.
       AND l.window_from >= p_since AND l.window_until <= p_through
     RETURNING l.first_seen_at, l.unhealable_at
   ),
   moved AS (
     UPDATE __SCHEMA__.wh_integrity_ledger l
     SET window_from      = p_through,
-        -- 933 (#2861): both described the window before the move.
+        -- 934 (#2861): both described the window before the move.
         window_lo        = NULL,
         window_hi        = NULL,
         missing_event_id = NULL,
@@ -477,7 +477,7 @@ BEGIN
     FROM proven p
     WHERE l.origin_service_id = p_origin_service_id AND l.tenant_scope = p.tenant_scope
       AND l.event_type = p.event_type AND l.stream_id = p.stream_id
-      -- 933 (#2861): as above; a row whose window now starts before the slice was not proven from its start.
+      -- 934 (#2861): as above; a row whose window now starts before the slice was not proven from its start.
       AND l.window_from >= p_since AND l.window_from < p_through AND l.window_until > p_through
     RETURNING l.stream_id
   )
@@ -490,5 +490,5 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_prove_recheck_window(UUID, BIGINT, BIGINT, TEXT[], TEXT[], UUID[], TEXT[], UUID, UUID, UUID[], UUID[]) IS
-'943 (#2861): a moved row also drops the proven windows'' own state, and is given up on when every window it still holds is. 942 (#2861): a moved row drops the windows the slice proved and their share of its deficit. 933 (#2861): the removal and the move judge each proven row''s window as they reach it, so a row widened after the proof read it keeps the gap the slice did not prove; a moved row loses its window digest and named missing event; matched buckets are found by primary key. 907 (#2815): of the origin''s per-stream ledger rows whose window starts inside a comparison answer''s slice, removes as healed the rows the slice proves over their whole window and moves the window start of the rest it proves to the slice''s end; a row is proven by a bucket that matched in the slice, or, inside a page with stated bounds, by not being named when it is a deficit or this service holds nothing of its stream.';
+'943 (#2861): a moved row also drops the proven windows'' own state, and is given up on when every window it still holds is. 942 (#2861): a moved row drops the windows the slice proved and their share of its deficit. 934 (#2861): the removal and the move judge each proven row''s window as they reach it, so a row widened after the proof read it keeps the gap the slice did not prove; a moved row loses its window digest and named missing event; matched buckets are found by primary key. 907 (#2815): of the origin''s per-stream ledger rows whose window starts inside a comparison answer''s slice, removes as healed the rows the slice proves over their whole window and moves the window start of the rest it proves to the slice''s end; a row is proven by a bucket that matched in the slice, or, inside a page with stated bounds, by not being named when it is a deficit or this service holds nothing of its stream.';
 

@@ -87,6 +87,14 @@ internal static class PostgresCoordinationRegistration {
     services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.OperatingMode.IDryRunLedger>(
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgDryRunLedger>()));
     Whizbang.Core.OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
+    // #2847: the consumer directory in this database (D4); it replaces the in-process store whichever registration ran
+    // first, so every instance of the service shares one fleet keep set and one directory.
+    services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.Addressing.IConsumerDirectoryStore>(
+      static sp => new Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore(
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WhizbangNotificationOptions>>(),
+        sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>() ?? new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+        () => sp.GetService<INotificationConnectionStringFallback>(),
+        () => sp.GetService<INotificationDataSource>())));
     return services;
   }
 

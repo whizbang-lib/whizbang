@@ -37,4 +37,22 @@ public class PostgresOperatingModeRegistrationTests {
     await Assert.That(withLogging.GetRequiredService<IOperatingFleetStore>()).IsTypeOf<PgOperatingStateStore>();
     await Assert.That(withLogging.GetRequiredService<IDryRunLedger>()).IsTypeOf<PgDryRunLedger>();
   }
+
+  [Test]
+  public async Task APostgresDriver_KeepsTheConsumerDirectoryInItsDatabase_WithOrWithoutARegisteredConfigurationAsync() {
+    // #2847 (D4): the consumer directory lives in the service's own database; resolving it opens no connection.
+    var bare = new ServiceCollection();
+    bare.AddWhizbangPostgresCoordination();
+    await using var withoutConfiguration = bare.BuildServiceProvider();
+
+    var configured = new ServiceCollection();
+    configured.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+    configured.AddWhizbangPostgresCoordination();
+    await using var withConfiguration = configured.BuildServiceProvider();
+
+    await Assert.That(withoutConfiguration.GetRequiredService<Whizbang.Core.Addressing.IConsumerDirectoryStore>())
+      .IsTypeOf<Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore>();
+    await Assert.That(withConfiguration.GetRequiredService<Whizbang.Core.Addressing.IConsumerDirectoryStore>())
+      .IsTypeOf<Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore>();
+  }
 }

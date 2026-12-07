@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 936_TheOriginPositionFillAsksOnlyAboutComparedEvents.sql
+-- Migration: 937_TheOriginPositionFillAsksOnlyAboutComparedEvents.sql
 -- Date: 2026-12-05
 -- Description: The origin position fill asks only about the events an integrity digest counts, and a batch reads past
 --              the rows it does not ask about (#2862).
@@ -40,7 +40,7 @@
 --              flags and the type it already fetches). No write path changes. The delete probes the store by primary key
 --              once per recorded unknown answer.
 --
---              Number 936: 931 to 935 are taken by changes in flight.
+--              Number 937: 932 to 936 are taken by changes in flight.
 --
 -- Reversal: lossy (the walk goes back to 801's definition; the dropped unknown answers stay dropped, and an event they
 --           named is asked once more by the restored walk)
@@ -51,7 +51,7 @@
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule, version 2) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
--- ── wh_origin_position_ask: last word 801, copied whole; 936 asks by the rule, reads past what it skips, one function ──
+-- ── wh_origin_position_ask: last word 801, copied whole; 937 asks by the rule, reads past what it skips, one function ──
 SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_ask');
 -- <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Ask_AsksOnlyEventsADigestCounts_AndPassesTheRestUnaskedAsync</tests>
@@ -127,7 +127,7 @@ BEGIN
     RETURN;
   END IF;
 
-  -- 936 (#2862): up to v_bound rows in the walk's order, each marked counted (the rule) and askable (counted, and not
+  -- 937 (#2862): up to v_bound rows in the walk's order, each marked counted (the rule) and askable (counted, and not
   -- answered unknown within the recheck interval); the batch consumes every row up to its v_batch-th askable one.
   WITH r AS (
     SELECT z.event_id, z.created_at, z.counted,
@@ -197,7 +197,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_origin_position_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTERVAL, INTEGER) IS
-'561 (#2544), 663 (#2588), 800 (#2701), 801 (#2700): the next batch of received events held without a position to ask their origin for, from the origin served least recently, after its cursor; a lap that reaches the end restarts after p_lap_pause. 936 (#2862): only events the digest eligibility rule counts are asked about, and not those the origin answered unknown less than p_unknown_recheck ago (null: never asked again); the batch reads up to p_max_read rows to take p_batch_size it asks about, passes the rest, and says how many it passed of each kind. One function: the three and four argument calls of the previous release resolve to it through the defaults (no p_max_read: p_batch_size rows).';
+'561 (#2544), 663 (#2588), 800 (#2701), 801 (#2700): the next batch of received events held without a position to ask their origin for, from the origin served least recently, after its cursor; a lap that reaches the end restarts after p_lap_pause. 937 (#2862): only events the digest eligibility rule counts are asked about, and not those the origin answered unknown less than p_unknown_recheck ago (null: never asked again); the batch reads up to p_max_read rows to take p_batch_size it asks about, passes the rest, and says how many it passed of each kind. One function: the three and four argument calls of the previous release resolve to it through the defaults (no p_max_read: p_batch_size rows).';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Forgets the unknown answers recorded for events the eligibility rule does not count: no comparison reads their
@@ -220,6 +220,6 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_drop_ineligible_position_unknowns() IS
-'936 (#2862): forgets the unknown answers recorded for events the digest eligibility rule does not count; the walk never asks about them again. Returns the answers forgotten.';
+'937 (#2862): forgets the unknown answers recorded for events the digest eligibility rule does not count; the walk never asks about them again. Returns the answers forgotten.';
 
 SELECT __SCHEMA__._wh_drop_ineligible_position_unknowns();

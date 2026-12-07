@@ -485,6 +485,25 @@ public class AzureServiceBusTransportThrottleAndAdaptiveTests {
       .Because("a number no double can hold must arrive as the text the sender wrote, never as infinity");
   }
 
+  /// <summary>
+  /// #2847 (C13): an addressed-delivery stamp is a boolean <see langword="true"/> application property, because a
+  /// correlation rule compares typed values: a string "true" would match nothing.
+  /// </summary>
+  [Test]
+  public async Task AsbStamp_IsBooleanTrueAsync() {
+    var (transport, client) = _createDecisionTransport();
+    var stamps = new Dictionary<string, JsonElement> {
+      ["whizbang.addressed"] = AsbTransportTestData.Json("true"),
+      ["whizbang.to.billing"] = AsbTransportTestData.Json("true"),
+    };
+
+    await transport.PublishAsync(AsbTransportTestData.CreateEnvelope(), new TransportDestination("bulk-topic", "orders.created", stamps));
+
+    var message = client.LastSender!.Sent[0];
+    await Assert.That(message.ApplicationProperties["whizbang.addressed"]).IsTypeOf<bool>();
+    await Assert.That((bool)message.ApplicationProperties["whizbang.to.billing"]).IsTrue();
+  }
+
   /// <summary>A number a double holds exactly enough still goes out as a number, not as text.</summary>
   [Test]
   public async Task PublishAsync_MetadataFractionalNumber_SendsDoubleAsync() {

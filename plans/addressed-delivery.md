@@ -1,6 +1,7 @@
 # Addressed delivery: publishers address events, subscriptions keep two fixed rules (#2835 stage 2): design note
 
-Status: DECIDED (owner, 2026-12-05). Direction approved on 2026-12-05, and every recommendation in section 10 accepted
+Status: DECIDED (owner, 2026-12-05; revised 2026-12-06, section 11: an event-driven handshake replaces the periodic
+advertisement). Direction approved on 2026-12-05, and every recommendation in section 10 accepted
 the same day: D1 (b) the mode is named Addressed, D2 (c), D3 (a) with (b) available, D4 (a), D5 (a), D6 (a), D7 (a),
 D8 phases 1 to 3 in 1.0, D9 one new issue. No code yet.
 Builds on: #2835 (stage 1, the filtering-mode setting with `ReceiveEverything` and `Exclude`, on
@@ -22,10 +23,10 @@ consume that type, it can address the message. Each event carries one applicatio
 "addressed to me" and "broadcast". Correlation rules have no length limit, add no per-send credit charge, and never
 change on a deploy.
 
-The publisher learns recipients from a **consumer directory**: every service advertises what it keeps at the receive
-boundary (consumed, absorbed, runtime-subscribed), and every service stores what the others advertised in its own
+The publisher learns recipients from a **consumer directory**: services exchange what they keep at the receive
+boundary (consumed, absorbed, runtime-subscribed) in a handshake when one starts or changes, and every service stores what the others sent in its own
 database. When a publisher's view cannot be trusted, it sets `broadcast`. When a consumer starts consuming a new type, it
-holds a temporary bridge rule until every live publisher has acknowledged its new advertisement. Integrity's checkpoint
+holds a temporary bridge rule until every live publisher has acknowledged its new set. Integrity's checkpoint
 and backfill heal anything left.
 
 The invariant every choice below serves: **a failure in Addressed delivery over-delivers; it never drops a message a
@@ -61,112 +62,141 @@ where SQL rules and the match-all `$Default` count and correlation rules do not;
 
 ## 2. The consumer directory
 
-### 2.1 What a service advertises
+Revised 2026-12-06 (section 11): the directory is filled by an event-driven **handshake** on a dedicated control topic,
+not by a periodic advertisement. Nothing in this section polls.
 
-One **directory entry** per service:
+### 2.1 What a service exchanges: its keep set and its hash
 
-```text
-ConsumerDirectoryAdvertisement           (framework control message, whizbang.core namespace)
-  ServiceName          string            normalized exactly as the subscription rule names it (section 2.5)
-  Generation           long              bumped whenever the advertised set changes; a counter, never a timestamp
-  ProtocolLevel        int               min over this service's live instances (0 = cannot stamp, 1 = stamps)
-  AddressedTopics       string[]          topics on which this service's subscription is in Addressed mode
-  Types                string[]          normalized wire type names this service keeps
-  Namespaces           string[]          absorbed namespaces (namespace consumers)
-  Applied              {service: long}   for every entry it holds, the generation it has applied (the acknowledgment)
-  Complete             bool              false when the set was truncated to fit (section 2.6)
-```
+**The keep set is the receive gate, enumerated.** It is exactly the set of types for which `ReceiveConsumerGate.Keeps`
+answers true, plus the absorbed namespaces: compile-time consumers (receptors, perspectives, lifecycle receptors, tag
+consumers per stage 1, the composite fan-out, the collective sink), runtime event subscriptions, and runtime-registered
+receptors.
 
-**The advertised set is the receive gate, enumerated.** It is exactly the set of types for which
-`ReceiveConsumerGate.Keeps` answers true, plus the absorbed namespaces: compile-time consumers (receptors, perspectives,
-lifecycle receptors, tag consumers per stage 1, the composite fan-out, the collective sink), runtime event subscriptions,
-and runtime-registered receptors. Two things are new:
-
-- The runtime receptor registry gains an enumeration and a change notification (the types it holds, raised on
-  `Register` and `Unregister`). Generic registration already names the type, so no reflection is needed.
-- One function, `KeepSet.Enumerate`, produces the set. The receive gate and the advertiser cannot disagree because a test
-  checks every catalog type both ways (C1 in section 9).
+- The runtime receptor registry has an enumeration and a change notification (the types it holds, raised on `Register`
+  and `Unregister`). Generic registration already names the type, so no reflection is needed.
+- One function, `KeepSetEnumerator.Enumerate`, produces the set. The receive gate and the directory cannot disagree
+  because a test checks every catalog type both ways (C1 in section 9).
+- The **keep-set hash** is the set's fingerprint (`KeepSet.Fingerprint`: 32 hex characters of a SHA-256 over the sorted types and namespaces).
+  Two services compare hashes, never sets; a set travels only when the hashes differ.
+- A **generation** (a counter the service's database moves whenever its set changes) orders two sets from one service,
+  so a late copy of an older set never replaces a newer one (C11).
 
 ### 2.2 From instances to one service entry
 
-Each instance computes its own keep set at startup and on every runtime registration change. It stores the set once,
-deduplicated by fingerprint, in a small table (`wh_keep_sets(fingerprint, types, namespaces)`): every instance of one
-release shares one row. Its heartbeat metadata carries only the fingerprint and its protocol level, so the hot heartbeat
-UPSERT grows by about 40 bytes and never by the set itself.
+Each instance computes its own keep set at startup and on every runtime registration change, and records it once,
+deduplicated by fingerprint (`wh_keep_sets`; every instance of one release shares one row), with its protocol range
+(`wh_instance_keep_sets`). The heartbeat is not touched.
 
-Once per advertisement window, one instance of the service wins the window by compare-and-swap (the same claim shape as
-`AdvanceIntegrityCheckpointAsync`) and builds the entry:
+The service's set is rebuilt in its database whenever an instance records a set (start, a runtime change) and when a
+pending shrink comes due:
 
 - **Union** of the keep sets of all live instances, so a rolling deploy never shrinks the entry while old and new
   instances overlap.
-- **Shrink only after a dwell.** Each type carries a "last kept at" time (database clock). A type no live instance keeps
-  leaves the entry only after `ShrinkDwell` (default 15 minutes), which covers a rolling deploy followed by a rollback.
-  Growth is immediate.
-- `ProtocolLevel` is the minimum over live instances, the #2615 pattern: one old instance makes the whole service level 0.
-- `Generation` increases whenever `Types`, `Namespaces` or `AddressedTopics` change.
+- **Shrink only after a dwell.** Each member carries a "last kept at" time (database clock). A member no live instance
+  keeps leaves only after `ShrinkDwell` (default 15 minutes), which covers a rolling deploy followed by a rollback.
+  Growth is immediate. The rebuild returns when the next pending shrink comes due, and the maintainer instance arms one
+  timer for it (an event at a known time, not a poll).
+- The rebuild runs under the service row's lock and moves the generation when the set changed, and reports whether
+  **this** call moved it: exactly one instance sees each change, and that instance tells the fleet (section 2.3, "types
+  changed").
+- The service records its own entry in its own directory too, since a service can consume what it publishes.
 
-### 2.3 Where it lives and how it travels
+### 2.3 The handshake (decided 2026-12-06)
 
-Decided (D4, 2026-12-05): **advertised on the framework control topic, stored in every service's own database.**
+The directory travels on a dedicated framework topic, `whizbang.addressed-delivery`, and is stored in each service's own
+database (D4 still holds: control topic plus own database). Each service has one subscription on the topic, shared by
+its instances, with two fixed correlation rules, provisioned once and never changed:
 
-- Publish: on change (debounced, a few seconds) and otherwise once per window (`AdvertiseInterval`, default 60 s, the
-  checkpoint cadence). It is control-class traffic: a time to live of a few intervals, no dead-lettering, safe to lose,
-  because the next window resends the whole state.
-- Receive: each service's control subscription delivers it to one instance, which upserts
-  `wh_consumer_directory(service_name, generation, protocol_level, types, namespaces, addressed_topics, applied,
-  last_heard_at)` when the generation is newer, then signals its peers over the signal bus so every instance reloads its
-  in-memory index. Stale or duplicate generations are ignored, so ordering and redelivery do not matter.
-- Publish-time lookup is an in-memory map from type name to recipient service names (plus namespace to recipients). No
-  database read on the publish path.
+- `addressed-to-self`: `whizbang.to.<self>` = true (boolean), the reply addressed to this service;
+- `addressed-broadcast`: `whizbang.broadcast` = true, a hello or a fleet notice.
 
-Why not the alternatives: a shared table assumes services share a database, which they do not; a central service is the
-optional #1474 path and cannot be the baseline; riding `IntegrityCheckpoint` would tie delivery to integrity's settings
-and enlarge a message that consumers already parse on a hot integrity path.
+No inbox rows and no receptors: a dedicated listener reads the topic, and also checks the addressee in the payload,
+because the Service Bus emulator and RabbitMQ deliver every message to every subscription (phase 0) and a stray copy
+must be ignored, never acted on.
 
-**Propagation latency.** Change-driven publish plus one broker hop plus a signal-bus fan-out: a few seconds in the normal
-case; one `AdvertiseInterval` when the change-driven message is lost. The handshake (section 3) makes latency a cost
-(bridge time), never a loss.
+The messages (each `[PinnedId]`, additive JSON, carrying the sender's service and its protocol range):
+
+| Message | Sent by | Addressed | Carries |
+|---|---|---|---|
+| `AddressedDeliveryHello` ("I am here") | the maintainer instance of a starting service; any service redoing an exchange | broadcast, or one service | its keep-set hash and generation; the hash it holds for each peer (`Held`) |
+| `AddressedDeliveryHere` ("we are here") | whichever instance of a live service receives the hello | the hello's sender | its own hash and generation; the hash it now holds for the sender; its keep set only when the hello showed the sender holds a different hash for it; whether it needs the sender's set |
+| `AddressedDeliveryKeepSet` | a service whose set a peer asked for, or whose set changed | the asker, or broadcast ("my types changed") | its hash, generation and set |
+| `AddressedDeliveryRetired` / `AddressedDeliveryRetirementApplied` | the operator's retire call / each service applying it | broadcast / the retiring service | the retired service, a retirement id |
+
+The flow:
+
+1. **Start.** The instance that holds the service's maintainer role (the existing role election; every instance when
+   role assignment does not manage that duty) subscribes, rebuilds the service's set and broadcasts a hello. A new
+   holder after a rolling deploy says hello again; a holder already in office says nothing more.
+2. **Reply.** Each live service answers once: its subscription is shared by its instances, so the broker hands the hello
+   to one of them, and that instance replies "here" to the sender, addressed `whizbang.to.<sender>` = true.
+3. **Sets move only when hashes differ.** The hello says which hash the sender holds for each peer, so a peer includes
+   its set in its reply only when that hash differs; the reply says whether the peer needs the sender's set, and the
+   sender then sends it to that peer alone. A rolling deploy with an unchanged hash moves only the hello and the replies.
+4. **Store and reload.** Each receiver writes the peer's entry with its hash to its own database and signals its
+   instances on the signal bus, and each instance reloads its in-memory directory. No instance polls.
+5. **Types changed.** When a runtime registration changes what an instance keeps, it records its set; the instance whose
+   rebuild moved the service's generation broadcasts the new set (debounced), and each service that stores it replies
+   "here" with the hash it now holds (the acknowledgment phase 3's bridge removal waits for).
+6. **Drift net, no new traffic.** Each integrity checkpoint carries its sender's keep-set hash (`DirectoryHash`). A
+   receiver whose stored hash for that service differs redoes the exchange with it (a hello addressed to it), at most
+   once per `HandshakeTimeout` per peer. The integrity rule-semantics version does not move: the field is additive and
+   is not part of any rule.
+7. **A service that is down** receives the hello from its subscription when it returns and answers then; its entry
+   meanwhile keeps its last set (silence never removes an entry).
+8. **Retirement is fleet-wide.** One retire call removes the entry here, broadcasts a retired notice, each service
+   applies it and replies, and the call reports how many confirmed within `HandshakeTimeout`. Silence never removes an
+   entry, so automatic retirement after a silence is gone (a quiet service is not a gone one).
+9. **Kinds.** Each directory row has a kind: `consumed` (the keep set) now; `authored` is allowed by the table and unused
+   until #2059.
+
+Why not the alternatives: a periodic advertisement costs credits forever to say "nothing changed" (about 14 per second
+for 20 services) and needs freshness timers that read silence as a fault; a shared table assumes services share a
+database, which they do not; a central service is the optional #1474 path; riding `IntegrityCheckpoint` with the whole
+set would enlarge a hot message, so it carries only the 32-character hash.
 
 ### 2.4 Mixed releases (wire versioning)
 
-- The advertisement is additive JSON with a `[PinnedId]`. A newer field read by an older release is ignored; an older
-  shape read by a newer release reads missing fields as their safe value (`ProtocolLevel` 0, `Complete` false,
-  `Applied` empty).
-- A service on a release without the feature never advertises. A receiver that does not know the type discards it on
-  receipt (framework traffic, #2091), so old releases pay one receive and nothing more.
+- Each message carries the sender's protocol range (`ProtocolMin`, `ProtocolMax`); the receiver uses the highest version
+  both support, the #2615 pattern. This release speaks 1 to 1. A range that does not overlap is counted
+  (`whizbang.addressed.handshake.received{outcome="incompatible"}`) and ignored; a missing range reads as 1 to 1.
+- A service on a release without the feature never subscribes to the topic and never answers; the other services keep
+  its last entry, if any, and a publisher addresses it by that.
 - A publisher on a release that does not stamp is the hard case. It is handled at the subscription, not the directory:
   section 3.4.
 
 ### 2.5 Names
 
-The service name in `whizbang.to.<service>` and in the consumer's own rule come from one normalizer (the same character
-rules as `CommandInboxNaming.ServiceControlTopicFor`: lowercase, letters, digits, `.`, `-`, `_`). A mismatch here is the
-one way Addressed could drop a message silently, so both sides call the same function and a test exercises awkward names
-end to end (C9).
+The service name in `whizbang.to.<service>` and in the consumer's own rule come from one normalizer
+(`CommandInboxNaming.NormalizeServiceName`: lowercase, letters, digits, `.`, `-`, `_`). A mismatch here is the one way
+Addressed could drop a message silently, so both sides call the same function and a test exercises awkward names end to
+end (C9).
 
 ### 2.6 Size bounds
 
-60 types at about 75 characters is about 4.5 KB; the `Applied` map for 20 services is under 1 KB, so a typical entry is
-one 8 KB credit. Bounds:
+60 types at about 75 characters is about 4.5 KB, so a typical set is one 8 KB credit. Bounds:
 
-- Advertisements above 8 KB are allowed (they cost more credits) up to a hard cap (default 128 KB, well under the 256 KB
-  Standard message limit).
-- Over the cap, the service advertises **namespaces instead of types** for its largest topics, marking `Complete` false.
-  A namespace entry makes the service a recipient of everything on that topic: over-delivery, never loss.
-- Directory size on a receiver is (services x entry size), about 100 KB for 20 services.
+- Sets above 8 KB are allowed (they cost more credits) up to a hard cap (`MaxKeepSetBytes`, default 128 KB, well under
+  the 256 KB Standard message limit).
+- Over the cap, the service sends **namespaces instead of types** for its largest topics, marking the set incomplete. A
+  namespace entry makes the service a recipient of everything on that topic: over-delivery, never loss.
+- Directory size on a receiver is (services x set size), about 100 KB for 20 services.
 
 ## 3. Handshake, the new-consumer gap and integrity
 
 ### 3.1 When a publisher trusts its directory ("settled")
 
 A publisher stamps recipients only when its directory is **settled**; otherwise it sets `whizbang.broadcast`. Settled
-means all of:
+means both of:
 
 1. The directory has been loaded from the local table (not cold: first boot or a restored database is unsettled).
-2. **Warm-up done:** since this process started, it has heard a fresh advertisement from every entry that was live at
-   startup, or `Freshness` (3 x `AdvertiseInterval`) has passed, after which unheard entries count as silent.
-3. **The pipeline is alive:** it has received some advertisement within `Freshness`. A stalled control subscription makes
-   every type broadcast.
+2. **Warm-up done:** since this process started, every entry the table held at start has been heard (a reply, a set,
+   a hello), or `HandshakeTimeout` (default 30 s) has passed. A starting maintainer's hello makes every live peer answer,
+   so warm-up normally ends within one round trip; a peer that is down holds it to the timeout.
+
+There is no "stalled" state any more: without periodic traffic, silence says nothing about the pipeline. A control
+subscription that stopped delivering is caught by the drift net instead (section 2.3, step 6): the next checkpoint from a
+service whose set changed shows a hash this service does not hold.
 
 Silence never shrinks an entry (decided, D3). A consumer that is down still has a subscription that is queuing its
 events, so publishers keep addressing it with its last known set.
@@ -176,20 +206,16 @@ events, so publishers keep addressing it with its last known set.
 A publisher cannot address a service whose new consumption it has not yet heard. The consumer closes that gap itself:
 
 1. On growth (a deploy that consumes type T, a new absorbed namespace, a runtime registration), the consumer first adds
-   a **bridge rule** to the affected subscription, then advertises generation g.
+   a **bridge rule** to the affected subscription, then sends its new set ("types changed", or its hello on a deploy).
 2. The bridge is a correlation rule on the marker `whizbang.addressed` (every stamping publisher sets it), so the
    subscription briefly receives every stamped message on that topic, as `ReceiveEverything` would. The receive gate
    discards the excess. (Per-type bridges were the alternative; decided, D5.)
-3. Each publisher applies g and acknowledges it in its next advertisement: `Applied[consumer] >= g`.
-4. The consumer removes the bridge when every **live** advertiser (heard within `Freshness`) has acknowledged g.
+3. Each publisher stores the set and replies "here" with the hash it now holds: the acknowledgment.
+4. The consumer removes the bridge when every service in its directory has acknowledged the new hash, or after a bound
+   (phase 3 decides it) for services that do not answer: a service that is down cannot publish, and when it returns its
+   own hello brings it the new set before its warm-up ends.
 
-**A publisher that never comes back** does not hold the bridge open: it is not live, so it is not waited for. If it
-does return, rule 2 of section 3.1 keeps it on broadcast until it has heard the consumer's current advertisement, so it
-can never publish from a stale view. A publisher that is live but never acknowledges (a bug, or `Complete` false on its
-side) keeps the bridge in place; a gauge shows the bridge age, and the cost is over-delivery on one subscription.
-
-**Acknowledgment latency:** publishers re-advertise on applying a newer generation (debounced), so a bridge normally
-clears in seconds; worst case about one `AdvertiseInterval`.
+**Acknowledgment latency:** one broker round trip, so a bridge normally clears in seconds.
 
 ### 3.3 How integrity closes what is left
 
@@ -291,7 +317,7 @@ are under 8 KB; one credit to receive and one to complete per delivery.
 | Addressed with the unstamped net (D2 b, c) | 1 | 1 | 6 | **8** | 125 | 3 |
 | Addressed, publisher unsettled (broadcast) | 1 | 0 or 1 | 40 | 41 or 42 | about 24 | 20 |
 
-Directory overhead for the same fleet: 20 advertisements per minute, each 1 send plus about 1 rule charge plus 20
+Directory overhead for the same fleet, as first designed (a periodic advertisement): 20 advertisements per minute, each 1 send plus about 1 rule charge plus 20
 deliveries x 2, is about 840 credits per minute, **about 14 credits per second**. Change-driven publishing with a longer
 heartbeat would cut it further.
 
@@ -303,8 +329,8 @@ test list).
 | # | Failure | Behavior | Worst case | Lock |
 |---|---|---|---|---|
 | F1 | Publisher's directory is cold (first boot, restored database) | Broadcast every type | Over-delivery until warm | C3 |
-| F2 | Publisher's control subscription stalls | Unsettled after `Freshness`: broadcast | Over-delivery | C3 |
-| F3 | An advertisement is lost (TTL, throttle) | Next window resends; the consumer's bridge stays until acknowledged | Bridge lasts longer | C5 |
+| F2 | Publisher's control subscription stalls | No periodic traffic to miss; the next checkpoint from a changed peer shows a hash it does not hold and redoes the exchange | Stale view until the next checkpoint (over-delivery to old recipients; a new consumer is bridged in phase 3) | C18 |
+| F3 | A handshake message is lost (TTL, throttle, a Hold) | The drift net redoes the exchange on the next checkpoint; the consumer's bridge stays until acknowledged | Bridge lasts longer | C5, C18 |
 | F4 | A consumer is down for hours | Silence never shrinks: still addressed; its subscription queues | None | C4 |
 | F5 | A consumer stops consuming T | T leaves the entry after `ShrinkDwell`; meanwhile the gate discards T | Over-delivery for the dwell | C4 |
 | F6 | Rolling deploy of a consumer that adds T | Union keeps old types; T is bridged until acknowledged | Over-delivery while bridged | C5 |
@@ -316,8 +342,8 @@ test list).
 | F12 | Two instances of one service in different modes | Removal waits for the intra-service gate; an old instance re-adding its rule only adds | Extra management calls | C8 |
 | F13 | Rule convergence fails part way (any call) | Add-before-remove: every prefix of the call sequence is a superset | Over-delivery | C8 |
 | F14 | Management calls throttled during a switch | Single-flight, paced, retried; state stays a superset | Slower switch | C8 |
-| F15 | An advertisement exceeds the cap | Largest topics advertised as namespaces, `Complete` false | Over-delivery | C10 |
-| F16 | A type no one advertises | Stamped to no one; no Addressed subscription receives it; `ReceiveEverything` and `Exclude` subscriptions still do; a new consumer is protected by its bridge | None | C5 |
+| F15 | A keep set exceeds the cap | Largest topics advertised as namespaces, `Complete` false | Over-delivery | C10 |
+| F16 | A type no one keeps | Stamped to no one; no Addressed subscription receives it; `ReceiveEverything` and `Exclude` subscriptions still do; a new consumer is protected by its bridge | None | C5 |
 | F17 | Clock skew between services | Generations are counters; freshness and dwell use each service's own database clock, never a sender's timestamp | None | C11 |
 | F18 | A publisher that never comes back | Not live, not waited for; on return it stays on broadcast until warm | None | C3, C5 |
 | F19 | Integrity disabled on the consumer | Startup validation refuses Addressed without checkpoints (D6), or warns | (if allowed) residual gaps not healed | C12 |
@@ -346,7 +372,7 @@ deployed behavior the same (today they differ: section 1).
 | Phase | Ships | Behavior change | Estimate |
 |---|---|---|---|
 | 0. Spike | Correlation filters on dotted property names (real namespace and emulator), SQL `IS NULL` on the marker, header byte cost measured, RabbitMQ exchange-to-exchange plus headers binding | None | 1 day |
-| 1. Directory, dark | `KeepSet.Enumerate`, runtime registry enumeration and change event, `wh_keep_sets`, instance fingerprint in heartbeat metadata, the per-window advertiser with union and dwell, receive and store, in-memory index, metrics, and a report: "per type, who would receive it under Addressed" | None (advertisements only). Also the #2060 fleet keep-set, so cleanup can build on it. | 5 to 6 days |
+| 1. Directory, dark | `KeepSet.Enumerate`, runtime registry enumeration and change event, `wh_keep_sets`, the service's set as the union of live instances with a dwell, the handshake on its own control topic (section 2.3), receive and store, in-memory index, the checkpoint's keep-set hash, fleet-wide retirement, metrics, and a report: "per type, who would receive it under Addressed" | None (handshake traffic only). Also the #2060 fleet keep-set, so cleanup can build on it. | 5 to 6 days |
 | 2. Stamping, dark | Transport decorator stamping recipients, marker and broadcast; settled logic; counters for stamped, broadcast and unsettled | Extra headers only | 3 days |
 | 3. Addressed on Service Bus | Filtering-mode value `Addressed`, rule convergence, bridges, handshake, fleet and intra-service gates, net rule | Opt-in per service | 5 to 6 days |
 | 4. RabbitMQ parity | Headers exchange, bindings, transitions | Opt-in | 2 to 3 days |
@@ -360,6 +386,26 @@ traffic, and give #2060 its fleet advertisement. Phase 3 then turns on per servi
 SQL `LIKE` rules to exact-subject correlation rules independently (its patterns are exact subjects), removing its
 per-send charge; that is a separate, small follow-up.
 
+### 8.1 Phase 0 results (2026-12-06)
+
+Run as explicit spikes: `AddressedDeliveryBrokerSpikeTests` (Service Bus emulator, RabbitMQ container) and
+`AddressedDeliveryRealNamespaceSpikeTests` (a scratch Standard namespace; explicit, needs
+`WHIZBANG_SERVICEBUS_SPIKE_CONNECTION`, deletes what it creates).
+
+| Fact | Emulator | Real Standard namespace | RabbitMQ |
+|---|---|---|---|
+| Correlation rule on a dotted boolean property (`whizbang.to.<svc>` = true, `whizbang.broadcast` = true) admits exactly the matching messages | Not verifiable: the emulator stores the rule's values as strings ("True") and matched no application property at all | Yes; a string "true" is not admitted | Headers binding, `x-match = any` on boolean headers: yes; a string "true" is not admitted |
+| `[whizbang.addressed] IS NULL` admits only unstamped messages | Yes | Yes | Not expressible (headers cannot test absence; section 7) |
+| `whizbang_addressed IS NULL` (as section 3.4 first wrote it) | Admits everything: it names another property. **Corrected: the rule must bracket the dotted marker** | Not run | n/a |
+| One subscription with to-self, broadcast and the SQL net admits addressed, broadcast and unstamped, nothing else | n/a | Yes | n/a |
+| A hello on a dedicated control topic reaches every service's subscription; a reply to one service's control inbox reaches only that service | n/a | Yes | n/a |
+| (2026-12-06 shape) One control topic, each subscription with `addressed-to-self` and `addressed-broadcast` correlation rules and no match-all: a broadcast hello reaches every service, a reply addressed to one service reaches it alone, an unaddressed message reaches none | n/a (the emulator matches no application property) | Yes | n/a (the listener filters on the payload) |
+| Header cost (batch size delta over a 174-byte message) | marker +27 B, marker and broadcast +48 B, marker and 3 recipients +116 B | Same: +27, +48, +116 | n/a |
+| Exchange-to-exchange binding (topic `#` to headers) | n/a | n/a | Yes |
+
+The per-send rule charge is not observable from a client: Standard namespaces expose no credit metric per send, so
+section 5's figures remain the throttling page's arithmetic.
+
 ## 9. Design choices, reasons and the tests that lock them
 
 Owner rule: each choice has a reason and a test that fails if it flips. Strict red/green; each test RED before its code.
@@ -368,18 +414,22 @@ Owner rule: each choice has a reason and a test that fails if it flips. Strict r
 |---|---|---|---|
 | C1 | The advertised set is the receive gate's keep set, enumerated by one function | Two derivations drift; a type the gate keeps but the directory omits is a silent loss | `KeepSet_EveryCatalogType_AdvertisedIffTheGateKeepsIt` (all catalog types, both directions, including runtime registrations, tags, composites, absorbed namespaces) |
 | C2 | Two fixed correlation rules per subscription, never changed on deploy | No length limit, no per-send charge, no deploy churn | `AddressedConvergence_SecondDeployWithDifferentConsumedSet_MakesNoRuleWrites` (fake admin client counts calls) |
-| C3 | Unsettled means broadcast (cold, warming up, or stalled) | The only safe default for an unknown view | `Stamping_ColdDirectory_Broadcasts`, `Stamping_NoAdvertisementWithinFreshness_Broadcasts`, `Stamping_ReturnedPublisher_BroadcastsUntilHeardFromEveryLiveEntry` |
-| C4 | Silence never shrinks an entry; shrink only on a live advertisement, after `ShrinkDwell` | A stopped consumer still has a queuing subscription; rolling deploys and rollbacks overlap | `Directory_SilentEntry_KeepsItsRecipients`, `Advertiser_TypeLeavesOnlyAfterDwell_OnTheDatabaseClock` |
-| C5 | The consumer bridges its own growth and removes the bridge only on acknowledgment from every live advertiser | A publisher cannot address what it has not heard | `Bridge_AddedBeforeTheNewGenerationIsAdvertised`, `Bridge_RemovedOnlyWhenEveryLiveAdvertiserApplied`, `Bridge_NonLivePublisherIsNotWaitedFor` |
+| C3 | Unsettled means broadcast (cold or warming up) | The only safe default for an unknown view | `Stamping_ColdDirectory_Broadcasts`, `Directory_WarmsUp_UntilEveryEntryHeldAtStartIsHeard_OrTheTimeout` |
+| C4 | Silence never shrinks an entry; a service's own set shrinks only after `ShrinkDwell` | A stopped consumer still has a queuing subscription; rolling deploys and rollbacks overlap | `Directory_SilentEntry_KeepsItsRecipients`, `Build_TypeLeavesOnlyAfterDwell_OnTheDatabaseClock` |
+| C5 | The consumer bridges its own growth and removes the bridge only on acknowledgment (phase 3) | A publisher cannot address what it has not heard | `Bridge_AddedBeforeTheNewGenerationIsAdvertised`, `Bridge_RemovedOnlyWhenEveryLiveAdvertiserApplied`, `Bridge_NonLivePublisherIsNotWaitedFor` |
 | C6 | An unstamped net rule by default (D2 c) | A non-stamping publisher must not lose messages; correlation cannot test absence | Integration (emulator): `UnstampedEventFromOlderPublisher_ReachesAAddressedSubscription`; `NetRule_RemovedOnlyWhenOptedOut` |
 | C7 | Stamping is a transport decorator, not a step in `TransportPublishStrategy` | Five publish paths call `ITransport` directly; the decorator makes a bypass impossible (gravity) | Guard: `EveryRegisteredTransport_IsWrappedByTheStampingDecorator`; `Stamping_BodyClaimEnvelope_Broadcasts` |
 | C8 | Rule changes are add-before-remove, gated by the intra-service and fleet gates, through the #2826 single-flight path | Every partial failure must leave a superset | Exhaustive: for each call index k in each transition, fail call k; assert the rule set still matches every message the target mode needs |
 | C9 | One normalizer for `whizbang.to.<service>` and the consumer's rule | A one-character mismatch is a silent loss | `ServiceNameNormalizer_StampAndRuleAgree` over awkward names; integration with a mixed-case, punctuated service name |
-| C10 | Over the size cap, advertise namespaces instead of types | Coarser is safe, truncated is not | `Advertisement_OverCap_FallsBackToNamespaces_AndMarksIncomplete` |
+| C10 | Over the size cap, send namespaces instead of types | Coarser is safe, truncated is not | `KeepSet_OverCap_FallsBackToNamespaces_AndMarksIncomplete` |
 | C11 | Generations are counters; times are the receiver's database clock | Cross-host clocks disagree | `Directory_OlderGenerationWithNewerTimestamp_IsIgnored` |
 | C12 | Addressed requires integrity checkpoints (D6) | Integrity heals what the handshake misses | `Startup_AddressedWithoutCheckpoints_Fails` |
 | C13 | Stamp value is boolean true on both transports | Correlation and headers matching compare typed values | `AsbStamp_IsBooleanTrue`, `RabbitStamp_IsBooleanTrue`, and each transport's integration test matching it |
-| C14 | The directory lives in each service's database, carried by control-topic advertisements | Services do not share databases; a central service is optional (#1474) | `Directory_SurvivesRestart_WithoutAnyAdvertisement` (warm load from the table) |
+| C14 | The directory lives in each service's database, carried by the control-topic handshake | Services do not share databases; a central service is optional (#1474) | `Directory_SurvivesRestart_WithoutAnyHandshake` (warm load from the table) |
+| C17 | A set travels only when the hashes differ | A rolling deploy with an unchanged set must cost a hello and its replies, nothing more | `Hello_WithTheHashThePeerHolds_IsAnsweredWithoutTheSet`, `Hello_WithAStaleHeldHash_IsAnsweredWithTheSet_AndAnUnknownSenderIsAskedForIts`, `TwoServices_ExchangeTheirSets_AndARestartWithAnUnchangedSetMovesOnlyHelloAndReply` |
+| C18 | The checkpoint carries the sender's keep-set hash; a mismatch redoes the exchange | A lost message or a stalled subscription must heal with no periodic traffic | `Checkpoint_WithAHashThisServiceDoesNotHold_RedoesTheExchange` |
+| C19 | A reply is addressed to its asker only, by the same normalizer as the stamp | A broadcast reply would cost every service a delivery per reply | `TwoServices_ShakeHandsOnTheirOwnTopic_AndEachAddressesWhatTheOtherKeeps`, `Subscribe_AnAddressedRecipient_GetsTheTwoCorrelationRules_BeforeTheMatchAllGoes`; real namespace: `TheControlTopicRules_AdmitAHelloAtEveryService_AndAReplyAtItsAddresseeAlone` |
+| C20 | Retirement is a fleet notice whose call counts the confirmations; silence removes nothing | One operator act must reach every service, and its reach must be visible | `Retire_BroadcastsANotice_AndCountsEachServicesConfirmation`, `Retire_ConfirmationsThatDoNotCome_AreWaitedForOnlyUntilTheTimeout` |
 | C15 | Addressed applies to domain event topics only; framework and control topics keep their own rules | Control traffic has its own discard rules (#2091) and must reach services before the directory exists | `AddressedMode_ControlTopicSubscription_IsUnchanged` |
 | C16 | Publishers stamp whenever the directory feature is on, whatever the consumers' modes | Removes an ordering dependency between publisher and consumer rollouts; the cost is about 130 bytes | `Stamping_NoAddressedConsumers_StillStamps` |
 
@@ -401,11 +451,12 @@ section 9, so a later change of mind has to change a test.
   rule never drops the cost of about one credit per send per 20 subscriptions even when the fleet no longer needs it.
   (c) is never-loss by default with an observable exit. Locked by C6.
 - **D3. Entry expiry: option (a), with (b) available.** Silence never shrinks an entry; a service gone for good is retired
-  by an operator command. Automatic retirement after a long silence (for example 7 days) exists and is off by default.
+  by an operator command, fleet-wide since 2026-12-06 (section 11). Automatic retirement after a long silence was
+  available and off by default; the handshake withdrew it, because a service that changes nothing is silent by design.
   Reason: expiring a silent entry would stop addressing a consumer that is merely down while its subscription queues,
   which is a loss. Option (c), retiring when the subscription no longer exists, was rejected because it costs a
-  management read per check. Locked by C4, plus `Directory_AutomaticRetirement_IsOffByDefault`.
-- **D4. Where the directory lives: option (a).** Control-topic advertisements, stored in each service's database. Reason:
+  management read per check. Locked by C4 and C20.
+- **D4. Where the directory lives: option (a).** The control topic (since 2026-12-06 a handshake, section 11), stored in each service's database. Reason:
   riding `IntegrityCheckpoint` (b) ties delivery to integrity's settings and enlarges a hot message; a central service
   (c) is optional (#1474). Locked by C14.
 - **D5. Bridge granularity: option (a).** One temporary marker rule per subscription per growth event (2 management
@@ -421,3 +472,51 @@ section 9, so a later change of mind has to change a test.
   transport, and phase 1 is the #2060 advertisement that 1.0 already needs.
 - **D9. Tracking: one new issue for Addressed delivery (phases 0 to 5).** Phase 1 also closes the advertisement part of
   #2060.
+
+## 11. Decision record: the handshake replaces the periodic advertisement (owner, 2026-12-06)
+
+Decided after phase 0 ran on a real namespace. Each point replaces what sections 2 and 3 said before the revision.
+
+1. **A starting service says hello.** Its maintainer instance (the existing role election, reused; every instance when
+   role assignment does not manage the duty) broadcasts "I am here" on a new dedicated topic,
+   `whizbang.addressed-delivery`: service, protocol range (negotiated as #2615 negotiates rule versions), keep-set hash.
+2. **Each live service answers once, on the same topic, addressed** with `whizbang.to.<new service>` = true (boolean),
+   option (b): each service's subscription has two fixed correlation rules, "to me" and "broadcast", provisioned once.
+   No inbox rows and no receptors for handshake traffic: a dedicated listener reads the topic. Option (a), a reply to the
+   new service's command inbox, was rejected: it would put framework traffic in the inbox and its allow-list.
+3. **Sets move only when hashes differ** (consumed, absorbed and runtime-subscribed; the table also allows `authored`).
+   A rolling deploy with an unchanged hash moves only hello and reply.
+4. **Each service persists the directory per peer with the hash** in its own database; the signal bus tells every
+   instance to reload. No polling.
+5. **A runtime keep-set change sends "my types changed"**: step 3 without a restart.
+6. **Drift net with no new traffic:** the integrity checkpoint carries the sender's keep-set hash; on a mismatch the two
+   services redo the exchange. The integrity rule-semantics version does not move.
+7. **A service that is down** gets the hello from its subscription when it returns and answers then.
+8. **The directory table allows an `authored` kind now**, unused until #2059.
+9. **Retirement is fleet-wide:** one retire call broadcasts a retired notice, each service applies it and replies, and
+   the call reports how many confirmed. Silence never removes an entry; automatic retirement is withdrawn.
+10. **Stamping stays dark:** no subscription rule changes on event topics in this phase.
+
+What it removes from the 2026-12-05 design: the advertisement window and `AdvertiseInterval`, the freshness window and
+the `Stalled` state, the `Applied` map (the reply carries the hash it holds instead), `AddressedTopics` (phase 3 adds
+what it needs), and automatic retirement after a silence. Consequences for section 5.3: the steady-state directory cost
+is zero credits per second; a deploy of one service costs one hello plus one reply per service (plus one set per peer
+when its hash changed).
+
+Implementation notes (phase 1, as built):
+
+- The reply comes from whichever instance of the live service the broker hands the hello to; the subscription is shared,
+  so that is exactly one per service. Only the hello (and the retire notice) needs the role: it is what a deploy of
+  many instances must not repeat.
+- "Types changed" is sent by the instance whose rebuild moved the service's generation (the database decides under the
+  row lock), so one change is announced once, whichever instance made it.
+- The listener checks the addressee in the payload as well as the broker rules, because the emulator and RabbitMQ do not
+  apply the rules.
+
+## 12. Follow-ups that may read this directory
+
+- Integrity's known origins (#2867, `wh_integrity_known_origins`) may later read the directory: every service in it is a
+  known origin, with its last-heard time, instead of a separate list fed by checkpoints alone.
+- Silent-origin forgetting (#2866) may later use the directory's retirement: an origin retired fleet-wide is forgotten,
+  and silence alone never forgets one, the rule this directory already follows.
+- #2059 (authored types) fills the `authored` kind.

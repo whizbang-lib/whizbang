@@ -81,6 +81,16 @@ public sealed record IntegrityCheckpoint : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#the-pair-guard</docs>
   public RuleFingerprint? RuleFingerprint { get; init; }
+
+  /// <summary>
+  /// #2847: the origin's addressed-delivery keep-set hash, or null from a release without addressed delivery. A
+  /// receiver whose consumer directory holds a different hash for the origin redoes the handshake exchange with it: the
+  /// drift net, riding a message that is already sent. Additive, and not part of any integrity rule, so the rule-semantics
+  /// version does not move.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-drift-net</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityCheckpointWorkerTests.cs:RunCheckpointOnce_CarriesThisServicesKeepSetHash_AndNoneWithoutAddressedDeliveryAsync</tests>
+  public string? DirectoryHash { get; init; }
 }
 
 /// <summary>One (tenant, event type) emission count inside a checkpoint window.</summary>

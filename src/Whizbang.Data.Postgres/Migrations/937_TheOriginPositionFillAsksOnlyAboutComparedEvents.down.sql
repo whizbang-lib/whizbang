@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 936_TheOriginPositionFillAsksOnlyAboutComparedEvents.sql (#2862): wh_origin_position_ask goes back to its
+-- The reverse of 937_TheOriginPositionFillAsksOnlyAboutComparedEvents.sql (#2862): wh_origin_position_ask goes back to its
 -- definition in 801 (both forms; the five argument form goes), and the helper that forgot the unknown answers recorded for
 -- events no digest counts goes. The answers it forgot stay forgotten: the restored walk asks about those events once more.
 

@@ -67,6 +67,9 @@ public static class FrameworkNonTimeOrderedIds {
     new("src/Whizbang.Core/OperatingMode/Fleet/OperatingModeEvents.cs:For", 5, NonTimeOrderedIdUse.StreamId,
       "The stream of one service's operating-mode events, derived from the service name so every instance appends to the "
       + "same stream (#2713); the events' own message ids are minted."),
+    new("src/Whizbang.Core/Addressing/AddressedDeliveryHandshake.cs:StreamFor", 5, NonTimeOrderedIdUse.StreamId,
+      "The broker session of one service's addressed-delivery handshake messages, derived from the normalized service name "
+      + "so every instance of the service publishes in the same session (#2847); the messages' own ids are minted v7."),
     new("src/Whizbang.Core/Locks/LockEvents.cs:For", 5, NonTimeOrderedIdUse.StreamId,
       "The stream of one locked key's events, derived from the lock, scope and key so every instance appends to the same "
       + "stream (#1390); the events' own message ids are minted."),

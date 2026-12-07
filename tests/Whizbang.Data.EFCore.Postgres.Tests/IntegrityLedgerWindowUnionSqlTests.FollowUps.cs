@@ -17,7 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// archived stream's row only against the digest of the row's whole window; the row's deficit counts every window it
 /// joins; and a row a whole-history comparison recorded keeps its whole history when a windowed comparison stamps it.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/933_ALedgerRowCoversEveryWindowItDivergedIn.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/934_ALedgerRowCoversEveryWindowItDivergedIn.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/942_EveryRowDecisionCoversItsWholeWindow.sql</code-under-test>
 /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 public partial class IntegrityLedgerWindowUnionSqlTests {
