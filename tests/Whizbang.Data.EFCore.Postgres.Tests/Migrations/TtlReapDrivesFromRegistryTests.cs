@@ -44,9 +44,7 @@ public class TtlReapDrivesFromRegistryTests {
     var sql = new Whizbang.Data.Postgres.PostgresMigrationProvider(
         typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly, "__SCHEMA__")
       .GetMigrations()
-      .Where(m => m.Sql.Contains(MAINTENANCE_FUNCTION, StringComparison.Ordinal))
-      .OrderBy(m => m.Name, StringComparer.Ordinal)
-      .Last().Sql;
+      .Last(m => m.Sql.Contains(MAINTENANCE_FUNCTION, StringComparison.Ordinal)).Sql;
 
     var start = sql.IndexOf(MAINTENANCE_FUNCTION, StringComparison.Ordinal);
     var end = sql.IndexOf("$$ LANGUAGE plpgsql", start, StringComparison.Ordinal);

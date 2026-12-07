@@ -118,9 +118,7 @@ public class PriorityLaneIndexUsabilityTests : EFCoreTestBase {
     var claim = new Whizbang.Data.Postgres.PostgresMigrationProvider(
         typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly, "__SCHEMA__")
       .GetMigrations()
-      .Where(m => m.Sql.Contains("claimable AS MATERIALIZED", StringComparison.Ordinal))
-      .OrderBy(m => int.Parse(m.Name.Split('_')[0], System.Globalization.CultureInfo.InvariantCulture))
-      .Last().Sql;
+      .Last(m => m.Sql.Contains("claimable AS MATERIALIZED", StringComparison.Ordinal)).Sql;
 
     var start = claim.IndexOf("claimable AS MATERIALIZED", StringComparison.Ordinal);
     await Assert.That(start).IsGreaterThan(-1)
