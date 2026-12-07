@@ -612,6 +612,21 @@ public sealed class StreamIntegrityOptions {
   public int LedgerRecheckAfterMinutes { get; set; } = 120;
 
   /// <summary>
+  /// #2903: how many minutes after the last re-check ask an answered ledger row is asked again while that ask's answer has
+  /// not been compared (default 10). A repair answer stamps the row answered and the next re-check asks the origin to
+  /// compare it; a compared answer removes the row, moves its window or clears the answer. An answer that is never
+  /// compared (refused by the compare gate or the pair guard during a rolling deploy, dropped by the generation guard,
+  /// never sent by a silent origin, lost to a restart) left the row waiting <see cref="LedgerRecheckAfterMinutes"/> though
+  /// the repair had healed it. Such a row is asked again after this wait while its answer is younger than
+  /// <see cref="LedgerRecheckAfterMinutes"/>; an older one is re-checked by the threshold, as every row is. Must be at
+  /// least 1; host start fails otherwise.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-never-compared-is-asked-again</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckTick_AnAskWhoseAnswerIsNeverCompared_IsAskedAgainOnceTheAnswerWaitHasPassedAsync</tests>
+  public int LedgerRecheckAnswerWaitMinutes { get; set; } = 10;
+
+  /// <summary>
   /// Bulk-deficit escalation: when a TYPE-level windowed roll-up shows this service missing at
   /// least this many events of one (tenant, type) in the window (default 1000), the consumer asks
   /// the origin for ONE state-only range-bounded backfill of the whole type instead of drilling

@@ -2808,6 +2808,32 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<IntegrityRepairDrainItem>>([]);
 
   /// <summary>
+  /// #2903: claims ledger rows to re-check as
+  /// <see cref="IntegrityClaimLedgerRecheckAsync(IReadOnlyList{Guid}, DateTimeOffset, DateTimeOffset, int, IntegrityGivenUpRearm, CancellationToken)"/>
+  /// does, and also an answered row already asked about since its answer whose last ask was at or before
+  /// <paramref name="answerWaitBefore"/> while its answer is younger than <paramref name="reportedBefore"/>. The claim
+  /// stamps a row when the ask is sent, and a compared answer removes the row, moves its window or clears the answer, so a
+  /// row still answered after an ask is one whose answer was never compared (refused by the compare gate or the pair
+  /// guard, dropped by the generation guard, never sent, lost to a restart); it is asked again instead of waiting out the
+  /// threshold. A driver that does not support it claims as the older overload does.
+  /// </summary>
+  /// <param name="originIds">The origins a re-check can be asked of.</param>
+  /// <param name="reportedBefore">Only rows last reported before this instant (the re-check threshold).</param>
+  /// <param name="answerWaitBefore">An answered row last asked at or before this instant is asked again (the answer wait).</param>
+  /// <param name="now">The instant the claim marks the rows looked at.</param>
+  /// <param name="limit">The most rows to claim.</param>
+  /// <param name="rearm">#2742: when a claimed row repair gave up on is given a fresh repair ladder.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The claimed rows.</returns>
+  /// <docs>resilience/stream-integrity#an-answer-never-compared-is-asked-again</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnsweredRecheckSqlTests.cs:Claim_AnAnsweredRowAskedSinceItsAnswer_WaitsTheAnswerWait_ThenIsAskedAgainWithNoComparisonInBetweenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityClaimLedgerRecheckAsync_WithAnAnswerWait_WithoutProviderSupport_ClaimsAsTheOlderOverloadDoesAsync</tests>
+  Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
+    IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset answerWaitBefore, DateTimeOffset now, int limit,
+    IntegrityGivenUpRearm rearm, CancellationToken cancellationToken = default) =>
+    IntegrityClaimLedgerRecheckAsync(originIds, reportedBefore, now, limit, rearm, cancellationToken);
+
+  /// <summary>
   /// Records that repair requests for <paramref name="keys"/> left, so neither the paced drain nor the burst grant
   /// asks again for <paramref name="timeout"/> or until a bundle answers (#2029). A key on the type lane (an empty
   /// stream id: a bulk or checkpoint request for the whole type) also covers the per-stream rows of its type whose

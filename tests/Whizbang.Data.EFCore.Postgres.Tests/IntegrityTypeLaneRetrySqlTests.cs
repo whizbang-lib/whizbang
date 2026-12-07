@@ -20,6 +20,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// classified either.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/791_AnUnansweredWholeTypeAskIsAskedAgain.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/998_ACheckpointGapsUnansweredAskIsAskedAgain.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
 /// <docs>resilience/stream-integrity#an-unanswered-whole-type-ask-is-asked-again</docs>
 [Category("Integration")]
@@ -189,6 +190,69 @@ public class IntegrityTypeLaneRetrySqlTests : EFCoreTestBase {
       .Because("a terminal row stays terminal until its bucket changes");
   }
 
+  // ===== #2907: a checkpoint gap's type lane, which reports no deficit =====
+
+  [Test]
+  public async Task Claim_ACheckpointGapsTypeLaneWhoseAnswerNeverCame_IsAskedAgainOnceItsWaitLapses_NotBeforeAsync() {
+    // #2907: the checkpoint path opens the type lane with a grant and a pending answer and reports no deficit. An answer
+    // that never comes (a silent origin, a lost request, a restart) left the row reached by no path.
+    var coordinator = _coordinator();
+    var origin = TrackedGuid.New().Value;
+    var lane = _lane(origin);
+    await _openCheckpointGapAsync(coordinator, lane, _t0, window: (100, 500));
+
+    var withinTheWait = await _claimAsync(coordinator, origin, _t0.AddHours(1));
+    var afterTheWait = await _claimAsync(coordinator, origin, _t0 + _answerTimeout);
+
+    await Assert.That(withinTheWait.Count).IsEqualTo(0).Because("the answer to the gap's ask is still on its way");
+    await Assert.That(afterTheWait.Count).IsEqualTo(1).Because("an answer that never came is asked for again once its wait lapses");
+    await Assert.That(afterTheWait[0].StreamId).IsEqualTo(Guid.Empty).Because("it is the type lane that is asked again");
+    await Assert.That(afterTheWait[0].WindowFrom).IsEqualTo(100L).Because("over the gap's window");
+    await Assert.That(afterTheWait[0].WindowUntil).IsEqualTo(500L);
+    await using var conn = await _openAsync();
+    await Assert.That(await _attemptsAsync(conn, origin)).IsEqualTo(2).Because("the re-ask spends an attempt of the budget");
+  }
+
+  [Test]
+  public async Task Claim_ACheckpointGapsTypeLaneASilentOriginNeverAnswers_IsGivenUpOnceItsBudgetIsSpent_NeverAskedForeverAsync() {
+    var coordinator = _coordinator();
+    var origin = TrackedGuid.New().Value;
+    var lane = _lane(origin);
+    await _openCheckpointGapAsync(coordinator, lane, _t0, window: (100, 500));
+    await using var conn = await _openAsync();
+
+    var at = _t0;
+    for (var attempt = 2; attempt <= MAX_ATTEMPTS; attempt++) {
+      at += _answerTimeout + TimeSpan.FromDays(1);   // past the wait and the back-off, which doubles to at most 2^6 x 300 s
+      var claimed = await _claimAsync(coordinator, origin, at);
+      await Assert.That(claimed.Count).IsEqualTo(1).Because($"attempt {attempt}: the origin never answered, so it is asked again");
+      // The drain records the ask it sends, as it does for every type lane.
+      _ = await coordinator.IntegrityMarkAnswerPendingAsync(origin, [lane], 100, 500, at, _answerTimeout);
+    }
+    var afterTheBudget = await _claimAsync(coordinator, origin, at + TimeSpan.FromDays(30));
+
+    await Assert.That(afterTheBudget.Count).IsEqualTo(0).Because("the budget is spent: a silent origin is not asked forever");
+    await Assert.That(await _scalarAsync<bool>(conn,
+      "SELECT exhausted_at IS NOT NULL FROM wh_integrity_ledger WHERE origin_service_id = $1", origin)).IsTrue()
+      .Because("the row is given up, and is left to the given-up re-check's back-off");
+  }
+
+  [Test]
+  public async Task Claim_ACheckpointGapsTypeLaneThatWasAnswered_IsLeftToTheRecheck_NotAskedAgainAsync() {
+    // #2905: an answered type lane is compared by the idle re-check, which heals it or reports it again. Asking the
+    // origin again here would re-ship events the answer already brought.
+    var coordinator = _coordinator();
+    var origin = TrackedGuid.New().Value;
+    var lane = _lane(origin);
+    await _openCheckpointGapAsync(coordinator, lane, _t0, window: (100, 500));
+    await using var conn = await _openAsync();
+    await _executeAsync(conn,
+      "UPDATE wh_integrity_ledger SET answer_pending_until = NULL, answered_at = $2 WHERE origin_service_id = $1",
+      origin, _t0.AddMinutes(5));
+
+    await Assert.That((await _claimAsync(coordinator, origin, _t0.AddDays(1))).Count).IsEqualTo(0);
+  }
+
   // ── helpers ──────────────────────────────────────────────────────────────
 
   private EFCoreWorkCoordinator<WorkCoordinationDbContext> _coordinator() {
@@ -227,6 +291,17 @@ public class IntegrityTypeLaneRetrySqlTests : EFCoreTestBase {
     } else if (window is { } w) {
       _ = await coordinator.IntegrityMarkAnswerPendingAsync(lane.OriginServiceId, [lane], w.From, w.Until, at, TimeSpan.Zero);
     }
+  }
+
+  // A confirmed checkpoint gap, as IntegrityCheckpointReceptor asks for it: the grant and the pending answer over the
+  // gap's window, and no report, so the row records no deficit.
+  private static async Task _openCheckpointGapAsync(
+      EFCoreWorkCoordinator<WorkCoordinationDbContext> coordinator, IntegrityRepairLedger.DivergenceKey lane, DateTimeOffset at,
+      (long From, long Until) window) {
+    if (!await coordinator.IntegrityTryBeginRepairAsync(lane, at, _backoff, MAX_ATTEMPTS)) {
+      throw new InvalidOperationException("precondition: the checkpoint gap's ask is granted");
+    }
+    _ = await coordinator.IntegrityMarkAnswerPendingAsync(lane.OriginServiceId, [lane], window.From, window.Until, at, _answerTimeout);
   }
 
   private static Task<IReadOnlyList<IntegrityRepairDrainItem>> _claimAsync(
