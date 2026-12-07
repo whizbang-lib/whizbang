@@ -15,16 +15,31 @@ namespace Whizbang.Core.DataProtection;
 /// The check is scoped to the event types this service reads (<see cref="Messaging.IEventTypeProvider"/>), not to every
 /// protected type loaded in the process: several services hosted in one process each answer for their own reads.
 /// </remarks>
-/// <param name="store">The registered key store, or <see langword="null"/>.</param>
-/// <param name="eventTypes">The event types this service's perspectives read.</param>
 /// <docs>fundamentals/security/subject-data-protection#registration</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs</tests>
-public sealed class SubjectKeyStoreStartupStep(ISubjectKeyStore? store, Messaging.IEventTypeProvider eventTypes) : IStartupStep {
+public sealed class SubjectKeyStoreStartupStep : IStartupStep {
   /// <summary>The step's name.</summary>
   public const string STEP_NAME = "SubjectKeyStore";
 
-  private readonly ISubjectKeyStore? _store = store;
-  private readonly Messaging.IEventTypeProvider _eventTypes = eventTypes ?? throw new ArgumentNullException(nameof(eventTypes));
+  private readonly ISubjectKeyStore? _store;
+  private readonly Messaging.IEventTypeProvider _eventTypes;
+
+  /// <summary>Creates the step over the event types this service's perspectives read.</summary>
+  /// <param name="store">The registered key store, or <see langword="null"/>.</param>
+  /// <param name="eventTypes">The event types this service's perspectives read.</param>
+  public SubjectKeyStoreStartupStep(ISubjectKeyStore? store, Messaging.IEventTypeProvider eventTypes)
+    : this(store, eventTypes, null, null) {
+  }
+
+  /// <summary>Stub (#2900).</summary>
+  public SubjectKeyStoreStartupStep(
+      ISubjectKeyStore? store, Messaging.IEventTypeProvider eventTypes,
+      Messaging.IConsumerRegistry? consumers, Messaging.IAuthorRegistry? authors) {
+    _store = store;
+    _eventTypes = eventTypes ?? throw new ArgumentNullException(nameof(eventTypes));
+    _ = consumers;
+    _ = authors;
+  }
 
   /// <inheritdoc />
   public StartupStepDescriptor Descriptor { get; } = new() { Name = STEP_NAME, Blocking = true };
