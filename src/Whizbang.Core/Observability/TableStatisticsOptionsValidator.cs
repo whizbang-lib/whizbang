@@ -44,6 +44,9 @@ public sealed class TableStatisticsOptionsValidator : IValidateOptions<TableStat
     if (options.PendingReclamationCountCap < 1) {
       failures.Add(_failure(nameof(options.PendingReclamationCountCap), "must be at least 1", options.PendingReclamationCountCap));
     }
+    if (!(options.SampleJitter >= 0 && options.SampleJitter <= SampleWindows.MAX_JITTER)) {
+      failures.Add(_failure(nameof(options.SampleJitter), "must be from 0 to 0.5, a share of the interval", options.SampleJitter));
+    }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 

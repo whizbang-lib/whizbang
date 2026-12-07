@@ -72,8 +72,9 @@ public class PendingReclamationSamplerTests {
     await next.WaitAsync(_wait);
 
     var window = _windowAfter(_start, options, "orders_db");
-    var phase = SampleWindows.For(options.PendingReclamationSampleInterval, "orders_db", 0).PhaseTicks;
-    await Assert.That(due).IsEqualTo(TimeSpan.FromTicks(window - _start.UtcTicks));
+    var windows0 = SampleWindows.For(options.PendingReclamationSampleInterval, "orders_db", options.SampleJitter);
+    var phase = windows0.PhaseTicks;
+    await Assert.That(due).IsEqualTo(windows0.Next(_start, 0).Wait);
     await Assert.That(window % options.PendingReclamationSampleInterval.Ticks).IsEqualTo(phase)
       .Because("the window starts at the database's phase past a multiple of the interval");
     await Assert.That(phase).IsNotEqualTo(0L);
@@ -94,7 +95,9 @@ public class PendingReclamationSamplerTests {
     var windows = SampleWindows.For(options.PendingReclamationSampleInterval, "orders_db", 0.5);
     var (window, wait) = windows.Next(_start, 0.5);
     await Assert.That(due).IsEqualTo(wait);
-    await Assert.That(wait).IsEqualTo(TimeSpan.FromTicks(window - _start.UtcTicks) + (options.PendingReclamationSampleInterval * 0.25));
+    await Assert.That(wait - (TimeSpan.FromTicks(window - _start.UtcTicks) + (options.PendingReclamationSampleInterval * 0.25)))
+      .IsGreaterThanOrEqualTo(TimeSpan.Zero).And.IsLessThan(TimeSpan.FromMilliseconds(1))
+      .Because("a quarter of the interval into the window, rounded up to the millisecond a timer is armed in");
     await Assert.That(provider.Requests[0].ClaimKey).IsEqualTo("whizbang:pending-reclamation:" + window.ToString(CultureInfo.InvariantCulture));
   }
 

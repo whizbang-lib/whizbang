@@ -74,6 +74,28 @@ public class SampleWindowsTests {
   }
 
   [Test]
+  public async Task AWait_IsWholeMilliseconds_RoundedUp_SoATimerNeverFiresInsideTheWindowBeforeAsync() {
+    var windows = new SampleWindows(_interval, TimeSpan.FromMinutes(7).Ticks, 0);
+
+    var (window, wait) = windows.Next(_midnight.AddMinutes(10).AddTicks(1), draw: 0);
+
+    await Assert.That(wait.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
+    await Assert.That(_midnight.AddMinutes(10).AddTicks(1) + wait).IsGreaterThanOrEqualTo(new DateTimeOffset(window, TimeSpan.Zero));
+  }
+
+  [Test]
+  public async Task ATimerThatFiredEarly_NeverRunsTheSameWindowAgainAsync() {
+    // A timer armed in whole milliseconds can fire a little before the window it was armed for. The next run is then
+    // the window after the one just run, not that same window read back from the clock.
+    var windows = new SampleWindows(_interval, TimeSpan.FromMinutes(7).Ticks, 0);
+    var ran = _midnight.AddMinutes(37).UtcTicks;
+
+    var (window, _) = windows.Next(_midnight.AddMinutes(37).AddTicks(-1), draw: 0, after: ran);
+
+    await Assert.That(window).IsEqualTo(ran + _interval.Ticks);
+  }
+
+  [Test]
   public async Task AFirstRunAfterAStart_ComesAfterAFractionOfTheIntervalAsync() {
     var windows = SampleWindows.For(_interval, "orders_db", 0.25);
 
@@ -93,6 +115,6 @@ public class SampleWindowsTests {
     await Assert.That(windows.WindowOf(_midnight + wait)).IsEqualTo(window)
       .Because("a draw past 1 and a jitter past the maximum are clamped, so the claim is still the window it ran in");
     await Assert.That(SampleWindows.For(_interval, "orders_db", -1).Jitter).IsEqualTo(0d);
-    await Assert.That(windows.Next(_midnight, draw: -1).Wait).IsEqualTo(TimeSpan.FromTicks(window - _midnight.UtcTicks));
+    await Assert.That(windows.Next(_midnight, draw: -1).Wait.Ticks - (window - _midnight.UtcTicks)).IsGreaterThanOrEqualTo(0L).And.IsLessThan(TimeSpan.TicksPerMillisecond);
   }
 }

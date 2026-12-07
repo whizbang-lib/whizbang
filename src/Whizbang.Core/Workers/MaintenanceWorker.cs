@@ -69,7 +69,18 @@ public sealed partial class MaintenanceWorker(
       return;
     }
 
-    _ = Random.NextDouble() * _options.FirstPassJitter;   // RED: drawn but the first pass still runs at once (#2911)
+    // #2911: the first pass waits a drawn share of the interval, so a fleet restarted together does not run every
+    // database's first cycle at the same instant.
+    var firstWait = TimeSpan.FromMinutes(_options.IntervalMinutes * _options.FirstPassJitter * Random.NextDouble());
+    if (firstWait > TimeSpan.Zero) {
+      try {
+        await DelayAsync(firstWait, stoppingToken);
+      } catch (OperationCanceledException) {
+        LogStopped(_logger);
+        return;
+      }
+    }
+
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await RunMaintenanceOnceAsync(stoppingToken);

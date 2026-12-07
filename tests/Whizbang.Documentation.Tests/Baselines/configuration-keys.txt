@@ -564,6 +564,7 @@ Whizbang:TableStatistics:MaxEventTypes
 Whizbang:TableStatistics:MaxTrackedTables
 Whizbang:TableStatistics:PendingReclamationCountCap
 Whizbang:TableStatistics:PendingReclamationSampleInterval
+Whizbang:TableStatistics:SampleJitter
 Whizbang:Tags
 Whizbang:Tags:Coalesce
 Whizbang:Tags:Coalesce:*:Atomicity
@@ -801,6 +802,7 @@ Whizbang:Workers:Maintenance:ConcludeExhaustedInboxRows
 Whizbang:Workers:Maintenance:DestructionRetryBackoffSeconds
 Whizbang:Workers:Maintenance:Enabled
 Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
+Whizbang:Workers:Maintenance:FirstPassJitter
 Whizbang:Workers:Maintenance:IntervalMinutes
 Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays
 Whizbang:Workers:Maintenance:MaintainOnReassignment
