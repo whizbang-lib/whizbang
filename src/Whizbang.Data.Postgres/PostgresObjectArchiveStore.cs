@@ -806,23 +806,14 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
         return (0, true);
       }
       plan = await _readPlanAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
-      var after = _indexAfter;
+      var after = _indexAfter ?? _walkStart;
       // #2727: the walk also reads the objects whose carried events are not recorded yet, each once for whatever it owes.
       // #2870: the objects any configured location holds, as a read finds them, read from wherever a verified copy is.
-      await using var command = new NpgsqlCommand(
-        "SELECT m.stream_id, m.first_version, m.last_version, m.event_count, m.relative_path, m.byte_length, m.sha256, " +
-        "m.positions_indexed, m.carried_indexed, m.location_id, " +
-        $"ARRAY(SELECT c.location_id FROM {_prefix}wh_archive_object_copies c WHERE c.stream_id = m.stream_id " +
-        "AND c.first_version = m.first_version AND c.verified_at IS NOT NULL) " +
-        $"FROM {_prefix}wh_archive_manifest m WHERE {_heldFilter(configured, "m")} AND (NOT m.positions_indexed OR NOT m.carried_indexed) " +
-        (after is null ? string.Empty : "AND (m.stream_id, m.first_version) > ($3, $4) ") +
-        "ORDER BY m.stream_id, m.first_version LIMIT $2", connection);
-      _addLocationFilter(command, configured);
+      await using var command = new NpgsqlCommand(ReadBackBatchSql, connection);
+      command.Parameters.AddWithValue(configured);
       command.Parameters.AddWithValue(maxObjects);
-      if (after is not null) {
-        command.Parameters.AddWithValue(after.Stream);
-        command.Parameters.AddWithValue(after.FirstVersion);
-      }
+      command.Parameters.AddWithValue(after.Stream);
+      command.Parameters.AddWithValue(after.FirstVersion);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         due.Add(new DueObject(reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
@@ -875,10 +866,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       return false;
     }
     // A probe of the read-back's partial index (800, 908), empty once every object is read.
-    await using var command = new NpgsqlCommand(
-      $"SELECT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest m WHERE {_heldFilter(configured, "m")} AND NOT m.positions_indexed)",
-      connection);
-    _addLocationFilter(command, configured);
+    await using var command = new NpgsqlCommand(AwaitingPositionsSql, connection);
+    command.Parameters.AddWithValue(configured);
     return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
@@ -890,10 +879,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     if (configured.Length == 0) {
       return 0;
     }
-    await using var command = new NpgsqlCommand(
-      $"SELECT count(*) FROM {_prefix}wh_archive_manifest m WHERE {_heldFilter(configured, "m")} AND (NOT m.positions_indexed OR NOT m.carried_indexed)",
-      connection);
-    _addLocationFilter(command, configured);
+    await using var command = new NpgsqlCommand(ToReadBackSql, connection);
+    command.Parameters.AddWithValue(configured);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
