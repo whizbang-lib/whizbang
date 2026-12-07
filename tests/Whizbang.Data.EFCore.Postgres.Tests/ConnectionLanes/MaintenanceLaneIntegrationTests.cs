@@ -33,6 +33,14 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
   // The pooled path's own name: a backend carrying it after a lane cycle was opened outside the lane.
   private const string POOLED_NAME = "lane-guard-pooled";
   private const string REPORTER_NAME = "lane-guard-reporter";
+  private const string INIT_NAME = "lane-guard-init";
+
+  // The steps that still reach the database through a singleton built on the pooled data source, each with its reason.
+  // The list only shrinks: an entry that no longer opens a pooled connection fails the guard.
+  private static readonly Dictionary<string, string> _pooledByDesignForNow = new(StringComparer.Ordinal) {
+    ["stream-disposition"] = "IStreamDispositionLedger is a singleton over the registered archive connection; a singleton needs an ambient lane connection (#2910 follow-up)",
+    ["received-stream-resequence"] = "a singleton step over IReceivedStreamResequencer, a singleton over the pooled data source; same follow-up",
+  };
 
   [Test]
   public async Task TheDriver_RegistersTheLane_FromTheMaintenanceRole_AndBindsItsContextAsync() {
@@ -42,6 +50,7 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
     var lane = provider.GetService<IMaintenanceLane>();
 
     await Assert.That(lane).IsTypeOf<MaintenanceLane>();
+    await Assert.That(lane!.IsAvailable).IsTrue();
     await Assert.That(((MaintenanceLane)lane!).Size).IsEqualTo(2);
     await Assert.That(provider.GetServices<IMaintenanceLaneBinder>()).Count().IsEqualTo(1);
     await using var scope = provider.CreateAsyncScope();
@@ -57,7 +66,7 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     await using var provider = services.BuildServiceProvider();
 
-    await Assert.That(provider.GetService<IMaintenanceLane>()).IsNull();
+    await Assert.That(provider.GetRequiredService<IMaintenanceLane>().IsAvailable).IsFalse();
     await using var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
     await Assert.That(scope.OnLane).IsFalse();
   }
@@ -68,12 +77,21 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
   /// database carries the pooled path's name: a step or worker that opened its own pooled connection, or a context the
   /// lane did not bind, would have left one idle in the pool.
   /// </summary>
+  /// <remarks>
+  /// With a schema-initialization string configured, the steps that need the owner role (DDL, <c>ANALYZE</c>) open it
+  /// as their own connection, by design: a different credential, never the pooled path. Its name is allowed.
+  /// </remarks>
   [Test]
-  public async Task EveryMaintenanceStep_AndTheRoleGatedWorkersCoordinator_OpenNothingOutsideTheLaneAsync(CancellationToken cancellationToken) {
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task EveryMaintenanceStep_AndTheRoleGatedWorkersCoordinator_OpenNothingOutsideTheLaneAsync(bool withInitString, CancellationToken cancellationToken) {
     var instanceId = Guid.CreateVersion7();
-    await using var provider = _host(instanceId);
+    await using var provider = _host(instanceId, withInitString);
     var factory = provider.GetRequiredService<IServiceScopeFactory>();
     var ran = new List<string>();
+    var failures = new List<string>();
+    var offenders = new List<string>();
+    var pooled = provider.GetRequiredService<NpgsqlDataSource>();
 
     await using (var heavy = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Heavy, cancellationToken)) {
       await Assert.That(heavy.OnLane).IsTrue();
@@ -90,9 +108,19 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
         try {
           await step.RunAsync(context);
         } catch (Exception ex) when (ex is not OperationCanceledException) {
-          // A step's own failure is its business; what it opened is the guard's.
+          // A step that cannot run on the lane's connection (a type it cannot map, a context it cannot use) fails here.
+          failures.Add($"{step.Name}: {ex.GetType().Name}: {ex.Message}");
         }
         ran.Add(step.Name);
+        // A pooled connection stays idle in its pool after use, so a step that opened one leaves a backend behind. The
+        // pool is emptied after each step, so each step is judged on what it opened itself.
+        if ((await _backendNamesAsync(cancellationToken)).Contains(POOLED_NAME)) {
+          offenders.Add(step.Name);
+          pooled.Clear();
+          while ((await _backendNamesAsync(cancellationToken)).Contains(POOLED_NAME)) {
+            cancellationToken.ThrowIfCancellationRequested();
+          }
+        }
       }
       _ = await heavy.ServiceProvider.GetRequiredService<IWorkCoordinator>().PerformMaintenanceAsync(cancellationToken);
     }
@@ -103,9 +131,14 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
     var names = await _backendNamesAsync(cancellationToken);
     await Assert.That(ran).Contains("unsequenced-digest-compaction");
     await Assert.That(ran).Contains("index-statistics");
+    await Assert.That(offenders.Where(o => !_pooledByDesignForNow.ContainsKey(o))).IsEmpty()
+      .Because($"these steps opened a pooled connection: {string.Join(", ", offenders)}");
+    await Assert.That(_pooledByDesignForNow.Keys.Where(k => !offenders.Contains(k))).IsEmpty()
+      .Because("a step on the allowlist no longer opens a pooled connection; remove it from the list");
+    await Assert.That(failures).IsEmpty().Because($"every step runs on the lane's connection: {string.Join(" | ", failures)}");
     await Assert.That(names.Where(n => n == POOLED_NAME)).IsEmpty()
       .Because($"a maintenance step or role-gated worker opened a pooled connection; backends seen: {string.Join(", ", names)}");
-    await Assert.That(names.Where(n => !_isLane(instanceId, n))).IsEmpty()
+    await Assert.That(names.Where(n => !_isLane(instanceId, n) && n != INIT_NAME)).IsEmpty()
       .Because($"every connection a lane cycle opens is one of the instance's named lanes; backends seen: {string.Join(", ", names)}");
   }
 
@@ -178,13 +211,15 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
 
   // ===== Helpers =====
 
-  private ServiceProvider _host(Guid instanceId) {
+  private ServiceProvider _host(Guid instanceId, bool withInitString = false) {
     var services = new ServiceCollection();
     services.AddLogging();
     var pooled = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = POOLED_NAME }.ConnectionString;
-    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-      ["ConnectionStrings:db"] = pooled,
-    }).Build());
+    var settings = new Dictionary<string, string?> { ["ConnectionStrings:db"] = pooled };
+    if (withInitString) {
+      settings["ConnectionStrings:db-init"] = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = INIT_NAME }.ConnectionString;
+    }
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(instanceId, "lane-svc", "lane-host", Environment.ProcessId));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     return services.BuildServiceProvider();

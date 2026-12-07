@@ -87,7 +87,10 @@ Whizbang:CompositeBatches:MaxBufferedMessages
 Whizbang:CompositeBatches:MaxWait
 Whizbang:Configuration:UnknownKeys
 Whizbang:ConnectionLanes:CoordinationSize
+Whizbang:ConnectionLanes:MaintenanceSize
+Whizbang:ConnectionLanes:MaxLifetimeSeconds
 Whizbang:ConnectionLanes:ProbeSize
+Whizbang:ConnectionLanes:RecycleAfterHeavyCycle
 Whizbang:ConnectionLanes:SignalSize
 Whizbang:Core:DefaultQueryScope
 Whizbang:Core:EmptyStreamIdPolicy

@@ -100,7 +100,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IMaintenanceStep
       LogSkipped(_logger, OFF);
       return new MisattributedOriginCorrectionResult(0, 0, OFF);
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var ownership = new IntegrityDomainOwnership(await _claimsAsync(database, prefix, cancellationToken).ConfigureAwait(false));
     if (ownership.GetOwners().Count == 0) {

@@ -91,7 +91,7 @@ public sealed partial class MetadataDistillationStep : IMaintenanceStep {
   /// <returns>What the cycle did.</returns>
   public async Task<MetadataDistillationResult> DistillAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var total = new MetadataDistillationResult(0, 0, 0, 0, 0, "ok");
     while (total.Batches < _maxBatches) {

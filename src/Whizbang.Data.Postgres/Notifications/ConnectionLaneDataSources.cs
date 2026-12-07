@@ -81,22 +81,29 @@ public static class ConnectionLaneNames {
   /// <returns>The application name.</returns>
   public static string Probe(Guid instanceId) => Signal(instanceId) + "-probe";
 
-  /// <summary>The maintenance lane (skeleton).</summary>
+  /// <summary>
+  /// The maintenance lane's name, <c>whizbang-&lt;instance&gt;-maintenance</c>: each slot appends its number to it (see
+  /// <see cref="MaintenanceSlot"/>).
+  /// </summary>
   /// <param name="instanceId">The instance.</param>
-  /// <returns>The name.</returns>
-  public static string Maintenance(Guid instanceId) => Probe(instanceId);
+  /// <returns>The lane's application name, without a slot number.</returns>
+  public static string Maintenance(Guid instanceId) => Signal(instanceId) + "-maintenance";
 
-  /// <summary>The maintenance slot prefix (skeleton).</summary>
+  /// <summary>
+  /// What every maintenance slot's name starts with, <c>whizbang-&lt;instance&gt;-maintenance-</c>: a reader of
+  /// <c>pg_stat_activity</c> (the heavy-work admission count, an operator's query) counts the lane's backends by it.
+  /// </summary>
   /// <param name="instanceId">The instance.</param>
   /// <returns>The prefix.</returns>
-  public static string MaintenanceSlotPrefix(Guid instanceId) => Probe(instanceId);
+  public static string MaintenanceSlotPrefix(Guid instanceId) => Maintenance(instanceId) + "-";
 
-  /// <summary>A maintenance slot's name (skeleton).</summary>
+  /// <summary>A maintenance slot's name, <c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>; slot 1 is the light slot.</summary>
   /// <param name="instanceId">The instance.</param>
-  /// <param name="slot">The slot.</param>
-  /// <returns>The name.</returns>
+  /// <param name="slot">The slot's number, from 1.</param>
+  /// <returns>The application name.</returns>
+  /// <exception cref="ArgumentOutOfRangeException"><paramref name="slot"/> is less than 1.</exception>
   public static string MaintenanceSlot(Guid instanceId, int slot) {
-    _ = slot;
-    return Probe(instanceId);
+    ArgumentOutOfRangeException.ThrowIfLessThan(slot, 1);
+    return MaintenanceSlotPrefix(instanceId) + slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
   }
 }

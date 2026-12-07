@@ -94,7 +94,9 @@ public sealed partial class SubscriptionBackfillWorker(
     var perMinute = _options.BackfillEventsPerMinute;
     _tokens = Math.Min(_tokens + (perMinute / 60.0 * Math.Max(0, elapsedSeconds)), Math.Max(windowSize, perMinute));
 
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the tick runs on a heavy maintenance-lane slot, behind any heavy step, since nothing
+    // waits on it; it is light work, so it ends its cycle as light below and the slot recycles at its cap.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return false;
@@ -119,6 +121,8 @@ public sealed partial class SubscriptionBackfillWorker(
         .Where(r => r.Remaining is not null)
         .Select(r => new BackfillRemaining(r.EventType, r.Remaining!.Value))],
     });
+    // A tick runs every second while a backfill is due: reconnecting after each would cost a connect per second.
+    await scope.EndCycleAsync(heavyCycleEnded: false).ConfigureAwait(false);
     return running.Count > 0;
   }
 

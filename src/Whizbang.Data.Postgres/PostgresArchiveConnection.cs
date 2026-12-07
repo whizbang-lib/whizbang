@@ -1,7 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.Postgres;
 
@@ -17,4 +19,33 @@ namespace Whizbang.Data.Postgres;
 /// <docs>fundamentals/events/archive-store#the-postgres-table-store</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:PrefixTruncate_ThroughTheDriversRegistration_ArchivesThroughTheStoreAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveStoreTests.cs:AddWhizbangPostgres_RegistersTheTableArchiveStore_AndTheTruncateWritesThroughItAsync</tests>
-public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask<NpgsqlConnection>> Open, string? Schema);
+public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask<NpgsqlConnection>> Open, string? Schema) {
+  /// <summary>
+  /// The registered connection, or, in a maintenance-lane scope (#2910), one whose opener clones the lane slot's
+  /// connection: named for the slot, unpooled and with the slot's credentials, so a maintenance step that opens and
+  /// disposes its own connections stays on the lane instead of drawing from the pooled data source.
+  /// </summary>
+  /// <param name="services">The step's scope.</param>
+  /// <returns>The connection to open from.</returns>
+  /// <docs>operations/configuration/configuration-reference#the-maintenance-lane</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/MaintenanceLaneIntegrationTests.cs:EveryMaintenanceStep_AndTheRoleGatedWorkersCoordinator_OpenNothingOutsideTheLaneAsync</tests>
+  public static PostgresArchiveConnection For(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    var registered = services.GetRequiredService<PostgresArchiveConnection>();
+    return LaneConnectionOf(services) is { } lane
+      ? registered with { Open = ct => _openCloneAsync(lane, ct) }
+      : registered;
+  }
+
+  /// <summary>The maintenance-lane slot's connection a scope is bound to (#2910), or null off the lane.</summary>
+  /// <param name="services">A scope's provider.</param>
+  /// <returns>The slot's open connection, owned by the slot: never dispose it.</returns>
+  internal static NpgsqlConnection? LaneConnectionOf(IServiceProvider services) =>
+    services.GetService<MaintenanceLaneConnection>()?.Connection as NpgsqlConnection;
+
+  private static async ValueTask<NpgsqlConnection> _openCloneAsync(NpgsqlConnection lane, CancellationToken cancellationToken) {
+    var clone = await lane.CloneWithAsync(lane.ConnectionString, cancellationToken).ConfigureAwait(false);
+    await clone.OpenAsync(cancellationToken).ConfigureAwait(false);
+    return clone;
+  }
+}

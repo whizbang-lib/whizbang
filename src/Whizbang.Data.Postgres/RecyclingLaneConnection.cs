@@ -56,20 +56,23 @@ public sealed class RecyclingLaneConnection : IAsyncDisposable {
   /// <summary>The connection string the slot opens: the lane's, unpooled and named for the slot.</summary>
   public string ConnectionString { get; }
 
-  /// <summary>Whether the slot holds a connection (skeleton).</summary>
-  public bool HoldsConnection => _connection is null && _disposed;
-
-  /// <summary>Closes the connection without awaiting (skeleton).</summary>
-  public void Release() => _openedAt = _openedAt.AddTicks(0);
+  /// <summary>Whether the slot holds a connection: one it opened and has not closed to recycle or release.</summary>
+  public bool HoldsConnection => _connection is not null;
 
   /// <summary>How many times the slot has closed its connection to recycle it.</summary>
   public int Recycles { get; private set; }
 
-  /// <summary>The slot's connection, opened if it is not open.</summary>
+  /// <summary>
+  /// The slot's connection, opened if it is not open. A connection closed under the slot (a retrying EF Core execution
+  /// strategy closes a broken one) is replaced, so a cycle never starts on a dead connection.
+  /// </summary>
   /// <param name="cancellationToken">Cancels the open.</param>
   /// <returns>The open connection; the slot owns it, so the caller must not dispose it.</returns>
   public async ValueTask<NpgsqlConnection> AcquireAsync(CancellationToken cancellationToken = default) {
     ObjectDisposedException.ThrowIf(_disposed, this);
+    if (_connection is { State: not System.Data.ConnectionState.Open }) {
+      await ReleaseAsync().ConfigureAwait(false);
+    }
     if (_connection is null) {
       _connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
       _openedAt = _timeProvider.GetUtcNow();
@@ -97,6 +100,16 @@ public sealed class RecyclingLaneConnection : IAsyncDisposable {
       // Unpooled, so disposing closes the session and the backend exits with everything it cached.
       await connection.DisposeAsync().ConfigureAwait(false);
     }
+  }
+
+  /// <summary>
+  /// Closes the connection, if open, without awaiting: for the role-loss release, which runs inside the duty check every
+  /// role-gated worker makes. Unpooled, so the close sends the server its terminate message and the backend exits.
+  /// </summary>
+  public void Release() {
+    var connection = _connection;
+    _connection = null;
+    connection?.Dispose();
   }
 
   /// <summary>The slot's connection string: <paramref name="connectionString"/>, unpooled, its application name suffixed.</summary>

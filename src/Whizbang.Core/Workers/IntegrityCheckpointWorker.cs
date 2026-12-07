@@ -77,7 +77,8 @@ public sealed partial class IntegrityCheckpointWorker(
   /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityCheckpointWorkerTests.cs:RunCheckpointOnce_AnUnmovedWindow_WaitsForTheHeartbeat_AndAMovedOneGoesAtOnceAsync</tests>
   public async Task RunCheckpointOnceAsync(CancellationToken cancellationToken) {
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the publish runs on the reserved light slot, so a heavy step never delays it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);   // system work nobody waits on: everything dispatched here inherits background
     // #2001: on the maintainer only (every instance when role assignment does not manage that duty; the watermark CAS
     // still picks one winner per window). Never idle-gated: see the type's remarks.

@@ -73,12 +73,24 @@ public sealed class StrongIdScalarRewriteStep(
     var schema = context.Model.FindEntityType(typeof(OutboxRecord))?.GetSchema();
     schema = string.IsNullOrWhiteSpace(schema) ? "public" : schema;
 
-    // The rewrite writes as the role startup migrations use, when one is configured.
-    var connectionString = SchemaInitConnection.For(services, DbContextType) ?? context.Database.GetConnectionString()
-      ?? throw new InvalidOperationException($"{TypeNameFormatter.SimpleName(DbContextType)} has no connection string to rewrite with.");
+    // The rewrite writes as the role startup migrations use, when one is configured. Otherwise, on the maintenance lane
+    // (#2910), each connection it opens is a clone of the lane slot's (named for the slot, unpooled, with its
+    // credentials, which an open connection's string no longer carries); off the lane, the context's own string.
+    var initConnectionString = SchemaInitConnection.For(services, DbContextType);
+    var lane = initConnectionString is null ? PostgresArchiveConnection.LaneConnectionOf(services) : null;
+    string connectionString;
+    Func<NpgsqlConnection> open;
+    if (lane is null) {
+      connectionString = initConnectionString ?? context.Database.GetConnectionString()
+        ?? throw new InvalidOperationException($"{TypeNameFormatter.SimpleName(DbContextType)} has no connection string to rewrite with.");
+      open = () => new NpgsqlConnection(connectionString);
+    } else {
+      connectionString = lane.ConnectionString;
+      open = () => lane.CloneWith(connectionString);
+    }
 
     StrongIdDocumentGateAnswer gate;
-    await using (var connection = new NpgsqlConnection(connectionString)) {
+    await using (var connection = open()) {
       await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
       gate = await StrongIdDocumentGate.CheckAsync(connection, schema, _logger, cancellationToken).ConfigureAwait(false);
       StrongIdScalarRewriteStepLog.Gate(_logger, schema, gate.Status);
@@ -97,7 +109,7 @@ public sealed class StrongIdScalarRewriteStep(
 
     var run = await BatchedRewriteRunner.RunAsync(
       new BatchedRewriteRequest(
-        () => new NpgsqlConnection(connectionString), schema, BatchedRewriteLockKey.Compute(schema), rewrites,
+        open, schema, BatchedRewriteLockKey.Compute(schema), rewrites,
         SchemaCommandTimeout.Resolve(connectionString)),
       BatchedRewriteBudget.ForMaintenance,
       (connection, ct) => StrongIdDocumentGate.RewriteHoldAsync(connection, schema, ct),

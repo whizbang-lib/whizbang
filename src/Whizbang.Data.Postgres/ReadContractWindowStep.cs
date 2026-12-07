@@ -58,7 +58,7 @@ public sealed partial class ReadContractWindowStep : IMaintenanceStep {
   /// <returns><c>closed</c>, <c>closed now</c>, or <c>open (...)</c> with the count.</returns>
   public async Task<string> CloseAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT {prefix}wh_close_read_contract_window()", connection);

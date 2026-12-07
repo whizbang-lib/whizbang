@@ -125,7 +125,7 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorHistorySqlTests.cs:Unpack_WritesEveryBodyBack_ByteEqualToItsJsonNumbers_AndClearsTheRecordAndTheLatchAsync</tests>
   public async Task<StoredVectorConversionResult> ConvertAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var mode = await _scalarAsync(database, $"SELECT {prefix}wh_vector_conversion_mode()", cancellationToken).ConfigureAwait(false);
     var result = mode switch {

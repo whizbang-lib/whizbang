@@ -109,7 +109,7 @@ public sealed partial class AuditBodyConversionStep : IMaintenanceStep {
       LogNothing(_logger, SKIPPED_INCLUDE);
       return new AuditBodyConversionResult(0, 0, 0, 0, 0, SKIPPED_INCLUDE);
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var kept = KeptBodyNames(services.GetService<IMessageTypeCatalog>());
     var target = new AuditTarget(
       TypeNameFormatter.Format(typeof(EventAudited)), TypeNameFormatter.FormatClrTypeName(typeof(EventAudited)), kept,

@@ -108,7 +108,9 @@ public sealed partial class IntegrityDeliveryWorker(
 
   /// <summary>One drain pass. Internal so tests drive passes directly on a fake clock.</summary>
   internal async Task<Pass> RunPassAsync(CancellationToken cancellationToken) {
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the drain runs on the reserved light slot, so a heavy step never delays it; each
+    // delivery's own scope is a child on the same slot.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return new Pass(PassOutcome.NotThisInstancesTurn);
@@ -133,7 +135,7 @@ public sealed partial class IntegrityDeliveryWorker(
       var asked = Math.Min(budget, batchSize);
       var batch = await coordinator.LeaseIntegrityDeliveriesAsync(asked, lease, cancellationToken).ConfigureAwait(false);
       budget -= batch.Count;
-      foreach (var outcome in await _handleLeasedAsync(coordinator, batch, metrics, cancellationToken).ConfigureAwait(false)) {
+      foreach (var outcome in await _handleLeasedAsync(scope, coordinator, batch, metrics, cancellationToken).ConfigureAwait(false)) {
         switch (outcome) {
           case DeliveryOutcome.Processed: processed++; break;
           case DeliveryOutcome.Failed: failed++; break;
@@ -153,7 +155,7 @@ public sealed partial class IntegrityDeliveryWorker(
   /// on its own.
   /// </summary>
   private async Task<List<DeliveryOutcome>> _handleLeasedAsync(
-      IWorkCoordinator coordinator, IReadOnlyList<IntegrityDelivery> batch, StreamIntegrityMetrics? metrics,
+      MaintenanceLaneScope pass, IWorkCoordinator coordinator, IReadOnlyList<IntegrityDelivery> batch, StreamIntegrityMetrics? metrics,
       CancellationToken cancellationToken) {
     var outcomes = new List<DeliveryOutcome>(batch.Count);
     var batchedTypes = new HashSet<string>(StringComparer.Ordinal);
@@ -164,11 +166,11 @@ public sealed partial class IntegrityDeliveryWorker(
       List<IntegrityDelivery> sameType = [.. batch.Where(d => d.DeliveryType == delivery.DeliveryType)];
       if (sameType.Count > 1 && _deliveries.TryGetBatchHandler(delivery.DeliveryType, out var batchHandler)) {
         batchedTypes.Add(delivery.DeliveryType);
-        outcomes.AddRange(await _handleBatchAsync(coordinator, sameType, batchHandler!, metrics, cancellationToken)
+        outcomes.AddRange(await _handleBatchAsync(pass, coordinator, sameType, batchHandler!, metrics, cancellationToken)
           .ConfigureAwait(false));
         continue;
       }
-      outcomes.Add(await _handleAsync(coordinator, delivery, metrics, cancellationToken).ConfigureAwait(false));
+      outcomes.Add(await _handleAsync(pass, coordinator, delivery, metrics, cancellationToken).ConfigureAwait(false));
     }
     return outcomes;
   }
@@ -178,11 +180,11 @@ public sealed partial class IntegrityDeliveryWorker(
   /// faults, each delivery is handled on its own, so attempts, backoff and dropping apply to each as before.
   /// </summary>
   private async Task<List<DeliveryOutcome>> _handleBatchAsync(
-      IWorkCoordinator coordinator, List<IntegrityDelivery> deliveries, IntegrityDeliveryBatchHandler handler,
+      MaintenanceLaneScope pass, IWorkCoordinator coordinator, List<IntegrityDelivery> deliveries, IntegrityDeliveryBatchHandler handler,
       StreamIntegrityMetrics? metrics, CancellationToken cancellationToken) {
     var type = deliveries[0].DeliveryType;
     try {
-      await using var batchScope = _scopeFactory.CreateAsyncScope();
+      await using var batchScope = pass.CreateChild(_scopeFactory);
       using (IntegrityDrainContext.Enter()) {
         await handler([.. deliveries.Select(d => d.Payload)], batchScope.ServiceProvider, cancellationToken)
           .ConfigureAwait(false);
@@ -193,7 +195,7 @@ public sealed partial class IntegrityDeliveryWorker(
       LogBatchFailed(_logger, type, deliveries.Count, ex);
       var outcomes = new List<DeliveryOutcome>(deliveries.Count);
       foreach (var delivery in deliveries) {
-        outcomes.Add(await _handleAsync(coordinator, delivery, metrics, cancellationToken).ConfigureAwait(false));
+        outcomes.Add(await _handleAsync(pass, coordinator, delivery, metrics, cancellationToken).ConfigureAwait(false));
       }
       return outcomes;
     }
@@ -206,7 +208,7 @@ public sealed partial class IntegrityDeliveryWorker(
   }
 
   private async Task<DeliveryOutcome> _handleAsync(
-      IWorkCoordinator coordinator, IntegrityDelivery delivery, StreamIntegrityMetrics? metrics,
+      MaintenanceLaneScope pass, IWorkCoordinator coordinator, IntegrityDelivery delivery, StreamIntegrityMetrics? metrics,
       CancellationToken cancellationToken) {
     var type = new KeyValuePair<string, object?>("type", delivery.DeliveryType);
     if (!_deliveries.TryGetHandler(delivery.DeliveryType, out var handler)) {
@@ -216,7 +218,7 @@ public sealed partial class IntegrityDeliveryWorker(
       return DeliveryOutcome.Dropped;
     }
     try {
-      await using var deliveryScope = _scopeFactory.CreateAsyncScope();
+      await using var deliveryScope = pass.CreateChild(_scopeFactory);
       using (IntegrityDrainContext.Enter()) {
         await handler!(delivery.Payload, deliveryScope.ServiceProvider, cancellationToken).ConfigureAwait(false);
       }

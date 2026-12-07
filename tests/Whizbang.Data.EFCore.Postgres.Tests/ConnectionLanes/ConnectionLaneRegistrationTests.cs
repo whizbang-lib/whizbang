@@ -9,6 +9,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Configuration;
+using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Notifications;
@@ -245,6 +246,58 @@ public class ConnectionLaneRegistrationTests {
     var lanes = new ConnectionLaneOptions { SignalSize = 4, CoordinationSize = 5, ProbeSize = 6, MaintenanceSize = 7 };
 
     await Assert.That(ConnectionLaneRegistration.SizeOf(lanes, role)).IsEqualTo(expected);
+  }
+
+  /// <summary>
+  /// #2910: the maintenance lane resolves the maintenance role (<c>-maintenance</c>, then <c>-direct</c>, then the key),
+  /// takes a credential-bearing entry when the role's own has no secret, and is absent (logged once) with none: a slot
+  /// is unpooled and needs its own credentials, so the application's data source is never borrowed.
+  /// </summary>
+  [Test]
+  [Arguments("own", "Host=maint;Username=u;Password=p", "maint")]
+  [Arguments("secretless-then-other", "Host=nosecret;Username=u", "other")]
+  [Arguments("none", "Host=nosecret;Username=u", null)]
+  public async Task TheMaintenanceLane_ResolvesTheMaintenanceRole_AndNeedsACredentialAsync(string shape, string own, string? expectedHost) {
+    var settings = new Dictionary<string, string?> {
+      ["Whizbang:Database:ConnectionStringKey"] = "db",
+      ["ConnectionStrings:db-maintenance"] = own,
+      ["Whizbang:ConnectionLanes:MaintenanceSize"] = "3",
+    };
+    if (shape == "secretless-then-other") {
+      settings["ConnectionStrings:other"] = "Host=other;Username=u;Password=p";
+    }
+    var logs = new List<string>();
+    var services = _host(settings);
+    services.AddSingleton<ILoggerProvider>(new ListLoggerProvider(logs));
+    services.AddSingleton(TimeProvider.System);
+    await using var provider = services.BuildServiceProvider();
+
+    await using var lane = ConnectionLaneRegistration.BuildMaintenanceLane(provider, configure: null);
+
+    if (expectedHost is null) {
+      await Assert.That(lane).IsNull();
+      await Assert.That(logs).Contains(m => m.Contains("No maintenance lane", StringComparison.Ordinal));
+      return;
+    }
+    await Assert.That(lane!.Size).IsEqualTo(3);
+    await using var lease = await lane.AcquireAsync(Whizbang.Core.Workers.MaintenanceLaneSlot.Light, CancellationToken.None);
+    await Assert.That(MaintenanceLane.ApplicationNameOf(lease)).StartsWith("whizbang-");
+    await Assert.That(MaintenanceLane.ConnectionStringOf(lease)).Contains($"Host={expectedHost}");
+  }
+
+  [Test]
+  public async Task TheMaintenanceLane_TakesTheExplicitNotificationString_WithNoConfigurationLoggerOrClockAsync() {
+    var services = new ServiceCollection();
+    services.AddOptions<WhizbangNotificationOptions>();
+    ConnectionLaneRegistration.AddLaneOptions(services);
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(new ConfigurationBuilder().Build()));
+    services.AddSingleton(new ExplicitNotificationConnectionString("Host=explicit;Username=u;Password=p"));
+    await using var provider = services.BuildServiceProvider();
+
+    await using var lane = ConnectionLaneRegistration.BuildMaintenanceLane(provider, configure: null);
+
+    await using var lease = await lane!.AcquireAsync(Whizbang.Core.Workers.MaintenanceLaneSlot.Heavy, CancellationToken.None);
+    await Assert.That(MaintenanceLane.ConnectionStringOf(lease)).Contains("Host=explicit");
   }
 
   private sealed class ListLoggerProvider(List<string> sink) : ILoggerProvider {

@@ -8,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using Pgvector;
 using Whizbang.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Health;
@@ -681,6 +682,18 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddSingleton<Whizbang.Data.Postgres.Notifications.INotificationDataSourceFallback>(sp =>
           sp.GetRequiredService<DbContextNotificationConnectionStringFallback>());
 
+        // TURNKEY (#2910): the maintenance lane. On the maintainer-role holder, the role-gated workers and every
+        // maintenance step run on its unpooled slots (whizbang-<instance>-maintenance-<n>), recycled after heavy work,
+        // instead of on the pooled connections the hot path uses; the binder puts this context on the slot. Each slot's
+        // data source is configured as the service's own (JSON, dynamic JSON, vector). With no credential-bearing
+        // maintenance string the lane is absent and the work stays on the pooled path.
+        selector.Services.TryAddScoped<Whizbang.Core.Workers.MaintenanceLaneConnection>();
+        selector.Services.TryAddSingleton<Whizbang.Core.Workers.IMaintenanceLane>(sp =>
+          (Whizbang.Core.Workers.IMaintenanceLane?)Whizbang.Data.Postgres.Notifications.ConnectionLaneRegistration.BuildMaintenanceLane(sp, ConfigureMaintenanceLaneSlot)
+            ?? Whizbang.Data.Postgres.UnavailableMaintenanceLane.Instance);
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Workers.IMaintenanceLaneBinder>(
+          new DbContextMaintenanceLaneBinder(dbContextType)));
+
         // TURNKEY: Register Postgres LISTEN/NOTIFY listener. Binds WhizbangNotificationOptions
         // from "Whizbang:Database" so users only need to set ConnectionStringKey +
         // SignalingMode in appsettings; the listener resolves <key>-direct → <key> at startup.
@@ -734,6 +747,18 @@ public static class PostgresDriverExtensions {
   /// Internal rather than private so the health-source tests can drive the REAL probe. They
   /// previously kept a local copy of this body, which meant a change here would not fail them.
   /// </remarks>
+  /// <summary>
+  /// Configures a maintenance lane slot's data source as the service's own is: the combined, source-generated JSON
+  /// options and the vector mapping, so a step that reads or writes a document or a vector on the slot reads it as the
+  /// pooled path would. The vector mapping is inert on a database without the extension. Dynamic JSON is left off: it
+  /// is reflection-based, and the coordinator and the steps pass JSON as text or through the registered contexts.
+  /// </summary>
+  /// <param name="builder">The slot's data source builder.</param>
+  internal static void ConfigureMaintenanceLaneSlot(NpgsqlDataSourceBuilder builder) {
+    builder.ConfigureJsonOptions(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+    builder.UseVector();
+  }
+
   internal static async ValueTask<bool> PingEventStoreAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken) {
     await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     await using var command = connection.CreateCommand();

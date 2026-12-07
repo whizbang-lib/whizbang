@@ -4,6 +4,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.Postgres;
 
@@ -20,10 +21,15 @@ namespace Whizbang.Data.Postgres;
 ///     stamper's held connection.
 ///   </description></item>
 ///   <item><description><b>Probe</b> (<c>whizbang-&lt;instance&gt;-probe</c>): the database wake probes.</description></item>
+///   <item><description>
+///     <b>Maintenance</b> (<c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>), on the maintainer-role holder only:
+///     the role-gated workers and every maintenance step, on unpooled slots recycled after heavy work, slot 1
+///     reserved for the light loops.
+///   </description></item>
 /// </list>
 /// At the defaults an instance holds at most <c>SignalSize + CoordinationSize + ProbeSize</c> = 3 + 3 + 1 = 7 direct
-/// connections, plus the pinned pool's when it is enabled; at rest it holds the LISTEN connection and, while it stamps,
-/// the stamper's.
+/// connections, and the maintainer-role holder at most 7 + <c>MaintenanceSize</c> = 9, plus the pinned pool's when it is
+/// enabled; at rest an instance holds the LISTEN connection and, while it stamps, the stamper's.
 /// </summary>
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneOptionsTests.cs</tests>
@@ -58,23 +64,37 @@ public sealed class ConnectionLaneOptions {
   /// <summary>The most direct connections the lanes can hold: the sum of the three sizes.</summary>
   public int MaxDirectConnections => SignalSize + CoordinationSize + ProbeSize;
 
-  /// <summary>The most maintenance slots (skeleton).</summary>
+  /// <summary>The most slots the maintenance lane may hold.</summary>
   public const int MAX_MAINTENANCE_SIZE = 8;
 
-  /// <summary>The maintenance lane's size (skeleton).</summary>
-  public int MaintenanceSize { get; set; }
+  /// <summary>
+  /// The maintenance lane's size, on the maintainer-role holder only. Default 2: slot 1 is reserved for the light,
+  /// latency-sensitive loops (the checkpoint publish, the integrity delivery drain, the repair drain), so they never
+  /// queue behind a heavy step, and slot 2 runs the heavy work (the maintenance pass and the integrity sweeps), one at a
+  /// time. With 1, light and heavy work share the one slot. Range 1 to 8.
+  /// </summary>
+  public int MaintenanceSize { get; set; } = 2;
 
-  /// <summary>Recycle after a heavy cycle (skeleton).</summary>
-  public bool RecycleAfterHeavyCycle { get; set; }
+  /// <summary>
+  /// Close a maintenance slot's connection after every heavy cycle, so the backend that compiled the maintenance and
+  /// integrity functions exits and gives back about 12.7 MB (#2921). Default true.
+  /// </summary>
+  public bool RecycleAfterHeavyCycle { get; set; } = true;
 
-  /// <summary>The lifetime cap in seconds (skeleton).</summary>
-  public int MaxLifetimeSeconds { get; set; }
+  /// <summary>
+  /// The longest a maintenance slot keeps one connection, in seconds; 0 for no cap. Default 600. The light slot, which
+  /// does not recycle per cycle, recycles at this cap.
+  /// </summary>
+  public int MaxLifetimeSeconds { get; set; } = LaneConnectionRecycleSettings.DEFAULT_MAX_LIFETIME_SECONDS;
 
-  /// <summary>The most direct connections on the maintainer (skeleton).</summary>
-  public int MaxDirectConnectionsOnMaintainer => MaxDirectConnections;
+  /// <summary>
+  /// The most direct connections the maintainer-role holder can hold: <see cref="MaxDirectConnections"/> plus the
+  /// maintenance lane. Every other instance holds no maintenance connection.
+  /// </summary>
+  public int MaxDirectConnectionsOnMaintainer => MaxDirectConnections + MaintenanceSize;
 
-  /// <summary>The recycle settings (skeleton).</summary>
-  public Whizbang.Core.Workers.LaneConnectionRecycleSettings RecycleSettings => new(RecycleAfterHeavyCycle, TimeSpan.Zero);
+  /// <summary>When a maintenance slot recycles, from <see cref="RecycleAfterHeavyCycle"/> and <see cref="MaxLifetimeSeconds"/>.</summary>
+  public LaneConnectionRecycleSettings RecycleSettings => LaneConnectionRecycleSettings.From(RecycleAfterHeavyCycle, MaxLifetimeSeconds);
 }
 
 /// <summary>Rejects a lane size outside its range, naming the configuration key.</summary>
@@ -88,13 +108,15 @@ public sealed class ConnectionLaneOptionsValidator : IValidateOptions<Connection
     _check(failures, nameof(options.SignalSize), options.SignalSize, ConnectionLaneOptions.MIN_SIGNAL_SIZE);
     _check(failures, nameof(options.CoordinationSize), options.CoordinationSize, ConnectionLaneOptions.MIN_COORDINATION_SIZE);
     _check(failures, nameof(options.ProbeSize), options.ProbeSize, 1);
+    _check(failures, nameof(options.MaintenanceSize), options.MaintenanceSize, 1, ConnectionLaneOptions.MAX_MAINTENANCE_SIZE);
+    failures.AddRange(LaneConnectionRecycleSettings.Validate(options.MaxLifetimeSeconds, ConnectionLaneOptions.SECTION));
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 
-  private static void _check(List<string> failures, string key, int value, int min) {
-    if (value < min || value > ConnectionLaneOptions.MAX_LANE_SIZE) {
+  private static void _check(List<string> failures, string key, int value, int min, int max = ConnectionLaneOptions.MAX_LANE_SIZE) {
+    if (value < min || value > max) {
       failures.Add(string.Create(CultureInfo.InvariantCulture,
-        $"{ConnectionLaneOptions.SECTION}:{key} must be between {min} and {ConnectionLaneOptions.MAX_LANE_SIZE}; it is {value}."));
+        $"{ConnectionLaneOptions.SECTION}:{key} must be between {min} and {max}; it is {value}."));
     }
   }
 }
@@ -115,6 +137,15 @@ internal sealed class ConnectionLaneOptionsBinding(IServiceProvider services) : 
     }
     if (int.TryParse(section[nameof(ConnectionLaneOptions.ProbeSize)], NumberStyles.Integer, CultureInfo.InvariantCulture, out var probe)) {
       options.ProbeSize = probe;
+    }
+    if (int.TryParse(section[nameof(ConnectionLaneOptions.MaintenanceSize)], NumberStyles.Integer, CultureInfo.InvariantCulture, out var maintenance)) {
+      options.MaintenanceSize = maintenance;
+    }
+    if (bool.TryParse(section[LaneConnectionRecycleSettings.RECYCLE_AFTER_HEAVY_CYCLE_KEY], out var recycle)) {
+      options.RecycleAfterHeavyCycle = recycle;
+    }
+    if (int.TryParse(section[LaneConnectionRecycleSettings.MAX_LIFETIME_SECONDS_KEY], NumberStyles.Integer, CultureInfo.InvariantCulture, out var lifetime)) {
+      options.MaxLifetimeSeconds = lifetime;
     }
   }
 }

@@ -84,7 +84,8 @@ public sealed partial class OriginReattributionWorker(
     if (!_options.ReattributionEnabled) {
       return 0;
     }
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the pass runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services) || services.GetService<IWorkCoordinator>() is not { } coordinator) {
       return 0;

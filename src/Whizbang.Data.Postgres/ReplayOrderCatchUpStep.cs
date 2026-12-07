@@ -100,7 +100,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
     if (options.Mode == ReplayOrderCatchUpMode.Off) {
       return new ReplayOrderCatchUpResult(0, 0, 0, 0, 0, "skipped (turned off)");
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var metrics = services.GetService<PerspectiveMetrics>();
     var pass = new Pass(prefix, options);

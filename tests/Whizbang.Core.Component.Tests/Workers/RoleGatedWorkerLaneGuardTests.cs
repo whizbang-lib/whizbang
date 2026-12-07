@@ -67,6 +67,26 @@ public partial class RoleGatedWorkerLaneGuardTests {
       .Because($"a role-gated worker runs its cycle on the maintenance lane: {string.Join(", ", unrouted)}");
   }
 
+  /// <summary>
+  /// A maintenance step reaches the database through the scope's context or through
+  /// <c>PostgresArchiveConnection.For(services)</c>, which opens on the maintenance lane when the scope is on it; the
+  /// registered archive connection opens on the pooled data source.
+  /// </summary>
+  [Test]
+  public async Task NoMaintenanceStep_OpensTheRegisteredArchiveConnectionAsync() {
+    var root = _findRepoRoot();
+    var offenders = Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
+      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+      .Select(f => (Path: Path.GetRelativePath(root, f).Replace('\\', '/'), Text: _csComment().Replace(File.ReadAllText(f), string.Empty)))
+      .Where(f => f.Text.Contains("IMaintenanceStep {", StringComparison.Ordinal)
+               && f.Text.Contains("GetRequiredService<PostgresArchiveConnection>()", StringComparison.Ordinal))
+      .Select(f => f.Path)
+      .ToList();
+
+    await Assert.That(offenders).IsEmpty()
+      .Because($"open through PostgresArchiveConnection.For(services), so the step stays on the maintenance lane: {string.Join(", ", offenders)}");
+  }
+
   [GeneratedRegex(@"\.Create(Async)?Scope\(")]
   private static partial Regex _plainScope();
 

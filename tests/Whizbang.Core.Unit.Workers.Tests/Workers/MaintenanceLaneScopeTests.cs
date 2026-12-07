@@ -34,6 +34,36 @@ public class MaintenanceLaneScopeTests {
   }
 
   [Test]
+  public async Task AHostWithoutTheConnectionHolder_StillBindsItsBindersAsync() {
+    var lane = new FakeLane();
+    var binder = new RecordingBinder();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    var services = new ServiceCollection();
+    services.AddSingleton<IMaintenanceLane>(lane);
+    services.AddSingleton(holder);
+    services.AddSingleton<IMaintenanceLaneBinder>(binder);
+    await using var provider = services.BuildServiceProvider();
+
+    await using var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+
+    await Assert.That(scope.OnLane).IsTrue();
+    await Assert.That(binder.Bound).Count().IsEqualTo(1);
+    await Assert.That(MaintenanceLaneConnection.IsOnLane(scope.ServiceProvider)).IsFalse();
+  }
+
+  [Test]
+  public async Task ALaneThatIsNotAvailable_LeavesTheScopePlainAsync() {
+    var lane = new FakeLane { IsAvailable = false };
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder).BuildServiceProvider();
+
+    await using var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+
+    await Assert.That(scope.OnLane).IsFalse();
+    await Assert.That(lane.Acquired).IsEmpty();
+  }
+
+  [Test]
   public async Task OnAnInstanceWithoutTheTurn_TheScopeIsPlain_AndTheLaneLetsItsConnectionsGoAsync() {
     var lane = new FakeLane();
     var holder = await MaintainerDutyHolders.ElectedAsync(grants: false);
@@ -189,6 +219,8 @@ public class MaintenanceLaneScopeTests {
     await Assert.That(async () => await MaintenanceLaneScope.CreateAsync(null!, MaintenanceLaneSlot.Heavy, CancellationToken.None))
       .Throws<ArgumentNullException>();
     await Assert.That(() => MaintenanceLaneConnection.IsOnLane(null!)).Throws<ArgumentNullException>();
+    await using var bare = new ServiceCollection().BuildServiceProvider();
+    await Assert.That(MaintenanceLaneConnection.IsOnLane(bare)).IsFalse();
   }
 
   [Test]
@@ -271,6 +303,7 @@ public class MaintenanceLaneScopeTests {
   }
 
   private sealed class FakeLane : IMaintenanceLane {
+    public bool IsAvailable { get; init; } = true;
     public List<MaintenanceLaneSlot> Acquired { get; } = [];
     public List<FakeLease> Leases { get; } = [];
     public int ReleaseRequests { get; private set; }

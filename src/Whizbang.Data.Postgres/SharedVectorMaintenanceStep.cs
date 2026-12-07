@@ -80,7 +80,7 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
   /// <param name="cancellationToken">Cancels the cycle between batches.</param>
   public async Task<SharedVectorMaintenanceResult> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var fields = await _fieldsAsync(database, prefix, cancellationToken).ConfigureAwait(false);
     var batches = 0;

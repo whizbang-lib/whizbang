@@ -107,23 +107,68 @@ internal static class ConnectionLaneRegistration {
     return (builder.Build(), true);
   }
 
+  /// <summary>
+  /// Builds the maintenance lane (#2910) from the connection string the one resolver gives the
+  /// <see cref="ConnectionRole.Maintenance"/> role (<c>&lt;key&gt;-maintenance</c>, then <c>&lt;key&gt;-direct</c>, then
+  /// <c>&lt;key&gt;</c>), or from the string given to the notification data source. Opens nothing.
+  /// </summary>
+  /// <remarks>
+  /// A slot's connection is unpooled and must carry its own credentials, so with no credential-bearing string there is no
+  /// lane: the maintenance work stays on the pooled path, as before, and that is logged once. The application's data
+  /// source cannot be borrowed here, because closing one of its connections returns it to its pool and the backend keeps
+  /// the memory the lane exists to give back.
+  /// </remarks>
+  /// <param name="sp">The service provider.</param>
+  /// <param name="configure">Configures each slot's data source as the service's own is (JSON, type mappings), or null.</param>
+  /// <returns>The lane, or <see langword="null"/> when no credential-bearing string is configured.</returns>
+  internal static MaintenanceLane? BuildMaintenanceLane(IServiceProvider sp, Action<NpgsqlDataSourceBuilder>? configure) {
+    var configuration = sp.GetService<IConfiguration>() ?? new ConfigurationBuilder().Build();
+    var options = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
+    var lanes = sp.GetRequiredService<IOptions<ConnectionLaneOptions>>().Value;
+    var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
+
+    var explicitString = sp.GetService<ExplicitNotificationConnectionString>()?.Value;
+    var resolution = explicitString is null
+      ? NotificationConnectionStringResolver.Resolve(options, configuration, fallback: null, ConnectionRole.Maintenance, logger)
+      : new NotificationConnectionStringResolver.Resolution(explicitString, NotificationConnectionStringResolver.ResolutionSource.ExplicitOption);
+    var connectionString = resolution.ConnectionString is { } resolved && ConnectionStringCredentialMarkerSummary.Summarize(resolved).HasSecret
+      ? resolved
+      : _firstCredentialBearing(configuration);
+    if (connectionString is null) {
+      MaintenanceLaneLog.NoCredentialBearingString(logger);
+      return null;
+    }
+
+    var builder = new NpgsqlConnectionStringBuilder(connectionString);
+    if (resolution.ConnectionName is { } timeoutConnection) {
+      PostgresCommandTimeouts.Apply(configuration, timeoutConnection, builder);
+    }
+    PostgresNotificationsServiceCollectionExtensions.ApplyTcpKeepAlive(builder, options);
+    return MaintenanceLane.Create(builder.ConnectionString, sp.GetRequiredService<IServiceInstanceProvider>().InstanceId, lanes,
+      logger, sp.GetService<TimeProvider>() ?? TimeProvider.System, configure);
+  }
+
   /// <summary>A lane's size from the options.</summary>
   /// <param name="lanes">The lane options.</param>
-  /// <param name="role">The lane's role; anything but signal or coordination is the probe lane.</param>
+  /// <param name="role">The lane's role; anything but signal, coordination or maintenance is the probe lane.</param>
   /// <returns>The lane's maximum connection count.</returns>
   internal static int SizeOf(ConnectionLaneOptions lanes, ConnectionRole role) => role switch {
     ConnectionRole.Signal => lanes.SignalSize,
     ConnectionRole.Coordination => lanes.CoordinationSize,
+    ConnectionRole.Maintenance => lanes.MaintenanceSize,
     _ => lanes.ProbeSize,
   };
 
   /// <summary>A lane's application name.</summary>
   /// <param name="instanceId">The instance.</param>
-  /// <param name="role">The lane's role; anything but signal or coordination is the probe lane.</param>
-  /// <returns>The application name its connections carry.</returns>
+  /// <param name="role">The lane's role; anything but signal, coordination or maintenance is the probe lane.</param>
+  /// <returns>
+  /// The application name its connections carry; for the maintenance lane, the name each slot suffixes with its number.
+  /// </returns>
   internal static string ApplicationNameOf(Guid instanceId, ConnectionRole role) => role switch {
     ConnectionRole.Signal => ConnectionLaneNames.Signal(instanceId),
     ConnectionRole.Coordination => ConnectionLaneNames.Coordination(instanceId),
+    ConnectionRole.Maintenance => ConnectionLaneNames.Maintenance(instanceId),
     _ => ConnectionLaneNames.Probe(instanceId),
   };
 
@@ -149,3 +194,10 @@ internal static class ConnectionLaneRegistration {
 /// </summary>
 /// <param name="Value">The credential-bearing connection string.</param>
 internal sealed record ExplicitNotificationConnectionString(string Value);
+
+/// <summary>Source-generated logging for the maintenance lane's registration.</summary>
+internal static partial class MaintenanceLaneLog {
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "No maintenance lane: no credential-bearing connection string resolves for the maintenance role (ConnectionStrings:<key>-maintenance, <key>-direct or <key>), so maintenance and integrity work run on the pooled connections")]
+  public static partial void NoCredentialBearingString(ILogger logger);
+}

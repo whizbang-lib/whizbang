@@ -138,7 +138,8 @@ public sealed partial class IntegrityAuditWorker(
   /// on the maintainer and only when the idle gate admits it, like the rest of the integrity work.
   /// </summary>
   private async Task _runSealRecheckAloneAsync(CancellationToken cancellationToken) {
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);
     var services = scope.ServiceProvider;
     var coordinator = services.GetService<IWorkCoordinator>();
@@ -295,7 +296,8 @@ public sealed partial class IntegrityAuditWorker(
   /// </summary>
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One audit cycle runs the local half (verification, epoch drift, gap reports, optional rebuild) and the cross-service half (ask each reachable origin), and its return value distinguishes a cycle that asked nobody from a deployment with nobody to ask. Both halves feed that one answer.")]
   private async Task<bool> _runAuditCoreAsync(bool forceFullCompare, bool forceRecheck, CancellationToken cancellationToken) {
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);   // system work nobody waits on: everything dispatched here inherits background
     var services = scope.ServiceProvider;
     var coordinator = services.GetService<IWorkCoordinator>();

@@ -182,6 +182,8 @@ public class MaintenanceLaneTests {
       .Because("nothing was opened, so there is nothing to close");
     await lease.DisposeAsync();
     await lease.DisposeAsync();
+    // An idle slot holding no connection has nothing to let go.
+    lane.ReleaseOnRoleLoss();
     var again = await lane.AcquireAsync(MaintenanceLaneSlot.Heavy, CancellationToken.None);
     var waiting = lane.AcquireAsync(MaintenanceLaneSlot.Heavy, CancellationToken.None).AsTask();
 
@@ -199,6 +201,7 @@ public class MaintenanceLaneTests {
 
     await lane.DisposeAsync();
     await lane.DisposeAsync();
+    lane.ReleaseOnRoleLoss();
 
     await Assert.That(async () => await waiting).Throws<ObjectDisposedException>();
     await Assert.That(async () => await lane.AcquireAsync(MaintenanceLaneSlot.Light, CancellationToken.None)).Throws<ObjectDisposedException>();
@@ -220,6 +223,15 @@ public class MaintenanceLaneTests {
     await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, options, null!, TimeProvider.System)).Throws<ArgumentNullException>();
     await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, options, new ListLogger(), null!)).Throws<ArgumentNullException>();
     await Assert.That(() => MaintenanceLane.ApplicationNameOf(null!)).Throws<ArgumentException>();
+  }
+
+  [Test]
+  public async Task TheUnavailableLane_LendsNothing_AndHasNothingToReleaseAsync() {
+    var lane = UnavailableMaintenanceLane.Instance;
+    lane.ReleaseOnRoleLoss();
+
+    await Assert.That(lane.IsAvailable).IsFalse();
+    await Assert.That(async () => await lane.AcquireAsync(MaintenanceLaneSlot.Heavy, CancellationToken.None)).Throws<InvalidOperationException>();
   }
 
   // ===== Helpers =====

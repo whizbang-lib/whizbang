@@ -36,6 +36,12 @@ public enum MaintenanceLaneSlot {
 /// <docs>operations/configuration/configuration-reference#the-maintenance-lane</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs</tests>
 public interface IMaintenanceLane {
+  /// <summary>
+  /// False when no lane could be built (no credential-bearing connection string resolves for the maintenance role):
+  /// the work then stays on the pooled path, as before the lane.
+  /// </summary>
+  bool IsAvailable { get; }
+
   /// <summary>Borrows a slot, waiting a bounded time for one to be free.</summary>
   /// <param name="slot">Heavy or light.</param>
   /// <param name="cancellationToken">Cancels the wait.</param>
@@ -117,10 +123,15 @@ public sealed class MaintenanceLaneConnection {
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs</tests>
 public sealed class MaintenanceLaneScope : IAsyncDisposable {
   private readonly AsyncServiceScope _scope;
+  private readonly IMaintenanceLaneLease? _lease;
+  private readonly DbConnection? _connection;
+  private bool _cycleEnded;
 
-  private MaintenanceLaneScope(AsyncServiceScope scope, MaintenanceLaneSlot slot) {
+  private MaintenanceLaneScope(AsyncServiceScope scope, MaintenanceLaneSlot slot, IMaintenanceLaneLease? lease, DbConnection? connection) {
     _scope = scope;
     Slot = slot;
+    _lease = lease;
+    _connection = connection;
   }
 
   /// <summary>The scope's provider.</summary>
@@ -129,34 +140,100 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   /// <summary>The slot asked for.</summary>
   public MaintenanceLaneSlot Slot { get; }
 
-  /// <summary>Whether the scope runs on a lane slot (skeleton).</summary>
-  public bool OnLane => _scope.ServiceProvider is null;
+  /// <summary>Whether the scope runs on a lane slot.</summary>
+  public bool OnLane => _connection is not null;
 
-  /// <summary>Opens a cycle's scope (skeleton: always plain).</summary>
+  /// <summary>
+  /// Opens a cycle's scope: on the lane when a lane is registered and this instance has the maintainer's turn
+  /// (<see cref="MaintainerDuty.IsThisInstancesTurn"/>), otherwise a plain scope. On the lane, every
+  /// <see cref="IMaintenanceLaneBinder"/> binds the scope's data access to the slot's connection before the scope is
+  /// handed out, so nothing in it can have opened a pooled connection first.
+  /// </summary>
   /// <param name="scopeFactory">The host's scope factory.</param>
   /// <param name="slot">Heavy or light.</param>
-  /// <param name="cancellationToken">Cancels waiting for a slot.</param>
+  /// <param name="cancellationToken">Cancels waiting for a slot and opening its connection.</param>
   /// <returns>The scope.</returns>
-  public static ValueTask<MaintenanceLaneScope> CreateAsync(
+  /// <exception cref="TimeoutException">No slot was free within the lane's bound.</exception>
+  public static async ValueTask<MaintenanceLaneScope> CreateAsync(
       IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(scopeFactory);
-    cancellationToken.ThrowIfCancellationRequested();
-    return ValueTask.FromResult(new MaintenanceLaneScope(scopeFactory.CreateAsyncScope(), slot));
+    var scope = scopeFactory.CreateAsyncScope();
+    IMaintenanceLaneLease? lease = null;
+    try {
+      var services = scope.ServiceProvider;
+      // The lane is the holder's alone: an instance without the turn runs (and skips) on the pooled path, and the
+      // question itself tells a registered lane to let its connections go.
+      if (services.GetService<IMaintenanceLane>() is not { IsAvailable: true } lane || !MaintainerDuty.IsThisInstancesTurn(services)) {
+        return new MaintenanceLaneScope(scope, slot, lease: null, connection: null);
+      }
+      lease = await lane.AcquireAsync(slot, cancellationToken).ConfigureAwait(false);
+      var connection = await lease.OpenAsync(cancellationToken).ConfigureAwait(false);
+      _bind(services, connection);
+      return new MaintenanceLaneScope(scope, slot, lease, connection);
+    } catch {
+      // A slot borrowed before the failure goes back; the scope goes either way.
+      if (lease is not null) {
+        await lease.DisposeAsync().ConfigureAwait(false);
+      }
+      await scope.DisposeAsync().ConfigureAwait(false);
+      throw;
+    }
   }
 
-  /// <summary>Opens a child scope (skeleton: plain).</summary>
+  /// <summary>
+  /// Opens a scope for one unit of this cycle's work that wants a scope of its own (an integrity delivery's handler):
+  /// on this scope's slot when this scope is on the lane, borrowing nothing, so it never waits behind its own parent.
+  /// Disposing it neither ends the cycle nor returns the slot. Use it only while this scope is alive.
+  /// </summary>
   /// <param name="scopeFactory">The host's scope factory.</param>
-  /// <returns>The child.</returns>
+  /// <returns>The child scope.</returns>
   public MaintenanceLaneScope CreateChild(IServiceScopeFactory scopeFactory) {
     ArgumentNullException.ThrowIfNull(scopeFactory);
-    return new MaintenanceLaneScope(scopeFactory.CreateAsyncScope(), Slot);
+    var scope = scopeFactory.CreateAsyncScope();
+    if (_connection is null) {
+      return new MaintenanceLaneScope(scope, Slot, lease: null, connection: null);
+    }
+    try {
+      _bind(scope.ServiceProvider, _connection);
+    } catch {
+      scope.Dispose();
+      throw;
+    }
+    return new MaintenanceLaneScope(scope, Slot, lease: null, connection: _connection);
   }
 
-  /// <summary>Ends the slot's cycle (skeleton).</summary>
+  /// <summary>Ends the slot's cycle now; a later dispose does not end it again. A plain or child scope has nothing to end.</summary>
   /// <param name="heavyCycleEnded">True when the cycle ran heavy work.</param>
   /// <returns>True when the slot's connection was closed.</returns>
-  public ValueTask<bool> EndCycleAsync(bool heavyCycleEnded) => ValueTask.FromResult(heavyCycleEnded && OnLane);
+  public async ValueTask<bool> EndCycleAsync(bool heavyCycleEnded) {
+    if (_lease is null || _cycleEnded) {
+      return false;
+    }
+    _cycleEnded = true;
+    return await _lease.EndCycleAsync(heavyCycleEnded).ConfigureAwait(false);
+  }
 
-  /// <inheritdoc />
-  public async ValueTask DisposeAsync() => await _scope.DisposeAsync().ConfigureAwait(false);
+  /// <summary>
+  /// Disposes the scope (its contexts do not own the slot's connection), then, for a scope that borrowed the slot, ends
+  /// the slot's cycle, as heavy for a heavy slot unless the worker ended it, and returns the slot.
+  /// </summary>
+  /// <returns>A task that completes when the slot is back.</returns>
+  public async ValueTask DisposeAsync() {
+    await _scope.DisposeAsync().ConfigureAwait(false);
+    if (_lease is null) {
+      return;
+    }
+    try {
+      await EndCycleAsync(heavyCycleEnded: Slot == MaintenanceLaneSlot.Heavy).ConfigureAwait(false);
+    } finally {
+      await _lease.DisposeAsync().ConfigureAwait(false);
+    }
+  }
+
+  private static void _bind(IServiceProvider services, DbConnection connection) {
+    services.GetService<MaintenanceLaneConnection>()?.Bind(connection);
+    foreach (var binder in services.GetServices<IMaintenanceLaneBinder>()) {
+      binder.Bind(services, connection);
+    }
+  }
 }
