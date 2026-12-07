@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -12,7 +13,7 @@ using Whizbang.Generators.Utilities;
 namespace Whizbang.Generators;
 
 /// <summary>
-/// Roslyn analyzer for subject-scoped data protection (#2850): a declaration the generator cannot protect correctly is an
+/// Roslyn analyzer for subject-scoped data protection (#2850, perspective models #2918): a declaration the generator cannot protect correctly is an
 /// error from the start, so a protected value is never stored under no subject, under the wrong subject, or as an
 /// identifier that cannot be erased. It resolves declarations the way the generator does
 /// (<see cref="ProtectedDataResolver"/>), reading an attribute from a property or its primary-constructor parameter.
@@ -38,7 +39,8 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
     defaultSeverity: DiagnosticSeverity.Error,
     isEnabledByDefault: true,
     description: "Every protected value belongs to a subject whose key encrypts it and whose erasure destroys it. Without a "
-      + "subject id, a write of the message fails at run time rather than store the value unprotected.");
+      + "subject id, a write of the message fails at run time rather than store the value unprotected.",
+    customTags: WellKnownDiagnosticTags.CompilationEnd);
 
   /// <summary>WHIZ144: Error. A <c>[DataSubjectId]</c> member is also <c>[Protected]</c>; an identifier must stay readable.</summary>
   /// <docs>operations/diagnostics/whiz144</docs>
@@ -83,24 +85,26 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
     defaultSeverity: DiagnosticSeverity.Error,
     isEnabledByDefault: true,
     description: "With more than one subject on a message, each protected value must say whose it is, so erasing one subject "
-      + "erases exactly that subject's values.");
+      + "erases exactly that subject's values.",
+    customTags: WellKnownDiagnosticTags.CompilationEnd);
 
   /// <summary>
-  /// WHIZ147: Error. A <c>[Protected]</c> member is declared on a type that is not a command or an event; in this release
-  /// only message members are encrypted, so the value would be stored in plaintext.
+  /// WHIZ147: Error. A <c>[Protected]</c> member is declared on a type that is not a command, an event or a perspective
+  /// model (#2918); the pipeline protects members of those only, so the value would be stored in plaintext.
   /// </summary>
   /// <docs>operations/diagnostics/whiz147</docs>
   /// <tests>tests/Whizbang.Generators.Tests/ProtectedDataAnalyzerTests.cs:AProtectedMemberOutsideACommandOrEvent_ReportsWHIZ147Async</tests>
   public static readonly DiagnosticDescriptor ProtectedOutsideMessage = new(
     id: "WHIZ147",
     title: "Protected member outside a command or event",
-    messageFormat: "'{0}' is [Protected] on '{1}', which is not a command or an event. Protected members are encrypted on "
-      + "commands and events: move the value onto the message, or mark the message's member that holds it.",
+    messageFormat: "'{0}' is [Protected] on '{1}', which is not a command, an event or a perspective model. Protected "
+      + "members are encrypted on those: move the value onto one, or mark the member that holds it there.",
     category: CATEGORY,
     defaultSeverity: DiagnosticSeverity.Error,
     isEnabledByDefault: true,
     description: "A [Protected] attribute the pipeline does not act on would leave the value in plaintext while the code "
-      + "reads as if it were protected.");
+      + "reads as if it were protected.",
+    customTags: WellKnownDiagnosticTags.CompilationEnd);
 
   /// <summary>WHIZ148: Error. A <c>[DataSubjectId]</c> member is not a Guid, a nullable Guid or a Whizbang id.</summary>
   /// <docs>operations/diagnostics/whiz148</docs>
@@ -125,11 +129,35 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
   public override void Initialize(AnalysisContext context) {
     context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
     context.EnableConcurrentExecution();
-    context.RegisterSymbolAction(_analyzeType, SymbolKind.NamedType);
+    context.RegisterCompilationStartAction(static start => {
+      // #2918: a perspective model is protected like a message, but only the whole compilation says which types are models
+      // (a perspective anywhere may name one), so a non-message type's verdict waits for the end.
+      var models = new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default);
+      var pending = new ConcurrentQueue<(INamedTypeSymbol Type, List<ProtectedDataResolver.Attributed> Declared)>();
+      start.RegisterSymbolAction(symbol => _analyzeType(symbol, models, pending), SymbolKind.NamedType);
+      start.RegisterCompilationEndAction(end => {
+        foreach (var (type, declared) in pending) {
+          if (models.ContainsKey(type)) {
+            _analyzeSubjects(end.ReportDiagnostic, type, declared);
+            continue;
+          }
+          foreach (var member in declared) {
+            end.ReportDiagnostic(Diagnostic.Create(ProtectedOutsideMessage, _location(member), member.Property.Name,
+              TypeNameUtilities.SimpleName(type)));
+          }
+        }
+      });
+    });
   }
 
-  private static void _analyzeType(SymbolAnalysisContext context) {
+  private const string PERSPECTIVE_INTERFACE_PREFIX = "global::Whizbang.Core.Perspectives.IPerspective";
+
+  private static void _analyzeType(SymbolAnalysisContext context, ConcurrentDictionary<INamedTypeSymbol, byte> models,
+      ConcurrentQueue<(INamedTypeSymbol Type, List<ProtectedDataResolver.Attributed> Declared)> pending) {
     var type = (INamedTypeSymbol)context.Symbol;
+    foreach (var model in _modelsNamedBy(type)) {
+      models.TryAdd(model, 0);
+    }
     var declaredProtected = ProtectedDataResolver.Members(type, ProtectedDataResolver.PROTECTED_ATTRIBUTE, declaredOnly: true);
     var declaredSubjects = ProtectedDataResolver.Members(type, ProtectedDataResolver.SUBJECT_ID_ATTRIBUTE, declaredOnly: true);
     if (declaredProtected.Count == 0 && declaredSubjects.Count == 0) {
@@ -146,17 +174,27 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
     var isMessage = type.AllInterfaces.Any(static i =>
       TypeNameUtilities.IsFullyQualifiedNamed(i, I_EVENT) || TypeNameUtilities.IsFullyQualifiedNamed(i, I_COMMAND));
     foreach (var member in declaredProtected) {
-      _analyzeProtectedMember(context, type, member, declaredSubjects, isMessage);
+      _analyzeProtectedMember(context, type, member, declaredSubjects);
     }
 
     if (isMessage) {
-      _analyzeSubjects(context, type, declaredProtected);
+      _analyzeSubjects(context.ReportDiagnostic, type, declaredProtected);
+    } else if (declaredProtected.Count > 0) {
+      pending.Enqueue((type, declaredProtected));
     }
   }
 
+  // The models a perspective names: the first type argument of each perspective interface it implements.
+  private static IEnumerable<INamedTypeSymbol> _modelsNamedBy(INamedTypeSymbol type) =>
+    type.AllInterfaces
+      .Where(static i => i.TypeArguments.Length > 0
+        && TypeNameUtilities.FullyQualified(i.OriginalDefinition).StartsWith(PERSPECTIVE_INTERFACE_PREFIX, System.StringComparison.Ordinal))
+      .Select(static i => i.TypeArguments[0])
+      .OfType<INamedTypeSymbol>();
+
   // What a protected member declared on the type may not be: a subject id, an identifier, or outside a message.
   private static void _analyzeProtectedMember(SymbolAnalysisContext context, INamedTypeSymbol type,
-      ProtectedDataResolver.Attributed member, List<ProtectedDataResolver.Attributed> declaredSubjects, bool isMessage) {
+      ProtectedDataResolver.Attributed member, List<ProtectedDataResolver.Attributed> declaredSubjects) {
     if (declaredSubjects.Exists(s => s.Property.Name == member.Property.Name)) {
       context.ReportDiagnostic(Diagnostic.Create(ProtectedSubjectId, _location(member), member.Property.Name));
     }
@@ -166,20 +204,16 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
           TypeNameUtilities.SimpleName(marked.AttributeClass!).Replace("Attribute", string.Empty)));
       }
     }
-    if (!isMessage) {
-      context.ReportDiagnostic(Diagnostic.Create(ProtectedOutsideMessage, _location(member), member.Property.Name,
-        TypeNameUtilities.SimpleName(type)));
-    }
   }
 
   // The subject of each protected member the type declares, against every subject id it has, its base types' included.
-  private static void _analyzeSubjects(SymbolAnalysisContext context, INamedTypeSymbol type, List<ProtectedDataResolver.Attributed> declaredProtected) {
+  private static void _analyzeSubjects(System.Action<Diagnostic> report, INamedTypeSymbol type, List<ProtectedDataResolver.Attributed> declaredProtected) {
     if (declaredProtected.Count == 0) {
       return;
     }
     var subjects = ProtectedDataResolver.Members(type, ProtectedDataResolver.SUBJECT_ID_ATTRIBUTE);
     if (subjects.Count == 0) {
-      context.ReportDiagnostic(Diagnostic.Create(ProtectedWithoutSubject, type.Locations.FirstOrDefault(), TypeNameUtilities.SimpleName(type)));
+      report(Diagnostic.Create(ProtectedWithoutSubject, type.Locations.FirstOrDefault(), TypeNameUtilities.SimpleName(type)));
       return;
     }
     foreach (var member in declaredProtected) {
@@ -189,7 +223,7 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
       var reason = ProtectedDataResolver.SubjectOf(member.Attribute) is { } named
         ? $"'{named}' is not a [DataSubjectId] member"
         : $"the type has {subjects.Count} [DataSubjectId] members";
-      context.ReportDiagnostic(Diagnostic.Create(AmbiguousSubject, _location(member), member.Property.Name,
+      report(Diagnostic.Create(AmbiguousSubject, _location(member), member.Property.Name,
         TypeNameUtilities.SimpleName(type), reason));
     }
   }
