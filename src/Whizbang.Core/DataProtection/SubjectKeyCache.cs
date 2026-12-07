@@ -1,0 +1,143 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.Options;
+
+namespace Whizbang.Core.DataProtection;
+
+/// <summary>The built-in <see cref="ISubjectKeyCache"/>.</summary>
+/// <param name="store">The key store misses are fetched from, in one bulk call per acquire.</param>
+/// <param name="options">The cache settings.</param>
+/// <param name="timeProvider">The clock idle expiry is measured on.</param>
+/// <docs>fundamentals/security/subject-data-protection#the-key-cache</docs>
+/// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheTests.cs</tests>
+public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyCacheOptions> options, TimeProvider timeProvider)
+  : ISubjectKeyCache {
+  private readonly ISubjectKeyStore _store = store ?? throw new ArgumentNullException(nameof(store));
+  private readonly TimeSpan _ttl = (options ?? throw new ArgumentNullException(nameof(options))).Value.Ttl;
+  private readonly TimeProvider _clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+
+  private readonly Lock _gate = new();
+  private readonly Dictionary<SubjectKeyRef, Entry> _entries = [];
+
+  /// <summary>How many keys are resident.</summary>
+  public int Count {
+    get {
+      lock (_gate) {
+        return _entries.Count;
+      }
+    }
+  }
+
+  /// <inheritdoc />
+  public ValueTask<IKeyLease> AcquireAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+    _acquireAsync(refs, create: false, cancellationToken);
+
+  /// <inheritdoc />
+  public ValueTask<IKeyLease> AcquireOrCreateAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+    _acquireAsync(refs, create: true, cancellationToken);
+
+  /// <inheritdoc />
+  public void Revoke(IReadOnlyCollection<SubjectKeyRef> refs) {
+    ArgumentNullException.ThrowIfNull(refs);
+    lock (_gate) {
+      foreach (var key in refs) {
+        if (_entries.Remove(key, out var entry)) {
+          entry.Revoked = true;
+        }
+      }
+    }
+  }
+
+  private async ValueTask<IKeyLease> _acquireAsync(IReadOnlyCollection<SubjectKeyRef> refs, bool create, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(refs);
+    var held = new Dictionary<SubjectKeyRef, Entry>();
+    List<SubjectKeyRef> missing = [];
+    lock (_gate) {
+      _sweep();
+      foreach (var key in refs) {
+        if (_entries.TryGetValue(key, out var entry)) {
+          _hold(held, key, entry);
+        } else {
+          missing.Add(key);
+        }
+      }
+    }
+    if (missing.Count > 0) {
+      var fetched = create
+        ? await _store.GetOrCreateManyAsync(missing, cancellationToken).ConfigureAwait(false)
+        : await _store.GetManyAsync(missing, cancellationToken).ConfigureAwait(false);
+      lock (_gate) {
+        foreach (var (key, value) in fetched) {
+          // A concurrent acquire may have added the key meanwhile: hold the resident entry, one per key.
+          if (!_entries.TryGetValue(key, out var entry)) {
+            entry = new Entry(value);
+            _entries[key] = entry;
+          }
+          _hold(held, key, entry);
+        }
+      }
+    }
+    return new Lease(this, held);
+  }
+
+  // Under the gate: counts one hold per key per lease.
+  private static void _hold(Dictionary<SubjectKeyRef, Entry> held, SubjectKeyRef key, Entry entry) {
+    if (held.TryAdd(key, entry)) {
+      entry.Holds++;
+    }
+  }
+
+  // Under the gate: drops every key no lease holds that has been idle for the whole TTL.
+  private void _sweep() {
+    var now = _clock.GetUtcNow();
+    List<SubjectKeyRef>? idle = null;
+    foreach (var (key, entry) in _entries) {
+      if (entry.Holds == 0 && now - entry.LastTouched >= _ttl) {
+        (idle ??= []).Add(key);
+      }
+    }
+    if (idle is not null) {
+      foreach (var key in idle) {
+        _entries.Remove(key);
+      }
+    }
+  }
+
+  private void _release(Dictionary<SubjectKeyRef, Entry> held) {
+    var now = _clock.GetUtcNow();
+    lock (_gate) {
+      foreach (var entry in held.Values) {
+        entry.Holds--;
+        entry.LastTouched = now;
+      }
+    }
+  }
+
+  private sealed class Entry(SubjectKey key) {
+    public SubjectKey Key { get; } = key;
+    public int Holds { get; set; }
+    public DateTimeOffset LastTouched { get; set; }
+    public bool Revoked { get; set; }
+  }
+
+  private sealed class Lease(SubjectKeyCache owner, Dictionary<SubjectKeyRef, Entry> held) : IKeyLease {
+    private readonly Dictionary<Guid, Entry> _byDekId = held.Values.ToDictionary(static entry => entry.Key.DekId);
+    private int _released;
+
+    public SubjectKey? this[SubjectKeyRef key] => held.TryGetValue(key, out var entry) && !entry.Revoked ? entry.Key : null;
+
+    public SubjectKey? FindByDekId(Guid dekId) => _byDekId.TryGetValue(dekId, out var entry) && !entry.Revoked ? entry.Key : null;
+
+    public void Dispose() {
+      if (Interlocked.Exchange(ref _released, 1) == 0) {
+        owner._release(held);
+      }
+    }
+
+    public ValueTask DisposeAsync() {
+      Dispose();
+      return ValueTask.CompletedTask;
+    }
+  }
+}

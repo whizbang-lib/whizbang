@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 931. Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: 933. Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -135,7 +135,7 @@ Attributes (`[DataSubject]`, `[DataSubjectId]`, `[Protected(DataClass, purpose?,
 protected member on a type with no subject id). `ISubjectKeyStore` (single and selector operations, dry run)
 the central-service client provider, and the separate-database provider (with its same-database refusal);
 `IFieldCipher` (AES-GCM, envelope `{dek-id, version, alg, nonce}`); `ISubjectKeyCache` with sliding expiry
-and ref-counted leases; generated converters; write and read lease wiring; `subject_ids` column (migration 931).
+and ref-counted leases; generated converters; write and read lease wiring; `subject_ids` column (migration 932).
 **Locks:** the outbox, the wire and `wh_event_store` hold no plaintext for a protected field; a perspective
 applies plaintext; with the key destroyed the event still materializes with that field redacted and other
 keys' fields intact; a protected type serialized outside a lease throws.

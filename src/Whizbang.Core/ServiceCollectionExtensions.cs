@@ -418,12 +418,12 @@ public static class ServiceCollectionExtensions {
 
     services.AddSingleton<Messaging.ILifecycleMessageDeserializer>(sp => {
       var jsonOptions = sp.GetService<System.Text.Json.JsonSerializerOptions>();
-      return new Messaging.JsonLifecycleMessageDeserializer(jsonOptions);
+      return new Messaging.JsonLifecycleMessageDeserializer(jsonOptions, sp.GetService<DataProtection.ProtectedPayloadLeases>());
     });
 
     services.AddSingleton<Messaging.IEnvelopeSerializer>(sp => {
       var jsonOptions = sp.GetService<System.Text.Json.JsonSerializerOptions>();
-      return new Messaging.EnvelopeSerializer(jsonOptions);
+      return new Messaging.EnvelopeSerializer(jsonOptions, sp.GetService<DataProtection.ProtectedPayloadLeases>());
     });
 
     services.TryAddSingleton<IServiceInstanceProvider>(sp => {

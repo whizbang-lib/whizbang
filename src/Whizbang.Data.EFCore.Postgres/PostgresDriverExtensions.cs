@@ -539,7 +539,8 @@ public static class PostgresDriverExtensions {
             defaultSchema(sp),
             new EFCoreDirectAppendRowBuilder(
               global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions(),
-              sp.GetService<global::Whizbang.Core.IEphemeralModeResolver>()),
+              sp.GetService<global::Whizbang.Core.IEphemeralModeResolver>(),
+              sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>()),
             sp.GetService<TimeProvider>()));
         // The operator repair for composite children filed under the composite's stream (#1798), over the same data source.
         // <docs>operations/infrastructure/purging-streams#refiling-composite-children</docs>

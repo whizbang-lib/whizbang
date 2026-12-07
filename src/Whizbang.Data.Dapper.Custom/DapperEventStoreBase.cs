@@ -31,6 +31,9 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// <summary>The time-ordering check every append runs before anything is stored (#2528).</summary>
   protected Whizbang.Core.Validation.GuidOrderingValidator GuidOrdering { get; }
 
+  /// <summary>Resolves the keys of a protected payload before it is written or read (#2850); none refuses such a payload.</summary>
+  protected Whizbang.Core.DataProtection.ProtectedPayloadLeases ProtectedPayloads { get; }
+
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
     IDbExecutor executor,
@@ -49,8 +52,23 @@ public abstract class DapperEventStoreBase : IEventStore {
     IDbExecutor executor,
     JsonSerializerOptions jsonOptions,
     Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering
+  ) : this(connectionFactory, executor, jsonOptions, guidOrdering, protectedPayloads: null) { }
+
+  /// <summary>Creates the store with its time-ordering check and the key leases of protected payloads (#2850).</summary>
+  /// <param name="connectionFactory">The connection factory.</param>
+  /// <param name="executor">The executor.</param>
+  /// <param name="jsonOptions">The JSON options.</param>
+  /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
+  /// <param name="protectedPayloads">The key leases, or null to refuse protected payloads.</param>
+  protected DapperEventStoreBase(
+    IDbConnectionFactory connectionFactory,
+    IDbExecutor executor,
+    JsonSerializerOptions jsonOptions,
+    Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering,
+    Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads
   ) {
     GuidOrdering = guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
+    ProtectedPayloads = protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
     ArgumentNullException.ThrowIfNull(connectionFactory);
     ArgumentNullException.ThrowIfNull(executor);
     ArgumentNullException.ThrowIfNull(jsonOptions);
@@ -197,8 +215,12 @@ public abstract class DapperEventStoreBase : IEventStore {
     var eventTypeInfo = JsonOptions.GetTypeInfo(typeof(TMessage));
 
     foreach (var row in rows) {
-      var eventData = JsonSerializer.Deserialize(row.EventData, eventTypeInfo)
-        ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
+      object? read;
+      // #2850: a protected payload is read under its keys.
+      using (ProtectedPayloads.EnterForRead(typeof(TMessage), row.EventData)) {
+        read = JsonSerializer.Deserialize(row.EventData, eventTypeInfo);
+      }
+      var eventData = read ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
 
       envelopes.Add(_buildEnvelope<TMessage>((TMessage)eventData, row));
     }
@@ -276,8 +298,12 @@ public abstract class DapperEventStoreBase : IEventStore {
     }
 
     var eventTypeInfo = JsonOptions.GetTypeInfo(concreteType);
-    var eventData = JsonSerializer.Deserialize(row.EventData, eventTypeInfo)
-      ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
+    object? read;
+    // #2850: a protected payload is read under its keys.
+    using (ProtectedPayloads.EnterForRead(concreteType, row.EventData)) {
+      read = JsonSerializer.Deserialize(row.EventData, eventTypeInfo);
+    }
+    var eventData = read ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
 
     return _buildEnvelope<IEvent>((IEvent)eventData, row);
   }

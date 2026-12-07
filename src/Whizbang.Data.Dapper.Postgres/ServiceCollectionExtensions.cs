@@ -185,7 +185,8 @@ public static class ServiceCollectionExtensions {
 
     services.TryAddSingleton<IPolicyEngine, PolicyEngine>();
 
-    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>, EventEnvelopeJsonbAdapter>();
+    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>>(sp => new EventEnvelopeJsonbAdapter(
+      sp.GetRequiredService<JsonSerializerOptions>(), sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>()));
     services.AddSingleton<JsonbSizeValidator>();
 
     // Registered as a FACTORY, not a type. A type-based registration is activated reflectively,
@@ -371,7 +372,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<IPolicyEngine, PolicyEngine>();
 
     // Register JSONB persistence infrastructure
-    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>, EventEnvelopeJsonbAdapter>();
+    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>>(sp => new EventEnvelopeJsonbAdapter(
+      sp.GetRequiredService<JsonSerializerOptions>(), sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>()));
     services.AddSingleton<JsonbSizeValidator>();
 
     // Register Whizbang stores
@@ -562,7 +564,9 @@ public static class ServiceCollectionExtensions {
       // #1546: an appended event's kind is the one the dispatch path stamps, [Ephemeral] on a type included.
       sp.GetService<Whizbang.Core.IEphemeralModeResolver>(),
       // #2528: the time-ordering check for appended event ids, with the configured severity.
-      sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>());
+      sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>(),
+      // #2850: the keys of protected payloads, resolved before each is written or read.
+      sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>());
 
   /// <summary>
   /// Registers the purge markers that keep a purged perspective row purged (<see cref="IPerspectivePurgeMarkerStore"/>)

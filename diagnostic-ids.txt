@@ -148,6 +148,12 @@ WHIZ140 | active | Whizbang.Generators | Perspective shares stream event types w
 WHIZ141 | active | Whizbang.Generators | Stream group has no announcing member with a row evictor
 WHIZ142 | active | Whizbang.Generators | Bridge on a sole stream-group membership
 WHIZ143 | active | Whizbang.Generators | Fan-out of a collective event
+WHIZ144 | active | Whizbang.Generators | Data subject id is protected
+WHIZ145 | active | Whizbang.Generators | Protected value used as an identifier or key
+WHIZ146 | active | Whizbang.Generators | Protected member's subject is ambiguous
+WHIZ147 | active | Whizbang.Generators | Protected member outside a command or event
+WHIZ148 | active | Whizbang.Generators | Data subject id has an unsupported type
+WHIZ149 | active | Whizbang.Generators | Protected member has no data subject
 WHIZ150 | active | Whizbang.Generators | Minted composite constructed outside the mint
 WHIZ151 | active | Whizbang.Generators | Command type has more than one inbox receptor
 WHIZ160 | active | Whizbang.Generators | Type Name Composed By Hand

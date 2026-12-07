@@ -76,6 +76,16 @@ public sealed class EnvelopeMetadata {
   public string? SupersedingGroup { get; init; }
 
   /// <summary>
+  /// The subjects a protected event's values belong to (#2850), stamped at dispatch and on receipt from its
+  /// <c>[DataSubjectId]</c> members. The emit chains copy it into <c>wh_event_store.subject_ids</c>, the erasure locator.
+  /// Null for an event with nothing protected.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedPayloadEntryPointTests.cs:EnvelopeMetadata_CarriesTheSubjectIds_AsDs_ThroughTheSlimFormAsync</tests>
+  [System.Text.Json.Serialization.JsonPropertyName("ds")]
+  public List<Guid>? SubjectIds { get; init; }
+
+  /// <summary>
   /// The message id of a stored event: the one its metadata holds, or, when the row left it out because it equals the
   /// row's event id (#2323), the event id.
   /// </summary>
@@ -110,6 +120,7 @@ public sealed class EnvelopeMetadata {
         EphemeralTtlSeconds = EphemeralTtlSeconds,
         SupersedingKey = SupersedingKey,
         SupersedingGroup = SupersedingGroup,
+        SubjectIds = SubjectIds,
       };
     }
 
@@ -126,6 +137,7 @@ public sealed class EnvelopeMetadata {
       EphemeralTtlSeconds = EphemeralTtlSeconds,
       SupersedingKey = SupersedingKey,
       SupersedingGroup = SupersedingGroup,
+      SubjectIds = SubjectIds,
       Hops = [
         new MessageHop {
           Type = HopType.Current,

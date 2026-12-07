@@ -110,6 +110,8 @@ public class ConfigurationKeyManifestTests {
     services.AddWhizbangMessageSecurity();
     services.AddSystemEvents();
     services.AddWhizbangPinnedWorkerPool(_ => { });
+    // #2875: the separate-database subject key store and the key cache over it.
+    Whizbang.Data.Postgres.DataProtection.SubjectKeyDatabaseServiceCollectionExtensions.AddWhizbangSubjectKeyDatabase(services);
     // The table statistics settings are bound by the registration both data drivers call; the provider is
     // the driver's and is never built here.
     Whizbang.Core.Observability.TableStatisticsServiceCollectionExtensions.AddWhizbangTableStatistics(
@@ -161,6 +163,9 @@ public class ConfigurationKeyManifestTests {
     // ...and each allowlist entry under each capability under each mode.
     _tryResolve(() => configuration[Whizbang.Core.OperatingMode.OperatingModeOptions.MODES_SECTION + ":" + ConfigurationKeyRecorder.PLACEHOLDER
       + ":Allowlists:" + ConfigurationKeyRecorder.PLACEHOLDER + ":" + ConfigurationKeyRecorder.PLACEHOLDER], "OperatingModeAllowlists");
+
+    // #2875: the subject key cache's options are built from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectKeyCacheOptions>>()?.Value, "SubjectKeyCacheOptions");
 
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");

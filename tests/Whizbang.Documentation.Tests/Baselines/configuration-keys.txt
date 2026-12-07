@@ -129,6 +129,11 @@ Whizbang:Database:TcpKeepAliveInterval
 Whizbang:Database:TcpKeepAliveTime
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
+Whizbang:DataProtection:KeyCache:Ttl
+Whizbang:DataProtection:KeyDatabase:ConnectionString
+Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
+Whizbang:DataProtection:KeyDatabase:KeyEncryptionKeyId
+Whizbang:DataProtection:KeyDatabase:Schema
 Whizbang:DeadLetterLogging:Level
 Whizbang:DeadLetterRecovery:AdaptiveScanBatchEnabled
 Whizbang:DeadLetterRecovery:AutoCanaryOnNewGeneration

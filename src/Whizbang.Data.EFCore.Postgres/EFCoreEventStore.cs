@@ -36,8 +36,12 @@ public sealed class EFCoreEventStore<TDbContext>(
   JsonSerializerOptions? jsonOptions = null,
   ILogger<EFCoreEventStore<TDbContext>>? logger = null,
   Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null,
-  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null) : IEventStore
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
+  Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null) : IEventStore
   where TDbContext : DbContext {
+  // #2850: resolves the keys of a protected payload before it is written or read; none refuses such a payload.
+  private readonly Whizbang.Core.DataProtection.ProtectedPayloadLeases _protectedPayloads =
+    protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
   // #2528: an appended event id must be a UUIDv7; checked before anything is stored.
   private readonly Whizbang.Core.Validation.GuidOrderingValidator _guidOrdering = guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
 
@@ -149,7 +153,13 @@ public sealed class EFCoreEventStore<TDbContext>(
       CancellationToken cancellationToken) {
     // Serialize envelope.Payload for type-erased storage
     var typeInfo = (JsonTypeInfo<TMessage>)_jsonOptions.GetTypeInfo(typeof(TMessage));
-    var eventDataJson = JsonSerializer.Serialize(envelope.Payload, typeInfo);
+    string eventDataJson;
+    // #2850: a protected payload is sealed under its keys, resolved before it is serialized.
+    await using (var keys = await _protectedPayloads.AcquireForWriteAsync(envelope.Payload, cancellationToken).ConfigureAwait(false)) {
+      using (keys.Enter()) {
+        eventDataJson = JsonSerializer.Serialize(envelope.Payload, typeInfo);
+      }
+    }
 
     // Envelope metadata is bound as the same POCO EF Core's jsonb mapping wrote, so the stored
     // document is produced by the same serializer as before (the data source's JSON options).
@@ -828,6 +838,8 @@ public sealed class EFCoreEventStore<TDbContext>(
   private object _deserializePayload(EventRow record, JsonElement eventData, Type payloadType) {
     // The row's payload column was already parsed once into a JsonElement when the row was materialized;
     // this is the second parse, from its raw text into the event's own type.
+    // #2850: a protected payload is read under its keys.
+    using var keys = _protectedPayloads.EnterForRead(payloadType, eventData);
     var payload = JsonSerializer.Deserialize(eventData.GetRawText(), _jsonOptions.GetTypeInfo(payloadType))
       ?? throw new InvalidOperationException(
         $"Failed to deserialize event ID {record.Id} at version {record.Version} of type {record.EventType}: the stored payload is JSON null.");
@@ -941,7 +953,11 @@ public sealed class EFCoreEventStore<TDbContext>(
     }
 
     var typeInfo = _jsonOptions.GetTypeInfo(concreteType);
-    var eventData = JsonSerializer.Deserialize(raw.EventData, typeInfo);
+    // #2850: a protected payload is read under its keys; the drain resolved them for the whole batch, so this is a hit.
+    object? eventData;
+    using (_protectedPayloads.EnterForRead(concreteType, raw.EventData)) {
+      eventData = JsonSerializer.Deserialize(raw.EventData, typeInfo);
+    }
     MessageParseDiagnostics.Record(raw.EventId, MessageParseSource.EventStoreRead, MessageParseKind.Payload);
     if (eventData is null) {
       return null;

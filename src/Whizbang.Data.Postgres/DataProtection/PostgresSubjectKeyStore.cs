@@ -1,0 +1,270 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text;
+using Npgsql;
+using NpgsqlTypes;
+using Whizbang.Core.DataProtection;
+using Whizbang.Core.Offloads;
+
+namespace Whizbang.Data.Postgres.DataProtection;
+
+/// <summary>
+/// The separate-database <see cref="ISubjectKeyStore"/>: one row per (subject, class, purpose) in <c>wh_subjects</c> of a
+/// dedicated key database reached over its own connection, each holding an independent data key wrapped under a key
+/// encryption key (<see cref="IMessageBodyKeyWrapper"/>). A destroy deletes the rows. The store refuses to start against the
+/// database that holds the service's event store or perspectives (<see cref="VerifySeparateFromAsync"/>), so keys never sit
+/// beside the data they protect.
+/// </summary>
+/// <remarks>
+/// A deleted row survives in the key database's own write-ahead log and backups until they age out, so the key database's
+/// backup retention bounds how long an erased key can be recovered; the data it protected is never in those backups.
+/// </remarks>
+/// <docs>fundamentals/security/subject-data-protection#the-key-database</docs>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreTests.cs</tests>
+public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable {
+  private const string WRAP_CONTEXT = "whizbang-subject-key";
+  private readonly NpgsqlDataSource _dataSource;
+  private readonly IMessageBodyKeyWrapper _wrapper;
+  private readonly string _table;
+
+  /// <summary>Creates the store over its own data source.</summary>
+  /// <param name="options">The key database settings.</param>
+  /// <exception cref="InvalidOperationException">No connection string, or no key encryption key, is configured.</exception>
+  public PostgresSubjectKeyStore(SubjectKeyDatabaseOptions options) {
+    ArgumentNullException.ThrowIfNull(options);
+    if (string.IsNullOrWhiteSpace(options.ConnectionString?.Reveal())) {
+      throw new InvalidOperationException(
+        $"The subject key database has no connection string: set {SubjectKeyDatabaseOptions.SECTION}:ConnectionString.");
+    }
+    _wrapper = options.KeyWrapper ?? (string.IsNullOrWhiteSpace(options.KeyEncryptionKey?.Reveal())
+      ? throw new InvalidOperationException(
+        $"The subject key database has no key encryption key: set {SubjectKeyDatabaseOptions.SECTION}:KeyEncryptionKey (32 "
+        + "bytes in base64, from a secret store) or a KeyWrapper. Keys are never stored unwrapped.")
+      : new LocalAesKeyWrapper(options.KeyEncryptionKeyId, Convert.FromBase64String(options.KeyEncryptionKey.Reveal())));
+    Schema = options.Schema;
+    _table = $"{SqlText.Identifier(options.Schema)}.wh_subjects";
+    _dataSource = NpgsqlDataSource.Create(options.ConnectionString.Reveal());
+  }
+
+  /// <summary>The schema <c>wh_subjects</c> lives in.</summary>
+  public string Schema { get; }
+
+  /// <summary>Creates <c>wh_subjects</c> when it does not exist. Idempotent.</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the table exists.</returns>
+  public async Task EnsureSchemaAsync(CancellationToken cancellationToken = default) {
+    await using var command = _dataSource.CreateCommand($"""
+      CREATE SCHEMA IF NOT EXISTS {SqlText.Identifier(Schema)};
+      CREATE TABLE IF NOT EXISTS {_table} (
+        subject_id UUID NOT NULL,
+        data_class TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT '',
+        dek_id UUID NOT NULL UNIQUE,
+        key_version INTEGER NOT NULL,
+        wrapped_key BYTEA NOT NULL,
+        kek_id TEXT NOT NULL,
+        wrap_algorithm TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (subject_id, data_class, purpose));
+      CREATE INDEX IF NOT EXISTS wh_subjects_class_purpose ON {_table} (data_class, purpose);
+      """);
+    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Refuses a key database that is the service's own: same server (address, port and start time) and same database name.
+  /// </summary>
+  /// <param name="openServiceDatabase">Opens a connection to the database holding the service's event store.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the databases are distinct.</returns>
+  /// <exception cref="SubjectKeyDatabaseRefusedException">The key database is the service's own.</exception>
+  public async Task VerifySeparateFromAsync(Func<CancellationToken, ValueTask<NpgsqlConnection>> openServiceDatabase, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(openServiceDatabase);
+    string service;
+    await using (var connection = await openServiceDatabase(cancellationToken).ConfigureAwait(false)) {
+      service = await _identityAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+    string keys;
+    await using (var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false)) {
+      keys = await _identityAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+    if (string.Equals(service, keys, StringComparison.Ordinal)) {
+      throw new SubjectKeyDatabaseRefusedException(
+        $"The subject key database is the database that holds this service's event store and perspectives ({keys}). Keys "
+        + "beside the data they protect survive in the same backups and replicas, so erasing them would erase nothing: give "
+        + $"{SubjectKeyDatabaseOptions.SECTION}:ConnectionString a database of its own.");
+    }
+  }
+
+  // The server and database a connection reaches: its address and port, the server's start time and the database name.
+  private static async Task<string> _identityAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    await using var command = new NpgsqlCommand(
+      "SELECT current_database() || '@' || COALESCE(host(inet_server_addr()), 'local') || ':' || "
+      + "COALESCE(inet_server_port(), 0)::text || ' started ' || pg_postmaster_start_time()::text", connection);
+    return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(refs);
+    var found = new Dictionary<SubjectKeyRef, SubjectKey>(await GetManyAsync(refs, cancellationToken).ConfigureAwait(false));
+    List<SubjectKeyRef> missing = [.. refs.Distinct().Where(r => !found.ContainsKey(r))];
+    if (missing.Count == 0) {
+      return found;
+    }
+    await using (var command = _dataSource.CreateCommand($"""
+      INSERT INTO {_table} (subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm)
+      SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::integer[], $6::bytea[], $7::text[], $8::text[])
+      ON CONFLICT (subject_id, data_class, purpose) DO NOTHING
+      """)) {
+      var keys = new SubjectKey[missing.Count];
+      var wrapped = new byte[missing.Count][];
+      for (var i = 0; i < missing.Count; i++) {
+        keys[i] = SubjectKey.CreateRandom();
+        wrapped[i] = (await _wrapper.WrapAsync(keys[i].Material, _associatedData(missing[i], keys[i]), cancellationToken)
+          .ConfigureAwait(false)).ToArray();
+      }
+      _addRefs(command, missing);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = keys.Select(static k => k.DekId).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keys.Select(static k => k.Version).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = wrapped });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(_wrapper.KeyId, missing.Count).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(_wrapper.WrapAlgorithm, missing.Count).ToArray() });
+      await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    // Read back what is stored: a concurrent writer may have created some of the keys first, and its keys win.
+    foreach (var (reference, key) in await GetManyAsync(missing, cancellationToken).ConfigureAwait(false)) {
+      found[reference] = key;
+    }
+    return found;
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(refs);
+    if (refs.Count == 0) {
+      return new Dictionary<SubjectKeyRef, SubjectKey>();
+    }
+    await using var command = _dataSource.CreateCommand($"""
+      SELECT t.subject_id, t.data_class, t.purpose, t.dek_id, t.key_version, t.wrapped_key, t.kek_id
+      FROM {_table} t
+      JOIN unnest($1::uuid[], $2::text[], $3::text[]) AS r(subject_id, data_class, purpose)
+        ON t.subject_id = r.subject_id AND t.data_class = r.data_class AND t.purpose = r.purpose
+      """);
+    _addRefs(command, [.. refs.Distinct()]);
+    return await _readKeysAsync(command, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
+      SubjectKeySelector selector, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(selector);
+    await using var command = _dataSource.CreateCommand(
+      $"SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id FROM {_table} WHERE {SELECTOR_FILTER}");
+    _addSelector(command, selector);
+    return await _readKeysAsync(command, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(selector);
+    await using var command = _dataSource.CreateCommand($"SELECT subject_id, data_class, purpose FROM {_table} WHERE {SELECTOR_FILTER}");
+    _addSelector(command, selector);
+    return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(
+      SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(selector);
+    selector.ThrowIfOpen();
+    if (dryRun) {
+      return await DescribeAsync(selector, cancellationToken).ConfigureAwait(false);
+    }
+    await using var command = _dataSource.CreateCommand(
+      $"DELETE FROM {_table} WHERE {SELECTOR_FILTER} RETURNING subject_id, data_class, purpose");
+    _addSelector(command, selector);
+    return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
+
+  private const string SELECTOR_FILTER =
+    "($1::uuid[] IS NULL OR subject_id = ANY($1)) AND ($2::text[] IS NULL OR data_class = ANY($2)) "
+    + "AND ($3::text[] IS NULL OR purpose = ANY($3))";
+
+  private static void _addSelector(NpgsqlCommand command, SubjectKeySelector selector) {
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = selector.Subjects?.ToArray() ?? (object)DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = selector.Classes?.ToArray() ?? (object)DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+      Value = selector.Purposes?.Select(static p => p ?? string.Empty).ToArray() ?? (object)DBNull.Value,
+    });
+  }
+
+  private static void _addRefs(NpgsqlCommand command, List<SubjectKeyRef> refs) {
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = refs.Select(static r => r.Subject).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = refs.Select(static r => r.DataClass).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = refs.Select(static r => r.Purpose ?? string.Empty).ToArray() });
+  }
+
+  private async Task<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> _readKeysAsync(NpgsqlCommand command, CancellationToken cancellationToken) {
+    List<(SubjectKeyRef Reference, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
+    await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        rows.Add((_reference(reader), reader.GetGuid(3), reader.GetInt32(4), (byte[])reader[5], reader.GetString(6)));
+      }
+    }
+    var keys = new Dictionary<SubjectKeyRef, SubjectKey>(rows.Count);
+    foreach (var (reference, dekId, version, wrapped, kekId) in rows) {
+      var material = await _wrapper.UnwrapAsync(wrapped, kekId, _associatedData(reference, dekId, version), cancellationToken)
+        .ConfigureAwait(false);
+      keys[reference] = new SubjectKey(dekId, version, material);
+    }
+    return keys;
+  }
+
+  private static async Task<IReadOnlyList<SubjectKeyRef>> _readRefsAsync(NpgsqlCommand command, CancellationToken cancellationToken) {
+    List<SubjectKeyRef> refs = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      refs.Add(_reference(reader));
+    }
+    return refs;
+  }
+
+  private static SubjectKeyRef _reference(NpgsqlDataReader reader) => new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2));
+
+  private static byte[] _associatedData(SubjectKeyRef reference, SubjectKey key) => _associatedData(reference, key.DekId, key.Version);
+
+  // What a wrap binds beside the key id: the row it belongs to, so a wrapped key moved to another row does not unwrap.
+  private static byte[] _associatedData(SubjectKeyRef reference, Guid dekId, int version) =>
+    Encoding.UTF8.GetBytes($"{WRAP_CONTEXT}|{reference.Subject:N}|{reference.DataClass}|{reference.Purpose}|{dekId:N}|{version}");
+}
+
+/// <summary>
+/// The subject key database is the database that holds the service's event store or perspectives. Keys beside the data
+/// they protect would survive in the same backups and replicas, so the store does not start.
+/// </summary>
+/// <docs>fundamentals/security/subject-data-protection#the-key-database</docs>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreTests.cs</tests>
+public sealed class SubjectKeyDatabaseRefusedException : InvalidOperationException {
+  /// <summary>Creates the exception.</summary>
+  public SubjectKeyDatabaseRefusedException() {
+  }
+
+  /// <summary>Creates the exception with what was compared.</summary>
+  /// <param name="message">What was compared.</param>
+  public SubjectKeyDatabaseRefusedException(string message) : base(message) {
+  }
+
+  /// <summary>Creates the exception with what was compared and its cause.</summary>
+  /// <param name="message">What was compared.</param>
+  /// <param name="innerException">The cause.</param>
+  public SubjectKeyDatabaseRefusedException(string message, Exception innerException) : base(message, innerException) {
+  }
+}
