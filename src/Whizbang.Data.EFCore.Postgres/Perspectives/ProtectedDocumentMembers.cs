@@ -9,9 +9,13 @@ using System.Text.Json.Serialization.Metadata;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Metadata.Conventions;
+using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage.Json;
 using Whizbang.Core;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -49,6 +53,29 @@ public static class ProtectedDocumentMembers {
     }
   }
 
+  /// <summary>
+  /// Gives every protected member the protected reader again once the model is finalized, after the canonical temporal
+  /// convention, which would otherwise put its own reader back on a protected date or time.
+  /// </summary>
+  internal static void ApplyFinal(IConventionModel model) {
+    foreach (var document in model.GetEntityTypes()
+        .SelectMany(static entityType => entityType.GetComplexProperties())
+        .Select(static complex => complex.ComplexType)
+        .Where(static document => document.IsMappedToJson())) {
+      foreach (var name in ProtectedTypes.MembersOf(document.ClrType).Select(static member => member.Name)) {
+        if (document.FindProperty(name) is { } property && _readerFor(property) is { } reader) {
+          property.SetJsonValueReaderWriterType(reader, fromDataAnnotation: true);
+        }
+      }
+    }
+  }
+
+  // The protected reader for a mapped member: by temporal kind, else by stored type; null when none reads it.
+  private static Type? _readerFor(IReadOnlyProperty property) =>
+    CanonicalTemporalConvention.KindOf(property.ClrType) is { } kind
+      ? ProtectedJsonValueReaderWriter.TypeFor(kind)
+      : ProtectedJsonValueReaderWriter.TypeFor(property.GetValueConverter()?.ProviderClrType ?? property.ClrType);
+
   private static void _apply(IMutableComplexType document) {
     foreach (var name in ProtectedTypes.MembersOf(document.ClrType).Select(static member => member.Name)) {
       var property = document.FindProperty(name) ?? throw new ProtectedDataException(
@@ -56,7 +83,8 @@ public static class ProtectedDocumentMembers {
         + "value: a protected member is a scalar stored in the document, never a promoted column ([PhysicalField]) or a "
         + "nested object, which the sealing converter does not reach.");
       var stored = property.GetValueConverter()?.ProviderClrType ?? property.ClrType;
-      property.SetJsonValueReaderWriterType(ProtectedJsonValueReaderWriter.TypeFor(stored) ?? throw new ProtectedDataException(
+      // A date or time is stored as its canonical number; its reader redacts to the number of the member's own default.
+      property.SetJsonValueReaderWriterType(_readerFor(property) ?? throw new ProtectedDataException(
         $"{TypeNameFormatter.DisplayName(document.ClrType)}.{name} is protected, but a protected member of type "
         + $"{TypeNameFormatter.DisplayName(stored)} is not supported in a document: protect a string, a number, a Boolean, a "
         + "Guid, a date or a time."));
@@ -104,6 +132,21 @@ public static class ProtectedJsonValueReaderWriter {
     ArgumentNullException.ThrowIfNull(storedType);
     return _byStoredType.GetValueOrDefault(Nullable.GetUnderlyingType(storedType) ?? storedType);
   }
+
+  /// <summary>
+  /// The reader for a date or time member. Entity Framework reads a document's date or time with a reader of the member's
+  /// own type over its canonical number, so the protected one reads the member's type too, and a value whose key was
+  /// destroyed reads as that type's default (<see cref="DateTime.MinValue"/>, never the epoch).
+  /// </summary>
+  /// <param name="kind">The member's temporal kind.</param>
+  /// <returns>The reader's type.</returns>
+  public static Type TypeFor(StoredTemporalKind kind) => kind switch {
+    StoredTemporalKind.Instant => typeof(ProtectedJsonValueReaderWriter<DateTime>),
+    StoredTemporalKind.OffsetInstant => typeof(ProtectedJsonValueReaderWriter<DateTimeOffset>),
+    StoredTemporalKind.Day => typeof(ProtectedJsonValueReaderWriter<DateOnly>),
+    StoredTemporalKind.TimeOfDay => typeof(ProtectedJsonValueReaderWriter<TimeOnly>),
+    _ => typeof(ProtectedJsonValueReaderWriter<TimeSpan>),
+  };
 }
 
 /// <summary>Entity Framework's reader of a protected document member stored as <typeparamref name="T"/>.</summary>
@@ -126,6 +169,7 @@ public sealed class ProtectedJsonValueReaderWriter<T> : JsonValueReaderWriter<T>
       JsonTokenCopy.CopyValue(ref manager, writer);
     }
     using var stored = JsonDocument.Parse(buffer.WrittenMemory);
+    // A value whose key was destroyed reads as the type's default.
     return ProtectedDocuments.Read(stored.RootElement, (JsonTypeInfo<T>)PerspectiveDocumentSerialization.Options.GetTypeInfo(typeof(T)))!;
   }
 
@@ -138,4 +182,24 @@ public sealed class ProtectedJsonValueReaderWriter<T> : JsonValueReaderWriter<T>
   /// <inheritdoc/>
   public override Expression ConstructorExpression =>
     Expression.Property(null, typeof(ProtectedJsonValueReaderWriter<T>), nameof(Instance));
+}
+
+/// <summary>
+/// Adds the finalizing convention that gives protected document members their reader after every other convention, the
+/// canonical temporal one included (#2918).
+/// </summary>
+/// <docs>fundamentals/security/subject-data-protection#protected-projections</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedProjectionsTests.cs</tests>
+public sealed class ProtectedDocumentMembersConventionSetPlugin : IConventionSetPlugin {
+  /// <inheritdoc/>
+  public ConventionSet ModifyConventions(ConventionSet conventionSet) {
+    ArgumentNullException.ThrowIfNull(conventionSet);
+    conventionSet.ModelFinalizingConventions.Add(new Convention());
+    return conventionSet;
+  }
+
+  private sealed class Convention : IModelFinalizingConvention {
+    public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context) =>
+      ProtectedDocumentMembers.ApplyFinal(modelBuilder.Metadata);
+  }
 }

@@ -317,4 +317,21 @@ public class ProtectedDocumentFieldConverterTests {
     await Assert.That(json.written).Contains("\"Email\":null");
     await Assert.That(json.refused.Message).Contains("outside the model that declares it");
   }
+
+  [Test]
+  public async Task CollectKeyReferences_FindsEverySealedValueAnyDepth_AndSkipsAMessagesFormAsync() {
+    var subject = Guid.CreateVersion7();
+    var stored = JsonElement.Parse($$$"""
+      {"a":{"dek":"{{{Guid.CreateVersion7()}}}","ct":"AA==","sub":"{{{subject}}}","cls":"Health","pur":"Care"},
+       "b":[{"inner":{"dek":"{{{Guid.CreateVersion7()}}}","ct":"AA==","sub":"{{{subject}}}","cls":"Financial"}}, 3, "text", null],
+       "c":{"dek":"{{{Guid.CreateVersion7()}}}","ct":"AA=="},
+       "d":true}
+      """);
+    HashSet<SubjectKeyRef> refs = [];
+
+    ProtectedDocuments.CollectKeyReferences(stored, refs);
+
+    await Assert.That(refs).IsEquivalentTo([new SubjectKeyRef(subject, "Health", "Care"), new SubjectKeyRef(subject, "Financial")]);
+    await Assert.That(() => ProtectedDocuments.CollectKeyReferences(stored, null!)).Throws<ArgumentNullException>();
+  }
 }

@@ -14,9 +14,17 @@ public sealed record ProtectedAccountModel {
   [StreamId, DataSubjectId]
   public Guid AccountId { get; init; }
 
-  /// <summary>Stored in the service's default storage (shipped: ciphertext).</summary>
-  [Protected(DataClass.PersonalData, purpose: "Contact")]
+  /// <summary>Stored in the service's default storage (shipped: ciphertext), with a hashed lookup.</summary>
+  [Protected(DataClass.PersonalData, purpose: "Contact", Indexed = true)]
   public string? Email { get; init; }
+
+  /// <summary>A date in the service's default storage: redacted, it reads as its own default.</summary>
+  [Protected(DataClass.PersonalData)]
+  public DateTime OpenedAt { get; init; }
+
+  /// <summary>An optional date in the service's default storage.</summary>
+  [Protected(DataClass.PersonalData)]
+  public DateTime? ClosedAt { get; init; }
 
   /// <summary>Stored plaintext, so it stays queryable.</summary>
   [Protected(DataClass.PersonalData, Storage = ProtectedStorage.Plaintext)]
@@ -30,14 +38,21 @@ public sealed record ProtectedAccountModel {
   public string Region { get; init; } = "";
 }
 
-/// <summary>Opens or restates an account.</summary>
+/// <summary>Opens or restates an account: itself protected, so the event store holds no plaintext either.</summary>
 public sealed record ProtectedAccountOpened : IEvent {
-  /// <summary>The account.</summary>
-  [StreamId]
+  /// <summary>The account, and the subject.</summary>
+  [StreamId, DataSubjectId]
   public required Guid AccountId { get; init; }
 
   /// <summary>The email.</summary>
+  [Protected(DataClass.PersonalData)]
   public string? Email { get; init; }
+
+  /// <summary>When the account opened.</summary>
+  public DateTime OpenedAt { get; init; }
+
+  /// <summary>When the account closed.</summary>
+  public DateTime? ClosedAt { get; init; }
 
   /// <summary>The nickname.</summary>
   public string? Nickname { get; init; }
@@ -58,5 +73,7 @@ public sealed class ProtectedAccountPerspective : IPerspectiveFor<ProtectedAccou
     Nickname = @event.Nickname,
     Score = @event.Score,
     Region = @event.Region,
+    OpenedAt = @event.OpenedAt,
+    ClosedAt = @event.ClosedAt,
   };
 }

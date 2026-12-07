@@ -2074,9 +2074,14 @@ public partial class PerspectiveWorker(
     var rowErrors = new Dictionary<Guid, Exception>();
     // #2850: the keys every protected row of the batch needs, resolved in one call and held for the read, so the store's own
     // per-row entry finds each one cached.
-    await using var keys = await Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(scope.ServiceProvider)
-      .PrefetchForStreamEventsAsync(rowsToParse, eventTypes, cancellationToken).ConfigureAwait(false);
+    var leases = Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(scope.ServiceProvider);
+    await using var keys = await leases.PrefetchForStreamEventsAsync(rowsToParse, eventTypes, cancellationToken).ConfigureAwait(false);
     var typedEvents = _deserializeDrainRows(eventStore, rowsToParse, eventTypes, rowErrors);
+    // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
+    // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
+    await leases.PrefetchDocumentKeysAsync(
+      typedEvents.SelectMany(static e => Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(e.Payload) ?? []), cancellationToken)
+      .ConfigureAwait(false);
     await _failUnreadableDrainRowsAsync(
       rowsToParse, typedEvents, eventTypes, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);

@@ -607,7 +607,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         DeclaredConverters: declaredConverters,
         KeptObjects: KeepSchemaObjectDiscovery.From(modelType as INamedTypeSymbol),
         IsRecursive: MappedPathDiscovery.IsRecursive(modelType as INamedTypeSymbol),
-        StreamIdPropertyName: _guidStreamIdProperty(modelType));
+        StreamIdPropertyName: _guidStreamIdProperty(modelType),
+        ProtectedHashIndexes: _protectedHashIndexes(modelType as INamedTypeSymbol));
   }
 
   /// <summary>
@@ -740,7 +741,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         DeclaredConverters: candidate.DeclaredConverters,
         KeptObjects: candidate.KeptObjects,
         IsRecursive: candidate.IsRecursive,
-        StreamIdPropertyName: candidate.StreamIdPropertyName);
+        StreamIdPropertyName: candidate.StreamIdPropertyName,
+        ProtectedHashIndexes: candidate.ProtectedHashIndexes);
   }
 
 
@@ -3408,7 +3410,65 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb, perspective.JsonIndexes, $"{quotedSchema}.{perspective.StoreName}", shortName,
       statement => PerspectiveIndexSql.Ensure(statement, quotedSchema));
     _appendCompositeIndexes(sb, perspective, quotedSchema, shortName);
+    _appendProtectedHashIndexes(sb, perspective, quotedSchema, shortName);
   }
+
+  /// <summary>
+  /// Appends the index each hashed-lookup member of a protected model reads (#2918): over the hash it stores beside its
+  /// sealed value, the expression a lookup on it is translated to, so an equality lookup is an index scan.
+  /// </summary>
+  private static void _appendProtectedHashIndexes(
+      StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema, string shortName) {
+    if (perspective.ProtectedHashIndexes.IsDefaultOrEmpty) {
+      return;
+    }
+    foreach (var member in perspective.ProtectedHashIndexes) {
+      var literal = member.Replace("'", "''");
+      sb.AppendLine(PerspectiveIndexSql.Ensure(
+        $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{member.ToLowerInvariant()}_h")} ON {quotedSchema}.{perspective.StoreName} "
+        + $"((jsonb_extract_path_text(data, '{literal}', 'h')));",
+        quotedSchema));
+    }
+  }
+
+  private const string PROTECTED_ATTRIBUTE = "global::Whizbang.Core.Attributes.ProtectedAttribute";
+  private const string JSON_PROPERTY_NAME_ATTRIBUTE = "global::System.Text.Json.Serialization.JsonPropertyNameAttribute";
+
+  /// <summary>
+  /// The JSON names of the model's protected members that ask for a hashed lookup (<c>Indexed = true</c>) and are not
+  /// declared plaintext: the members whose rows store a hash to index (#2918).
+  /// </summary>
+  private static ImmutableArray<string> _protectedHashIndexes(INamedTypeSymbol? modelType) {
+    if (modelType is null) {
+      return [];
+    }
+    var builder = ImmutableArray.CreateBuilder<string>();
+    for (var level = modelType; level is not null; level = level.BaseType) {
+      foreach (var property in level.GetMembers().OfType<IPropertySymbol>()) {
+        var attribute = _attributeOf(level, property, PROTECTED_ATTRIBUTE);
+        if (attribute is null
+            || attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Indexed").Value.Value is not true
+            || attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Storage").Value.Value is 1) {
+          continue;
+        }
+        var json = property.GetAttributes()
+          .FirstOrDefault(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, JSON_PROPERTY_NAME_ATTRIBUTE))
+          ?.ConstructorArguments[0].Value as string ?? property.Name;
+        if (!builder.Contains(json)) {
+          builder.Add(json);
+        }
+      }
+    }
+    return builder.ToImmutable();
+  }
+
+  // An attribute on the property, or on the primary-constructor parameter of the same name.
+  private static AttributeData? _attributeOf(INamedTypeSymbol owner, IPropertySymbol property, string attributeName) =>
+    property.GetAttributes().FirstOrDefault(a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, attributeName))
+    ?? owner.InstanceConstructors.SelectMany(static c => c.Parameters)
+      .Where(p => string.Equals(p.Name, property.Name, StringComparison.OrdinalIgnoreCase))
+      .SelectMany(static p => p.GetAttributes())
+      .FirstOrDefault(a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, attributeName));
 
   /// <summary>
   /// Appends indexes for promoted fields that declared <c>[Indexed]</c>, vector fields included.
@@ -4219,7 +4279,8 @@ internal sealed record PerspectiveModelInfo(
     ImmutableArray<DeclaredConverterInfo> DeclaredConverters = default,
     ImmutableArray<KeptSchemaObjectInfo> KeptObjects = default,
     bool IsRecursive = false,
-    string? StreamIdPropertyName = null) {
+    string? StreamIdPropertyName = null,
+    ImmutableArray<string> ProtectedHashIndexes = default) {
   /// <summary>The table that holds the model's rows behind its read contract, <see cref="TableName"/> (#2773).</summary>
   public string StoreName => PerspectiveTableNaming.StoreName(TableName);
 }
@@ -4272,7 +4333,8 @@ internal sealed record PerspectiveModelCandidate(
     ImmutableArray<DeclaredConverterInfo> DeclaredConverters = default,
     ImmutableArray<KeptSchemaObjectInfo> KeptObjects = default,
     bool IsRecursive = false,
-    string? StreamIdPropertyName = null);
+    string? StreamIdPropertyName = null,
+    ImmutableArray<string> ProtectedHashIndexes = default);
 
 /// <summary>
 /// An app's custom stored-form migration: a class implementing <c>IStoredFormMigration&lt;TModel&gt;</c>.

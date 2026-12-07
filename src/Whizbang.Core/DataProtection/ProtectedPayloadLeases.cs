@@ -187,10 +187,12 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   private long _blockingFetches;
 
   /// <summary>
-  /// How many times a synchronous document reader or writer had to wait for the key store, because the key it needed was not
-  /// cached: the measure that the drain, which resolves keys ahead, never waits.
+  /// How many times a synchronous document reader or writer of this service had to wait for the key store, because the key it
+  /// needed was not cached: zero for a service whose perspective drain and lens queries run asynchronously, which resolve
+  /// keys ahead. A count that grows names synchronous lens queries over protected models.
   /// </summary>
-  internal long BlockingFetches => Interlocked.Read(ref _blockingFetches);
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public long BlockingFetches => Interlocked.Read(ref _blockingFetches);
 
   /// <summary>
   /// Loads, creating where needed, the index keys of <paramref name="slices"/> and keeps them for the life of the service, so

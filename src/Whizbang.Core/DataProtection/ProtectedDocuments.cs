@@ -104,6 +104,36 @@ public static class ProtectedDocuments {
     return JsonSerializer.Deserialize(leases.Cipher.Decrypt(key, envelope), info);
   }
 
+  /// <summary>
+  /// Adds the key every sealed document value inside <paramref name="stored"/> names to <paramref name="refs"/>: what an
+  /// asynchronous lens query resolves before it materializes the rows it read.
+  /// </summary>
+  /// <param name="stored">A stored document, or any part of one.</param>
+  /// <param name="refs">The keys found so far.</param>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void CollectKeyReferences(JsonElement stored, ISet<SubjectKeyRef> refs) {
+    ArgumentNullException.ThrowIfNull(refs);
+    switch (stored.ValueKind) {
+      case JsonValueKind.Object when ProtectedEnvelopeJson.IsEnvelope(stored):
+        if (ProtectedEnvelopeJson.KeyOf(stored) is { } reference) {
+          refs.Add(reference);
+        }
+        break;
+      case JsonValueKind.Object:
+        foreach (var property in stored.EnumerateObject()) {
+          CollectKeyReferences(property.Value, refs);
+        }
+        break;
+      case JsonValueKind.Array:
+        foreach (var item in stored.EnumerateArray()) {
+          CollectKeyReferences(item, refs);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
   /// <summary>Writes a protected document member's value in the storage it resolves to.</summary>
   internal static void Write<T>(Utf8JsonWriter writer, ProtectedMember member, T value, JsonTypeInfo<T> inner) {
     // Taken first, whatever the storage, so an owner named for this value is never left for another.
