@@ -156,7 +156,7 @@ public partial class QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests {
   private static IEnumerable<(string Name, string Sql)> _migrations(string directory) =>
     Directory.EnumerateFiles(directory, "*.sql")
       .Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal))
-      .Order(StringComparer.Ordinal)
+      .Order(MigrationFileOrder.Instance)
       .Select(f => (Path.GetFileName(f), File.ReadAllText(f)));
 
   private static string _migrationsDirectory() =>

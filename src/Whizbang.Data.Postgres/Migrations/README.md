@@ -61,8 +61,14 @@ whole (rule 5).
 7. **Runtime safety** — `SECURITY INVOKER` (default), `SET timezone='UTC'` for time-sensitive
    functions, `debug_mode`-guard destructive maintenance, `pg_notify`/advisory locks are the
    established primitives.
-8. **Ordering** is **lexicographic on the whole filename** — zero-pad the 3-digit prefix, keep it
-   **unique** (existing collisions `040/042/044` — don't add more), never renumber.
+8. **Ordering** is **by the number the filename starts with, then by the whole filename**
+   (`MigrationFileOrder` at run time, `MigrationResourceOrder` in the EF Core generator). A number past 999
+   simply has four digits (`1006_...` runs after `993_...`); keep the 3-digit prefix zero-padded below 1000, keep
+   it **unique** (existing collisions `040/042/044` keep their filename order; don't add more), never renumber.
+   It was lexicographic on the whole filename until 4-digit numbers arrived, which put `1006_` between `099_` and
+   `100_`; every 3-digit number is zero-padded, so no shipped file moved. Anything that lists migrations in order
+   uses the one rule and matches a number as `(\d{3,})_`, never `(\d{3})_` or the first three characters
+   (`MigrationOrderSourceGuardTests`).
 9. **Header block** (`-- Migration / Date / Description / Dependencies`) + `COMMENT ON`. Exemplar:
    `050_WhDeadLetters.sql`.
 10. **Connection `search_path`** is defense-in-depth, not the contract — never rely on it alone

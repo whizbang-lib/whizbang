@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -30,7 +31,7 @@ public partial class MigrationResultTypeReRunGuardTests {
       + "drops get_stream_events first and creates the same result 078 creates, and 139 then drops it again",
   };
 
-  [GeneratedRegex(@"^(\d{3})_.+\.sql$")]
+  [GeneratedRegex(@"^(\d{3,})_.+\.sql$")]
   private static partial Regex _numbered();
 
   [GeneratedRegex(@"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+(?:__SCHEMA__\.)?(\w+)\s*\((.*?)\)\s*RETURNS\s+(.*?)\s+(?:AS\s+\$|LANGUAGE\b)",
@@ -94,13 +95,13 @@ public partial class MigrationResultTypeReRunGuardTests {
     var files = Directory.GetFiles(_migrationsDirectory(), "*.sql")
       .Select(f => Path.GetFileName(f))
       .Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal) && _numbered().IsMatch(f))
-      .Order(StringComparer.Ordinal);
+      .Order(MigrationFileOrder.Instance);
     foreach (var file in files) {
       var sql = _lineComment().Replace(await File.ReadAllTextAsync(Path.Combine(_migrationsDirectory(), file)), "");
       foreach (Match m in _definition().Matches(sql)) {
         var function = m.Groups[1].Value.ToLowerInvariant();
         definers.Add(new Definer(
-          file[..3], function, _arguments(m.Groups[2].Value), _normalized(m.Groups[3].Value),
+          _numbered().Match(file).Groups[1].Value, function, _arguments(m.Groups[2].Value), _normalized(m.Groups[3].Value),
           _dropsBefore(sql[..m.Index], function)));
       }
     }
