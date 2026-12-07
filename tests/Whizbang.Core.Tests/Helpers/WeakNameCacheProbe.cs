@@ -35,7 +35,17 @@ internal static class WeakNameCacheProbe {
   /// <exception cref="InvalidOperationException">
   /// Collections kept reaching the uncollected runs, so fewer than <see cref="RUNS"/> of <see cref="MAX_ATTEMPTS"/> counted.
   /// </exception>
-  public static long ExtraBytesAfterCollections(Action call) {
+  public static long ExtraBytesAfterCollections(Action call) => ExtraBytesAfterCollections(call, ProbeRuntime.Gc);
+
+  /// <summary>
+  /// The same measurement on <paramref name="runtime"/>: its collections, its collection count and its allocation meter.
+  /// A test of the probe itself drives it with a runtime whose collections and allocations it counts, so what the probe
+  /// answers follows from what the call did, never from when the real collector ran.
+  /// </summary>
+  /// <param name="call">The call, run synchronously on the measuring thread.</param>
+  /// <param name="runtime">What collects, counts collections and meters allocations.</param>
+  /// <returns>The extra bytes a collection costs the call, in the pair where it cost the least; never negative.</returns>
+  public static long ExtraBytesAfterCollections(Action call, ProbeRuntime runtime) {
     call();
     call();
     var least = long.MaxValue;
@@ -46,10 +56,10 @@ internal static class WeakNameCacheProbe {
         throw new InvalidOperationException(
           $"Only {pairs} of {MAX_ATTEMPTS} uncollected runs were not reached by a collection, so the call's cost after one cannot be told apart.");
       }
-      if (!_tryMeasureUncollected(call, out var withoutCollection)) {
+      if (!_tryMeasureUncollected(call, runtime, out var withoutCollection)) {
         continue;
       }
-      var withCollection = _measureCollected(call);
+      var withCollection = _measureCollected(call, runtime);
       least = Math.Min(least, Math.Max(0, withCollection - withoutCollection));
       pairs++;
     }
@@ -67,22 +77,35 @@ internal static class WeakNameCacheProbe {
 
   // One run of the call with whatever it holds weakly still held: a call outside the measured window fills it, and the
   // run counts only when no collection, from any thread, came between that call and the end of the run.
-  private static bool _tryMeasureUncollected(Action call, out long bytes) {
-    var collections = GC.CollectionCount(0);
+  private static bool _tryMeasureUncollected(Action call, ProbeRuntime runtime, out long bytes) {
+    var collections = runtime.CollectionCount();
     call();
-    bytes = _measure(call);
-    return GC.CollectionCount(0) == collections;
+    bytes = _measure(call, runtime);
+    return runtime.CollectionCount() == collections;
   }
 
   // One run of the call right after a full collection, which is outside the measured window.
-  private static long _measureCollected(Action call) {
-    GC.Collect();
-    return _measure(call);
+  private static long _measureCollected(Action call, ProbeRuntime runtime) {
+    runtime.Collect();
+    return _measure(call, runtime);
   }
 
-  private static long _measure(Action call) {
-    var before = GC.GetAllocatedBytesForCurrentThread();
+  private static long _measure(Action call, ProbeRuntime runtime) {
+    var before = runtime.AllocatedBytes();
     call();
-    return GC.GetAllocatedBytesForCurrentThread() - before;
+    return runtime.AllocatedBytes() - before;
   }
+}
+
+/// <summary>
+/// What the <see cref="WeakNameCacheProbe"/> measures with: a full collection, the count of collections, and the bytes
+/// allocated on the measuring thread. <see cref="Gc"/> is the real runtime.
+/// </summary>
+/// <param name="Collect">Runs a full collection.</param>
+/// <param name="CollectionCount">How many collections have run, from any thread.</param>
+/// <param name="AllocatedBytes">The bytes allocated so far on the measuring thread.</param>
+internal sealed record ProbeRuntime(Action Collect, Func<int> CollectionCount, Func<long> AllocatedBytes) {
+  /// <summary>The real runtime: <see cref="GC.Collect()"/>, generation-0 collections, the thread's allocation meter.</summary>
+  public static ProbeRuntime Gc { get; } =
+    new(static () => GC.Collect(), static () => GC.CollectionCount(0), GC.GetAllocatedBytesForCurrentThread);
 }
