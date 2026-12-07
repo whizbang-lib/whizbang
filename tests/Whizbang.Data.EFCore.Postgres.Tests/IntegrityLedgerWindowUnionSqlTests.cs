@@ -20,7 +20,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// the earlier gap was still open. A row's window now covers every window it diverged in, and a mark or a heal needs proof
 /// over all of it.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/934_ALedgerRowCoversEveryWindowItDivergedIn.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/935_ALedgerRowCoversEveryWindowItDivergedIn.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
 /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 [Category("Integration")]

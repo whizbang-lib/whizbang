@@ -240,8 +240,8 @@ internal static partial class ServiceBusEntityProvisioning {
   /// <param name="logger">Logger.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>
-  /// <see langword="true"/> when the subscription is in the state wanted (or the exclusion is too long to apply, which no
-  /// retry changes); <see langword="false"/> when a failure was logged, so a caller does not remember it as done (#2826).
+  /// <see langword="true"/> when the subscription is in the state wanted (an exclusion too long to apply converges on
+  /// delivering every event, #2835); <see langword="false"/> when a failure was logged, so a caller does not remember it as done (#2826).
   /// </returns>
   internal static async Task<bool> ApplyExcludedEventTypesAsync(
       IServiceBusAdminClient adminClient,
@@ -253,9 +253,11 @@ internal static partial class ServiceBusEntityProvisioning {
     var desired = subjects.Count == 0 ? null : BuildExcludedEventTypesExpression(subjects);
     if (desired?.Length > MAX_SQL_FILTER_LENGTH) {
       // One NOT IN cannot be split across rules: the broker delivers a message when ANY rule matches, so a second rule
-      // would deliver everything the first excludes. Over the limit, the subscription keeps delivering every event.
+      // would deliver everything the first excludes. Over the limit, the subscription converges on delivering every
+      // event (#2835): an exclusion rule an earlier, shorter list left must not keep excluding that list. The
+      // transport consumer decides this at startup and reports it; this is the backstop for a destination it did not build.
       LogExclusionTooLong(logger, topicName, subscriptionName, subjects.Count, desired.Length, MAX_SQL_FILTER_LENGTH);
-      return true;
+      desired = null;
     }
 
     try {
@@ -272,6 +274,10 @@ internal static partial class ServiceBusEntityProvisioning {
         if (ours is not null && !_isMatchAll(ours.Filter)) {
           ours.Filter = new TrueRuleFilter();
           await adminClient.UpdateRuleAsync(topicName, subscriptionName, ours, cancellationToken);
+        } else if (existing.Count == 0) {
+          // A subscription with no rule delivers nothing: receiving everything needs the match-all rule (#2835). Only
+          // when there is no rule at all, since a rule this code does not manage decides what the subscription gets.
+          await _restoreMatchAllDefaultAsync(adminClient, topicName, subscriptionName, cancellationToken);
         }
         LogDeliversEveryEvent(logger, topicName, subscriptionName);
         return true;
@@ -416,6 +422,20 @@ internal static partial class ServiceBusEntityProvisioning {
     }
   }
 
+  /// <summary>Restores the match-all <c>$Default</c> rule; one another instance restored first is the state wanted.</summary>
+  private static async Task _restoreMatchAllDefaultAsync(
+      IServiceBusAdminClient adminClient,
+      string topicName,
+      string subscriptionName,
+      CancellationToken cancellationToken) {
+    try {
+      await adminClient.CreateRuleAsync(
+        topicName, subscriptionName, new CreateRuleOptions(DEFAULT_RULE_NAME, new TrueRuleFilter()), cancellationToken);
+    } catch (RequestFailedException ex) when (ex.Status == 409) {
+      // Restored by another instance between the read and the create: the state this call wanted.
+    }
+  }
+
   /// <summary>Creates the excluded-event-types rule, or replaces it in place when another instance created it first.</summary>
   private static async Task _createOrUpdateAsync(
       IServiceBusAdminClient adminClient,
@@ -456,7 +476,7 @@ internal static partial class ServiceBusEntityProvisioning {
   private static partial void LogForeignRuleRemains(ILogger logger, string topicName, string subscriptionName, string ruleName);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Error,
-    Message = "Event subscription {TopicName}/{SubscriptionName} excludes {Count} event types, a rule of {Length} characters, over the broker's {Limit}-character limit for a SQL filter; nothing is excluded and every event is still delivered. Exclude fewer types on this topic")]
+    Message = "Event subscription {TopicName}/{SubscriptionName} excludes {Count} event types, a rule of {Length} characters, over the broker's {Limit}-character limit for a SQL filter; nothing is excluded and the subscription receives every event. Exclude fewer types on this topic")]
   private static partial void LogExclusionTooLong(ILogger logger, string topicName, string subscriptionName, int count, int length, int limit);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,

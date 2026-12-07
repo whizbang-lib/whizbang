@@ -55,6 +55,12 @@ internal sealed record JsonMessageTypeInfo(
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextRequiredMemberTests.cs</tests>
   public RequiredMemberReading RequiredMembers { get; init; }
+
+  /// <summary>
+  /// The type's subject-scoped data protection (#2850): its subject id members and protected members, or
+  /// <see langword="null"/> when it is not a command or event with a <c>[Protected]</c> member.
+  /// </summary>
+  public Utilities.ProtectedTypeInfo? Protection { get; init; }
 }
 
 /// <summary>

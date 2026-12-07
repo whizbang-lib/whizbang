@@ -1487,21 +1487,24 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   private async Task _runAcceptorEvaluationLoopAsync(CancellationToken stopToken) {
+    // Stopping disposes the timer, which ends the wait with false: the loop's own exit is the way out on shutdown, so
+    // the wait itself takes no token, and a token already canceled ends the loop before the first tick (the same shape
+    // as ReceiveLivenessWatchdog).
     using var timer = new PeriodicTimer(_options.AcceptorEvaluationInterval, _timeProvider);
-    try {
-      while (await timer.WaitForNextTickAsync(stopToken)) {
-        try {
-          await EvaluateAcceptorGovernorsAsync();
-        } catch (Exception ex) {
-          // The loop must survive any sweep failure — a dead loop silently freezes every pool
-          // at its last size, which is the standing army this feature exists to remove.
-          _logger.LogError(ex, "Adaptive acceptor evaluation sweep failed; will retry on the next interval");
-        }
+    await using var stopping = stopToken.Register(timer.Dispose);
+    while (await timer.WaitForNextTickAsync(CancellationToken.None)) {
+      try {
+        await EvaluateAcceptorGovernorsAsync();
+      } catch (Exception ex) {
+        // The loop must survive any sweep failure: a dead loop silently freezes every pool
+        // at its last size, which is the standing army this feature exists to remove.
+        _logger.LogError(ex, "Adaptive acceptor evaluation sweep failed; will retry on the next interval");
       }
-    } catch (OperationCanceledException) {
-      // Normal shutdown.
     }
   }
+
+  /// <summary>The adaptive acceptor evaluation loop, once a governed session subscription has started it; for tests.</summary>
+  internal Task? AcceptorEvaluationLoop => _acceptorLoopTask;
 
   /// <summary>
   /// Idle ops-rate self-check: re-projects this instance's cumulative worst-case idle broker-op
@@ -2858,7 +2861,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   private static readonly string[] _filterMetadataKeys =
-    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey];
+    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey,
+      TransportSubscriptionBuilder.BrokerFilteringModeMetadataKey];
 
   /// <summary>The filter metadata a subscription converges on, as one comparable string.</summary>
   private static string _filterSignature(TransportDestination destination) {

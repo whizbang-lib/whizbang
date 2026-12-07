@@ -129,6 +129,11 @@ Whizbang:Database:TcpKeepAliveInterval
 Whizbang:Database:TcpKeepAliveTime
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
+Whizbang:DataProtection:KeyCache:Ttl
+Whizbang:DataProtection:KeyDatabase:ConnectionString
+Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
+Whizbang:DataProtection:KeyDatabase:KeyEncryptionKeyId
+Whizbang:DataProtection:KeyDatabase:Schema
 Whizbang:DeadLetterLogging:Level
 Whizbang:DeadLetterRecovery:AdaptiveScanBatchEnabled
 Whizbang:DeadLetterRecovery:AutoCanaryOnNewGeneration
@@ -587,6 +592,8 @@ Whizbang:Transports:AzureServiceBus:Batch:FailureLogIntervalMs
 Whizbang:Transports:AzureServiceBus:Batch:MaxRetryDelayMs
 Whizbang:Transports:AzureServiceBus:Batch:MaxWaitMs
 Whizbang:Transports:AzureServiceBus:Batch:SlideMs
+Whizbang:Transports:AzureServiceBus:BrokerFiltering:FailStartupWhenExclusionCannotApply
+Whizbang:Transports:AzureServiceBus:BrokerFiltering:Mode
 Whizbang:Transports:AzureServiceBus:Consumer
 Whizbang:Transports:AzureServiceBus:Consumer:AdditionalDestinations:*:Address
 Whizbang:Transports:AzureServiceBus:Consumer:Subscriptions:*:SubscriptionName
@@ -633,6 +640,8 @@ Whizbang:Transports:RabbitMQ:Batch:FailureLogIntervalMs
 Whizbang:Transports:RabbitMQ:Batch:MaxRetryDelayMs
 Whizbang:Transports:RabbitMQ:Batch:MaxWaitMs
 Whizbang:Transports:RabbitMQ:Batch:SlideMs
+Whizbang:Transports:RabbitMQ:BrokerFiltering:FailStartupWhenExclusionCannotApply
+Whizbang:Transports:RabbitMQ:BrokerFiltering:Mode
 Whizbang:Transports:RabbitMQ:Consumer
 Whizbang:Transports:RabbitMQ:Consumer:AdditionalDestinations:*:Address
 Whizbang:Transports:RabbitMQ:DefaultQueueName

@@ -995,7 +995,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>#2861: the same stamp, with each key's origin digest of the window, which the ledger keeps as the row's
-  /// window digest when the window is the row's whole window (migration 934, wh_integrity_stamp_repair_window_digests).
+  /// window digest when the window is the row's whole window (migration 935, wh_integrity_stamp_repair_window_digests).
   /// Best-effort, as the stamp.</remarks>
   public Task IntegrityStampRepairWindowDigestsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
@@ -1446,7 +1446,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // One statement for the comparison's deficits, each row found by its primary key; a row whose missing event is
       // already the recorded one is not rewritten. #2861: the event names what one comparison found missing, so a row
-      // whose window joins several comparisons (a window with no known digest, migration 934) keeps none.
+      // whose window joins several comparisons (a window with no known digest, migration 935) keeps none.
       cmd.CommandText = $"""
         UPDATE {schema}.wh_integrity_ledger l
         SET missing_event_id = m.missing_event_id

@@ -179,8 +179,8 @@ public class MigrationRedefinitionClosureTests {
 
   [Test]
   public async Task Expand_OfTheShippedMigrations_ReachesALaterRedefinerNamedOnAWrappedHeaderLineAsync() {
-    // 801 names wh_origin_position_ask on the third line of its header, and 937 redefines it: a replay of 801 must re-run
-    // 937 after it, and the duplicate-overload sweep must count the function as the framework's.
+    // 801 names wh_origin_position_ask on the third line of its header, and 938 redefines it: a replay of 801 must re-run
+    // 938 after it, and the duplicate-overload sweep must count the function as the framework's.
     var migrations = new PostgresMigrationProvider().GetMigrations()
       .Select(m => (m.Name, (IReadOnlyCollection<string>)MigrationObjectExtractor.Extract(m.Sql).Objects))
       .ToList();
@@ -189,7 +189,7 @@ public class MigrationRedefinitionClosureTests {
     var closure = MigrationRedefinitionClosure.Expand(migrations, [cut.Name]);
 
     await Assert.That(cut.Item2).Contains("wh_origin_position_ask");
-    await Assert.That(closure.Any(n => n.StartsWith("937_", StringComparison.Ordinal))).IsTrue();
+    await Assert.That(closure.Any(n => n.StartsWith("938_", StringComparison.Ordinal))).IsTrue();
   }
 
   [Test]

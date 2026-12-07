@@ -16,7 +16,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// database, and a named missing event recorded for one comparison is cleared from every windowed row. A row that is
 /// still unhealable is marked again by an answer that covers its whole window.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/936_AWindowedMarkFromOneWindowIsAskedAgain.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/937_AWindowedMarkFromOneWindowIsAskedAgain.sql</code-under-test>
 /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
 public partial class IntegrityLedgerWindowUnionSqlTests {
   [Test]
@@ -35,7 +35,7 @@ public partial class IntegrityLedgerWindowUnionSqlTests {
           unhealable_at = CASE WHEN stream_id = ANY($2) THEN $1 END
       WHERE origin_service_id = $3
       """, _t0, new[] { windowedMarked.StreamId, wholeMarked.StreamId, laneMarked.StreamId }, origin);
-    // The test database ran 936 when it was made; this test runs the correction as a database that has not.
+    // The test database ran 937 when it was made; this test runs the correction as a database that has not.
     await _execAsync(conn, null, "DELETE FROM wh_settings WHERE setting_key = 'integrity_rearm_windowed_marks_version'");
 
     var reArmed = await _scalarAsync<int>(conn, "SELECT wh_integrity_rearm_windowed_marks()");

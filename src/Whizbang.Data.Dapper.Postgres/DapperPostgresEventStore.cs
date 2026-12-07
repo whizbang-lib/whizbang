@@ -38,11 +38,12 @@ public partial class DapperPostgresEventStore(
   IPerspectiveInvoker? perspectiveInvoker,
   ILogger<DapperPostgresEventStore> logger,
   Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null,
-  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
+  Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null
   // IEventStore is re-implemented here (#2659): the base implements it, so without this an interface call of
   // GetStreamHeadAsync would reach its default and never this store's read of wh_stream_head.
 #pragma warning disable RCS1182 // Remove redundant base interface: the re-implementation is what maps GetStreamHeadAsync
-  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
+  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering, protectedPayloads), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
 #pragma warning restore RCS1182, CS9113
   private readonly IJsonbPersistenceAdapter<IMessageEnvelope> _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
   private readonly JsonbSizeValidator _sizeValidator = sizeValidator ?? throw new ArgumentNullException(nameof(sizeValidator));
@@ -662,6 +663,8 @@ public partial class DapperPostgresEventStore(
   private object _deserializeEventData(JsonbPersistenceModel jsonb, Type concreteType) {
     var typeInfo = JsonOptions.GetTypeInfo(concreteType);
 
+    // #2850: a protected payload is read under its keys (every read of this store, the drain's included, comes here).
+    using var keys = ProtectedPayloads.EnterForRead(concreteType, jsonb.DataJson);
     return JsonSerializer.Deserialize(jsonb.DataJson, typeInfo)
       ?? throw new InvalidOperationException($"Failed to deserialize event of type {TypeNameFormatter.DisplayName(concreteType)}");
   }

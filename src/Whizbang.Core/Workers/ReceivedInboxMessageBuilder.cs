@@ -169,7 +169,9 @@ internal static class ReceivedInboxMessageBuilder {
         // from an older producer that lacks the key property has no key (#2123), so its copy is kept, never reaped.
         SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(payload, messageTypeName, jsonOptions),
         // #2124: and the group its producer stamped.
-        SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payload, messageTypeName)
+        SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payload, messageTypeName),
+        // #2850: the subjects of a protected event, read from its (never protected) subject id members.
+        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payload, messageTypeName)
       },
       MessageType = messageTypeName,
       SourceServiceId = envelope.SourceServiceId,

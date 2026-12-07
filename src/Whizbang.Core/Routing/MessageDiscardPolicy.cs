@@ -303,10 +303,8 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
       return known;
     }
 
-    var hookedTypes = Tags.MessageTagRegistry.GetAllTags()
-      .Where(tag => _hookedTagAttributes.Contains(tag.AttributeType))
-      .Select(tag => tag.MessageType);
-    var isWork = EventTypeMatchingHelper.IsEventType(payload, hookedTypes);
+    // The one question the excluded-event-types check asks too (#2835), so the two cannot disagree.
+    var isWork = HookedTagTypes.IsHookedTagType(payload, _hookedTagAttributes);
 
     // Bounded for the reason the discard throttle is: a pathological type string must not turn a
     // cache into a leak.

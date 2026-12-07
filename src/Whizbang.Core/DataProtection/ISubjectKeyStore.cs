@@ -1,0 +1,107 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+namespace Whizbang.Core.DataProtection;
+
+/// <summary>
+/// Holds the data-encryption keys of every (subject, class, purpose), outside the database that holds the data they
+/// protect, so destroying a key erases what it protected everywhere: the event store, every transport copy, replicas and
+/// backups. One store is shared by every service that reads the data.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A provider implements the five bulk operations; the single-key operations are defined over them. Every destroy takes
+/// <c>dryRun</c>: with it the call returns exactly the keys a real destroy would remove and changes nothing, and a real
+/// destroy returns the same set as its record of what it removed. Destroying is idempotent: a key already gone is simply
+/// absent from the result. A destroy refuses a fully open <see cref="SubjectKeySelector"/>.
+/// </para>
+/// <para>
+/// Applications reach keys through the pipeline (<see cref="ISubjectKeyCache"/>), never directly: the dispatcher and every
+/// event-store read resolve the keys a message needs before it is serialized or read.
+/// </para>
+/// </remarks>
+/// <docs>fundamentals/security/subject-data-protection#the-key-store</docs>
+/// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreDefaultsTests.cs</tests>
+public interface ISubjectKeyStore {
+  /// <summary>The keys of <paramref name="refs"/>, creating and keeping a new independent key for each one that has none.</summary>
+  /// <param name="refs">The keys a write needs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Every requested key.</returns>
+  ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(
+    IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default);
+
+  /// <summary>The keys of <paramref name="refs"/> that exist; a destroyed or never-created key is absent.</summary>
+  /// <param name="refs">The keys a read needs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys found.</returns>
+  ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
+    IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default);
+
+  /// <summary>Every key the selector matches.</summary>
+  /// <param name="selector">The keys to warm.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys found.</returns>
+  ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
+    SubjectKeySelector selector, CancellationToken cancellationToken = default);
+
+  /// <summary>The references of every key the selector matches, without key material: what is held about a subject.</summary>
+  /// <param name="selector">The keys to list.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The references found.</returns>
+  ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default);
+
+  /// <summary>Destroys every key the selector matches, physically, and returns the keys removed.</summary>
+  /// <param name="selector">The keys to destroy; at least one axis must be constrained.</param>
+  /// <param name="dryRun">When <see langword="true"/>, returns what would be removed and removes nothing.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys removed, or that would be.</returns>
+  /// <exception cref="ArgumentException">The selector is fully open.</exception>
+  ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(
+    SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default);
+
+  /// <summary>The key for one (subject, class, purpose), creating it on first use.</summary>
+  /// <param name="key">The key reference.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The key.</returns>
+  async ValueTask<SubjectKey> GetOrCreateAsync(SubjectKeyRef key, CancellationToken cancellationToken = default) =>
+    (await GetOrCreateManyAsync([key], cancellationToken).ConfigureAwait(false))[key];
+
+  /// <summary>The key for one (subject, class, purpose), or <see langword="null"/> once it is destroyed.</summary>
+  /// <param name="key">The key reference.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The key, or <see langword="null"/>.</returns>
+  async ValueTask<SubjectKey?> TryGetAsync(SubjectKeyRef key, CancellationToken cancellationToken = default) =>
+    (await GetManyAsync([key], cancellationToken).ConfigureAwait(false)).GetValueOrDefault(key);
+
+  /// <summary>Destroys one purpose key of a subject's class: a withdrawn consent, for example.</summary>
+  /// <param name="subject">The subject.</param>
+  /// <param name="dataClass">The class.</param>
+  /// <param name="purpose">The purpose.</param>
+  /// <param name="dryRun">When <see langword="true"/>, previews and changes nothing.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys removed, or that would be.</returns>
+  ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyPurposeAsync(
+    Guid subject, string dataClass, string purpose, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrEmpty(purpose);
+    return DestroyManyAsync(SubjectKeySelector.ForPurpose(subject, dataClass, purpose), dryRun, cancellationToken);
+  }
+
+  /// <summary>Destroys every key of a subject's class, every purpose included: all personal data, keeping financial data.</summary>
+  /// <param name="subject">The subject.</param>
+  /// <param name="dataClass">The class.</param>
+  /// <param name="dryRun">When <see langword="true"/>, previews and changes nothing.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys removed, or that would be.</returns>
+  ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAsync(
+    Guid subject, string dataClass, bool dryRun = false, CancellationToken cancellationToken = default) =>
+    DestroyManyAsync(SubjectKeySelector.ForClass(subject, dataClass), dryRun, cancellationToken);
+
+  /// <summary>Destroys every key of a subject: full erasure.</summary>
+  /// <param name="subject">The subject.</param>
+  /// <param name="dryRun">When <see langword="true"/>, previews and changes nothing.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys removed, or that would be.</returns>
+  ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAllAsync(
+    Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
+    DestroyManyAsync(SubjectKeySelector.ForSubject(subject), dryRun, cancellationToken);
+}

@@ -13,6 +13,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Whizbang.Generators.Ledger;
 using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Utilities;
+using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators;
 
@@ -1012,6 +1013,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "DERIVED_TYPE_REGISTRATIONS", derivedTypeRegistrations);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "REQUIRED_MEMBER_DECLARATIONS", _generateRequiredMemberDeclarations(allTypes));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "STORED_VECTOR_PATHS", _generateStoredVectorPathRegistrations(assembly, vectorPaths));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "PROTECTED_TYPES", _generateProtectedTypeRegistrations(messages));
 
     context.AddSource("MessageJsonContextInitializer.g.cs", initializerTemplate);
   }
@@ -2032,6 +2034,11 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // Create JsonTypeInfo and CACHE IT IMMEDIATELY before returning
     // This is critical for self-referencing types
     sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
+    if (message.Protection is not null) {
+      // #2850: the object's subject ids are current while its protected members are written.
+      sb.AppendLine("  jsonTypeInfo.OnSerializing = global::Whizbang.Core.DataProtection.SubjectKeyLeaseScope.EnterObject;");
+      sb.AppendLine("  jsonTypeInfo.OnSerialized = global::Whizbang.Core.DataProtection.SubjectKeyLeaseScope.ExitObject;");
+    }
     sb.AppendLine($"  TypeInfoCacheFor(options)[typeof({message.FullyQualifiedName})] = jsonTypeInfo;");
     sb.AppendLine("  jsonTypeInfo.OriginatingResolver = context;");
     sb.AppendLine("  return jsonTypeInfo;");
@@ -2137,6 +2144,9 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       }
       if (_storedVectorConverterStatement(vectorConverterSnippet, prop, i) is { } vectorConverter) {
         sb.AppendLine(vectorConverter);
+      }
+      if (_protectedMemberConverterStatement(message, prop, i) is { } protectedConverter) {
+        sb.AppendLine(protectedConverter);
       }
       sb.AppendLine();
     }
@@ -3833,7 +3843,10 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         IsComposite: isComposite,
         Properties: properties,
         ConstructorArgumentCount: _constructorArgumentCount(type, properties)
-    );
+    ) {
+      // #2850: a command's or event's protected members get the converter that seals them under their subject's key.
+      Protection = isCommand || isEvent ? ProtectedDataResolver.Resolve(type) : null,
+    };
   }
 
   /// <summary>

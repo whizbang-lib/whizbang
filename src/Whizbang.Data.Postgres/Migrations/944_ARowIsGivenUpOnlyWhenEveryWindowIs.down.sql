@@ -2,12 +2,12 @@
 -- SPDX-License-Identifier: MIT
 
 -- Down migration: 944_ARowIsGivenUpOnlyWhenEveryWindowIs.down.sql
--- Restores the bundle answer and the reconcile's mark to their last word before 944 (935) and the re-check claim to
+-- Restores the bundle answer and the reconcile's mark to their last word before 944 (936) and the re-check claim to
 -- its (881), and drops the helper 944 added.
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
--- wh_integrity_record_bundle_answer_with_heals: its last word before 944 (935).
+-- wh_integrity_record_bundle_answer_with_heals: its last word before 944 (936).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_bundle_answer_with_heals');
 
 -- What a committed redelivery bundle answered, judged when its children commit. Per (stream, tenant, type) bucket:
@@ -397,8 +397,8 @@ BEGIN
   -- transit), and marking it would leave it open for good. Only buckets the bundle carried whole with every event present
   -- are folded, and a type lane only when every event of its (tenant, type) in the bundle was present, or when the
   -- completed whole-type answer settles it; a row with a window recorded the digest of its window, which this fold does
-  -- not measure. Found by primary key, as the rows above. 935 (#2861): a per-stream row with a window whose origin digest
-  -- is known (934) is folded over its window instead, and healed the same way when that fold equals it; a row whose
+  -- not measure. Found by primary key, as the rows above. 936 (#2861): a per-stream row with a window whose origin digest
+  -- is known (935) is folded over its window instead, and healed the same way when that fold equals it; a row whose
   -- window digest is not known (its window joins several comparisons) is not folded.
   SELECT array_agg(c.tenant_scope), array_agg(c.event_type), array_agg(c.stream_id)
   INTO v_heal_tenants, v_heal_types, v_heal_streams
@@ -483,7 +483,7 @@ BEGIN
            OR (v_complete AND t.sid = __EMPTY_UUID__::uuid
                AND __SCHEMA__._wh_integrity_answer_covers(v_p_known, v_p_from, v_p_to,
                                                           l.window_from, l.window_until, l.missing_event_id, NULL))
-           -- 935 (#2861): the named missing event counts only for a row whose window is one comparison's.
+           -- 936 (#2861): the named missing event counts only for a row whose window is one comparison's.
            OR (NOT (v_complete AND t.sid = __EMPTY_UUID__::uuid)
                AND __SCHEMA__._wh_integrity_answer_covers(p_answer_window_known, p_answer_from, p_answer_to,
                                                           l.window_from, l.window_until,
@@ -519,10 +519,10 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_bundle_answer_with_heals(UUID, UUID[], BIGINT[], TIMESTAMPTZ, BOOLEAN, BIGINT, BIGINT, UUID[], BOOLEAN, UUID, INTEGER, INTEGER, BOOLEAN) IS
-'935 (#2861): a per-stream row with a window whose origin digest is known (window_lo, 934) is folded over its window before it is marked, and removed as healed when that fold equals it; a row whose window joins several comparisons is not folded; the row''s named missing event counts toward the mark only when its window is one comparison''s. 798 (#2699): before a row compared over the whole history is marked, this service''s stored digest of its bucket (the stream, or every stream of the type for a type lane) is folded again, and a row whose fold equals the origin digest it recorded is removed as healed instead (healed: true when it was still open, false when a mark had already closed it); only a bucket the bundle carried whole with every event present, or a type lane a completed whole-type answer settles, is folded. 530 (#2340, #2341): a bundle that names its answer (p_answer_id, p_bundle_index, and on the last bundle p_bundle_count) is judged with the rest of the answer, whatever order its bundles commit in: a bundle of an answer to named streams (p_answers_whole_type false) neither answers nor marks a type lane; a bundle of a whole-type answer is recorded in wh_integrity_answer_progress, answers its type lanes at once only when it brought something, and the bundle that completes the count answers every type lane of the answer no bundle answered and marks those the union of the answer''s windows covered, that were awaiting it and that its last bundle did not carry in part. A bundle that names no answer is judged as 431 judged it. 431 (#2311): a bundle that says more of its answer follows (p_answer_continues) and changed nothing neither answers nor marks the type lanes it carried, which keep waiting for the rest of the answer; only the answer''s last bundle marks a type lane, and a bundle that brought something answers it, so a later bundle of the answer cannot mark it. 410 (#2149): a stream named in p_partial_streams (carried by the bundle only in part) is answered but never marked unchanged, and the type lane of a (tenant, type) with such a stream in the bundle is not marked. 383 (#2211): a bundle that changed nothing and says its answered window also marks the type lane of each (tenant, type) it carried whose whole-type request was awaiting the answer, when that window covered the one the request asked for (stamped by wh_integrity_mark_answer_pending), and returns it with zero counts, so a whole-type request whose answer brings nothing new is not granted again. 369: the bundle''s children are gathered into arrays by one statement, with no temporary table, so a call on a freshly reset pooled connection writes nothing to the system catalog. 357 (#2143): a bucket of a bundle that changed nothing is marked unhealable only when the answer covered its deficit: the answered window (p_answer_from exclusive, p_answer_to inclusive) includes the row''s compared window, or the bundle carried the row''s named missing event; p_answer_window_known false (an origin or caller that does not say) marks as before. Other buckets are answered and stay repairable. 333 (#2093): the covered ledger rows are found by primary key (no ledger scan), and a row already answered with no answer pending is not rewritten. 320 (#2029, #2033): records a committed redelivery bundle''s answer when its children commit. Per bucket: the events present in the event store, absent (the bundle stores them), refused as truncated (252) and adoptable; the covered ledger rows and their type lane stop waiting (answered); and every refused bucket is marked unhealable, returned with the reason so each is reported once.';
+'936 (#2861): a per-stream row with a window whose origin digest is known (window_lo, 935) is folded over its window before it is marked, and removed as healed when that fold equals it; a row whose window joins several comparisons is not folded; the row''s named missing event counts toward the mark only when its window is one comparison''s. 798 (#2699): before a row compared over the whole history is marked, this service''s stored digest of its bucket (the stream, or every stream of the type for a type lane) is folded again, and a row whose fold equals the origin digest it recorded is removed as healed instead (healed: true when it was still open, false when a mark had already closed it); only a bucket the bundle carried whole with every event present, or a type lane a completed whole-type answer settles, is folded. 530 (#2340, #2341): a bundle that names its answer (p_answer_id, p_bundle_index, and on the last bundle p_bundle_count) is judged with the rest of the answer, whatever order its bundles commit in: a bundle of an answer to named streams (p_answers_whole_type false) neither answers nor marks a type lane; a bundle of a whole-type answer is recorded in wh_integrity_answer_progress, answers its type lanes at once only when it brought something, and the bundle that completes the count answers every type lane of the answer no bundle answered and marks those the union of the answer''s windows covered, that were awaiting it and that its last bundle did not carry in part. A bundle that names no answer is judged as 431 judged it. 431 (#2311): a bundle that says more of its answer follows (p_answer_continues) and changed nothing neither answers nor marks the type lanes it carried, which keep waiting for the rest of the answer; only the answer''s last bundle marks a type lane, and a bundle that brought something answers it, so a later bundle of the answer cannot mark it. 410 (#2149): a stream named in p_partial_streams (carried by the bundle only in part) is answered but never marked unchanged, and the type lane of a (tenant, type) with such a stream in the bundle is not marked. 383 (#2211): a bundle that changed nothing and says its answered window also marks the type lane of each (tenant, type) it carried whose whole-type request was awaiting the answer, when that window covered the one the request asked for (stamped by wh_integrity_mark_answer_pending), and returns it with zero counts, so a whole-type request whose answer brings nothing new is not granted again. 369: the bundle''s children are gathered into arrays by one statement, with no temporary table, so a call on a freshly reset pooled connection writes nothing to the system catalog. 357 (#2143): a bucket of a bundle that changed nothing is marked unhealable only when the answer covered its deficit: the answered window (p_answer_from exclusive, p_answer_to inclusive) includes the row''s compared window, or the bundle carried the row''s named missing event; p_answer_window_known false (an origin or caller that does not say) marks as before. Other buckets are answered and stay repairable. 333 (#2093): the covered ledger rows are found by primary key (no ledger scan), and a row already answered with no answer pending is not rewritten. 320 (#2029, #2033): records a committed redelivery bundle''s answer when its children commit. Per bucket: the events present in the event store, absent (the bundle stores them), refused as truncated (252) and adoptable; the covered ledger rows and their type lane stop waiting (answered); and every refused bucket is marked unhealable, returned with the reason so each is reported once.';
 
 
--- wh_integrity_mark_unhealable_covered_batch: its last word before 944 (935).
+-- wh_integrity_mark_unhealable_covered_batch: its last word before 944 (936).
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_mark_unhealable_covered_batch');
 -- <docs>resilience/stream-integrity#an-answer-marks-only-what-it-covered</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerCoverageSqlTests.cs:MarkUnhealable_WithAWindow_MarksOnlyTheRowsTheAnswerCoveredAsync</tests>
@@ -553,7 +553,7 @@ BEGIN
     AND l.event_type = k.etype
     AND l.stream_id = k.sid
     AND l.unhealable_at IS NULL
-    -- 935 (#2861): the named missing event counts only for a row whose window is one comparison's.
+    -- 936 (#2861): the named missing event counts only for a row whose window is one comparison's.
     AND __SCHEMA__._wh_integrity_answer_covers(true, p_answer_from, p_answer_to,
                                                l.window_from, l.window_until,
                                                CASE WHEN l.stream_id = __EMPTY_UUID__::uuid
@@ -566,7 +566,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_mark_unhealable_covered_batch(UUID, TEXT[], TEXT[], UUID[], TIMESTAMPTZ, BIGINT, BIGINT, UUID[]) IS
-'935 (#2861): the row''s named missing event counts toward the mark only when its window is one comparison''s (no window, or a known window digest). 357 (#2143): wh_integrity_mark_unhealable_batch for an answer whose window is known: marks only the tracked rows whose deficit the answer covered (_wh_integrity_answer_covers) and returns the rows this call marked, so each is reported once.';
+'936 (#2861): the row''s named missing event counts toward the mark only when its window is one comparison''s (no window, or a known window digest). 357 (#2143): wh_integrity_mark_unhealable_batch for an answer whose window is known: marks only the tracked rows whose deficit the answer covered (_wh_integrity_answer_covers) and returns the rows this call marked, so each is reported once.';
 
 
 -- wh_integrity_claim_ledger_recheck_rearming: its last word before 944 (881).

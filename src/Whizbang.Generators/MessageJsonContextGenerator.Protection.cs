@@ -1,0 +1,61 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using Whizbang.Generators.Utilities;
+
+namespace Whizbang.Generators;
+
+/// <summary>
+/// Subject-scoped data protection (#2850): the converter attached to each protected member of a command or event, and the
+/// per-type registration of its subject id members, so the pipeline knows a message's keys before it serializes or reads
+/// it. A member whose subject the analyzer could not resolve keeps its converter with subject index -1, so a write fails
+/// instead of storing the value in plaintext.
+/// </summary>
+/// <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+/// <tests>tests/Whizbang.Generators.Tests/ProtectedDataGeneratorTests.cs</tests>
+public partial class MessageJsonContextGenerator {
+  private const string DATA_PROTECTION_NAMESPACE = "global::Whizbang.Core.DataProtection";
+
+  /// <summary>
+  /// The statement that attaches the protected-member converter to the property at <paramref name="index"/>, or
+  /// <see langword="null"/> when the property is not a protected member of <paramref name="message"/>.
+  /// </summary>
+  private static string? _protectedMemberConverterStatement(JsonMessageTypeInfo message, PropertyInfo prop, int index) {
+    var member = message.Protection?.Members.FirstOrDefault(m => m.Name == prop.Name);
+    if (member is null) {
+      return null;
+    }
+    return $"  properties[{index.ToString(CultureInfo.InvariantCulture)}].CustomConverter = "
+      + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
+      + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));";
+  }
+
+  /// <summary>Every protected command or event's registration, for the context's module initializer.</summary>
+  private static string _generateProtectedTypeRegistrations(ImmutableArray<JsonMessageTypeInfo> messages) {
+    var sb = new StringBuilder();
+    foreach (var message in messages) {
+      if (message.Protection is not { } protection) {
+        continue;
+      }
+      var subjects = string.Join(", ", protection.Subjects.Select(s =>
+        $"{DATA_PROTECTION_NAMESPACE}.ProtectedTypes.SubjectIdOf((({message.FullyQualifiedName})p).{s.Name})"));
+      var names = string.Join(", ", protection.Subjects.Select(static s => $"\"{_stringLiteralContent(s.JsonName)}\""));
+      var members = string.Join(", ", protection.Members.Select(_protectedMemberLiteral));
+      sb.AppendLine($"    {DATA_PROTECTION_NAMESPACE}.ProtectedTypes.Register(typeof({message.FullyQualifiedName}), "
+        + $"static p => new global::System.Guid?[] {{ {subjects} }}, "
+        + $"new string[] {{ {names} }}, "
+        + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember[] {{ {members} }});");
+    }
+    return sb.ToString();
+  }
+
+  private static string _protectedMemberLiteral(ProtectedMemberInfo member) =>
+    $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember(\"{_stringLiteralContent(member.Name)}\", "
+    + $"\"{_stringLiteralContent(member.DataClass)}\", "
+    + (member.Purpose is null ? "null" : $"\"{_stringLiteralContent(member.Purpose)}\"")
+    + $", {member.SubjectIndex.ToString(CultureInfo.InvariantCulture)})";
+}

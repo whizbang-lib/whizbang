@@ -320,7 +320,7 @@ public class IntegrityGivenUpRearmSqlTests : EFCoreTestBase {
     var key = new IntegrityRepairLedger.DivergenceKey(origin ?? TrackedGuid.New().Value, null, TYPE, TrackedGuid.New().Value);
     await _reportAsync(coordinator, key);
     await _execAsync(conn,
-      // #2861: a window one comparison stamped carries that comparison's digest of it (934), which the stored-digest heal
+      // #2861: a window one comparison stamped carries that comparison's digest of it (935), which the stored-digest heal
       // compares; a row whose window joins several comparisons has none and is not healed by it (942).
       $"UPDATE wh_integrity_ledger SET window_from = 100, window_until = 200, window_lo = {ORIGIN_LO}, window_hi = {ORIGIN_HI}, repair_attempts = $1, last_repair_at = $2 WHERE stream_id = $3",
       MAX_ATTEMPTS, _t0, key.StreamId);
