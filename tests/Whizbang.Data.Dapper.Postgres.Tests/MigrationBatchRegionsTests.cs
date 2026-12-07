@@ -228,7 +228,7 @@ public class MigrationBatchRegionsTests {
     foreach (var resource in assembly.GetManifestResourceNames()
         .Where(n => n.StartsWith(PREFIX, StringComparison.Ordinal)
                  && n.EndsWith(".sql", StringComparison.Ordinal))
-        .OrderBy(n => n, StringComparer.Ordinal)) {
+        .OrderBy(n => n[PREFIX.Length..], MigrationFileOrder.Instance)) {
       using var stream = assembly.GetManifestResourceStream(resource)!;
       using var reader = new StreamReader(stream);
       yield return (resource[PREFIX.Length..], reader.ReadToEnd());

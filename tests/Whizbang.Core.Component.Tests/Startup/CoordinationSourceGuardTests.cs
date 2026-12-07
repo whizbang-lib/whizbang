@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Core.Tests.Startup;
 
@@ -519,7 +520,7 @@ public partial class CoordinationSourceGuardTests {
   private static Dictionary<string, string> _latestSqlFunctions() {
     var latest = new Dictionary<string, string>(StringComparer.Ordinal);
     var migrations = Path.Combine(_repoRoot, "src", "Whizbang.Data.Postgres", "Migrations");
-    foreach (var file in Directory.EnumerateFiles(migrations, "*.sql").Order(StringComparer.Ordinal)) {
+    foreach (var file in Directory.EnumerateFiles(migrations, "*.sql").Order(MigrationFileOrder.Instance)) {
       var sql = _sqlComment().Replace(File.ReadAllText(file), string.Empty);
       var definitions = _sqlFunction().Matches(sql).Select(m => (m.Index, Name: m.Groups[1].Value, Body: (string?)m.Groups[2].Value));
       var drops = _sqlFunctionDrop().Matches(sql)

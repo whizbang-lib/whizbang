@@ -191,7 +191,7 @@ public partial class DigestEligibilityGuardTests {
   private static Dictionary<string, string> _latestFunctionBodies(string directory) {
     var latest = new Dictionary<string, string>(StringComparer.Ordinal);
     foreach (var file in Directory.EnumerateFiles(directory, "*.sql").Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal))
-               .Order(StringComparer.Ordinal)) {
+               .Order(MigrationFileOrder.Instance)) {
       var text = File.ReadAllText(file);
       var events = new List<(int At, string Name, string? Body)>();
       foreach (Match create in CreateFunction().Matches(text)) {

@@ -67,13 +67,15 @@ public class PostgresMigrationProvider : IMigrationProvider {
   }
 
   /// <summary>
-  /// Gets all migration scripts in order (sorted by filename) with __SCHEMA__ and the migration constants replaced.
+  /// Gets all migration scripts in run order (by the number each file name starts with, then by name; see
+  /// <see cref="MigrationFileOrder"/>) with __SCHEMA__ and the migration constants replaced.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/MigrationFileOrderTests.cs:TheProvider_ListsMigrationsInRunOrderAsync</tests>
   public IReadOnlyList<MigrationScript> GetMigrations() {
     var resourceNames = _assembly
       .GetManifestResourceNames()
       .Where(name => name.StartsWith(_resourcePrefix, StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.Ordinal))
-      .Order()
+      .OrderBy(name => name[_resourcePrefix.Length..], MigrationFileOrder.Instance)
       .ToList();
 
     var migrations = new List<MigrationScript>();

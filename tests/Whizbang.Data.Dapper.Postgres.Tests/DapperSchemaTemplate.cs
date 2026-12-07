@@ -178,11 +178,11 @@ internal static partial class DapperSchemaTemplate {
     };
 
     var directory = MigrationsDirectory();
-    // Sorted by file name: migration order is the ordinal order of the prefix (000_*, 001_*, ...), as the runner's.
+    // In run order: by the number each file name starts with, then by name, as the runner orders them.
     var files = Directory.GetFiles(directory, "*.sql")
       .Select(Path.GetFileName)
       .Cast<string>()
-      .Order(StringComparer.Ordinal)
+      .Order(MigrationFileOrder.Instance)
       .ToArray();
 
     // The schema no longer declares wh_receptor_processing, yet migration 031 indexes it, so it exists until its drop
