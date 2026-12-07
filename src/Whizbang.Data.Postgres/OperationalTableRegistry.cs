@@ -72,6 +72,7 @@ public static class OperationalTableRegistry {
     _state("wh_apply_paths", "distinct apply-path signatures, bounded by the code's shape"),
     _state("wh_archive_locations", "configuration: one row per archive location"),
     _state("wh_archive_manifest", "archived streams; removed on restore or delete"),
+    _state("wh_archive_object_copies", "archived objects: one row per object per location holding a copy, removed with its manifest row (#2870)"),
     _state("wh_archive_object_deletions", "work in flight: blob deletions owed, removed once storage confirms"),
     _rolling("wh_archive_restore_requests", OperationalCategory.Queues,
       "Restored requests are removed after the Queues retention; Pending, Restoring and Failed are work and back-pressure, and stay",

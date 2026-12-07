@@ -13,12 +13,12 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #2865 (migration 963): a key a lane counts twice, its carried copy and a newer copy stored before 961 recorded carried
+/// #2865 (migration 991): a key a lane counts twice, its carried copy and a newer copy stored before 989 recorded carried
 /// keys, is recognized from the origin's difference: exactly that slot's lanes, one event more. It is recorded carried
 /// and counted once; a difference of any other shape touches nothing.
 /// </summary>
 /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/963_AKeyCountedTwiceIsRecognized.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/991_AKeyCountedTwiceIsRecognized.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
 public class DoubleCountedSlotSqlTests : EFCoreTestBase {
@@ -78,7 +78,7 @@ public class DoubleCountedSlotSqlTests : EFCoreTestBase {
 
   // ===== helpers =====
 
-  /// <summary>As before 961: a cut carried the lane's only copy, its record is gone, and a newer copy was counted too.</summary>
+  /// <summary>As before 989: a cut carried the lane's only copy, its record is gone, and a newer copy was counted too.</summary>
   private static async Task<(Guid Origin, Guid Stream)> _countedTwiceAsync(NpgsqlConnection conn) {
     var origin = (Guid)TrackedGuid.New();
     var stream = (Guid)TrackedGuid.New();

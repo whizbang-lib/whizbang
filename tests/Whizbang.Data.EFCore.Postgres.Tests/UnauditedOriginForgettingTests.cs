@@ -33,7 +33,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </summary>
 /// <docs>resilience/stream-integrity#an-origin-no-longer-audited-is-forgotten</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/UnauditedSealReportStep.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/939_AnOriginNoLongerAuditedIsForgotten.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/977_AnOriginNoLongerAuditedIsForgotten.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard5")]
 public class UnauditedOriginForgettingTests : EFCoreTestBase {

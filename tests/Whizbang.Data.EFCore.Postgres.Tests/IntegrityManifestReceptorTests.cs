@@ -1806,7 +1806,7 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   /// <summary>
-  /// #2865: one event above the origin is offered to the store as a key possibly counted twice (963), with the two folds'
+  /// #2865: one event above the origin is offered to the store as a key possibly counted twice (991), with the two folds'
   /// difference. When the store does not recognize it, it is a local extra as before: alarmed, never repaired; when it
   /// does, the bucket is healed with nothing reported.
   /// </summary>

@@ -116,6 +116,18 @@ public class StorageProviderTurnkeyTests {
     await Assert.That(nothing).IsEmpty().Because("a host with no archive store and no offload has nothing to report");
   }
 
+  /// <summary>#2870: the report names each archive replica beside the archive store, and whether it is required.</summary>
+  [Test]
+  public async Task Report_NamesEachArchiveReplica_AndWhetherItIsRequiredAsync() {
+    var replicated = await _reportAsync(s => s.AddWhizbangArchiveObjectStore(_ =>
+      new ArchiveObjectStoreSelection(new NoObjects(), "code") { Replicas = [new ArchiveReplica(new NoObjects(), Required: false)] }));
+
+    await Assert.That(replicated.Select(r => r.Message)).IsEquivalentTo([
+      "Archive store: test, endpoint https://account.example, connection 'default', container 'archive' (code)",
+      "Archive replica: test, endpoint https://account.example, connection 'default', container 'archive' (required: False)",
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
   [Test]
   [Arguments("Whizbang:Storage:AzureBlob:ConnectionString", "UseDevelopmentStorage=true", "Whizbang:Storage:AzureBlob:ConnectionString")]
   [Arguments("Whizbang:Archive:AzureBlob:ServiceUri", "https://a.blob.core.windows.net", "Whizbang:Archive:AzureBlob:ServiceUri")]

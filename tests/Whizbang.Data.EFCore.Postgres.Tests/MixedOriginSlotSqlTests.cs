@@ -21,8 +21,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// copy only when a newer copy of the same lane stays; and a cut that removes a lane's last copy carries the lane's count.
 /// </summary>
 /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/959_ASupersedingKeyIsCountedInEachLane.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/960_MixedLaneKeysAreRecountedOnce.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/987_ASupersedingKeyIsCountedInEachLane.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/988_MixedLaneKeysAreRecountedOnce.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
 public class MixedOriginSlotSqlTests : EFCoreTestBase {

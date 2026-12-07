@@ -934,7 +934,7 @@ public sealed partial class IntegrityManifestReceptor(
       // say-so. Both alarm; neither repairs.
       var localCount = mine?.EventCount ?? 0;
       // #2865: one event more than the origin, and the digests differ by exactly one slot's lanes: a key this lane counts
-      // twice (two equal slots cancel), its carried copy and a newer one stored before carried keys were recorded (961).
+      // twice (two equal slots cancel), its carried copy and a newer one stored before carried keys were recorded (989).
       // The store recognizes it and counts it once; any other shape is left to the taxonomy below.
       if (localCount == origin.EventCount + 1
           && await coordinator.IntegrityResolveDoubleCountedSlotAsync(message.OriginServiceId, origin.TenantScope,

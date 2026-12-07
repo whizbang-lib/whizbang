@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// the window it is counted in was unproven. The gate now waits while either place is unproven.
 /// </summary>
 /// <docs>resilience/stream-integrity#a-cut-waits-for-the-seal</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/947_ACutWaitsAtTheRowsLanePosition.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/981_ACutWaitsAtTheRowsLanePosition.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
 public class CutAtTheLanePositionSqlTests : EFCoreTestBase {

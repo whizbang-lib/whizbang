@@ -21,9 +21,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// only the fallback. The correction (#2116) gave every row of a type another service owns to that owner, its position
 /// cleared, even when the row's first hop named the service that wrote it and had positioned it. These tests run the
 /// real <c>wh_integrity_correct_origins</c>, <c>_wh_first_hop_known_origin</c> and <c>wh_first_hop_origins</c>
-/// (migration 950), the one-time re-walk, and the maintenance step that drives the walk.
+/// (migration 983), the one-time re-walk, and the maintenance step that drives the walk.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/950_AnEventsFirstHopNamesItsOrigin.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/983_AnEventsFirstHopNamesItsOrigin.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
 /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
 [Category("Integration")]
@@ -235,10 +235,10 @@ public class OriginFirstHopCorrectionSqlTests : EFCoreTestBase {
     // The upgrade runs once per database; the template this database was copied from already ran it.
     await _execAsync(conn, "DELETE FROM wh_settings WHERE setting_key = 'origin_correction_first_hop_rewalked'");
 
-    await _execAsync(conn, _migrationSql("950_"));
+    await _execAsync(conn, _migrationSql("983_"));
     var cursorAfterUpgrade = await _scalarAsync<long>(conn, "SELECT through_commit_sequence FROM wh_integrity_origin_correction");
     var walked = await new MisattributedOriginCorrectionStep(NullLogger.Instance).CorrectAsync(services, CancellationToken.None);
-    await _execAsync(conn, _migrationSql("950_"));
+    await _execAsync(conn, _migrationSql("983_"));
     var cursorAfterRerun = await _scalarAsync<long>(conn, "SELECT through_commit_sequence FROM wh_integrity_origin_correction");
     await _execAsync(conn, "UPDATE wh_integrity_origin_correction SET through_commit_sequence = 0");
     var again = await new MisattributedOriginCorrectionStep(NullLogger.Instance).CorrectAsync(services, CancellationToken.None);

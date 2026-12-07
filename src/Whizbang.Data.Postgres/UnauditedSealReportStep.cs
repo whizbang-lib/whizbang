@@ -41,7 +41,7 @@ public sealed record ForgottenOrigin(Guid OriginServiceId, long SealedThrough, D
 /// It reads <c>wh_integrity_unaudited_seals()</c>, one row per seal (bounded by origins), each maintenance cycle. First
 /// (#2866) it forgets the state of every such origin nothing has been heard from for
 /// <see cref="StreamIntegrityOptions.UnauditedOriginRetentionDays"/> (<c>wh_integrity_forget_unaudited_origins</c>,
-/// migration 939), logging each origin it forgot, so a seal that cannot advance is not warned about forever.
+/// migration 977), logging each origin it forgot, so a seal that cannot advance is not warned about forever.
 /// </remarks>
 /// <docs>resilience/stream-integrity#a-seal-nothing-audits</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutOfUnauditedOriginSqlTests.cs</tests>

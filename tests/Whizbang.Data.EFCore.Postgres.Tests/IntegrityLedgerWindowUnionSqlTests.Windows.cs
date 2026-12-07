@@ -17,8 +17,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// ladder nor reports again; only a change in one window's own local digest does. A window an answer covered is given up
 /// on by itself, and the row is given up on only when every window it holds has been.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/943_EachWindowOfARowKeepsItsOwnState.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/944_ARowIsGivenUpOnlyWhenEveryWindowIs.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/979_EachWindowOfARowKeepsItsOwnState.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/980_ARowIsGivenUpOnlyWhenEveryWindowIs.sql</code-under-test>
 /// <docs>resilience/stream-integrity#each-window-keeps-its-own-state</docs>
 public partial class IntegrityLedgerWindowUnionSqlTests {
   private static readonly IntegrityGivenUpRearm _rearmNow = new(10, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));

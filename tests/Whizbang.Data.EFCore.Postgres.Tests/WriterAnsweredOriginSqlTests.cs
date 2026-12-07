@@ -19,10 +19,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// writer answered about its own events (every answer since #2032 says so, and the child is stored marked
 /// AnsweredByWriter, 512), or when the type's owner disowned the row (answered it unknown), which a relay's rows never
 /// are: their owner wrote them. These run the real <c>_wh_first_hop_known_origin</c>, <c>wh_integrity_correct_origins</c>,
-/// <c>wh_integrity_return_disowned</c> and the one-time re-walk (migration 952), and the answer receptor that calls the
+/// <c>wh_integrity_return_disowned</c> and the one-time re-walk (migration 985), and the answer receptor that calls the
 /// return.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/952_AWritersOwnAnswerNamesItsOrigin.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/985_AWritersOwnAnswerNamesItsOrigin.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/OriginPositionStore.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/OriginPositionReceptors.cs</code-under-test>
 /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
@@ -122,10 +122,10 @@ public class WriterAnsweredOriginSqlTests : EFCoreTestBase {
     // The upgrade runs once per database; the template this database was copied from already ran it.
     await _execAsync(conn, "DELETE FROM wh_settings WHERE setting_key = 'origin_correction_disowned_rewalked'");
 
-    await _execAsync(conn, _migrationSql("952_"));
+    await _execAsync(conn, _migrationSql("985_"));
     var afterUpgrade = await _scalarAsync<long>(conn, "SELECT through_commit_sequence FROM wh_integrity_origin_correction");
     await _execAsync(conn, "UPDATE wh_integrity_origin_correction SET through_commit_sequence = 5");
-    await _execAsync(conn, _migrationSql("952_"));
+    await _execAsync(conn, _migrationSql("985_"));
 
     await Assert.That(afterUpgrade).IsEqualTo(0L).Because("the upgrade walks the store again from the start");
     await Assert.That(await _scalarAsync<long>(conn, "SELECT through_commit_sequence FROM wh_integrity_origin_correction")).IsEqualTo(5L)

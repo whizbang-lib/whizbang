@@ -24,9 +24,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// #2868: an origin asked for the position of a composite child under the id a receiver derived before #2266 answers with
 /// its own copy's position. The receiver hashed its versioned assembly-qualified name; the origin stored the child under
 /// another id with the same composite prefix and ordinal. These run the real <c>wh_legacy_composite_child_candidates</c>
-/// (migration 951) and the origin's answer (<see cref="OriginPositionStore.PositionsOfAsync(IReadOnlyList{Guid}, IMessageTypeCatalog?, CancellationToken)"/>).
+/// (migration 984) and the origin's answer (<see cref="OriginPositionStore.PositionsOfAsync(IReadOnlyList{Guid}, IMessageTypeCatalog?, CancellationToken)"/>).
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/951_AnOriginPlacesAChildByItsLegacyId.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/984_AnOriginPlacesAChildByItsLegacyId.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/OriginPositionStore.cs</code-under-test>
 /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
 [Category("Integration")]

@@ -63,7 +63,7 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreTests.cs</tests>
 /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreImmutabilityTests.cs</tests>
 /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreDeleteAfterTests.cs</tests>
-public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinator {
+public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinator, IArchiveReplicaCoordinator {
   /// <summary>
   /// The name of the object that claims a container for one database (#2367): written create-only by the first write,
   /// holding the database's <c>archive_database_id</c>, and never updated. Only the orphan sweep depends on it.
@@ -101,7 +101,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private readonly ArchiveLocationMismatchHandling _onMismatch;
   private readonly TimeSpan? _deleteAfter;
   private readonly TimeProvider _clock;
-  private int _containerReady;
+  // #2870: every configured location, the primary first; a single location is one place, exactly as before.
+  private readonly Place[] _places;
+  private readonly IReadOnlyList<ArchiveReplica> _replicas;
   private long _lastSweepTicks = long.MinValue;
   // #2708: where the position read-back's walk continues; null starts it over. One reference, swapped whole.
   private IndexCursor? _indexAfter;
@@ -130,9 +132,34 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       IArchiveObjectStore objects,
       ILogger<PostgresObjectArchiveStore>? logger = null,
       TimeProvider? timeProvider = null,
+      ArchiveSweepMetrics? metrics = null)
+    : this(database, objects, [], logger, timeProvider, metrics) {
+  }
+
+  /// <summary>Creates the coordinator for an archive written to several locations as replicas (#2870).</summary>
+  /// <param name="database">The service's database, where the manifest, the copies and the staged rows live.</param>
+  /// <param name="objects">The primary object store: read first, always required. Its settings are the archive's.</param>
+  /// <param name="replicas">The other locations the archive is written to, in the order reads fall back to them; empty
+  /// for a single location, which behaves exactly as the coordinator of one store.</param>
+  /// <param name="logger">Logs each outcome, each fallback and each replica's state change.</param>
+  /// <param name="timeProvider">The clock a deletion delay and the orphan sweep measure age on; the system clock when
+  /// <see langword="null"/>.</param>
+  /// <param name="metrics">Where the sweep, the fallbacks and the replicas' progress are counted, or <see langword="null"/>.</param>
+  /// <exception cref="ArgumentOutOfRangeException">The primary store's settings are ones the coordinator cannot run with.</exception>
+  /// <exception cref="ArgumentException">A location names no endpoint or no logical connection name, or two configured
+  /// locations are the same place (<see cref="ArchiveReplica.RefusalFor"/>).</exception>
+  /// <docs>fundamentals/events/archive-store#archive-replicas</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Coordinator_RefusesReplicasThatAreNotAnotherPlace_AndASingleLocationHasNoReplicaWorkAsync</tests>
+  public PostgresObjectArchiveStore(
+      PostgresArchiveConnection database,
+      IArchiveObjectStore objects,
+      IReadOnlyList<ArchiveReplica> replicas,
+      ILogger<PostgresObjectArchiveStore>? logger = null,
+      TimeProvider? timeProvider = null,
       ArchiveSweepMetrics? metrics = null) {
     ArgumentNullException.ThrowIfNull(database);
     ArgumentNullException.ThrowIfNull(objects);
+    ArgumentNullException.ThrowIfNull(replicas);
     var settings = objects.Settings;
     if (settings.Refusal() is { } refusal) {
       throw new ArgumentOutOfRangeException(nameof(objects), refusal);
@@ -144,6 +171,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     if (!_isLogicalName(location.ConnectionName)) {
       // Never echoed: a value that looks like a connection string may be one.
       throw new ArgumentException("ConnectionName is a logical name: not empty, and without ';' or '='.", nameof(objects));
+    }
+    if (ArchiveReplica.RefusalFor(location, replicas) is { } replicaRefusal) {
+      throw new ArgumentException(replicaRefusal, nameof(replicas));
     }
     _database = database;
     _objects = objects;
@@ -158,6 +188,13 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     Metrics = metrics;
     // #2141: the pin is stored and compared normalized, so the same location written another way is not a mismatch.
     ConfiguredLocation = location.Normalize();
+    _replicas = [.. replicas];
+    _places = [
+      new Place(objects, ConfiguredLocation, required: true, primary: true),
+      .. _replicas.Select(r => new Place(r.Store, r.Location.Normalize(), r.Required, primary: false)),
+    ];
+    _repairMaxObjects = settings.RepairMaxObjectsPerRun;
+    _repairMaxBytes = settings.RepairMaxBytesPerRun;
   }
 
   /// <summary>
@@ -194,15 +231,19 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreTests.cs:RepointLocation_MakesAMismatchedDatabaseConsistent_ForAnotherContainerAsync</tests>
   /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreTests.cs:RepointLocation_AfterTheCopyArchivedItsOwnStreams_MergesTheSourceLocationAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveCoordinatorTests.cs:RepointLocation_RefusesAnIdThatCannotNameARow_AndOneNoRowHasAsync</tests>
-  public async Task<long> RepointLocationAsync(long fromLocationId, CancellationToken cancellationToken = default) {
+  public Task<long> RepointLocationAsync(long fromLocationId, CancellationToken cancellationToken = default) {
     ArgumentOutOfRangeException.ThrowIfLessThan(fromLocationId, 1);
+    return _repointAsync(fromLocationId, ConfiguredLocation, cancellationToken);
+  }
+
+  private async Task<long> _repointAsync(long fromLocationId, ArchiveLocation target, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_repoint_archive_location($1, $2, $3, $4, $5)", connection);
     command.Parameters.AddWithValue(fromLocationId);
-    _addLocation(command, ConfiguredLocation);
+    _addLocation(command, target);
     var location = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?
       ?? throw new ArgumentException($"No archive location {fromLocationId} exists to repoint.", nameof(fromLocationId));
-    LogRepoint(_logger, fromLocationId, location, ConfiguredLocation.ToString());
+    LogRepoint(_logger, fromLocationId, location, target.ToString());
     return location;
   }
 
@@ -238,7 +279,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     await _lockStreamAsync(connection, transaction, batch.StreamId, cancellationToken).ConfigureAwait(false);
     var recorded = await _manifestAsync(connection, transaction, batch.StreamId, fromVersion: 0, cancellationToken).ConfigureAwait(false);
     await _checkLocationAsync(connection, transaction, batch.StreamId, "write", recorded, cancellationToken).ConfigureAwait(false);
-    await _ensureLocationAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+    await _ensureReadyAsync(_places[0], connection, transaction, cancellationToken).ConfigureAwait(false);
 
     var moved = await _moveIntoStagingAsync(connection, transaction, batch, cancellationToken).ConfigureAwait(false);
     if (!moved.Archived) {
@@ -248,8 +289,11 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     }
 
     var location = (long)(await _locationScalarAsync(connection, transaction, CREATE, cancellationToken).ConfigureAwait(false))!;
-    var objects = await _uploadStagedAsync(connection, transaction, batch.StreamId, cancellationToken).ConfigureAwait(false);
-    await _recordManifestAsync(connection, transaction, batch.StreamId, location, objects, moved.OriginGeneration, cancellationToken)
+    // #2870: the primary and every Required replica in sync must take each object, or the archive rolls back and the
+    // stream stays live; a Required replica still backfilling takes it when it can; an optional one is left to repair.
+    var targets = await _writeTargetsAsync(connection, transaction, location, cancellationToken).ConfigureAwait(false);
+    var objects = await _uploadStagedAsync(connection, transaction, batch.StreamId, targets, cancellationToken).ConfigureAwait(false);
+    await _recordManifestAsync(connection, transaction, batch.StreamId, objects, moved.OriginGeneration, targets, cancellationToken)
       .ConfigureAwait(false);
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -285,8 +329,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       await _lockStreamAsync(connection, transaction, streamId, cancellationToken).ConfigureAwait(false);
       objects = await _manifestAsync(connection, transaction, streamId, fromVersion: 0, cancellationToken).ConfigureAwait(false);
       await _checkLocationAsync(connection, transaction, streamId, "restore", objects, cancellationToken).ConfigureAwait(false);
+      var plan = await _readPlanAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
       foreach (var row in objects) {
-        var lines = await _downloadAsync(streamId, row, cancellationToken).ConfigureAwait(false);
+        var lines = await _readObjectAsync(streamId, row, plan, cancellationToken).ConfigureAwait(false);
         await _stageAsync(connection, transaction, lines, cancellationToken).ConfigureAwait(false);
       }
       await _executeAsync(connection, transaction, $"DELETE FROM {_prefix}wh_archive_manifest WHERE stream_id = $1", streamId,
@@ -335,14 +380,15 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // The location, prepared when it does not exist, and claimed for this database by its owner marker (#2367). A write
   // never depends on the marker: a location another database claimed, or one that cannot be claimed, is logged and the
   // write goes on; only the orphan sweep is refused.
-  private async Task _ensureLocationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) {
-    if (Volatile.Read(ref _containerReady) == 0) {
-      await _objects.PrepareAsync(cancellationToken).ConfigureAwait(false);
+  // #2870: each configured location is prepared and claimed the first time this process writes to it.
+  private async Task _ensureReadyAsync(Place place, NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) {
+    if (Volatile.Read(ref place.Ready) == 0) {
+      await place.Store.PrepareAsync(cancellationToken).ConfigureAwait(false);
       var databaseId = await _databaseIdAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-      if (await _claimAsync(databaseId, cancellationToken).ConfigureAwait(false) is { } refusal) {
-        LogContainerNotClaimed(_logger, ConfiguredLocation.Container, refusal);
+      if (await _claimAsync(place, databaseId, cancellationToken).ConfigureAwait(false) is { } refusal) {
+        LogContainerNotClaimed(_logger, place.Location.Container, refusal);
       }
-      Volatile.Write(ref _containerReady, 1);
+      Volatile.Write(ref place.Ready, 1);
     }
   }
 
@@ -358,27 +404,27 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   // Claims the container for the database (a create-only marker holding its id), or reads the marker already there and
   // compares. Null when the container is this database's; otherwise why it cannot be shown to be. Never updates a marker.
-  private async Task<string?> _claimAsync(string databaseId, CancellationToken cancellationToken) {
+  private async Task<string?> _claimAsync(Place place, string databaseId, CancellationToken cancellationToken) {
     try {
-      if (await _objects.PutAsync(OWNER_MARKER_NAME, System.Text.Encoding.UTF8.GetBytes(databaseId), cancellationToken).ConfigureAwait(false)) {
+      if (await place.Store.PutAsync(OWNER_MARKER_NAME, System.Text.Encoding.UTF8.GetBytes(databaseId), cancellationToken).ConfigureAwait(false)) {
         return null;
       }
       // Claimed already: by this database (an earlier write or process), or by another.
     } catch (ArchiveObjectStoreException ex) {
-      LogMarkerUnavailable(_logger, ex, ConfiguredLocation.Container);
+      LogMarkerUnavailable(_logger, ex, place.Location.Container);
       return SweepRefusal.MARKER_UNCLAIMABLE;
     }
     try {
-      var owner = System.Text.Encoding.UTF8.GetString(await _objects.GetAsync(OWNER_MARKER_NAME, cancellationToken).ConfigureAwait(false));
+      var owner = System.Text.Encoding.UTF8.GetString(await place.Store.GetAsync(OWNER_MARKER_NAME, cancellationToken).ConfigureAwait(false));
       return string.Equals(owner, databaseId, StringComparison.Ordinal) ? null : SweepRefusal.FOREIGN_MARKER;
     } catch (ArchiveObjectStoreException ex) {
-      LogMarkerUnavailable(_logger, ex, ConfiguredLocation.Container);
+      LogMarkerUnavailable(_logger, ex, place.Location.Container);
       return SweepRefusal.MARKER_UNCLAIMABLE;
     }
   }
 
-  private void _refuseSweep(string reason) {
-    LogSweepRefused(_logger, ConfiguredLocation.Container, reason);
+  private void _refuseSweep(Place place, string reason) {
+    LogSweepRefused(_logger, place.Location.Container, reason);
     Metrics?.SweepsRefused.Add(1, new KeyValuePair<string, object?>("reason", reason));
   }
 
@@ -405,7 +451,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // Every staged row of the stream, in version order, one object per chunk: the batch just moved, and any row the
   // table store archived earlier, so the stream's archive ends in objects only.
   private async Task<List<ManifestRow>> _uploadStagedAsync(
-      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, List<WriteTarget> targets, CancellationToken cancellationToken) {
     var objects = new List<ManifestRow>();
     var chunk = new List<ArchiveChunkLine>(Math.Min(_maxEventsPerChunk, 1024));
     await using var command = new NpgsqlCommand(
@@ -415,41 +461,69 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       chunk.Add(_line(reader));
       if (chunk.Count == _maxEventsPerChunk) {
-        objects.Add(await _uploadAsync(streamId, chunk, cancellationToken).ConfigureAwait(false));
+        objects.Add(await _uploadAsync(streamId, chunk, targets, objects.Count, cancellationToken).ConfigureAwait(false));
         chunk.Clear();
       }
     }
     if (chunk.Count > 0) {
-      objects.Add(await _uploadAsync(streamId, chunk, cancellationToken).ConfigureAwait(false));
+      objects.Add(await _uploadAsync(streamId, chunk, targets, objects.Count, cancellationToken).ConfigureAwait(false));
     }
     return objects;
   }
 
-  private async Task<ManifestRow> _uploadAsync(Guid streamId, List<ArchiveChunkLine> chunk, CancellationToken cancellationToken) {
+  private async Task<ManifestRow> _uploadAsync(
+      Guid streamId, List<ArchiveChunkLine> chunk, List<WriteTarget> targets, int index, CancellationToken cancellationToken) {
     var bytes = ArchiveChunk.Encode(chunk, ArchiveCompression.Brotli, _quality);
     var sha256 = ArchiveChunk.Sha256(bytes);
     var name = ArchiveChunk.ObjectName(streamId, chunk[0].Version, chunk[^1].Version, sha256, ArchiveCompression.Brotli);
     var row = new ManifestRow(chunk[0].Version, chunk[^1].Version, chunk.Count, name, bytes.LongLength, sha256, LocationId: null, Recorded: null);
-    // #2367: create only. An archived object is written once and never updated, so a database and its storage can be
-    // restored to the same point in time: the object store refuses the put when any object already holds the name.
-    if (!await _objects.PutAsync(name, bytes, cancellationToken).ConfigureAwait(false)) {
-      // The name carries the content hash, so the object already there is these bytes, left by an earlier attempt whose
-      // transaction never committed, or by the same events archived before a restore whose delete has not run. It is
-      // kept as it is and checked against the bytes this write encoded (the hash covers the length): anything else under
-      // the name refuses the write.
-      var existing = await _objects.GetAsync(name, cancellationToken).ConfigureAwait(false);
-      var existingSha256 = ArchiveChunk.Sha256(existing);
-      if (!string.Equals(existingSha256, sha256, StringComparison.Ordinal)) {
-        throw ArchiveObjectCorruptedException.ForExistingObject(streamId, name, bytes.LongLength, existing.LongLength, sha256, existingSha256);
+    foreach (var target in targets) {
+      if (target.Failed) {
+        continue;
       }
+      if (target.MustTake) {
+        // The primary and every Required replica in sync: a failure rolls the whole archive back.
+        _ = await _putVerifiedAsync(target.Place.Store, streamId, name, bytes, sha256, cancellationToken).ConfigureAwait(false);
+      } else {
+        try {
+          _ = await _putVerifiedAsync(target.Place.Store, streamId, name, bytes, sha256, cancellationToken).ConfigureAwait(false);
+        } catch (Exception ex) when (ex is ArchiveObjectStoreException or ArchiveObjectCorruptedException) {
+          // #2870: a Required replica still backfilling is not counted toward the quorum; the repair step fills it.
+          target.Failed = true;
+          LogReplicaWriteSkipped(_logger, ex, target.Place.Location, streamId);
+          continue;
+        }
+      }
+      target.Taken.Add(index);
     }
     return row;
   }
 
+  // #2367: create only. An archived object is written once and never updated, so a database and its storage can be
+  // restored to the same point in time: the object store refuses the put when any object already holds the name.
+  private static async Task<bool> _putVerifiedAsync(
+      IArchiveObjectStore store, Guid streamId, string name, byte[] bytes, string sha256, CancellationToken cancellationToken) {
+    if (await store.PutAsync(name, bytes, cancellationToken).ConfigureAwait(false)) {
+      return true;
+    }
+    // The name carries the content hash, so the object already there is these bytes, left by an earlier attempt whose
+    // transaction never committed, or by the same events archived before a restore whose delete has not run. It is
+    // kept as it is and checked against the bytes this write encoded (the hash covers the length): anything else under
+    // the name refuses the write.
+    var existing = await store.GetAsync(name, cancellationToken).ConfigureAwait(false);
+    var existingSha256 = ArchiveChunk.Sha256(existing);
+    if (!string.Equals(existingSha256, sha256, StringComparison.Ordinal)) {
+      throw ArchiveObjectCorruptedException.ForExistingObject(streamId, name, bytes.LongLength, existing.LongLength, sha256, existingSha256);
+    }
+    return false;
+  }
+
   // One row per object: its location and its path from the stream (353), never a locator naming a container.
   private async Task _recordManifestAsync(
-      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, long location, List<ManifestRow> objects,
-      long originGeneration, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, List<ManifestRow> objects,
+      long originGeneration, List<WriteTarget> targets, CancellationToken cancellationToken) {
+    // The primary is always the first target: the objects' home location.
+    var location = targets[0].LocationId;
     await using (var command = new NpgsqlCommand(
         $"INSERT INTO {_prefix}wh_archive_manifest " +
         "(stream_id, first_version, last_version, event_count, location_id, relative_path, byte_length, sha256, origin_generation) " +
@@ -474,12 +548,45 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       cancellationToken).ConfigureAwait(false);
     await _executeAsync(connection, transaction, $"DELETE FROM {_prefix}wh_event_archive WHERE stream_id = $1", streamId,
       cancellationToken).ConfigureAwait(false);
+    // #2870: the home copy is recorded by the manifest's trigger (970); each replica's copy is recorded here.
+    var copies = targets.Where(t => !t.Place.Primary).SelectMany(t => t.Taken.Select(i => (t.LocationId, Row: objects[i]))).ToList();
+    if (copies.Count > 0) {
+      await _recordCopiesAsync(connection, transaction, streamId, copies, cancellationToken).ConfigureAwait(false);
+    }
     // The same events archived again write the same object names. An earlier restore may have queued those names for
-    // deletion; they are live again, so they leave the queue in this transaction, under the stream's lock.
+    // deletion; they are live again, so they leave the queue in this transaction, under the stream's lock, in every
+    // location that took them.
+    copies.AddRange(objects.Select(o => (location, o)));
+    await _dequeueAsync(connection, transaction, copies, cancellationToken).ConfigureAwait(false);
+  }
+
+  // Each (location, object) as a verified copy (970), refreshed when one is already recorded.
+  private async Task _recordCopiesAsync(
+      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, List<(long LocationId, ManifestRow Row)> copies,
+      CancellationToken cancellationToken) {
+    await using var command = new NpgsqlCommand(
+      $"INSERT INTO {_prefix}wh_archive_object_copies (stream_id, first_version, location_id, relative_path, sha256) " +
+      "SELECT $1, u.first_version, u.location_id, u.relative_path, u.sha256 " +
+      "FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[]) AS u(first_version, location_id, relative_path, sha256) " +
+      "ON CONFLICT (stream_id, first_version, location_id) DO UPDATE " +
+      "SET verified_at = NOW(), copied_at = NOW(), sha256 = EXCLUDED.sha256, relative_path = EXCLUDED.relative_path",
+      connection, transaction);
+    command.Parameters.AddWithValue(streamId);
+    command.Parameters.AddWithValue(copies.ConvertAll(c => c.Row.FirstVersion).ToArray());
+    command.Parameters.AddWithValue(copies.ConvertAll(c => c.LocationId).ToArray());
+    command.Parameters.AddWithValue(copies.ConvertAll(c => c.Row.RelativePath!).ToArray());
+    command.Parameters.AddWithValue(copies.ConvertAll(c => c.Row.Sha256).ToArray());
+    _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  // Takes each (location, object) back out of the deletion queue: it is live there again.
+  private async Task _dequeueAsync(
+      NpgsqlConnection connection, NpgsqlTransaction transaction, List<(long LocationId, ManifestRow Row)> live, CancellationToken cancellationToken) {
     await using var dequeue = new NpgsqlCommand(
-      $"DELETE FROM {_prefix}wh_archive_object_deletions WHERE location_id = $1 AND relative_path = ANY($2)", connection, transaction);
-    dequeue.Parameters.AddWithValue(location);
-    dequeue.Parameters.AddWithValue(objects.Select(o => o.RelativePath).ToArray());
+      $"DELETE FROM {_prefix}wh_archive_object_deletions d USING unnest($1::bigint[], $2::text[]) AS u(location_id, relative_path) " +
+      "WHERE d.location_id = u.location_id AND d.relative_path = u.relative_path", connection, transaction);
+    dequeue.Parameters.AddWithValue(live.ConvertAll(c => c.LocationId).ToArray());
+    dequeue.Parameters.AddWithValue(live.ConvertAll(c => c.Row.RelativePath!).ToArray());
     _ = await dequeue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
@@ -490,10 +597,14 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private async Task<long?> _locationIdAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken) =>
     await _locationScalarAsync(connection, transaction, LOOK_UP, cancellationToken).ConfigureAwait(false) as long?;
 
+  private Task<object?> _locationScalarAsync(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, bool create, CancellationToken cancellationToken) =>
+    _locationScalarAsync(connection, transaction, ConfiguredLocation, create, cancellationToken);
+
   private async Task<object?> _locationScalarAsync(
-      NpgsqlConnection connection, NpgsqlTransaction? transaction, bool create, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, ArchiveLocation location, bool create, CancellationToken cancellationToken) {
     await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_archive_location_id($1, $2, $3, $4, $5)", connection, transaction);
-    _addLocation(command, ConfiguredLocation);
+    _addLocation(command, location);
     command.Parameters.AddWithValue(create);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -514,8 +625,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     if (_onMismatch == ArchiveLocationMismatchHandling.Ignore || objects.Count == 0) {
       return;
     }
-    var configured = await _locationIdAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-    var mismatched = objects.FindAll(o => o.LocationId is null || o.LocationId != configured);
+    // #2870: a row is in place when any configured location holds it (its home, or a recorded copy).
+    var configured = _known(await _lookupIdsAsync(connection, transaction, cancellationToken).ConfigureAwait(false));
+    var mismatched = objects.FindAll(o => !_heldIn(o, configured));
     if (mismatched.Count == 0) {
       return;
     }
@@ -542,12 +654,14 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private async IAsyncEnumerable<ArchivedEvent> _readObjectsAsync(
       Guid streamId, long fromVersion, [EnumeratorCancellation] CancellationToken cancellationToken) {
     List<ManifestRow> objects;
+    PlaceStates plan;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       objects = await _manifestAsync(connection, transaction: null, streamId, fromVersion, cancellationToken).ConfigureAwait(false);
       await _checkLocationAsync(connection, transaction: null, streamId, "read", objects, cancellationToken).ConfigureAwait(false);
+      plan = await _readPlanAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
     }
     foreach (var row in objects) {
-      foreach (var line in await _downloadAsync(streamId, row, cancellationToken).ConfigureAwait(false)) {
+      foreach (var line in await _readObjectAsync(streamId, row, plan, cancellationToken).ConfigureAwait(false)) {
         if (line.Version >= fromVersion) {
           yield return line.ToArchivedEvent();
         }
@@ -560,7 +674,12 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     var rows = new List<ManifestRow>();
     await using var command = new NpgsqlCommand(
       "SELECT m.first_version, m.last_version, m.event_count, m.relative_path, m.byte_length, m.sha256, m.location_id, " +
-      "       l.provider, l.account_endpoint, l.connection_name, l.container " +
+      "       l.provider, l.account_endpoint, l.connection_name, l.container, " +
+      // #2870: the locations holding a copy (970), verified and not.
+      $"       ARRAY(SELECT c.location_id FROM {_prefix}wh_archive_object_copies c WHERE c.stream_id = m.stream_id " +
+      "             AND c.first_version = m.first_version AND c.verified_at IS NOT NULL), " +
+      $"       ARRAY(SELECT c.location_id FROM {_prefix}wh_archive_object_copies c WHERE c.stream_id = m.stream_id " +
+      "             AND c.first_version = m.first_version AND c.verified_at IS NULL) " +
       $"FROM {_prefix}wh_archive_manifest m LEFT JOIN {_prefix}wh_archive_locations l ON l.location_id = m.location_id " +
       "WHERE m.stream_id = $1 AND m.last_version >= $2 ORDER BY m.first_version",
       connection, transaction);
@@ -572,23 +691,51 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       rows.Add(new ManifestRow(
         reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), _textOrNull(reader, 3), reader.GetInt64(4), reader.GetString(5),
         reader.IsDBNull(6) ? null : reader.GetInt64(6),
-        provider is null ? null : new ArchiveLocation(provider, _textOrNull(reader, 8), _textOrNull(reader, 9), reader.GetString(10))));
+        provider is null ? null : new ArchiveLocation(provider, _textOrNull(reader, 8), _textOrNull(reader, 9), reader.GetString(10))) {
+        Verified = reader.GetFieldValue<long[]>(11),
+        Suspect = reader.GetFieldValue<long[]>(12),
+      });
     }
     return rows;
   }
 
-  // The object, in the configured container only (its row passed the location check), checked against its manifest row
-  // before a byte of it is decoded.
-  private async Task<IReadOnlyList<ArchiveChunkLine>> _downloadAsync(Guid streamId, ManifestRow row, CancellationToken cancellationToken) {
+  // The object's bytes from one store, checked against its manifest row before a byte of it is decoded.
+  private static async Task<byte[]> _downloadAsync(Guid streamId, ManifestRow row, IArchiveObjectStore store, CancellationToken cancellationToken) {
+    var bytes = await store.GetAsync(row.RelativePath!, cancellationToken).ConfigureAwait(false);
+    var sha256 = ArchiveChunk.Sha256(bytes);
+    if (bytes.LongLength != row.ByteLength || !string.Equals(sha256, row.Sha256, StringComparison.Ordinal)) {
+      throw new ArchiveObjectCorruptedException(streamId, row.RelativePath!, row.ByteLength, bytes.LongLength, row.Sha256, sha256);
+    }
+    return bytes;
+  }
+
+  // The object, from the configured locations only (its row passed the location check): the primary first, then each
+  // replica in sync that holds a copy, in configured order (#2870). A copy missing or failing its check is marked for the
+  // repair step and the next location is tried, and the fallback is logged; the last location's failure is thrown. With
+  // a single location there is no fallback and nothing is marked: the failure is thrown as before.
+  private async Task<IReadOnlyList<ArchiveChunkLine>> _readObjectAsync(
+      Guid streamId, ManifestRow row, PlaceStates plan, CancellationToken cancellationToken) {
     if (!ArchiveChunk.TryReadCompression(row.RelativePath, out var compression)) {
       throw new InvalidDataException($"The archive manifest names '{row.RelativePath}', which is not an object this store wrote.");
     }
-    var bytes = await _objects.GetAsync(row.RelativePath, cancellationToken).ConfigureAwait(false);
-    var sha256 = ArchiveChunk.Sha256(bytes);
-    if (bytes.LongLength != row.ByteLength || !string.Equals(sha256, row.Sha256, StringComparison.Ordinal)) {
-      throw new ArchiveObjectCorruptedException(streamId, row.RelativePath, row.ByteLength, bytes.LongLength, row.Sha256, sha256);
+    var candidates = _candidates(row, plan);
+    var next = 0;
+    while (true) {
+      var (place, id) = candidates[next++];
+      try {
+        return ArchiveChunk.Decode(await _downloadAsync(streamId, row, place.Store, cancellationToken).ConfigureAwait(false), compression);
+      } catch (Exception ex) when (ex is ArchiveObjectStoreException or ArchiveObjectCorruptedException
+          && _replicas.Count > 0 && !cancellationToken.IsCancellationRequested) {
+        if (id is long held) {
+          await _markCopyFailedAsync(streamId, row.FirstVersion, held, cancellationToken).ConfigureAwait(false);
+        }
+        if (next == candidates.Count) {
+          throw;
+        }
+        LogReplicaFallback(_logger, ex, row.RelativePath, streamId, place.Location, candidates[next].Place.Location);
+        Metrics?.ReplicaReadFallbacks.Add(1, new KeyValuePair<string, object?>("container", place.Location.Container));
+      }
     }
-    return ArchiveChunk.Decode(bytes, compression);
   }
 
   // ── Deleting objects no manifest row names ───────────────────────────────────────────────────────
@@ -651,18 +798,25 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   internal async Task<(int Indexed, bool PassEnded)> IndexArchivedPositionsBatchAsync(int maxObjects, CancellationToken cancellationToken) {
     ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
     var due = new List<DueObject>();
+    PlaceStates plan;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
-      if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+      var configured = _known(await _lookupIdsAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false));
+      if (configured.Length == 0) {
         return (0, true);
       }
+      plan = await _readPlanAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
       var after = _indexAfter;
       // #2727: the walk also reads the objects whose carried events are not recorded yet, each once for whatever it owes.
+      // #2870: the objects whose home is any configured location, read from wherever a verified copy is.
       await using var command = new NpgsqlCommand(
-        "SELECT stream_id, first_version, last_version, event_count, relative_path, byte_length, sha256, positions_indexed, carried_indexed " +
-        $"FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND (NOT positions_indexed OR NOT carried_indexed) " +
-        (after is null ? string.Empty : "AND (stream_id, first_version) > ($3, $4) ") +
-        "ORDER BY stream_id, first_version LIMIT $2", connection);
-      command.Parameters.AddWithValue(location);
+        "SELECT m.stream_id, m.first_version, m.last_version, m.event_count, m.relative_path, m.byte_length, m.sha256, " +
+        "m.positions_indexed, m.carried_indexed, m.location_id, " +
+        $"ARRAY(SELECT c.location_id FROM {_prefix}wh_archive_object_copies c WHERE c.stream_id = m.stream_id " +
+        "AND c.first_version = m.first_version AND c.verified_at IS NOT NULL) " +
+        $"FROM {_prefix}wh_archive_manifest m WHERE {_locationFilter(configured, "m.location_id")} AND (NOT m.positions_indexed OR NOT m.carried_indexed) " +
+        (after is null ? string.Empty : "AND (m.stream_id, m.first_version) > ($3, $4) ") +
+        "ORDER BY m.stream_id, m.first_version LIMIT $2", connection);
+      _addLocationFilter(command, configured);
       command.Parameters.AddWithValue(maxObjects);
       if (after is not null) {
         command.Parameters.AddWithValue(after.Stream);
@@ -671,7 +825,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         due.Add(new DueObject(reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
-          reader.GetInt64(5), reader.GetString(6), location, Recorded: null), PositionsOwed: !reader.GetBoolean(7), CarriedOwed: !reader.GetBoolean(8)));
+          reader.GetInt64(5), reader.GetString(6), reader.GetInt64(9), Recorded: null) { Verified = reader.GetFieldValue<long[]>(10) },
+          PositionsOwed: !reader.GetBoolean(7), CarriedOwed: !reader.GetBoolean(8)));
       }
     }
     // The walk's next start: past the last object listed, or the beginning once the listing reached the end.
@@ -681,7 +836,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     foreach (var item in due) {
       IReadOnlyList<ArchiveChunkLine> lines;
       try {
-        lines = await _downloadAsync(item.Stream, item.Row, cancellationToken).ConfigureAwait(false);
+        lines = await _readObjectAsync(item.Stream, item.Row, plan, cancellationToken).ConfigureAwait(false);
       } catch (Exception ex) when (!cancellationToken.IsCancellationRequested) {
         Metrics?.PositionIndexObjectsUnreadable.Add(1);
         LogPositionIndexUnreadable(_logger, item.Row.RelativePath, item.Stream, ex);
@@ -725,13 +880,14 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // this database never wrote there. A count over the walk's partial index, empty once caught up.
   internal async Task<long> CountObjectsToIndexAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+    var configured = _known(await _lookupIdsAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false));
+    if (configured.Length == 0) {
       return 0;
     }
     await using var command = new NpgsqlCommand(
-      $"SELECT count(*) FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND (NOT positions_indexed OR NOT carried_indexed)",
+      $"SELECT count(*) FROM {_prefix}wh_archive_manifest WHERE {_locationFilter(configured, "location_id")} AND (NOT positions_indexed OR NOT carried_indexed)",
       connection);
-    command.Parameters.AddWithValue(location);
+    _addLocationFilter(command, configured);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
@@ -796,46 +952,63 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     if (_deleteAfter is not { } delay) {
       return 0;
     }
-    string databaseId;
+    long?[] ids;
+    string? databaseId = null;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
-      // A database that never wrote to the configured location (a copy not yet repointed) names nothing in it, so a sweep
-      // would delete every object there: it deletes nothing.
-      if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is null) {
-        _refuseSweep(SweepRefusal.UNKNOWN_LOCATION);
-        return 0;
+      ids = await _lookupIdsAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
+      if (_known(ids).Length > 0) {
+        databaseId = await _databaseIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
       }
-      databaseId = await _databaseIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
-    }
-    // One database per container: a container another database owns, or one this database cannot show it owns, holds
-    // objects this database does not name and must not delete.
-    if (await _claimAsync(databaseId, cancellationToken).ConfigureAwait(false) is { } refusal) {
-      _refuseSweep(refusal);
-      return 0;
     }
     var cutoff = _clock.GetUtcNow() - delay;
     var deleted = 0;
+    var swept = false;
+    // #2870: every configured location is swept on its own terms: known to this database, and claimed for it.
+    for (var i = 0; i < _places.Length; i++) {
+      var place = _places[i];
+      // A database that never wrote to a location (a copy not yet repointed) names nothing in it, so a sweep would delete
+      // every object there: it deletes nothing.
+      if (ids[i] is null) {
+        _refuseSweep(place, SweepRefusal.UNKNOWN_LOCATION);
+        continue;
+      }
+      // One database per container: a container another database owns, or one this database cannot show it owns, holds
+      // objects this database does not name and must not delete.
+      if (await _claimAsync(place, databaseId!, cancellationToken).ConfigureAwait(false) is { } refusal) {
+        _refuseSweep(place, refusal);
+        continue;
+      }
+      swept = true;
+      deleted += await _sweepPlaceAsync(place, cutoff, cancellationToken).ConfigureAwait(false);
+    }
+    if (swept) {
+      LogSweep(_logger, deleted, delay);
+    }
+    return deleted;
+  }
+
+  private async Task<int> _sweepPlaceAsync(Place place, DateTimeOffset cutoff, CancellationToken cancellationToken) {
+    var deleted = 0;
     var old = new List<(string Name, Guid Stream)>();
-    await foreach (var item in _objects.ListAsync(cancellationToken).ConfigureAwait(false)) {
+    await foreach (var item in place.Store.ListAsync(cancellationToken).ConfigureAwait(false)) {
       if (IsPastDelay(item.CreatedOn, cutoff) && StreamOf(item.Path) is { } stream) {
         old.Add((item.Path, stream));
       }
       if (old.Count == SweepBatchSize) {
-        deleted += await _deleteOrphansAsync(old, cancellationToken).ConfigureAwait(false);
+        deleted += await _deleteOrphansAsync(place, old, cancellationToken).ConfigureAwait(false);
         old.Clear();
       }
     }
-    deleted += await _deleteOrphansAsync(old, cancellationToken).ConfigureAwait(false);
-    LogSweep(_logger, deleted, delay);
-    return deleted;
+    return deleted + await _deleteOrphansAsync(place, old, cancellationToken).ConfigureAwait(false);
   }
 
   // The most listed objects the sweep checks against the database in one query: a page of a blob listing.
   internal int SweepBatchSize { get; init; } = 5000;
 
-  private async Task<int> _deleteOrphansAsync(List<(string Name, Guid Stream)> old, CancellationToken cancellationToken) {
+  private async Task<int> _deleteOrphansAsync(Place place, List<(string Name, Guid Stream)> old, CancellationToken cancellationToken) {
     var deleted = 0;
     foreach (var (name, stream) in await _unnamedAsync(old, cancellationToken).ConfigureAwait(false)) {
-      if (await _deleteOrphanAsync(name, stream, cancellationToken).ConfigureAwait(false)) {
+      if (await _deleteOrphanAsync(place, name, stream, cancellationToken).ConfigureAwait(false)) {
         deleted++;
       }
     }
@@ -894,7 +1067,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   // One orphan, under its stream's lock and only while still unnamed: a write holds that lock from before its upload until
   // its manifest rows commit. A busy lock, or a name a write took meanwhile, leaves the object for a later sweep.
-  private async Task<bool> _deleteOrphanAsync(string name, Guid streamId, CancellationToken cancellationToken) {
+  private async Task<bool> _deleteOrphanAsync(Place place, string name, Guid streamId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     await using (var claim = new NpgsqlCommand(
@@ -910,7 +1083,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       }
     }
     try {
-      _ = await _objects.DeleteAsync(name, cancellationToken).ConfigureAwait(false);
+      _ = await place.Store.DeleteAsync(name, cancellationToken).ConfigureAwait(false);
     } catch (ArchiveObjectStoreException ex) {
       LogOrphanNotDeleted(_logger, ex, name, streamId);
       return false;
@@ -921,30 +1094,31 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private async Task<int> _drainAsync(Guid? streamId, int maxObjects, CancellationToken cancellationToken) {
     var due = new List<(string RelativePath, Guid StreamId, long Location)>();
-    long? configured = null;
+    long?[] ids = new long?[_places.Length];
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
-      // With Error, only rows of the configured location are deleted: a database that never knew it (a copy, or one not
-      // yet repointed) has nothing to delete here, and every other row stays queued, untouched. With any other handling,
-      // every queued object is deleted from the configured container; Warning and Info log how many were queued elsewhere.
-      long? only = null;
+      // With Error, only rows of the configured locations are deleted, each from its own location (#2870): a database that
+      // never knew them (a copy, or one not yet repointed) has nothing to delete here, and every other row stays queued,
+      // untouched. With any other handling, every queued object is deleted: from its own location when that is configured,
+      // otherwise from the primary location; Warning and Info log how many were queued elsewhere.
+      long[]? only = null;
       if (_onMismatch != ArchiveLocationMismatchHandling.Ignore) {
-        configured = await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
+        ids = await _lookupIdsAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
         if (_onMismatch == ArchiveLocationMismatchHandling.Error) {
-          if (configured is null) {
+          only = _known(ids);
+          if (only.Length == 0) {
             return 0;
           }
-          only = configured;
         }
       }
       await using var command = new NpgsqlCommand(
         $"SELECT relative_path, stream_id, location_id FROM {_prefix}wh_archive_object_deletions " +
-        "WHERE location_id = COALESCE($3, location_id) AND relative_path IS NOT NULL AND next_attempt_at <= NOW() " +
+        "WHERE location_id IS NOT NULL AND ($3::bigint[] IS NULL OR location_id = ANY($3)) AND relative_path IS NOT NULL AND next_attempt_at <= NOW() " +
         "AND ($1::uuid IS NULL OR stream_id = $1) AND ($4::timestamptz IS NULL OR queued_at <= $4) " +
         "ORDER BY next_attempt_at, relative_path LIMIT $2",
         connection);
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)streamId ?? DBNull.Value });
       command.Parameters.AddWithValue(maxObjects);
-      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)only ?? DBNull.Value });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = (object?)only ?? DBNull.Value });
       // #2367: with a deletion delay, only deletions queued at least that long ago are due.
       object dueBefore = _deleteAfter is { } delay ? _clock.GetUtcNow() - delay : DBNull.Value;
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = dueBefore });
@@ -954,12 +1128,13 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       }
     }
     if (_onMismatch is ArchiveLocationMismatchHandling.Warning or ArchiveLocationMismatchHandling.Info
-        && due.Count(d => d.Location != configured) is var elsewhere and > 0) {
+        && due.Count(d => _placeOf(d.Location, ids) is null) is var elsewhere and > 0) {
       LogQueuedElsewhere(_logger, _mismatchLevel, elsewhere, ConfiguredLocation, _onMismatch);
     }
     var deleted = 0;
     foreach (var (relativePath, stream, location) in due) {
-      if (await _deleteQueuedAsync(location, relativePath, stream, cancellationToken).ConfigureAwait(false)) {
+      var place = _placeOf(location, ids) ?? _places[0];
+      if (await _deleteQueuedAsync(place, location, relativePath, stream, cancellationToken).ConfigureAwait(false)) {
         deleted++;
       }
     }
@@ -969,7 +1144,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // One queued object, under its stream's lock: a write that uploads an object of the same name holds that lock until its
   // manifest row (and the dequeue) commit, so a live object is never deleted. A busy lock, or a row a write already took
   // back, leaves the object for a later run without counting an attempt.
-  private async Task<bool> _deleteQueuedAsync(long location, string relativePath, Guid streamId, CancellationToken cancellationToken) {
+  private async Task<bool> _deleteQueuedAsync(Place place, long location, string relativePath, Guid streamId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     await using (var claim = new NpgsqlCommand(
@@ -988,7 +1163,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     string? error = null;
     try {
       // #2367: the provider's one delete, the ordinary one its soft delete covers. An object already gone counts.
-      _ = await _objects.DeleteAsync(relativePath, cancellationToken).ConfigureAwait(false);
+      _ = await place.Store.DeleteAsync(relativePath, cancellationToken).ConfigureAwait(false);
       confirmed = true;
       sql = $"DELETE FROM {_prefix}wh_archive_object_deletions WHERE relative_path = $1 AND location_id = $2";
     } catch (ArchiveObjectStoreException ex) {
@@ -1012,6 +1187,21 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   }
 
   // ── Restoring and deleting ───────────────────────────────────────────────────────────────────────────
+
+  // #2870: the stream's own exclusion, tried (a busy stream is left for a later run), and only while the object is still
+  // listed: a write, a restore, a delete and the deletion queue hold the same key, so a replica copy never lands for an
+  // object being removed and never races the delete of the same name.
+  private async Task<bool> _tryLockListedObjectAsync(
+      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, long firstVersion, CancellationToken cancellationToken) {
+    await using var claim = new NpgsqlCommand(
+      "SELECT pg_try_advisory_xact_lock(hashtext($1)) " +
+      $"AND EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest WHERE stream_id = $2 AND first_version = $3)",
+      connection, transaction);
+    claim.Parameters.AddWithValue(STREAM_LOCK_PREFIX + streamId.ToString("D"));
+    claim.Parameters.AddWithValue(streamId);
+    claim.Parameters.AddWithValue(firstVersion);
+    return (bool)(await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
 
   private static async Task _lockStreamAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, CancellationToken cancellationToken) {
@@ -1105,7 +1295,12 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// </summary>
   private sealed record ManifestRow(
     long FirstVersion, long LastVersion, int EventCount, string? RelativePath, long ByteLength, string Sha256, long? LocationId,
-    ArchiveLocation? Recorded);
+    ArchiveLocation? Recorded) {
+    // #2870: the locations holding a verified copy, and those holding a copy that failed its check (970).
+    public long[] Verified { get; init; } = [];
+
+    public long[] Suspect { get; init; } = [];
+  }
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Archive of stream {StreamId} to object storage (through version {ThroughVersion}; none = the whole stream): {Status}, {EventsArchived} event(s) moved in {Objects} object(s)")]
@@ -1164,4 +1359,48 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Archive location {FromLocationId} repointed by an operator to {Configured}; its records now name location {LocationId}")]
   static partial void LogRepoint(ILogger logger, long fromLocationId, long locationId, string configured);
+
+  // #2870: the replicas' log methods, declared with the type's others.
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Archive replica {Location} registered: {Backfilling} (true: it is filled with every object archived before it was added, and is not read from or counted toward the quorum until it holds them all)")]
+  static partial void LogReplicaRegistered(ILogger logger, ArchiveLocation location, bool backfilling);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive replica {Location} did not take an object of stream {StreamId} while it is backfilling; the archive went ahead, and the repair step copies the object onto it")]
+  static partial void LogReplicaWriteSkipped(ILogger logger, Exception exception, ArchiveLocation location, Guid streamId);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive object '{RelativePath}' of stream {StreamId} could not be read from {From}; reading it from replica {To}. The copy is marked, and the repair step puts it back")]
+  static partial void LogReplicaFallback(ILogger logger, Exception exception, string? relativePath, Guid streamId, ArchiveLocation from, ArchiveLocation to);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Archive replica {Location} is in sync: it holds a verified copy of every object, and is now read from and counted toward the quorum")]
+  static partial void LogReplicaInSync(ILogger logger, ArchiveLocation location);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log method: each figure is its own structured field, so an operator can query them; a parameter object would log as one opaque value.")]
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Archive location {Location}: primary {Primary}, required {Required}, backfilling {Backfilling}, paused {Paused}; {ObjectsDone} object(s) ({BytesDone} bytes) held, {ObjectsRemaining} object(s) ({BytesRemaining} bytes) to copy")]
+  static partial void LogReplicaProgress(ILogger logger, ArchiveLocation location, bool primary, bool required, bool backfilling, bool paused,
+    long objectsDone, long bytesDone, long objectsRemaining, long bytesRemaining);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive object '{RelativePath}' of stream {StreamId} could not be read from {Location} to repair a replica; the copy is marked and another is tried")]
+  static partial void LogRepairSourceFailed(ILogger logger, Exception exception, string? relativePath, Guid streamId, ArchiveLocation location);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive object '{RelativePath}' of stream {StreamId} cannot be copied onto {Location}: no configured location holds a verified copy. It is tried again on a later run")]
+  static partial void LogRepairUnrepairable(ILogger logger, string? relativePath, Guid streamId, ArchiveLocation location);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive location {Location} is unavailable to the repair step; it is tried again on the next run")]
+  static partial void LogReplicaUnavailable(ILogger logger, Exception exception, ArchiveLocation location);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive object '{RelativePath}' of stream {StreamId} in {Location} failed its check; it is replaced with a verified copy")]
+  static partial void LogReplicaRecopied(ILogger logger, string relativePath, Guid streamId, ArchiveLocation location);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Archive location {Location}: filling paused {Paused}")]
+  static partial void LogReplicaPaused(ILogger logger, ArchiveLocation location, bool paused);
 }

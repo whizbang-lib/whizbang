@@ -12,11 +12,11 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #2865: the store keeps one seal pin per origin (migration 948), so a restarted service, or another instance, does not
+/// #2865: the store keeps one seal pin per origin (migration 982), so a restarted service, or another instance, does not
 /// narrow a pinned window again.
 /// </summary>
 /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/948_ANarrowedSealKeepsItsPin.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/982_ANarrowedSealKeepsItsPin.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard5")]
 public class SealPinSqlTests : EFCoreTestBase {

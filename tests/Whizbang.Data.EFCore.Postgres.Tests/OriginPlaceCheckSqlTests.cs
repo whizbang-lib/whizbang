@@ -15,12 +15,12 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #2865 (migration 962): a superseding key's place in a lane is checked against its origin. The origin answers where it
+/// #2865 (migration 990): a superseding key's place in a lane is checked against its origin. The origin answers where it
 /// counts the key in its own lane; the asker asks for the copies it counts at an inherited place not yet confirmed, and
 /// moves a copy counted elsewhere to the origin's place, refolding the sealed epochs of both.
 /// </summary>
 /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/962_AKeysPlaceIsTakenFromItsOrigin.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/990_AKeysPlaceIsTakenFromItsOrigin.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
 public class OriginPlaceCheckSqlTests : EFCoreTestBase {

@@ -995,7 +995,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>#2861: the same stamp, with each key's origin digest of the window, which the ledger keeps as the row's
-  /// window digest when the window is the row's whole window (migration 935, wh_integrity_stamp_repair_window_digests).
+  /// window digest when the window is the row's whole window (migration 973, wh_integrity_stamp_repair_window_digests).
   /// Best-effort, as the stamp.</remarks>
   public Task IntegrityStampRepairWindowDigestsAsync(
       Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
@@ -1029,14 +1029,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.OriginHi).ToArray() ?? DBNull.Value
       });
-      // #2861 (942): each key's deficit in the window, and the comparison's report instant.
+      // #2861 (978): each key's deficit in the window, and the comparison's report instant.
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_deficit_events", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => (object?)o.DeficitEvents ?? DBNull.Value).ToArray() ?? DBNull.Value
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reported_at", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
         Value = (object?)reportedAt ?? DBNull.Value
       });
-      // #2861 (943): this service's digest of the window, per key, so each window the row joins keeps its own state.
+      // #2861 (979): this service's digest of the window, per key, so each window the row joins keeps its own state.
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.LocalLo).ToArray() ?? DBNull.Value
       });
@@ -1446,7 +1446,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // One statement for the comparison's deficits, each row found by its primary key; a row whose missing event is
       // already the recorded one is not rewritten. #2861: the event names what one comparison found missing, so a row
-      // whose window joins several comparisons (a window with no known digest, migration 935) keeps none.
+      // whose window joins several comparisons (a window with no known digest, migration 973) keeps none.
       cmd.CommandText = $"""
         UPDATE {schema}.wh_integrity_ledger l
         SET missing_event_id = m.missing_event_id
@@ -1864,7 +1864,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call to <c>wh_integrity_forget_undecided_within_window</c> (migration 942). Null on any failure
+  /// <remarks>One call to <c>wh_integrity_forget_undecided_within_window</c> (migration 978). Null on any failure
   /// (logged): the caller forgets the keys as before.</remarks>
   public async Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
       Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
@@ -4041,7 +4041,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
-  /// <remarks>One primary-key read of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_seal_pin</c>, migration 948).</remarks>
+  /// <remarks>One primary-key read of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_seal_pin</c>, migration 982).</remarks>
   public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
@@ -4059,7 +4059,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
-  /// <remarks>One upsert of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_record_seal_pin</c>, migration 948).</remarks>
+  /// <remarks>One upsert of <c>wh_integrity_seal_narrowing_pins</c> (<c>wh_integrity_record_seal_pin</c>, migration 982).</remarks>
   public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(pin);
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
@@ -4080,7 +4080,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call to <c>wh_resolve_double_counted_slot</c> (migration 963).</remarks>
+  /// <remarks>One call to <c>wh_resolve_double_counted_slot</c> (migration 991).</remarks>
   [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "One bucket's key (origin, tenant, type, stream), the difference's two lanes, the clock and cancellation.")]
   public Task<bool> IntegrityResolveDoubleCountedSlotAsync(

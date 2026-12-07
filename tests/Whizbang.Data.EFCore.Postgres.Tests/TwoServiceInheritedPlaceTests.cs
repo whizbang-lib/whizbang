@@ -13,7 +13,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// #2865: before rule semantics 4 a reap could hand a superseding key's place to a copy of another lane, so a copy can
 /// sit at a place taken from another lane's positions. The upgrade cannot tell such a place from one inherited within the
 /// lane. Across two services (<see cref="TwoServiceHarness"/>), the audit, repair and maintenance cycle must still bring
-/// the pair to clean: the origin answers where it counts the key (962), and the copy moves there.
+/// the pair to clean: the origin answers where it counts the key (990), and the copy moves there.
 /// </summary>
 /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
 [Category("Integration")]
@@ -49,7 +49,7 @@ public class TwoServiceInheritedPlaceTests : EFCoreTestBase {
     for (var cycle = 0; cycle < 8; cycle++) {
       await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
       await h.AuditAsync(TwoServiceAudit.Streams, TYPE);
-      // The maintenance cycle: its position fill also asks the origin for the places it has not confirmed (962).
+      // The maintenance cycle: its position fill also asks the origin for the places it has not confirmed (990).
       _ = await h.RunConsumerPositionFillAsync();
     }
     var head = await TwoServiceHarness.CountAsync(h.Origin, "SELECT MAX(commit_sequence) FROM wh_event_store");
@@ -62,9 +62,9 @@ public class TwoServiceInheritedPlaceTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #2865: a newer copy of a key a cut carried, stored before migration 961 recorded carried keys, is counted a second
+  /// #2865: a newer copy of a key a cut carried, stored before migration 989 recorded carried keys, is counted a second
   /// time: the lane's digest misses the key's slot (two equal slots cancel) while its count is one more than the origin's.
-  /// The stream-level compare recognizes exactly that and records the carried key (963), and the pair converges to clean.
+  /// The stream-level compare recognizes exactly that and records the carried key (991), and the pair converges to clean.
   /// </summary>
   [Test]
   public async Task ANewerCopyCountedTwiceBeforeCarriedKeysWereRecorded_IsBroughtToCleanByTheAuditAsync() {
@@ -88,7 +88,7 @@ public class TwoServiceInheritedPlaceTests : EFCoreTestBase {
       """);
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours'");
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT close_digest_epochs(NOW(), 0, 1000)");
-    // The consumer archives the copy (its lane's last), carrying the key; then, as before 961, forgets that it did.
+    // The consumer archives the copy (its lane's last), carrying the key; then, as before 989, forgets that it did.
     var version = await TwoServiceHarness.CountAsync(h.Consumer, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", first[0]));
     _ = await TwoServiceHarness.CountAsync(h.Consumer,
       "SELECT COUNT(*) FROM wh_archive_stream(@s, @v, 'test://archive') WHERE archive_status = 'archived'", ("s", stream), ("v", version));
