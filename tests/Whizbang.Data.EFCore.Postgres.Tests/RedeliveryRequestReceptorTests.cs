@@ -366,6 +366,27 @@ public partial class RedeliveryRequestReceptorTests {
     await Assert.That(serializer.Captured.Select(c => c.Payload.OperatorRequested)).IsEquivalentTo([true]);
   }
 
+  /// <summary>
+  /// #2867: every answer selects only events this service wrote (#2032), so every bundle says its writer answered, and a
+  /// receiver counts that claim like a first hop instead of giving the children to their namespace's owner.
+  /// </summary>
+  [Test]
+  public async Task Receptor_MarksEveryBundleAnsweredByItsWriterAsync() {
+    var coordinator = new SelectingCoordinator();
+    var transport = new CaptureTransport();
+    var serializer = new CaptureSerializer();
+    var streamId = TrackedGuid.New().Value;
+    coordinator.Selection = [_evt(streamId, TrackedGuid.New().Value, 1)];
+    await using var sp = _buildProvider(coordinator, transport, serializer, repairMode: IntegrityRepairMode.ReportOnly);
+    var receptor = new RedeliveryRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(_request(streamId) with { OperatorRequested = true });
+
+    await Assert.That(coordinator.Requests[0].AuthoredBy).IsNotNull().Because("precondition: the selection is the writer's own");
+    await Assert.That(serializer.Captured.Select(c => c.Payload.AnsweredByWriter)).IsEquivalentTo([true]);
+  }
+
   [Test]
   public async Task Receptor_WithNoIntegrityOptionsRegistered_DeclinesAsTheReportOnlyDefaultAsync() {
     var coordinator = new SelectingCoordinator();

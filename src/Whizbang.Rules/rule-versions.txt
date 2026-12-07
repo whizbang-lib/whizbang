@@ -20,3 +20,5 @@ sql 1 - 1.0.0 #2352
 sql 2 B 4.0.0 #2588
 floor semantics 2 owner-approved-2026-12-04-#2615-N1
 floor sql 1 owner-approved-2026-12-04-#2615-N1
+semantics 4 D 5.0.0 #2865
+floor semantics 4 owner-approved-2026-12-06-#2865

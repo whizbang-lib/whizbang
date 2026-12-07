@@ -142,7 +142,8 @@ public static class DeadLetterOperatorEndpoints {
       return;
     }
     var svc = http.RequestServices.GetRequiredService<IDeadLetterRecoveryService>();
-    await svc.MarkHoldingAsync(id, http.RequestAborted).ConfigureAwait(false);
+    // #2860: an operator's hold, recorded as one, so nothing automatic makes the row due again.
+    await svc.MarkHeldByOperatorAsync(id, http.RequestAborted).ConfigureAwait(false);
     http.Response.StatusCode = StatusCodes.Status204NoContent;
   }
 

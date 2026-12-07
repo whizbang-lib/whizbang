@@ -72,8 +72,9 @@ public class RuleNegotiationTests {
 
     await Assert.That(current.Max).IsEqualTo(new RuleVersion(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION));
     await Assert.That(current.Min).IsEqualTo(new RuleVersion(RuleSemantics.MIN_VERSION, RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION));
+    // #2865: with the semantics floor at its newest the range is one version, written alone.
     await Assert.That(current.ToString()).IsEqualTo(
-      $"semantics {RuleSemantics.MIN_VERSION}..{RuleSemantics.VERSION}, eligibility SQL {RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION}..{RuleSemantics.ELIGIBILITY_SQL_VERSION}");
+      $"semantics {RuleSemantics.VERSION}, eligibility SQL {RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION}..{RuleSemantics.ELIGIBILITY_SQL_VERSION}");
   }
 
   [Test]

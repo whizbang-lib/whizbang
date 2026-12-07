@@ -1120,11 +1120,14 @@ public partial class IntegrityManifestReceptorTests {
       .Because("a threshold-crossing type deficit escalates to ONE range-bounded bulk backfill");
     await Assert.That(redeliveries[0].StreamIds is null || redeliveries[0].StreamIds!.Count == 0).IsTrue()
       .Because("the bulk ask carries no stream list — the origin's WHERE covers the whole type window");
-    var drillDowns = transport.Published
+    var asks = transport.Published
       .Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest), StringComparison.Ordinal) == true)
+      .Select(p => _deserializeRequest(p.Envelope))
       .ToList();
-    await Assert.That(drillDowns).IsEmpty()
+    await Assert.That(asks.Where(r => r.Level == ManifestLevel.Streams)).IsEmpty()
       .Because("an escalated type leaves the drill-down list — drilling beside the bulk ask double-ships the window");
+    await Assert.That(asks.Single().NarrowingUntil).IsEqualTo(5000L)
+      .Because("#2865: the only ask narrows the window toward its first unproven position, so a prefix can still seal");
   }
 
   /// <summary>
@@ -1185,6 +1188,8 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the exhausted lane stays denied — that part of the contract stands");
     var drillDowns = transport.Published
       .Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest), StringComparison.Ordinal) == true)
+      .Select(p => _deserializeRequest(p.Envelope))
+      .Where(r => r.Level == ManifestLevel.Streams)
       .ToList();
     await Assert.That(drillDowns.Count).IsEqualTo(1)
       .Because("a lane denied by EXHAUSTION (not in-flight) must fall back to the per-stream " +
@@ -1800,6 +1805,37 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count()).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// #2865: one event above the origin is offered to the store as a key possibly counted twice (991), with the two folds'
+  /// difference. When the store does not recognize it, it is a local extra as before: alarmed, never repaired; when it
+  /// does, the bucket is healed with nothing reported.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task ManifestReceptor_OneEventAboveTheOrigin_IsOfferedAsAKeyCountedTwice_AndReportedOnlyWhenItIsNotAsync(bool recognized) {
+    var coordinator = new AuditCoordinator { ResolvesDoubleCountedSlot = recognized };
+    var stream = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [_digest(stream, 99, 98, 3)];   // 3 held, origin claims 2
+    var transport = new CaptureTransport();
+    var dispatcher = new CaptureDispatcher();
+    var tracker = new IntegrityGapTracker();
+    var sp = _provider(coordinator, transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = true },
+      dispatcher, tracker: tracker);
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UnixEpoch, "origin.requests");
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]));
+
+    await Assert.That(coordinator.DoubleCountedSlotsOffered).IsEquivalentTo([(stream, 11L ^ 99L, 21L ^ 98L)])
+      .Because("the store is handed the bucket and exactly the difference of the two folds");
+    await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count()).IsEqualTo(recognized ? 0 : 1)
+      .Because(recognized ? "a key counted twice and now counted once is no divergence" : "otherwise it is a local extra, as before");
+    await Assert.That(transport.Published).IsEmpty();
+  }
+
   [Test]
   public async Task ManifestReceptor_WindowedManifest_RangeBoundsTheRepairAsync() {
     // #80-C range-bounded backfill: a deficit found while comparing a WINDOW is a deficit IN THAT
@@ -2022,7 +2058,7 @@ public partial class IntegrityManifestReceptorTests {
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor) _consumer(
       long seal, IReadOnlyList<StreamDigest> local, bool originTopicKnown = true, bool withTracker = true,
       bool withInstanceProvider = true, Whizbang.Core.Routing.RoutingOptions? routing = null,
-      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null) {
+      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null, TimeProvider? clock = null) {
     var coordinator = new AuditCoordinator {
       Seal = seal,
       WindowedTypeResult = new WindowedDigestResult { Digests = local, ComputedThrough = 1_100 },
@@ -2033,7 +2069,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     }
     var sp = _provider(coordinator, transport, options, tracker: withTracker ? tracker : null, routing: routing,
-      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
+      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider, clock: clock);
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor);
@@ -2092,10 +2128,13 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("a window that did not verify is never sealed; the next audit starts again from it");
-    var next = _requests(transport).Single(r => r.Level == ManifestLevel.Types);
+    var next = _requests(transport).Single(r => r.Level == ManifestLevel.Types && r.NarrowingUntil is null);
     await Assert.That(next.SinceSequence).IsEqualTo(1_100L)
       .Because("the history behind a stuck difference is still compared in the same audit");
     await Assert.That(next.WindowNumber).IsEqualTo(2);
+    var narrowed = _requests(transport).Single(r => r.NarrowingUntil is not null);
+    await Assert.That((narrowed.SinceSequence, narrowed.UntilSequence)).IsEqualTo((100L, (long?)600L))
+      .Because("#2865: the stuck window's first half is asked for on its own, so its proven prefix can seal");
   }
 
   [Test]
@@ -2195,7 +2234,9 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("zero origin buckets against local events in the window verifies nothing");
-    await Assert.That(_requests(transport).Single().SinceSequence).IsEqualTo(1_100L);
+    await Assert.That(_requests(transport).Single(r => r.NarrowingUntil is null).SinceSequence).IsEqualTo(1_100L);
+    await Assert.That(_requests(transport).Single(r => r.NarrowingUntil is not null).UntilSequence).IsEqualTo(600L)
+      .Because("#2865: the part of the window below what this service holds may still be proven");
   }
 
   [Test]
@@ -3158,8 +3199,11 @@ public partial class IntegrityManifestReceptorTests {
       StreamIntegrityOptions? options = null, CaptureDispatcher? dispatcher = null,
       IntegrityGapTracker? tracker = null, IIntegrityRepairLedger? ledger = null,
       Whizbang.Core.Routing.RoutingOptions? routing = null, IConsumerRegistry? consumers = null,
-      StreamIntegrityMetrics? metrics = null, bool withInstanceProvider = true) {
+      StreamIntegrityMetrics? metrics = null, bool withInstanceProvider = true, TimeProvider? clock = null) {
     var services = new ServiceCollection();
+    if (clock is not null) {
+      services.AddSingleton(clock);
+    }
     if (metrics is not null) {
       services.AddSingleton(metrics);
     }
@@ -3239,6 +3283,17 @@ public partial class IntegrityManifestReceptorTests {
         long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
       StampedWindows.Add((originServiceId, keys, windowFrom, windowUntil));
       return Task.CompletedTask;
+    }
+
+    public List<IReadOnlyList<IntegrityReportObservation>> StampedDigests { get; } = [];
+    public List<DateTimeOffset?> StampedReportedAt { get; } = [];
+
+    public Task IntegrityStampRepairWindowDigestsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+        long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
+      StampedDigests.Add(observations);
+      StampedReportedAt.Add(reportedAt);
+      return IntegrityStampRepairWindowsAsync(originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
     }
     public IReadOnlyList<StreamDigest> OwnDigests { get; set; } = [];
     public IReadOnlyList<IntegrityDomainClaim> Claims { get; set; } = [];
@@ -3336,6 +3391,30 @@ public partial class IntegrityManifestReceptorTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#2865: whether the store recognizes a key counted twice, and the buckets it was offered.</summary>
+    public bool ResolvesDoubleCountedSlot { get; set; }
+    public List<(Guid Stream, long Lo, long Hi)> DoubleCountedSlotsOffered { get; } = [];
+
+    public Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+        Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      DoubleCountedSlotsOffered.Add((streamId, slotLo, slotHi));
+      return Task.FromResult(ResolvesDoubleCountedSlot);
+    }
+
+    /// <summary>#2865: the pin narrowing left, and each pin recorded, in order.</summary>
+    public IntegritySealPin? SealPin { get; set; }
+    public List<IntegritySealPin> SealPinsRecorded { get; } = [];
+
+    public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+      Task.FromResult(SealPin);
+
+    public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
+      SealPinsRecorded.Add(pin);
+      SealPin = pin;
+      return Task.CompletedTask;
+    }
+
     /// <summary>#2668: the floor of the lowest discrepancy repair gave up on, and the repair budgets it was asked with.</summary>
     public long? UnresolvedFloor { get; set; }
     public List<int> UnresolvedFloorBudgets { get; } = [];
@@ -3387,6 +3466,16 @@ public partial class IntegrityManifestReceptorTests {
     }
 
     /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
+    public List<(Guid Origin, long Since, long Through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys)> UndecidedForgets { get; } = [];
+    public IReadOnlyList<double>? UndecidedForgetAges { get; set; }
+
+    public Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
+        Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+        CancellationToken cancellationToken = default) {
+      UndecidedForgets.Add((originServiceId, since, through, keys));
+      return Task.FromResult(UndecidedForgetAges);
+    }
+
     public List<IntegrityRecheckWindowProof> RecheckProofs { get; } = [];
     public IntegrityRecheckWindowOutcome? RecheckProofOutcome { get; set; }
 

@@ -17,6 +17,10 @@
 <!-- #2752 (2026-12-02, pre-1.0 break under the owner's standing rule): IMaintenanceStep.RunAsync takes the
      MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
      old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
+<!-- #2867 (2026-12-05, pre-1.0 break under the owner's standing rule): a redelivery child's origin is decided per child,
+     because a held child's stored first hop wins over the namespace's owner, so MisattributedOrigin.ForBundle returns a
+     lookup by child id and wire type (and takes the held children's first-hop origins), and CompositeInboxFanout.TryExpand
+     takes that lookup. Upgrade note in changelog.d/2867.md. -->
 <!-- #2850 (2026-12-06, pre-1.0 break under the owner's standing rule): EnvelopeSerializer and
      JsonLifecycleMessageDeserializer take the ProtectedPayloadLeases that resolve a protected payload's subject keys, as
      an optional second constructor parameter, so the one-parameter constructors are gone. Source compatible; a rebuild
@@ -1008,6 +1012,34 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.JsonLifecycleMessageDeserializer.#ctor(System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.MisattributedOrigin.ForBundle(System.Guid,Whizbang.Core.Messaging.IntegrityDomainOwnership,System.Collections.Generic.IReadOnlyCollection{System.String})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.MisattributedOrigin.ForBundle(System.Guid,Whizbang.Core.Messaging.IntegrityDomainOwnership,System.Collections.Generic.IReadOnlyCollection{System.String})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.CompositeInboxFanout.TryExpand(Whizbang.Core.Minting.ICompositeEvent,Whizbang.Core.Observability.IMessageEnvelope,System.IServiceProvider,System.Collections.Generic.IEnumerable{Whizbang.Core.IMessage},System.Func{System.String,System.Boolean},System.Func{System.String,System.Nullable{System.Guid}})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.CompositeInboxFanout.TryExpand(Whizbang.Core.Minting.ICompositeEvent,Whizbang.Core.Observability.IMessageEnvelope,System.IServiceProvider,System.Collections.Generic.IEnumerable{Whizbang.Core.IMessage},System.Func{System.String,System.Boolean},System.Func{System.String,System.Nullable{System.Guid}})</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

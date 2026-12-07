@@ -31,6 +31,15 @@ public sealed record RequestOriginPositions : ICommand, IControlPlaneMessage {
 
   /// <summary>This request's id, echoed on its answer so a log line ties the two.</summary>
   public Guid? RequestId { get; init; }
+
+  /// <summary>
+  /// #2868: the asker's own rendering of the asked events' types, assembly version included, as its build renders them.
+  /// Before #2266 a composite child's id hashed that rendering, so an origin on another build of the contract assembly
+  /// recomputes the asker's id for a child with it. Null from an asker that predates the field or has no catalog; an
+  /// origin that predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  public IReadOnlyList<string>? TypeRenderings { get; init; }
 }
 
 /// <summary>One event's position at its origin (#2544).</summary>
@@ -53,6 +62,14 @@ public sealed record OriginPosition(Guid EventId, long CommitSequence) {
   /// <summary>#2588: the stream the origin stores the event in; null from an older origin.</summary>
   /// <docs>resilience/integrity-exclusions#where-the-origin-holds-it</docs>
   public Guid? StreamId { get; init; }
+
+  /// <summary>
+  /// #2865: for a superseding event, the place the origin counts its key at in its own lane (its first copy's place, or
+  /// the place a cut carried it at). An asker whose copy counts the key at another place moves it there. Null for any
+  /// other event, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  public long? SlotPlace { get; init; }
 }
 
 /// <summary>
@@ -138,14 +155,37 @@ public sealed class OriginPositionFillOptions {
   public long CatchUpBacklog { get; set; } = 10_000;
 
   /// <summary>
-  /// Requests one catching-up cycle sends (<c>...:OriginPositionFill:CatchUpMaxBatchesPerCycle</c>, default 40, #2817).
-  /// Each request is still <see cref="BatchSize"/> events, so each answer's fill stays as small as a normal one; only the
-  /// number per cycle grows. Never fewer than <see cref="MaxBatchesPerCycle"/>; set it to that value to turn catching up
+  /// The most requests one catching-up cycle sends (<c>...:OriginPositionFill:CatchUpMaxBatchesPerCycle</c>, default 400,
+  /// #2817, #2862). A catching-up cycle sends what drains the whole backlog within <see cref="CatchUpTarget"/>, at most this
+  /// many. Each request is still <see cref="BatchSize"/> events, so each answer's fill stays as small as a normal one; only
+  /// the number per cycle grows. Never fewer than <see cref="MaxBatchesPerCycle"/>; set it to that value to turn catching up
   /// off. At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#catching-up-a-large-backlog</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AnOriginsBacklogAtTheCatchUpMark_TakesTheCatchUpBudget_AndNeverLessThanTheBaseAsync</tests>
-  public int CatchUpMaxBatchesPerCycle { get; set; } = 40;
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Step_ACatchingUpCycle_SendsWhatDrainsTheBacklogWithinTheTarget_BetweenTheBaseAndTheCapAsync</tests>
+  public int CatchUpMaxBatchesPerCycle { get; set; } = 400;
+
+  /// <summary>
+  /// The time a catching-up backlog is sized to drain in (<c>...:OriginPositionFill:CatchUpTarget</c>, default 2 hours,
+  /// #2862). A catching-up cycle sends the requests that ask about the whole backlog, every origin's, within this many
+  /// maintenance intervals, between <see cref="MaxBatchesPerCycle"/> and <see cref="CatchUpMaxBatchesPerCycle"/>. The
+  /// origin answers each request in milliseconds; the answers are filled on the idle-gated integrity drain, so the hot path
+  /// is not slowed. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#catching-up-a-large-backlog</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Step_ACatchingUpCycle_SendsWhatDrainsTheBacklogWithinTheTarget_BetweenTheBaseAndTheCapAsync</tests>
+  public TimeSpan CatchUpTarget { get; set; } = TimeSpan.FromHours(2);
+
+  /// <summary>
+  /// The most held rows one request's batch reads (<c>...:OriginPositionFill:MaxRowsReadPerBatch</c>, default 2,000, #2862).
+  /// A batch asks only about events an integrity digest counts and not answered unknown within
+  /// <see cref="UnknownRecheckAfter"/>; it reads past the other rows, up to this many, so they never spend a request. Never
+  /// fewer than <see cref="BatchSize"/>. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Ask_ReadsPastRowsItDoesNotAsk_UpToItsReadBound_SoABatchIsNotSpentOnThemAsync</tests>
+  public int MaxRowsReadPerBatch { get; set; } = 2_000;
 }
 
 /// <summary>

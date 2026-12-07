@@ -114,6 +114,26 @@ public static class CompositeChildIdentity {
   internal static Guid ForChild(Guid compositeMessageId, int ordinal, string wireTypeName, out int fingerprint) =>
     _derive(compositeMessageId, ordinal, wireTypeName, out fingerprint);
 
+  /// <summary>
+  /// The id a composite's child was derived under before #2266 (#2868): the same layout and hash, over the type name exactly
+  /// as the deriving path rendered it, with no normalization. A receiver's typed expansion hashed its own assembly-qualified
+  /// name (<see cref="LegacyCompositeChildIds.LegacyTypeName"/>), version included, so an origin that recomputes it can
+  /// place a child the receiver holds under that id.
+  /// </summary>
+  /// <param name="compositeMessageId">The composite's message id.</param>
+  /// <param name="ordinal">The child's position in the composite.</param>
+  /// <param name="legacyTypeName">The type name as the pre-#2266 path rendered it.</param>
+  /// <returns>The pre-#2266 child id.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:LegacyForChild_HashesTheNameAsWritten_InTheOneLayoutAsync</tests>
+  internal static Guid LegacyForChild(Guid compositeMessageId, int ordinal, string legacyTypeName) {
+    var canonical = string.Concat(
+      PREFIX, "\n",
+      compositeMessageId.ToString("N"), "\n",
+      ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture), "\n",
+      legacyTypeName);
+    return DerivedIdentity.FromCanonical(compositeMessageId, ordinal, canonical);
+  }
+
   private static Guid _derive(Guid compositeMessageId, int ordinal, string childTypeName) =>
     _derive(compositeMessageId, ordinal, childTypeName, out _);
 

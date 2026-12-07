@@ -50,7 +50,10 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) {
       var covered = new Dictionary<string, string>(StringComparer.Ordinal);
       if (eventTypes?.Select(RuleTypeName.Of).Contains(SHARED_NAME) != false) {
-        covered[SHARED_NAME] = new TypeRules(SHARED_NAME).Hash(semanticsVersion);
+        // A version this release dropped (#2865) is hashed by that release, in its own form; any text stands in for it.
+        covered[SHARED_NAME] = semanticsVersion < RuleSemantics.MIN_VERSION
+          ? $"dropped-form-{semanticsVersion}"
+          : new TypeRules(SHARED_NAME).Hash(semanticsVersion);
       }
       return new RuleSet(semanticsVersion, Supported.EligibilitySql.Max, covered);
     }
@@ -145,6 +148,45 @@ public class TwoServiceRuleNegotiationTests : EFCoreTestBase {
     await Assert.That(await h.ConsumerHoldsAsync(ids[1])).IsTrue().Because("the next ask is stamped under the learned version");
     await Assert.That(h.Tally().Restored).IsEqualTo(1);
     await _assertAgreedUnderAsync(h, new RuleVersion(semantics, sql));
+  }
+
+  /// <summary>
+  /// #2865 (owner decision 2026-12-06): rule semantics 4 counts a superseding key in each lane, a class D step, so
+  /// versions 2 and 3 are dropped and this release compares under 4 only. A peer on a release that runs only version 3
+  /// shares no version with it: the pair pauses with the guard's log line (the two services share no rules version, and
+  /// the peer upgrades), nothing is compared, reported, repaired or redelivered, and no row of either store moves. Once
+  /// the peer runs version 4 the pair resumes on its own and compares.
+  /// </summary>
+  [Test]
+  public async Task APeerOnADroppedVersion_PausesThePairCleanly_AndItResumesOnceThePeerRunsTheFloorAsync() {
+    var consumerRules = _olderRelease(3, RuleSemantics.ELIGIBILITY_SQL_VERSION);
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [],
+      originRules: _thisRelease(), consumerRules: consumerRules);
+    var ids = await h.EmitAsync(
+      new TwoServiceEmit((Guid)TrackedGuid.New(), SHARED, 0, null, PAYLOAD),
+      new TwoServiceEmit((Guid)TrackedGuid.New(), SHARED, 0, null, PAYLOAD));
+    await h.DeliverAsync([ids[0]]);
+    var consumerRows = await TwoServiceHarness.CountAsync(h.Consumer, "SELECT COUNT(*) FROM wh_event_store");
+
+    await _auditBothLevelsAsync(h);
+
+    await Assert.That(h.Tally()).IsEqualTo(new TwoServiceTally(0, 0, 0, 0))
+      .Because("a paused pair compares nothing: no false deficit, no report, no repair, no redelivery");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT COUNT(*) FROM wh_event_store")).IsEqualTo(consumerRows);
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT COUNT(*) FROM wh_integrity_ledger")).IsEqualTo(0L);
+    await Assert.That(await h.SealAsync()).IsEqualTo(0L).Because("nothing was compared, so nothing was sealed");
+    var paused = h.OriginGuard.GetPairs().Single(p => p.Peer == TwoServiceHarness.CONSUMER_NAME);
+    await Assert.That(paused.Verdict.Reason).IsEqualTo(RulePairHaltReason.NoSharedVersion)
+      .Because("the guard pauses the pair and logs that the two share no rules version");
+    await Assert.That(paused.HaltedSince.HasValue).IsTrue();
+
+    consumerRules.Supported = RuleVersionSupport.Current;
+    await _auditBothLevelsAsync(h);
+    await _auditBothLevelsAsync(h);
+
+    await Assert.That(await h.ConsumerHoldsAsync(ids[1])).IsTrue()
+      .Because("once both run version 4 the pair resumes and compares, and the real loss is repaired");
+    await _assertAgreedUnderAsync(h, RuleVersionSupport.Current.Max);
   }
 
   private static StreamIntegrityOptions _workerAudit() => new() {

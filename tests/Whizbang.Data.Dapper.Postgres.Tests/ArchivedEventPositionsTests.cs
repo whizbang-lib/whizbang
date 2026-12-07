@@ -522,4 +522,92 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
     await Assert.That(new StreamIntegrityOptions().ArchivedPositionIndex.BatchSize).IsEqualTo(ArchivedPositionIndexStep.BATCH_SIZE)
       .Because("the step's documented default and the option's default are one number");
   }
+
+  /// <summary>
+  /// #2863: an origin whose maintenance step is still reading back objects archived before the archive kept positions
+  /// cannot yet tell an event it archived from one it never wrote. Answering unknown then makes the asker record the event
+  /// as one the origin cannot place, count it toward its resolution and ask it only once a day; answering "not placed
+  /// yet" makes it ask again on its next lap, once the read-back has reached the object. Once every object of its
+  /// location is read back, an event it holds nowhere is unknown again.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_WhileObjectsAwaitTheirPositions_AnEventNotFoundIsNotPlacedYet_NotUnknownAsync() {
+    var (stream, ids) = await _seedAsync(3);
+    var never = Guid.CreateVersion7();
+    var coordinator = _coordinator(_objects());
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    var store = new OriginPositionStore(_database());
+    IReadOnlyList<Guid> asked = [.. ids, never];
+
+    var whileReading = await store.PositionsOfAsync(asked, coordinator, CancellationToken.None);
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsTrue();
+    _ = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+    var afterReading = (await store.PositionsOfAsync(asked, coordinator, CancellationToken.None)).ToDictionary(l => l.EventId);
+
+    await Assert.That(whileReading.Select(l => l.State).Distinct()).IsEquivalentTo(["unstamped"])
+      .Because("until the read-back has reached every object, an event found nowhere may still be in one of them");
+    await Assert.That((await _askAsync([never])).Single().State).IsEqualTo("unknown")
+      .Because("without the archive store the lookup cannot know, and answers as before");
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsFalse();
+    await Assert.That(ids.Select(id => afterReading[id].State).Distinct()).IsEquivalentTo(["archived"]);
+    await Assert.That(afterReading[never].State).IsEqualTo("unknown")
+      .Because("once every object is read back, an event held nowhere is one this origin never wrote");
+  }
+
+  [Test]
+  public async Task HasObjectsAwaitingPositions_IsFalse_ForADatabaseThatNeverWroteToTheLocationAsync() {
+    var coordinator = _coordinator(_objects("never-written"));
+
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsFalse()
+      .Because("the read-back reads only the configured location, so nothing there can be awaited");
+    await Assert.That(async () => await new OriginPositionStore(_database()).PositionsOfAsync(null!, coordinator, CancellationToken.None))
+      .Throws<ArgumentNullException>();
+  }
+
+  /// <summary>
+  /// #2863 with #2868: an origin still reading back old objects answers an event it finds nowhere not placed yet, but an
+  /// asked id that is a composite child's pre-#2266 id is found: the origin recomputes it from its own copy of the child
+  /// first, and only what is still unplaced after that is answered not placed yet. Applied the other way round, the child
+  /// would be answered not placed yet on every lap until the read-back finished, though the origin holds its position.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_WhileObjectsAwaitTheirPositions_ALegacyChildIdIsStillPlaced_AndOnlyAnEventFoundNowhereWaitsAsync() {
+    var (stream, _) = await _seedAsync(2);
+    var coordinator = _coordinator(_objects());
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await _asIfArchivedBeforeTheIndexAsync(stream);
+    const string stored = "System.String, System.Private.CoreLib";
+#pragma warning disable RS0030 // the versioned name is exactly what the pre-#2266 receiver hashed
+    var versioned = typeof(string).AssemblyQualifiedName!;
+#pragma warning restore RS0030
+    var composite = Guid.CreateVersion7();
+    var copy = CompositeChildIdentity.ForChild(composite, 0, stored);
+    var childStream = Guid.CreateVersion7();
+    await using (var connection = await _openAsync()) {
+      await connection.ExecuteAsync("""
+        INSERT INTO wh_event_store
+          (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, created_at)
+        VALUES (@copy, @childStream, @childStream, 'Thing', @stored, jsonb_build_object('t', 'tenant-a'), 1,
+          nextval('wh_commit_seq'), NOW() - INTERVAL '1 hour');
+        INSERT INTO wh_event_body (event_id, event_data, metadata)
+        VALUES (@copy, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('ca', @composite::text))));
+        UPDATE wh_legacy_child_id_boundary SET written_before = NOW();
+        """, new { copy, childStream, stored, composite });
+    }
+    var asked = CompositeChildIdentity.LegacyForChild(composite, 0, versioned);
+    var never = Guid.CreateVersion7();
+
+    var answer = (await new OriginPositionStore(_database())
+      .PositionsOfAsync([asked, never], catalog: null, askerRenderings: [versioned], archive: coordinator, CancellationToken.None))
+      .ToDictionary(l => l.EventId);
+
+    await Assert.That(await coordinator.HasObjectsAwaitingPositionsAsync(CancellationToken.None)).IsTrue()
+      .Because("precondition: the read-back has not reached every object");
+    await Assert.That(answer[asked].State).IsEqualTo("positioned")
+      .Because("the origin holds the child under its own id, so the legacy id is placed, read-back or not");
+    await Assert.That(answer[asked].CommitSequence).IsEqualTo((await _sequencesAsync(childStream))[copy]);
+    await Assert.That(answer[never].State).IsEqualTo("unstamped")
+      .Because("an event found nowhere, by either id, may still be in an object not read back yet");
+  }
 }

@@ -704,6 +704,60 @@ public class WorkCoordinatorDefaultsTests {
     await task;
   }
 
+  /// <summary>
+  /// #2861: an engine that keeps no window digest stamps the observations' keys as it always did, through its own
+  /// stamp, so a ledger that cannot record the digest still records the window.
+  /// </summary>
+  [Test]
+  public async Task IntegrityStampRepairWindowDigestsAsync_WithoutProviderSupport_StampsTheKeysAsync() {
+    var coordinator = new StampRecordingCoordinator();
+    var origin = Guid.NewGuid();
+    var first = new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Ns.Placed, Contracts", Guid.NewGuid());
+    var second = new IntegrityRepairLedger.DivergenceKey(origin, null, "Ns.Placed, Contracts", Guid.NewGuid());
+
+    await ((IWorkCoordinator)coordinator).IntegrityStampRepairWindowDigestsAsync(
+      origin, [new IntegrityReportObservation(first, 1, 2, 0, 0, true), new IntegrityReportObservation(second, 3, 4, 0, 0, true)],
+      100, 300);
+
+    await Assert.That(coordinator.Stamps).Count().IsEqualTo(1);
+    await Assert.That(coordinator.Stamps[0].Origin).IsEqualTo(origin);
+    await Assert.That(coordinator.Stamps[0].Keys).IsEquivalentTo([first, second]);
+    await Assert.That((coordinator.Stamps[0].From, coordinator.Stamps[0].Until)).IsEqualTo((100L, 300L));
+  }
+
+  [Test]
+  public async Task IntegrityForgetUndecidedWithinWindowAsync_WithoutProviderSupport_AnswersUnsupportedAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var result = await coordinator.IntegrityForgetUndecidedWithinWindowAsync(Guid.Empty, 0, 10, []);
+
+    await Assert.That(result).IsNull().Because("null tells the comparison to forget the keys as it did before");
+  }
+
+  [Test]
+  public async Task IntegrityStampRepairWindowDigestsAsync_WithoutObservations_ThrowsAsync() {
+    IWorkCoordinator coordinator = new StampRecordingCoordinator();
+
+    await Assert.That(() => coordinator.IntegrityStampRepairWindowDigestsAsync(Guid.Empty, null!, 0, 0))
+      .Throws<ArgumentNullException>();
+  }
+
+  private sealed class StampRecordingCoordinator : IWorkCoordinator {
+    public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, long From, long Until)> Stamps { get; } = [];
+    public Task IntegrityStampRepairWindowsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long windowFrom, long windowUntil,
+        CancellationToken cancellationToken = default) {
+      Stamps.Add((originServiceId, keys, windowFrom, windowUntil));
+      return Task.CompletedTask;
+    }
+    public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    public Task<PerspectiveCursorInfo?> GetPerspectiveCursorAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+  }
+
   [Test]
   public async Task IntegrityProbeRepairBacklogAsync_WithoutProviderSupport_AnswersUnsupportedAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
@@ -1066,6 +1120,26 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(floor).IsNull()
       .Because("an engine without a repair ledger names no gap, so the seal stays where a window that did not match left it");
+  }
+
+  [Test]
+  public async Task IntegrityResolveDoubleCountedSlot_WithoutProviderSupport_ChangesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var resolved = await coordinator.IntegrityResolveDoubleCountedSlotAsync(Guid.Empty, null, "T", Guid.Empty, 1, 2, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(resolved).IsFalse().Because("an engine without a store recognizes nothing, and the bucket is reported as before");
+  }
+
+  [Test]
+  public async Task IntegritySealPin_WithoutProviderSupport_KeepsNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await coordinator.IntegrityRecordSealPinAsync(Guid.Empty, new IntegritySealPin(5, 1, 2, 3, 0, 0, 0, DateTimeOffset.UnixEpoch));
+    var pin = await coordinator.IntegrityGetSealPinAsync(Guid.Empty);
+
+    await Assert.That(pin).IsNull()
+      .Because("an engine that keeps no pin narrows a window that did not match from the seal on every audit, as before");
   }
 
   [Test]

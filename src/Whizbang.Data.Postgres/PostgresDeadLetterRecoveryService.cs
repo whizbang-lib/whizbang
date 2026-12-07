@@ -293,6 +293,12 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     => _execAsync($"SELECT {_fn("mark_dead_letter_holding")}(@id)", deadLetterId, ct);
 
   /// <inheritdoc />
+  /// <remarks>Records the hold as an operator's (<c>held_by_operator</c>, #2860), which the restore step's revival never overrides.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync</tests>
+  public Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default)
+    => _execAsync($"SELECT {_fn("mark_dead_letter_held_by_operator")}(@id)", deadLetterId, ct);
+
+  /// <inheritdoc />
   public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default)
     => _execAsync($"SELECT {_fn("mark_dead_letter_permanently_failed")}(@id)", deadLetterId, ct);
 

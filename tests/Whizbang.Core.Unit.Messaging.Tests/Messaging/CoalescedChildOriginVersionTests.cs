@@ -82,7 +82,7 @@ public class CoalescedChildOriginVersionTests {
     composite.InnerTypeNames[1] = OWNED_ELSEWHERE;
 
     var result = CompositeInboxFanout.TryExpand(composite, _delivery(composite.StreamId), _provider(),
-      ownerOf: type => type == OWNED_ELSEWHERE ? Guid.Parse("0193a1b2-0000-7000-8000-0000000000ff") : null);
+      ownerOf: (_, type) => type == OWNED_ELSEWHERE ? Guid.Parse("0193a1b2-0000-7000-8000-0000000000ff") : null);
 
     await Assert.That(result.Children.Select(c => c.SourceStreamVersion).ToList())
       .IsEquivalentTo(new long?[] { 4, null }, TUnit.Assertions.Enums.CollectionOrdering.Matching)

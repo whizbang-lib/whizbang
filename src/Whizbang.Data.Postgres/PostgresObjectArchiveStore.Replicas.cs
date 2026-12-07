@@ -81,18 +81,6 @@ public sealed partial class PostgresObjectArchiveStore {
     return index < 0 ? null : _places[index];
   }
 
-  // A filter on one configured location id, or on any of several: one location keeps the equality it always had.
-  private static string _locationFilter(long[] configured, string column) =>
-    configured.Length == 1 ? $"{column} = $1" : $"{column} = ANY($1)";
-
-  private static void _addLocationFilter(NpgsqlCommand command, long[] configured) {
-    if (configured.Length == 1) {
-      command.Parameters.AddWithValue(configured[0]);
-    } else {
-      command.Parameters.AddWithValue(configured);
-    }
-  }
-
   // Every place registered (the primary only looked up, as before) with its state. A write holds the rows it reads FOR
   // SHARE until it commits, so a backfill cannot be finished while a write that skipped the replica is in flight.
   private async Task<PlaceStates> _registeredStatesAsync(

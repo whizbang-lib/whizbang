@@ -47,24 +47,41 @@ public static class MisattributedOrigin {
   }
 
   /// <summary>
-  /// A lookup for the children of one redelivery bundle: each wire type's true owner when it is not
-  /// <paramref name="bundleOrigin"/>, or null when the child's origin stands. Null itself when the map knows no owner at
-  /// all, so the caller does no per-child work.
+  /// A lookup for the children of one redelivery bundle, by child id and wire type: the origin a child is stored under when
+  /// it is not <paramref name="bundleOrigin"/>, or null when the bundle's origin stands. Null itself when the map knows no
+  /// owner at all, so the caller does no per-child work.
   /// </summary>
+  /// <remarks>
+  /// #2867: the first hop wins. A child this receiver already holds under a first hop that names a known origin
+  /// (<paramref name="firstHopOrigins"/>) was written by that origin: when it is the bundle's origin the bundle's origin
+  /// stands, otherwise that origin is the answer. The owner of the child's namespace (<see cref="TrueOwner"/>) decides only
+  /// for a child with no such first hop. A child the bundle brings for the first time carries only the bundle's lineage
+  /// hop, which names the service that answered, so it has no first-hop evidence of its writer.
+  /// </remarks>
   /// <param name="bundleOrigin">The origin the bundle names.</param>
   /// <param name="ownership">This receiver's ownership map.</param>
   /// <param name="localOwnedDomains">This service's own owned domains.</param>
+  /// <param name="firstHopOrigins">Per held child id, the known origin its stored first hop names; null when none was read.</param>
   /// <returns>The lookup, or null when no owner is known.</returns>
   /// <exception cref="ArgumentNullException">Thrown when <paramref name="ownership"/> or
   /// <paramref name="localOwnedDomains"/> is null.</exception>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MisattributedOriginTests.cs:ForBundle_WithNoKnownOwner_IsNullAsync</tests>
-  public static Func<string, Guid?>? ForBundle(
-      Guid bundleOrigin, IntegrityDomainOwnership ownership, IReadOnlyCollection<string> localOwnedDomains) {
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MisattributedOriginTests.cs:ForBundle_AHeldChildsFirstHopOrigin_WinsOverTheNamespacesOwnerAsync</tests>
+  public static Func<Guid, string, Guid?>? ForBundle(
+      Guid bundleOrigin, IntegrityDomainOwnership ownership, IReadOnlyCollection<string> localOwnedDomains,
+      IReadOnlyDictionary<Guid, Guid>? firstHopOrigins = null) {
     ArgumentNullException.ThrowIfNull(ownership);
     ArgumentNullException.ThrowIfNull(localOwnedDomains);
     if (ownership.GetOwners().Count == 0) {
       return null;
     }
-    return wireType => TrueOwner(wireType, bundleOrigin, ownership, localOwnedDomains);
+    var firstHops = firstHopOrigins ?? new Dictionary<Guid, Guid>();
+    return (childId, wireType) => {
+      if (!firstHops.TryGetValue(childId, out var writer)) {
+        return TrueOwner(wireType, bundleOrigin, ownership, localOwnedDomains);
+      }
+      return writer == bundleOrigin ? null : writer;
+    };
   }
 }

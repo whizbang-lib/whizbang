@@ -55,17 +55,15 @@ public sealed record TypeRules(string TypeName) {
 
   /// <summary>
   /// The rules as one canonical line in the form of a rule-semantics version (#2615), so a pair that negotiates an older
-  /// version compares the text that version's releases hash. Each form is frozen: version 2 is the text releases before
-  /// #2329 wrote, without <c>retired=</c>; the current version is <see cref="Canonical()"/>.
+  /// version compares the text that version's releases hash. Each form is frozen. With the floor at version 4 (#2865,
+  /// versions 2 and 3 dropped with the owner's approval) the only form this release supports is the current one,
+  /// <see cref="Canonical()"/>; a dropped version's form is kept in the history of this file.
   /// </summary>
   /// <param name="semanticsVersion">A supported rule-semantics version.</param>
-  /// <returns>The canonical text, or null when the rules cannot be written in that form (a retired type, before #2329).</returns>
+  /// <returns>The canonical text.</returns>
   /// <exception cref="ArgumentOutOfRangeException">The version is not one this release supports.</exception>
-  public string? Canonical(int semanticsVersion) => semanticsVersion switch {
+  public string Canonical(int semanticsVersion) => semanticsVersion switch {
     RuleSemantics.VERSION => Canonical(),
-    2 => Retired ? null : string.Create(CultureInfo.InvariantCulture,
-      $"type={TypeName};ephemeral={Ephemeral};superseding={Superseding};group={SupersedingGroup};key={SupersedingKey};"
-      + $"terminal={Terminal};end_of_life={EndOfLife};digest_exempt={DigestExempt}"),
     _ => throw new ArgumentOutOfRangeException(nameof(semanticsVersion), semanticsVersion,
       "Not a rule-semantics version this release supports."),
   };
@@ -74,14 +72,9 @@ public sealed record TypeRules(string TypeName) {
   /// <returns>The hash.</returns>
   public string Hash() => RuleHashing.Short(Canonical());
 
-  /// <summary>
-  /// The rules' hash in the form of a rule-semantics version (#2615). Rules that version cannot write (a retired type,
-  /// before #2329) hash a marker no declared type's text can equal, so a peer on that version that still declares the
-  /// type reports it as differing, and two sides that both retired it agree.
-  /// </summary>
+  /// <summary>The rules' hash in the form of a rule-semantics version (#2615): of <see cref="Canonical(int)"/>.</summary>
   /// <param name="semanticsVersion">A supported rule-semantics version.</param>
   /// <returns>The hash.</returns>
-  public string Hash(int semanticsVersion) =>
-    RuleHashing.Short(Canonical(semanticsVersion)
-      ?? string.Create(CultureInfo.InvariantCulture, $"type={TypeName};no_form={semanticsVersion}"));
+  /// <exception cref="ArgumentOutOfRangeException">The version is not one this release supports.</exception>
+  public string Hash(int semanticsVersion) => RuleHashing.Short(Canonical(semanticsVersion));
 }

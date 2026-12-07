@@ -129,22 +129,26 @@ public class CatalogRuleFingerprintSourceTests {
     await Assert.That(rules[_placed]).IsEqualTo(new TypeRules(_placed));
   }
 
-  /// <summary>#2615: the source supports this release's versions and hashes each in that version's form.</summary>
+  /// <summary>
+  /// #2615: the source supports this release's versions and hashes each in that version's form. #2865: with the floor at
+  /// rule semantics 4 the only form is the newest; a dropped version is rejected.
+  /// </summary>
   [Test]
-  public async Task For_AnOlderSemanticsVersion_HashesInThatVersionsForm_AndRejectsAnUnsupportedOneAsync() {
+  public async Task For_ASupportedSemanticsVersion_HashesInItsForm_AndRejectsAnUnsupportedOneAsync() {
     var source = new CatalogRuleFingerprintSource(new Catalog(_event(typeof(Placed))),
       Options.Create(new StreamLifecycleOptions()), _noneRetired);
 
-    var v2 = source.RulesFor(null, 2);
-    var again = source.RulesFor([_placed], 2);
+    var floor = source.RulesFor(null, RuleSemantics.MIN_VERSION);
+    var again = source.RulesFor([_placed], RuleSemantics.MIN_VERSION);
 
     await Assert.That(source.Supported).IsEqualTo(RuleVersionSupport.Current);
-    await Assert.That(v2.SemanticsVersion).IsEqualTo(2);
-    await Assert.That(v2.EligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
-    await Assert.That(v2.TypeHashes[_placed]).IsEqualTo(new TypeRules(_placed).Hash(2));
-    await Assert.That(again.TypeHashes[_placed]).IsEqualTo(v2.TypeHashes[_placed]).Because("a form is computed once and reused");
+    await Assert.That(floor.SemanticsVersion).IsEqualTo(RuleSemantics.MIN_VERSION);
+    await Assert.That(floor.EligibilitySqlVersion).IsEqualTo(RuleSemantics.ELIGIBILITY_SQL_VERSION);
+    await Assert.That(floor.TypeHashes[_placed]).IsEqualTo(new TypeRules(_placed).Hash(RuleSemantics.MIN_VERSION));
+    await Assert.That(again.TypeHashes[_placed]).IsEqualTo(floor.TypeHashes[_placed]).Because("a form is computed once and reused");
     await Assert.That(source.RulesFor(null).TypeHashes[_placed]).IsEqualTo(new TypeRules(_placed).Hash())
       .Because("without a version the source reads its newest");
+    await Assert.That(() => source.RulesFor(null, 3)).Throws<ArgumentOutOfRangeException>().Because("version 3 was dropped (#2865)");
     await Assert.That(() => source.RulesFor(null, RuleSemantics.MIN_VERSION - 1)).Throws<ArgumentOutOfRangeException>();
     await Assert.That(() => source.RulesFor(null, RuleSemantics.VERSION + 1)).Throws<ArgumentOutOfRangeException>();
     await Assert.That(() => RuleFingerprintSourceExtensions.RulesFor(null!, null)).Throws<ArgumentNullException>();

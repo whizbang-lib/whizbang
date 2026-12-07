@@ -14,6 +14,12 @@
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>
     <!-- Don't capture test output so Console.WriteLine appears in terminal -->
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
+    <!-- Every method is compiled once, fully optimized, on its first call. With tiered compilation on, a method's
+         promotion (call counting, on-stack replacement, the optimized recompile) does runtime work on the thread that
+         calls it, at a moment no test chooses; WhizbangIdDocumentFormTests measures the bytes one thread allocates
+         reading the stored form, and that work was counted against the read (5 of 18 runs under CPU load, 0 of 18
+         with tiering off). The test asserts this setting holds. -->
+    <TieredCompilation>false</TieredCompilation>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
   </PropertyGroup>

@@ -2705,6 +2705,51 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #2861: <see cref="IntegrityStampRepairWindowsAsync"/> for the observations a comparison recorded, with each key's
+  /// origin digest of the compared window. A durable ledger keeps, on each row, a window covering every window its bucket
+  /// diverged in, and records the digest when the compared window is the row's whole window, so a gap that has since
+  /// closed can be proven over that window before repair gives up on it. The default stamps the keys alone.
+  /// </summary>
+  /// <param name="originServiceId">The origin the observations belong to.</param>
+  /// <param name="observations">The deficit observations the comparison recorded, with the origin's digest of the window.</param>
+  /// <param name="windowFrom">The compared window's first origin commit sequence (inclusive).</param>
+  /// <param name="windowUntil">The compared window's end (exclusive).</param>
+  /// <param name="reportedAt">The instant the comparison reported the observations at (the report batch's now), so a
+  /// row this comparison recorded takes the window while a row a whole-history comparison recorded earlier keeps its
+  /// whole history; null when the caller does not say, and every row with no window takes it.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_AWindowedRowWhoseGapAlreadyClosed_IsHealedNotMarkedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityStampRepairWindowDigestsAsync_WithoutProviderSupport_StampsTheKeysAsync</tests>
+  Task IntegrityStampRepairWindowDigestsAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+    long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(observations);
+    return IntegrityStampRepairWindowsAsync(
+      originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
+  }
+
+  /// <summary>
+  /// #2861: forgets the ledger rows of <paramref name="keys"/> that a windowed comparison could not decide (the window
+  /// cannot confirm a deficit), but only a row whose whole window lies inside [<paramref name="since"/>,
+  /// <paramref name="through"/>): a row with a gap in another window, or one recorded over the whole history, is about
+  /// more than this window says. Answers each forgotten row's age in seconds. Null = unsupported or failed; the caller
+  /// then forgets the keys as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the keys belong to.</param>
+  /// <param name="since">The window's first origin commit sequence (inclusive).</param>
+  /// <param name="through">The window's end (exclusive).</param>
+  /// <param name="keys">The buckets the window could not decide.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.FollowUps.cs:ForgetUndecided_RemovesOnlyARowRecordedInsideTheWindow_AndCountsItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityForgetUndecidedWithinWindowAsync_WithoutProviderSupport_AnswersUnsupportedAsync</tests>
+  Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
+    Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
   /// Reads what the paced repair drain's admission check needs in one round trip: the drain's
   /// backlog (per-stream deficit rows, every origin, counted up to <paramref name="backlogCap"/> so
   /// the read stays bounded) and, for each of <paramref name="keys"/>, whether the ledger already
@@ -3118,6 +3163,18 @@ public interface IWorkCoordinator {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityDomainClaimsSqlTests.cs:Record_StoresTheOwnersClaims_KeyedWithoutCaseAsync</tests>
   Task<IReadOnlyList<IntegrityDomainClaim>> GetIntegrityDomainClaimsAsync(CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<IntegrityDomainClaim>>([]);
+
+  /// <summary>
+  /// Of <paramref name="eventIds"/>, each event this store holds whose stored first hop names a known origin, with that
+  /// origin (#2867): the evidence the redelivery receive path weighs before the owner of a child's namespace.
+  /// </summary>
+  /// <param name="eventIds">The events to look up.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Each held event's first-hop origin; empty when none, or when the store keeps no origins.</returns>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:FirstHopOrigins_ThroughTheCoordinator_AnswerTheHeldEventsAsync</tests>
+  Task<IReadOnlyDictionary<Guid, Guid>> GetFirstHopOriginsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(new Dictionary<Guid, Guid>());
 
   /// <summary>
   /// Which of <paramref name="eventIds"/> the handled ledger records as handled here, and when the ledger's coverage
@@ -3661,6 +3718,54 @@ public interface IWorkCoordinator {
   Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
     Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) =>
     Task.FromResult<long?>(null);
+
+  /// <summary>
+  /// #2865: the pin narrowing last left for the origin (<see cref="IntegritySealPin"/>), or null when none is kept. Default
+  /// null (no store): every audit narrows a window that did not match from the seal again.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The pin, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs</tests>
+  Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegritySealPin?>(null);
+
+  /// <summary>
+  /// #2865: keeps the pin narrowing left for the origin, one per origin, the later replacing the earlier. Default: keeps
+  /// nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="pin">The pin.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs</tests>
+  Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #2865: a stream bucket of the origin's lane counts one event more than the origin's and differs from it by exactly
+  /// <paramref name="slotLo"/> and <paramref name="slotHi"/>: when the bucket carries something and a copy this service
+  /// counts in it is exactly that slot, the key was counted twice (its carried copy and a newer one stored before carried
+  /// keys were recorded); it is recorded carried and counted once. Default false (no store): nothing changes.
+  /// </summary>
+  /// <param name="originServiceId">The origin, which is the bucket's lane.</param>
+  /// <param name="tenantScope">The bucket's tenant scope.</param>
+  /// <param name="eventType">The bucket's type.</param>
+  /// <param name="streamId">The bucket's stream.</param>
+  /// <param name="slotLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="slotHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether the key was recognized and counted once.</returns>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoubleCountedSlotSqlTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bucket's key (origin, tenant, type, stream), the difference's two lanes, the clock and cancellation.")]
+  Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+    Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
 
   /// <summary>
   /// #2699: forgets every type-lane ledger row (the empty stream) of the origin that a type-level comparison proved

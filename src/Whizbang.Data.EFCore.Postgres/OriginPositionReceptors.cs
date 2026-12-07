@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core;
+using Whizbang.Core.Archival;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -18,8 +19,10 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <summary>
 /// The ORIGIN's side of filling missing origin positions (#2544): answers a received <see cref="RequestOriginPositions"/>
 /// with this service's commit sequence for each asked event it wrote (from its store, or its archive table when the
-/// store no longer holds it), the events it holds but has not stamped yet, and the events it cannot place. Published to
-/// the asker's address, targeted at the asker, like a manifest answer.
+/// store no longer holds it), the events it holds but has not stamped yet, and the events it cannot place. While its object
+/// archive is still reading back the positions of objects written before the archive kept them, an event it finds nowhere
+/// is answered not stamped yet rather than unknown, so the asker asks again on its next lap (#2863). Published to the
+/// asker's address, targeted at the asker, like a manifest answer.
 /// </summary>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillE2ETests.cs</tests>
@@ -41,7 +44,14 @@ public sealed partial class RequestOriginPositionsReceptor(
       return;
     }
     var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
-    var lookups = await new OriginPositionStore(database).PositionsOfAsync(message.EventIds, cancellationToken).ConfigureAwait(false);
+    // #2868: the catalog renders a stored type name the way a pre-#2266 receiver hashed it, and the asker's own renderings
+    // cover a receiver on another build of the contract assembly, so a child the receiver holds under that id is placed too.
+    // #2863: while the object archive still reads back positions it archived before it kept them, an event found nowhere
+    // is answered not placed yet rather than unknown.
+    var lookups = await new OriginPositionStore(database)
+      .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), message.TypeRenderings,
+        services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
+      .ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
     var answer = new OriginPositionsAnswer {
@@ -53,6 +63,8 @@ public sealed partial class RequestOriginPositionsReceptor(
         .Select(l => new OriginPosition(l.EventId, l.CommitSequence!.Value) {
           // #2588: the bucket it is counted in, for an asker that excluded it.
           TenantScope = l.TenantScope, EventType = l.EventType, StreamId = l.StreamId,
+          // #2865: where it counts a superseding event's key in its own lane.
+          SlotPlace = l.SlotPlace,
         })],
       NotYetStamped = [.. lookups.Where(l => l.State == "unstamped").Select(l => l.EventId)],
       Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
@@ -119,6 +131,19 @@ public sealed partial class OriginPositionsAnswerReceptor(
     var store = new OriginPositionStore(database);
     message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
+    if (message.Unknown.Count > 0) {
+      var returned = await store.ReturnDisownedAsync(message.OriginServiceId, message.Unknown, cancellationToken).ConfigureAwait(false);
+      if (returned.Count > 0) {
+        LogDisownedReturned(logger, returned.Count, message.OriginServiceName, message.OriginServiceId);
+      }
+    }
+    // #2865: the places the origin counts superseding keys at; a copy counted elsewhere here moves there.
+    List<(Guid EventId, long Place)> places = [.. message.Positions.Where(p => p.SlotPlace is not null).Select(p => (p.EventId, p.SlotPlace!.Value))];
+    if (places.Count > 0) {
+      var moved = await store.ApplyPlacesAsync(message.OriginServiceId, places, now, cancellationToken).ConfigureAwait(false);
+      LogPlacesApplied(logger, moved, places.Count, message.OriginServiceName, message.OriginServiceId);
+    }
     var metrics = services.GetService<StreamIntegrityMetrics>();
     if (metrics is not null) {
       var origin = new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString());
@@ -131,8 +156,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     if (result.FirstSkippedRewind is { } first) {
       LogRewindsSkipped(logger, result.RewindsSkipped, first.PerspectiveName, first.StreamId, first.TriggerEventId);
     }
+    // #2862: an unknown answer the fill did not record was recorded before: the origin answered it unknown again.
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
-      message.NotYetStamped.Count, result.UnknownRecorded, result.StreamsReordered, result.PerspectivesRewound);
+      message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
+      result.StreamsReordered, result.PerspectivesRewound);
   }
 
   /// <summary>
@@ -167,6 +194,11 @@ public sealed partial class OriginPositionsAnswerReceptor(
     return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
   }
 
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "{Count} event(s) '{OriginServiceName}' ({OriginServiceId}) answered unknown went to the known origin their first " +
+              "hop names, the service that wrote or answered them, which is asked for their position next (#2867)")]
+  static partial void LogDisownedReturned(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
     Message = "{Count} event(s) received from '{OriginServiceName}' ({OriginServiceId}) were answered unknown by it {Answers} " +
               "times and their stream holds no copy of theirs from it: their windows stay undecided until an operator " +
@@ -182,16 +214,22 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Justification = "A generated structured log message: each value is its own searchable property.")]
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Filled {Filled} of {Answered} origin position(s) answered by '{OriginServiceName}' ({OriginServiceId}); " +
-              "{NotYet} not stamped there yet (asked again next lap), {Unknown} unknown there (not asked again); " +
-              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544)")]
+              "{NotYet} not stamped there yet (asked again next lap), {Unknown} newly unknown there, {Repeated} answered " +
+              "unknown again (each asked again only after the recheck interval); " +
+              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544, #2862)")]
   static partial void LogFilled(ILogger logger, int filled, int answered, string? originServiceName, Guid originServiceId,
-    int notYet, int unknown, int reordered, int rewound);
+    int notYet, int unknown, int repeated, int reordered, int rewound);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Skipped {Count} rewind(s) the filled positions asked for: no event at or after the changed version that the " +
               "perspective reads still has a body (reaped past its retention), so nothing can be replayed and the cursor " +
               "stays where it is (first: perspective {PerspectiveName}, stream {StreamId}, from event {TriggerEventId}) (#2591)")]
   static partial void LogRewindsSkipped(ILogger logger, int count, string perspectiveName, Guid streamId, Guid triggerEventId);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Information,
+    Message = "Moved {Moved} of {Answered} superseding key(s) to the place '{OriginServiceName}' ({OriginServiceId}) counts " +
+              "them at; the sealed epochs of both places were refolded (#2865)")]
+  static partial void LogPlacesApplied(ILogger logger, int moved, int answered, string? originServiceName, Guid originServiceId);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Information,
     Message = "The answer from '{OriginServiceName}' ({OriginServiceId}) named {Count} event(s) excluded from integrity: their " +

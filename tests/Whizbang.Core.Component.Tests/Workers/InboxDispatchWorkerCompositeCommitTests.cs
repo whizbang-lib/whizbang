@@ -125,6 +125,14 @@ public class InboxDispatchWorkerCompositeCommitTests {
     public Task<IReadOnlyList<IntegrityDomainClaim>> GetIntegrityDomainClaimsAsync(CancellationToken cancellationToken = default) =>
       ClaimsFailWith is { } failure ? Task.FromException<IReadOnlyList<IntegrityDomainClaim>>(failure) : Task.FromResult(Claims);
 
+    /// <summary>#2867: the known origin each held event's first hop names; empty unless a test sets it.</summary>
+    public IReadOnlyDictionary<Guid, Guid> FirstHops { get; set; } = new Dictionary<Guid, Guid>();
+    public ConcurrentQueue<IReadOnlyList<Guid>> FirstHopsAsked { get; } = new();
+    public Task<IReadOnlyDictionary<Guid, Guid>> GetFirstHopOriginsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      FirstHopsAsked.Enqueue(eventIds);
+      return Task.FromResult(FirstHops);
+    }
+
     /// <summary>#2273: the handled ledger this store answers with; null keeps the interface default (no ledger).</summary>
     public HandledLedgerAnswer? Ledger { get; set; }
     public Exception? LedgerFailWith { get; set; }
@@ -585,6 +593,80 @@ public class InboxDispatchWorkerCompositeCommitTests {
     var integrityMeter = h.MeterFactory.CreatedMeters.Single(m => m.Name == StreamIntegrityMetrics.METER_NAME);
     await Assert.That(ProbeMeterReader.ReadTotal(integrityMeter, "whizbang.stream_integrity.redelivered_children_reattributed")).IsEqualTo(1)
       .Because("each corrected child is counted");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>
+  /// #2867: a child this consumer already holds, whose stored first hop names the bundle's own origin (a known origin),
+  /// was written by that origin: the namespace's owner does not take it, it keeps the carried sequence, and its held copy
+  /// is reconciled under the bundle's origin, so the position the writer carries reaches it.
+  /// </summary>
+  [Test]
+  public async Task Redelivery_AHeldChildWhoseFirstHopNamesTheBundlesOrigin_KeepsIt_AndIsReconciledAsync() {
+    var writer = (Guid)TrackedGuid.New();
+    var owner = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    using var h = _harness(_redelivery(writer, eventId), integrityOptions: _autoRepair);
+    h.Coordinator.Claims = [new IntegrityDomainClaim { Domain = "contracts", OwnerServiceId = owner, OwnerServiceName = "orders-service" }];
+    h.Coordinator.FirstHops = new Dictionary<Guid, Guid> { [eventId] = writer };
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+    var (reconciledOrigin, reconciledIds) = await h.Coordinator.Reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var child = commit.NewInboxMessages!.Single();
+    await Assert.That(child.SourceServiceId).IsEqualTo(writer)
+      .Because("its first hop names the writer, a known origin, so the namespace's owner is only the fallback");
+    await Assert.That(reconciledOrigin).IsEqualTo(writer);
+    await Assert.That(reconciledIds).IsEquivalentTo([eventId]);
+    await Assert.That(h.Coordinator.FirstHopsAsked.Single()).IsEquivalentTo([eventId])
+      .Because("the bundle's children are looked up once");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>
+  /// #2867: a bundle its writer answered about its own events (every answer since #2032 says so) names the child's writer
+  /// as surely as a first hop does. Its children keep the bundle's origin and carried sequence whatever service owns their
+  /// namespace, are stored marked AnsweredByWriter, so the correction counts their first hop, and are reconciled.
+  /// </summary>
+  [Test]
+  public async Task Redelivery_AWritersOwnAnswer_KeepsItsOriginForEveryChild_MarkedAsync() {
+    var writer = (Guid)TrackedGuid.New();
+    var owner = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    var bundle = _redelivery(writer, eventId);
+    using var h = _harness(new RedeliveryComposite {
+      StreamId = bundle.StreamId,
+      OriginServiceId = writer,
+      InnerEventIds = bundle.InnerEventIds,
+      InnerTypeNames = bundle.InnerTypeNames,
+      InnerPayloads = bundle.InnerPayloads,
+      InnerStreamIds = bundle.InnerStreamIds,
+      InnerCommitSequences = bundle.InnerCommitSequences,
+      AnsweredByWriter = true,
+    }, integrityOptions: _autoRepair);
+    h.Coordinator.Claims = [new IntegrityDomainClaim { Domain = "contracts", OwnerServiceId = owner, OwnerServiceName = "orders-service" }];
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+    var (reconciledOrigin, _) = await h.Coordinator.Reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var child = commit.NewInboxMessages!.Single();
+    await Assert.That(child.SourceServiceId).IsEqualTo(writer)
+      .Because("the answering origin wrote the child, so the namespace's owner is not asked");
+    await Assert.That(child.SourceCommitSequence).IsEqualTo(1L).Because("the carried sequence is the writer's own position");
+    await Assert.That((child.Flags & EventFlags.AnsweredByWriter) != 0).IsTrue()
+      .Because("the stored row keeps the writer's claim, which the correction then counts");
+    await Assert.That(reconciledOrigin).IsEqualTo(writer);
+    await Assert.That(h.Coordinator.FirstHopsAsked).IsEmpty().Because("a writer's answer needs no other evidence");
 
     await cts.CancelAsync();
     await h.Worker.StopAsync(CancellationToken.None);

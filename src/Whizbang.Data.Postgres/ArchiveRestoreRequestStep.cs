@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.Postgres;
@@ -41,6 +42,14 @@ namespace Whizbang.Data.Postgres;
 /// appends are held for review, instead of a restore that something archives again before they can land.
 /// </para>
 /// <para>
+/// Before it claims, each cycle also makes due again, with a fresh budget, up to <see cref="REVIVE_BATCH_SIZE"/> waiting
+/// appends an earlier version held for review because a recovery budget spent before their restore ran out
+/// (<c>wh_revive_restored_awaiting_dead_letters</c>, #2860): their stream is restored and open (by the stream ledger's
+/// restore time, so a restore request rolled off under its retention does not stop it), they were not tried since, an
+/// operator did not hold them, and the loop guard's limit has not been reached, so they land after an upgrade with no
+/// operator step. A restore of this version starts the budget of each dead letter it makes due itself.
+/// </para>
+/// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. It resolves the
 /// database connection (<see cref="PostgresArchiveConnection"/>) and the <see cref="IArchiveStore"/> from the provider
 /// each run is handed, as the other maintenance steps do, so building the step (enumerating the maintenance steps) needs
@@ -55,6 +64,10 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs:Step_MovesTheHeldWrite_RestoresItsStream_AndTheRecoveryServiceRedrivesItIntoTheStreamAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AStreamRestoredItsLimitOfTimesForTheSameWaitingAppend_IsHeldForReview_NotRestoredAgainAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:WithNoLifecycleOptionsRegistered_TheLimitIsThreeRestoresAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendHeldBecauseItsBudgetWasSpentBeforeItsRestore_IsDueAgainOnTheNextCycle_AndLandsAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:OnlyAWaitingAppendHeldByABudgetSpentBeforeItsRestore_IsDueAgain_OnceAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:WithTheHostsRecoveryOptions_TheBudgetTheWorkerAppliesDecidesWhatIsHeldByTheBudgetAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendWhoseRestoreRequestRolledOff_IsStillRevived_FromItsStreamsRestoreAsync</tests>
 public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// <summary>
   /// The most requests one cycle restores. A restore copies a whole stream back, so a burst of requests drains over a few
@@ -68,6 +81,12 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// drains over a few cycles; each moved write's stream joins the restore requests this step claims.
   /// </summary>
   public const int REQUEUE_BATCH_SIZE = 100;
+
+  /// <summary>
+  /// The most held waiting appends one cycle makes due again (#2860): those an earlier version held for review because a
+  /// budget spent before their restore ran out. Bounded, so a backlog after an upgrade drains over a few cycles.
+  /// </summary>
+  public const int REVIVE_BATCH_SIZE = 100;
 
   private readonly TimeProvider _timeProvider;
   private readonly ILogger _logger;
@@ -125,6 +144,11 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
       ?? StreamLifecycleOptions.DEFAULT_MAX_RESTORES_FOR_WAITING_APPENDS;
     foreach (var (streamId, restores) in await _holdLoopingAsync(database, limit, cancellationToken).ConfigureAwait(false)) {
       LogHeldLooping(_logger, streamId, restores);
+    }
+    // #2860: a waiting append held only because a budget spent before its restore ran out is due again, once.
+    var revived = await _reviveAsync(database, _awaitingRestoreBudget(services), limit, cancellationToken).ConfigureAwait(false);
+    if (revived > 0) {
+      LogRevived(_logger, revived);
     }
     foreach (var streamId in await _claimAsync(database, cancellationToken).ConfigureAwait(false)) {
       string? failure;
@@ -188,6 +212,26 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     return held;
   }
 
+  // The AwaitingRestore budget the recovery worker applies: the host's rule for the reason, or its Unknown rule when it
+  // gives the reason none, as DefaultDeadLetterRecoveryPolicy reads it.
+  private static int _awaitingRestoreBudget(IServiceProvider services) {
+    var recovery = services.GetService<IOptions<DeadLetterRecoveryOptions>>()?.Value ?? new DeadLetterRecoveryOptions();
+    return recovery.PolicyByReason.TryGetValue(MessageFailureReason.AwaitingRestore, out var rule)
+      ? rule.MaxRecoveryAttempts
+      : recovery.PolicyByReason[MessageFailureReason.Unknown].MaxRecoveryAttempts;
+  }
+
+  private async Task<int> _reviveAsync(PostgresArchiveConnection database, int budget, int limit, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT {_prefix(database)}wh_revive_restored_awaiting_dead_letters($1, $2, $3, $4)", connection);
+    command.Parameters.AddWithValue(REVIVE_BATCH_SIZE);
+    command.Parameters.AddWithValue(budget);
+    command.Parameters.AddWithValue(limit);
+    command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
+    return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
   private async Task<bool> _failAsync(PostgresArchiveConnection database, Guid streamId, string error, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT {_prefix(database)}wh_fail_archive_restore_request($1, $2, $3)", connection);
@@ -204,6 +248,10 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Restore request for archived stream {StreamId} held for review: it was restored {Restores} times for the same waiting appends, and each time they were refused again before they landed (AppendToArchived AutoRestore). Find why the stream is archived again before its waiting appends replay, then restore it and retry them")]
   static partial void LogHeldLooping(ILogger logger, Guid streamId, int restores);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Made {Count} waiting write(s) due again with a fresh recovery budget: their stream was restored and is open, and they were held only because attempts spent before the restore ran out")]
+  static partial void LogRevived(ILogger logger, int count);
 
   [LoggerMessage(Level = LogLevel.Information, Message = "Restored archived stream {StreamId} for its queued restore request; its awaiting dead letters are due for recovery")]
   static partial void LogRestored(ILogger logger, Guid streamId);

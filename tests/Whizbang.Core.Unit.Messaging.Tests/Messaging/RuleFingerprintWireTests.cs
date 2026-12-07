@@ -138,12 +138,12 @@ public class RuleFingerprintWireTests {
   [Test]
   public async Task ToStamp_OfAFormThatDoesNotLineUpWithTheTypes_LeavesItOutAsync() {
     var wire = RuleFingerprint.From(_rules) with {
-      Forms = [new RuleHashForm { SemanticsVersion = 2, Hashes = ["only-one"] }, new RuleHashForm { SemanticsVersion = 4, Hashes = ["a4", "b4"] }],
+      Forms = [new RuleHashForm { SemanticsVersion = 2, Hashes = ["only-one"] }, new RuleHashForm { SemanticsVersion = 5, Hashes = ["a4", "b4"] }],
     };
 
     var stamp = wire.ToStamp();
 
     await Assert.That(stamp.HashesIn(2)).IsNull();
-    await Assert.That(stamp.HashesIn(4)!["Contracts.B"]).IsEqualTo("b4");
+    await Assert.That(stamp.HashesIn(5)!["Contracts.B"]).IsEqualTo("b4");
   }
 }
