@@ -17,9 +17,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// information. The answer stores the redelivered events and stamps the row answered; until the bucket is compared again
 /// the row stays open, so the re-check claims a row answered and not re-checked since before any other, whatever its
 /// report's age and however recently it was last re-checked before the answer. Once re-checked after the answer it waits
-/// like any other row.
+/// like any other row, unless that re-check's answer is never compared: then it is asked again once the answer wait has
+/// passed while its answer is younger than the threshold (#2903).
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/404_AnsweredRowsAreRecheckedFirst.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/996_AnAnswerNeverComparedIsAskedAgain.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
 /// <docs>resilience/stream-integrity#idle-ledger-recheck</docs>
 [Category("Integration")]
@@ -30,6 +32,8 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
   private static readonly DateTimeOffset _t0 = new(2026, 11, 1, 12, 0, 0, TimeSpan.Zero);
   private static readonly TimeSpan _cooldown = TimeSpan.FromMinutes(60);
   private static readonly TimeSpan _threshold = TimeSpan.FromMinutes(120);
+  private static readonly TimeSpan _answerWait = TimeSpan.FromMinutes(10);
+  private static readonly IntegrityGivenUpRearm _rearm = new(8, TimeSpan.FromDays(3650), TimeSpan.FromDays(3650));
   private readonly List<WorkCoordinationDbContext> _contexts = [];
 
   [Test]
@@ -71,7 +75,53 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Claim_AnAnsweredRowReCheckedSinceItsAnswer_WaitsLikeAnyOtherRowAsync() {
+  public async Task Claim_AnAnsweredRowAskedSinceItsAnswer_WaitsTheAnswerWait_ThenIsAskedAgainWithNoComparisonInBetweenAsync() {
+    // #2903: the claim stamps the row when the ask is sent, not when its answer is compared. An answer that is never
+    // compared (refused by the compare gate or the pair guard, dropped by the generation guard, never sent by a silent
+    // origin, lost to a restart) leaves the row answered, and the row is asked again once the answer wait has passed.
+    var coordinator = _coordinator();
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var now = _t0.AddDays(1);
+    var answered = await _reportAsync(coordinator, conn, origin, now.AddMinutes(-30));
+    await _answerAsync(coordinator, conn, answered, now.AddMinutes(-5));
+
+    var first = await _claimAsync(coordinator, origin, now, 10);
+    var justBefore = await _claimAsync(coordinator, origin, now + _answerWait - TimeSpan.FromSeconds(1), 10);
+    var atTheWait = await _claimAsync(coordinator, origin, now + _answerWait, 10);
+
+    await Assert.That(first.Select(c => c.StreamId).ToList()).IsEquivalentTo([answered.StreamId]);
+    await Assert.That(justBefore).IsEmpty()
+      .Because("the ask just sent may still be answered: a row asked about again every tick would flood its origin");
+    await Assert.That(atTheWait.Select(c => c.StreamId).ToList()).IsEquivalentTo([answered.StreamId])
+      .Because("no comparison judged the answer, so the row is still answered and is asked again once the wait has passed");
+  }
+
+  [Test]
+  public async Task Claim_AnAnsweredRowWhoseReAskIsAnswered_IsHealed_AndNotClaimedAgainAsync() {
+    // #2903: the answer to the second ask is compared, the bucket matches, and the row is removed as healed.
+    var coordinator = _coordinator();
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var now = _t0.AddDays(1);
+    var answered = await _reportAsync(coordinator, conn, origin, now.AddMinutes(-30));
+    await _answerAsync(coordinator, conn, answered, now.AddMinutes(-5));
+    _ = await _claimAsync(coordinator, origin, now, 10);
+    var reAsked = await _claimAsync(coordinator, origin, now + _answerWait, 10);
+
+    var healed = await coordinator.IntegrityMarkHealedBatchAsync(origin, [answered]);
+    var later = await _claimAsync(coordinator, origin, now + _answerWait + _answerWait, 10);
+
+    await Assert.That(reAsked).Count().IsEqualTo(1).Because("precondition: the row was asked again");
+    await Assert.That(healed).IsTrue();
+    await Assert.That(await _rowCountAsync(conn, answered.StreamId)).IsEqualTo(0L);
+    await Assert.That(later).IsEmpty();
+  }
+
+  [Test]
+  public async Task Claim_AnAnsweredRowAComparisonJudged_IsNotAskedAgainAfterTheAnswerWaitAsync() {
+    // #2903: a judged answer deletes the row, moves its window, or clears answered_at; a comparison that still finds the
+    // bucket divergent reports it again, and the row then waits like any other reported row.
     var coordinator = _coordinator();
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;
@@ -80,10 +130,51 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
     await _answerAsync(coordinator, conn, answered, now.AddMinutes(-5));
     _ = await _claimAsync(coordinator, origin, now, 10);
 
-    var soon = await _claimAsync(coordinator, origin, now.AddMinutes(10), 10);
+    await _reportAgainAsync(coordinator, answered, now.AddMinutes(1));
+    var afterTheWait = await _claimAsync(coordinator, origin, now + _answerWait, 10);
 
-    await Assert.That(soon).IsEmpty()
-      .Because("the answer has been compared once; a row asked about again every tick would flood its origin");
+    await Assert.That(await _scalarAsync<bool>(conn, "SELECT answered_at IS NULL FROM wh_integrity_ledger WHERE stream_id = $1",
+      answered.StreamId)).IsTrue().Because("precondition: the comparison judged the answer");
+    await Assert.That(afterTheWait).IsEmpty()
+      .Because("the answer was compared; the row waits for its report to grow stale, as every reported row does");
+  }
+
+  [Test]
+  public async Task Claim_AnAnsweredRowOlderThanTheThreshold_IsLeftToTheStaleLaneAsync() {
+    // #2903: the answer wait re-asks only an answer younger than LedgerRecheckAfterMinutes; an older one is the stale
+    // lane's, which asks again once the row's last look is older than the threshold.
+    var coordinator = _coordinator();
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var now = _t0.AddDays(1);
+    var answered = await _reportAsync(coordinator, conn, origin, now.AddMinutes(-30));
+    await _answerAsync(coordinator, conn, answered, now.AddMinutes(-5));
+    _ = await _claimAsync(coordinator, origin, now, 10);
+
+    var pastTheWaitButAnsweredLongAgo = await _claimAsync(coordinator, origin, now.AddMinutes(-5) + _threshold, 10);
+    var stale = await _claimAsync(coordinator, origin, now + _threshold + TimeSpan.FromSeconds(1), 10);
+
+    await Assert.That(pastTheWaitButAnsweredLongAgo).IsEmpty()
+      .Because("an answer as old as the threshold is no longer the answered lane's, and its last look is not stale yet");
+    await Assert.That(stale.Select(c => c.StreamId).ToList()).IsEquivalentTo([answered.StreamId])
+      .Because("the stale lane asks again once the row's last look is older than the threshold");
+  }
+
+  [Test]
+  public async Task Claim_WithoutAnAnswerWait_AsAnOlderReleaseCallsIt_AnAnsweredRowAskedSinceItsAnswer_IsNotAskedAgainAsync() {
+    // #2903: the claim keeps its older signature's meaning, so a release still running during a rolling deploy claims as
+    // it did.
+    var coordinator = _coordinator();
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var now = _t0.AddDays(1);
+    var answered = await _reportAsync(coordinator, conn, origin, now.AddMinutes(-30));
+    await _answerAsync(coordinator, conn, answered, now.AddMinutes(-5));
+    _ = await _claimAsync(coordinator, origin, now, 10);
+
+    var later = await coordinator.IntegrityClaimLedgerRecheckAsync([origin], now + _answerWait - _threshold, now + _answerWait, 10, _rearm);
+
+    await Assert.That(later).IsEmpty();
   }
 
   [Test]
@@ -109,7 +200,7 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Claim_TheAnsweredLane_UsesThePartialIndex_OnAWideLedgerAsync() {
+  public async Task Claim_TheAnsweredLane_UsesItsIndex_OnAWideLedgerAsync() {
     // The answered-first lane is read on every pass; on a wide ledger it must reach the rows through the partial index,
     // not by scanning every row of the origin.
     await using var conn = await _openAsync();
@@ -125,8 +216,8 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
 
     var plan = await _planAsync(conn, origin);
 
-    await Assert.That(plan).Contains("idx_integrity_ledger_answered_unrechecked")
-      .Because($"the answered lane is found through its partial index (plan: {plan})");
+    await Assert.That(plan).Contains("idx_integrity_ledger_answered")
+      .Because($"the answered lane is found through its index over answered rows (plan: {plan})");
   }
 
   // ===== helpers =====
@@ -147,8 +238,7 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
   // Through the interface, as the re-check worker calls it.
   private static Task<IReadOnlyList<IntegrityRepairDrainItem>> _claimAsync(
       IWorkCoordinator coordinator, Guid origin, DateTimeOffset now, int limit) =>
-    coordinator.IntegrityClaimLedgerRecheckAsync([origin], now - _threshold, now, limit,
-      new IntegrityGivenUpRearm(8, TimeSpan.FromDays(3650), TimeSpan.FromDays(3650)));
+    coordinator.IntegrityClaimLedgerRecheckAsync([origin], now - _threshold, now - _answerWait, now, limit, _rearm);
 
   /// <summary>Reports one deficit bucket of a new stream at <paramref name="reportedAt"/> and returns its key.</summary>
   private static async Task<IntegrityRepairLedger.DivergenceKey> _reportAsync(
@@ -160,6 +250,16 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
       ?? throw new InvalidOperationException("the report batch failed");
     return key;
   }
+
+  /// <summary>A comparison that still finds the bucket divergent, reported at <paramref name="at"/>.</summary>
+  private static async Task _reportAgainAsync(
+      EFCoreWorkCoordinator<WorkCoordinationDbContext> coordinator, IntegrityRepairLedger.DivergenceKey key, DateTimeOffset at) =>
+    _ = await coordinator.IntegrityTryBeginReportBatchAsync(
+      key.OriginServiceId, [new IntegrityReportObservation(key, 11, 21, 0, 0, IsDeficit: true, DeficitEvents: 1)], at, _cooldown)
+      ?? throw new InvalidOperationException("the report batch failed");
+
+  private static Task<long> _rowCountAsync(NpgsqlConnection conn, Guid stream) =>
+    _scalarAsync<long>(conn, "SELECT COUNT(*) FROM wh_integrity_ledger WHERE stream_id = $1", stream);
 
   /// <summary>Stores a redelivered event of the bucket's stream and records the bundle that carried it, as the repair
   /// answer path does: the row is stamped answered at <paramref name="at"/>.</summary>
@@ -192,11 +292,14 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
       WHERE l.origin_service_id = ANY($1)
         AND l.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid
         AND l.answered_at IS NOT NULL
-        AND (l.rechecked_at IS NULL OR l.rechecked_at < l.answered_at)
+        AND (l.rechecked_at IS NULL OR l.rechecked_at < l.answered_at
+             OR (l.rechecked_at <= $2 AND l.answered_at > $3))
       ORDER BY l.answered_at ASC, l.first_seen_at ASC
       LIMIT 100
       """;
     cmd.Parameters.Add(new NpgsqlParameter { Value = new[] { origin }, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+    cmd.Parameters.Add(new NpgsqlParameter { Value = _t0.AddDays(1) - _answerWait, NpgsqlDbType = NpgsqlDbType.TimestampTz });
+    cmd.Parameters.Add(new NpgsqlParameter { Value = _t0.AddDays(1) - _threshold, NpgsqlDbType = NpgsqlDbType.TimestampTz });
     var lines = new List<string>();
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {
