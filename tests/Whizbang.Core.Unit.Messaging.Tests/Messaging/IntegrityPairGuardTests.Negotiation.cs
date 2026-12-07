@@ -48,6 +48,94 @@ public partial class IntegrityPairGuardTests {
     return RuleFingerprint.From(source.RulesFor(null), RuleVersionSupport.Current, []);   // #2865: one semantics form
   }
 
+  /// <summary>
+  /// Rules that support more than one version, as a release does while a rule change rolls through a fleet: semantics
+  /// 3..4 and eligibility SQL 1..2. Each semantics form hashes the shared type differently, so a stamp shows which forms
+  /// it carries. The real rules support one semantics version since #2865 raised the floor; this guard code serves the
+  /// next rule version.
+  /// </summary>
+  private sealed class MultiVersionRules : IRuleFingerprintSource {
+    public static readonly RuleVersionSupport Range = new(new RuleVersionRange(3, 4), new RuleVersionRange(1, 2));
+
+    public RuleVersionSupport Supported => Range;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) =>
+      new(semanticsVersion, Range.EligibilitySql.Max, new Dictionary<string, string>(StringComparer.Ordinal) {
+        [SHARED] = $"form-{semanticsVersion}",
+      });
+  }
+
+  /// <summary>A peer that supports exactly one version, with the shared type's hash in that version's form.</summary>
+  private static RuleFingerprint _peerAt(int semantics, int sql) =>
+    RuleFingerprint.From(new RuleSet(semantics, sql, new Dictionary<string, string>(StringComparer.Ordinal) {
+      [SHARED] = $"form-{semantics}",
+    }), RuleVersionSupport.Exactly(new RuleVersion(semantics, sql)), []);
+
+  /// <summary>
+  /// #2615: a stamp carries this service's hashes in every other semantics form it supports, so a peer that negotiates
+  /// another version compares without asking again. With semantics 3..4 supported, a stamp under 4 carries 3's form.
+  /// </summary>
+  [Test]
+  public async Task StampFor_WithAnotherSemanticsVersionSupported_CarriesItsHashesInThatFormAsync() {
+    var (guard, _, _, services) = _guard(new MultiVersionRules());
+    await using var owned = services;
+
+    var stamp = guard.StampFor(PEER, IntegrityPairSide.Consumer, [SHARED]);
+
+    await Assert.That((stamp.SemanticsVersion, stamp.EligibilitySqlVersion)).IsEqualTo((4, 2))
+      .Because("before any negotiation a peer is stamped under this service's newest version");
+    await Assert.That(stamp.Types.Select(t => t.Hash)).IsEquivalentTo(["form-4"]);
+    await Assert.That((stamp.MinSemanticsVersion, stamp.MaxSemanticsVersion)).IsEqualTo(((int?)3, (int?)4));
+    var other = stamp.Forms.Single();
+    await Assert.That(other.SemanticsVersion).IsEqualTo(3).Because("every supported version but the stamped one");
+    await Assert.That(other.Hashes).IsEquivalentTo(["form-3"]);
+  }
+
+  /// <summary>
+  /// #2615: a change of negotiated version is counted with its direction and logged once, on every axis: down on the
+  /// eligibility SQL rule within one semantics version, up on it, down across semantics versions, and up across them.
+  /// </summary>
+  [Test]
+  public async Task Admit_EveryDirectionOfAVersionChange_IsCountedAndLoggedAsSuchAsync() {
+    var (guard, log, _, services) = _guard(new MultiVersionRules());
+    await using var owned = services;
+    using var changes = new Recorder<long>(services.GetRequiredService<IMeterFactory>(),
+      "whizbang.stream_integrity.pair_rules_version_changes");
+
+    var steps = new[] { (4, 1), (4, 2), (3, 2), (4, 2) };
+    foreach (var (semantics, sql) in steps) {
+      var verdict = guard.Admit(PEER, IntegrityPairSide.Origin, _peerAt(semantics, sql));
+      await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(semantics, sql))
+        .Because("precondition: the pair moves to each version its peer supports");
+    }
+
+    await Assert.That(changes.GetMeasurementSnapshot().Select(m => (string)m.Tags["direction"]!).ToList())
+      .IsEquivalentTo(["down", "up", "down", "up"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("from the newest (4, 2): a lower SQL rule, a higher one, a lower semantics version, a higher one");
+    var lines = log.Entries.Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
+    await Assert.That(lines.Count).IsEqualTo(4).Because("one line per change");
+    for (var i = 0; i < steps.Length; i++) {
+      await Assert.That(lines[i]).Contains(PEER)
+        .And.Contains($"rule semantics {steps[i].Item1}, eligibility SQL {steps[i].Item2}");
+    }
+  }
+
+  /// <summary>#2615: without metrics a change of version is still logged; there is no counter to add to.</summary>
+  [Test]
+  public async Task Admit_AVersionChangeWithoutMetrics_IsLoggedAndNotCountedAsync() {
+    var (guard, log, _, services) = _guard(new MultiVersionRules(), withMetrics: false);
+    await using var owned = services;
+    using var changes = new Recorder<long>(services.GetRequiredService<IMeterFactory>(),
+      "whizbang.stream_integrity.pair_rules_version_changes");
+
+    var verdict = guard.Admit(PEER, IntegrityPairSide.Origin, _peerAt(3, 1));
+
+    await Assert.That(verdict.Negotiated).IsEqualTo(new RuleVersion(3, 1));
+    await Assert.That(log.Entries.Single(e => e.Level == LogLevel.Information).Message)
+      .Contains("rule semantics 3, eligibility SQL 1");
+    await Assert.That(changes.GetMeasurementSnapshot()).IsEmpty().Because("a guard built without metrics counts nothing");
+  }
+
   [Test]
   public async Task Options_LookBackOneDayForTheCheckpointsVersionByDefaultAsync() {
     await Assert.That(new StreamIntegrityOptions().PairGuard.BroadcastVersionLookback).IsEqualTo(TimeSpan.FromDays(1));
