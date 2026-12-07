@@ -65,7 +65,7 @@ public sealed class EnvironmentFenceOptions {
   /// Environment ids whose restored copies rebind automatically when this instance's environment id is listed too
   /// (for example <c>sand,dev,qa</c>): lower environments restored into one another. Never list production.
   /// </summary>
-  /// <docs>operations/operating-mode/environment-fence#auto-rebind</docs>
+  /// <docs>operations/operating-mode/environment-fence</docs>
   /// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceAutoRebindTests.cs</tests>
   public IList<string> AutoRebindFrom { get; } = [];
 
