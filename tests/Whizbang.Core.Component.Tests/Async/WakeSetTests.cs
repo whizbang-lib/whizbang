@@ -282,6 +282,56 @@ public class WakeSetTests {
   }
 
   [Test]
+  public async Task ATaskThatFails_WakesTheSet_AndLeavesNoUnobservedTaskExceptionAsync() {
+    // #2878: the set waits on an added task through a wait of its own, which ends with the task's exception. The caller
+    // observes the task it added; the set's wait was observed by nobody, and the finalizer reported the caller's
+    // handled failure as an unobserved task exception: every fenced perspective write on the drain path, whose apply
+    // the lease executor races through a wake set, was reported this way at instance exit. The marker counts only this
+    // test's fault (the event is process-wide).
+    var marker = $"wake-fault-{Guid.NewGuid():N}";
+    var unobserved = new List<UnobservedTaskExceptionEventArgs>();
+    void OnUnobserved(object? s, UnobservedTaskExceptionEventArgs e) {
+      if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == marker)) {
+        lock (unobserved) {
+          unobserved.Add(e);
+        }
+      }
+    }
+    TaskScheduler.UnobservedTaskException += OnUnobserved;
+    try {
+      await Assert.That(await _wakeOnAFailingTaskAsync(marker)).IsTrue()
+        .Because("a task that fails has completed, so it wakes the set");
+
+      // Everything the wait made is unreachable now; a faulted task nobody observed is reported as it is finalized.
+      GC.Collect();
+      GC.WaitForPendingFinalizers();
+      GC.Collect();
+      GC.WaitForPendingFinalizers();
+    } finally {
+      TaskScheduler.UnobservedTaskException -= OnUnobserved;
+    }
+
+    await Assert.That(unobserved).IsEmpty()
+      .Because("the set observes the wait it made on the caller's task; the caller's own task is the caller's to observe");
+  }
+
+  /// <summary>
+  /// Adds a pending task, fails it with a fenced write while the set waits, observes it as its owner would, and says whether it woke the
+  /// set. Not inlined, so nothing it made stays reachable from the caller's frame.
+  /// </summary>
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  private static async Task<bool> _wakeOnAFailingTaskAsync(string marker) {
+    var work = new TaskCompletionSource();
+    using var set = new WakeSet(new FakeTimeProvider(), CancellationToken.None);
+    var source = set.Add(work.Task);
+    var waiting = set.WaitAsync(_poll);
+    work.SetException(new Whizbang.Core.Perspectives.PartitionOwnershipLostException(marker));
+    var wake = await waiting;
+    _ = work.Task.Exception;
+    return wake.Woke(source);
+  }
+
+  [Test]
   public async Task AGateAlreadyOpen_IsReadyOnTheFirstPassAsync() {
     using var set = new WakeSet(new FakeTimeProvider(), CancellationToken.None);
     var source = set.Add(Task.CompletedTask);

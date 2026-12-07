@@ -21,11 +21,14 @@ namespace Whizbang.Core.Tests.Routing;
 /// A host that acts on a tag consumes every event carrying it, wherever the tag was declared (#2835). The receive
 /// boundary keeps such an event, but the excluded-event-types check asked only the generated consumer registry, which
 /// does not list a type tagged in a shared contracts assembly: the type could be excluded, and the broker would drop
-/// the event the host exists to act on.
+/// the event the host exists to act on. The receive gate itself never saw the host's hooks either: the default discard
+/// policy was registered without the core options (#2854).
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Routing/ExcludedEventTypePlanner.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Routing/HookedTagTypes.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/TransportConsumerBuilderExtensions.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Routing/MessageDiscardPolicy.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Workers/WorkerPipelineExtensions.cs</code-under-test>
 public class ExcludedEventTypeTagHookTests {
   private const string FIXTURE_TOPIC = "whizbang.core.tests.routing.excludedeventfixtures";
 
@@ -72,6 +75,51 @@ public class ExcludedEventTypeTagHookTests {
       .Throws<InvalidOperationException>();
 
     await Assert.That(thrown!.Message).Contains(nameof(TaggedInContractsEvent));
+  }
+
+  [Test]
+  public async Task DefaultDiscardPolicy_HookRegisteredInCoreOptions_ReceiveGateKeepsTheTaggedTypeAsync() {
+    // #2854: the turnkey registration must hand the policy this host's tag hooks. Without them a type this host uses
+    // only through a tag declared in a shared contracts assembly is dropped at the receive boundary.
+    await using var provider = _turnkeyProvider(withHook: true);
+    var policy = provider.GetRequiredService<IMessageDiscardPolicy>();
+
+    var decision = policy.EvaluateReceive(TypeNameFormatter.Format(typeof(TaggedInContractsEvent)), FIXTURE_TOPIC, "sub");
+
+    await Assert.That(decision.ShouldDiscard).IsFalse()
+      .Because("this host acts on the tag the type carries, so the receive gate keeps it");
+  }
+
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task DefaultDiscardPolicy_AndExcludedEventTypeCheck_AgreeOnWhatATagHookKeepsAsync(bool withHook) {
+    // #2854: the receive gate and the excluded-event-types check answer one question from one source, the host's core
+    // options. A type the gate keeps for a tag hook is a type the check refuses to exclude, and the reverse.
+    await using var provider = _turnkeyProvider(withHook);
+    var policy = provider.GetRequiredService<IMessageDiscardPolicy>();
+    var hooked = TransportConsumerBuilderExtensions.HookedTagAttributesOf(provider);
+
+    foreach (var type in new[] { typeof(TaggedInContractsEvent), typeof(NoisyEvent) }) {
+      var name = TypeNameFormatter.Format(type);
+      var keptAtReceive = !policy.EvaluateReceive(name, FIXTURE_TOPIC, "sub").ShouldDiscard;
+      await Assert.That(keptAtReceive).IsEqualTo(HookedTagTypes.IsHookedTagType(name, hooked))
+        .Because($"the receive gate and the exclusion check must agree on {type.Name}");
+    }
+    await Assert.That(hooked.Count).IsEqualTo(withHook ? 1 : 0);
+  }
+
+  private static ServiceProvider _turnkeyProvider(bool withHook) {
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+    services.AddLogging();
+    services.AddWhizbang(core => {
+      if (withHook) {
+        core.Tags.UseHook<ContractsNotifyTagAttribute, NoOpTagHook>();
+      }
+    });
+    services.AddSingleton<IReceptorRegistryQuery>(new NothingConsumed());
+    return services.BuildServiceProvider();
   }
 
   [Test]

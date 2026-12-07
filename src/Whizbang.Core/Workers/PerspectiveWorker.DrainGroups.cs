@@ -640,10 +640,16 @@ public partial class PerspectiveWorker {
     var leasedRows = _drainGroupWorkIds(pair.FilteredEvents, pair.BatchContext, perspectiveName).ToList();
     var storedForm = await _tryRecordStoredFormFailureAsync(ex, streamId, perspectiveName, leasedRows, ct).ConfigureAwait(false);
     if (storedForm is null) {
+      if (ex is PartitionOwnershipLostException) {
+        // #2878: a fenced write is the expected end of a stale owner's apply, not an error: nothing was written, the
+        // current owner applies the work, and the database fences this owner's report of the rows below too.
+        LogDrainPairFenced(_logger, perspectiveName, streamId);
+      } else {
 #pragma warning disable CA1848
-      // #1976: the parked rows are retried and dead-lettered at the bound, so the attempt is a Warning.
-      _logger.LogWarning(ex, "Drain mode: Error processing perspective {Perspective} for stream {StreamId}", perspectiveName, streamId);
+        // #1976: the parked rows are retried and dead-lettered at the bound, so the attempt is a Warning.
+        _logger.LogWarning(ex, "Drain mode: Error processing perspective {Perspective} for stream {StreamId}", perspectiveName, streamId);
 #pragma warning restore CA1848
+      }
       await _parkLeasedRowsAsync(leasedRows, ex.Message, MessageFailureReason.Unknown, ct).ConfigureAwait(false);
     }
     _metrics?.Errors.Add(1);

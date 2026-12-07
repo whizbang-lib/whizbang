@@ -469,6 +469,13 @@ internal sealed class SignalWakeSource(WakeSignal signal) : WakeSource {
 }
 
 /// <summary>A task that completes once, waited on through a token the set owns.</summary>
+/// <remarks>
+/// The wait the set makes on a pending task is a task of its own, and it ends with the task's exception when the task
+/// fails. The caller observes the task it added; nothing observes the set's wait, so a failure the caller handled was
+/// reported again as an unobserved task exception when the wait was finalized (#2878): every fenced perspective write
+/// on the drain path, whose apply the lease executor races through a wake set. The set observes its own wait.
+/// </remarks>
+/// <tests>tests/Whizbang.Core.Component.Tests/Async/WakeSetTests.cs:ATaskThatFails_WakesTheSet_AndLeavesNoUnobservedTaskExceptionAsync</tests>
 internal sealed class TaskWakeSource(Task once) : WakeSource {
   private Task _pending = Unarmed;
 
@@ -476,9 +483,19 @@ internal sealed class TaskWakeSource(Task once) : WakeSource {
 
   private protected override Task Renew(CancellationToken token) {
     if (ReferenceEquals(_pending, Unarmed)) {
-      _pending = once.IsCompleted ? once : once.WaitAsync(token);
+      _pending = once.IsCompleted ? once : _observed(once.WaitAsync(token));
     }
     return _pending;
+  }
+
+  /// <summary>Marks a failure of the set's own wait as observed; the added task stays its caller's to observe.</summary>
+  private static Task _observed(Task wait) {
+    _ = wait.ContinueWith(
+      static failed => _ = failed.Exception,
+      CancellationToken.None,
+      TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+      TaskScheduler.Default);
+    return wait;
   }
 }
 
