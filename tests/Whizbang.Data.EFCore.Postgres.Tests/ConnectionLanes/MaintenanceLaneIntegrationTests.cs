@@ -99,7 +99,7 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
         Services = heavy.ServiceProvider,
         Trigger = MaintenanceRunTrigger.FirstAfterStart,
         Admission = MaintenanceRunAdmission.Ungated,
-        StartedAt = DateTimeOffset.UtcNow,
+        StartedAt = new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.Zero),
         Pass = 1,
         Interval = TimeSpan.FromMinutes(5),
         CancellationToken = cancellationToken,
@@ -188,7 +188,7 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
   [Test]
   public async Task OnRoleLoss_IdleSlotsCloseAtOnce_BorrowedOnesOnReturn_AndTheNextTurnReopensAsync(CancellationToken cancellationToken) {
     var instanceId = Guid.CreateVersion7();
-    await using var lane = MaintenanceLane.Create(ConnectionString, instanceId, new ConnectionLaneOptions(), NullLogger.Instance, TimeProvider.System);
+    await using var lane = MaintenanceLane.Create(ConnectionString, instanceId, new ConnectionLaneOptions(), NullLogger.Instance, new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
     var idle = await lane.AcquireAsync(MaintenanceLaneSlot.Light, cancellationToken);
     _ = await idle.OpenAsync(cancellationToken);
     await idle.DisposeAsync();

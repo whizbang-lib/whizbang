@@ -211,16 +211,16 @@ public class MaintenanceLaneTests {
   [Test]
   public async Task Create_NamesEachSlotUnderTheLanePrefix_AndRefusesWhatItCannotBuildAsync() {
     var options = new ConnectionLaneOptions { MaintenanceSize = 3 };
-    await using var lane = MaintenanceLane.Create(UNOPENED, _instance, options, new ListLogger(), TimeProvider.System);
+    await using var lane = MaintenanceLane.Create(UNOPENED, _instance, options, new ListLogger(), new FakeTimeProvider());
     await using var light = await lane.AcquireAsync(MaintenanceLaneSlot.Light, CancellationToken.None);
     await using var heavy = await lane.AcquireAsync(MaintenanceLaneSlot.Heavy, CancellationToken.None);
 
     await Assert.That(lane.Size).IsEqualTo(3);
     await Assert.That(MaintenanceLane.ApplicationNameOf(light)).IsEqualTo(ConnectionLaneNames.MaintenanceSlot(_instance, 1));
     await Assert.That(MaintenanceLane.ApplicationNameOf(heavy)).IsEqualTo(ConnectionLaneNames.MaintenanceSlot(_instance, 2));
-    await Assert.That(() => MaintenanceLane.Create(" ", _instance, options, new ListLogger(), TimeProvider.System)).Throws<ArgumentException>();
-    await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, null!, new ListLogger(), TimeProvider.System)).Throws<ArgumentNullException>();
-    await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, options, null!, TimeProvider.System)).Throws<ArgumentNullException>();
+    await Assert.That(() => MaintenanceLane.Create(" ", _instance, options, new ListLogger(), new FakeTimeProvider())).Throws<ArgumentException>();
+    await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, null!, new ListLogger(), new FakeTimeProvider())).Throws<ArgumentNullException>();
+    await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, options, null!, new FakeTimeProvider())).Throws<ArgumentNullException>();
     await Assert.That(() => MaintenanceLane.Create(UNOPENED, _instance, options, new ListLogger(), null!)).Throws<ArgumentNullException>();
     await Assert.That(() => MaintenanceLane.ApplicationNameOf(null!)).Throws<ArgumentException>();
   }
@@ -238,7 +238,7 @@ public class MaintenanceLaneTests {
 
   private static MaintenanceLane _lane(int size, TimeProvider? clock = null, ILogger? logger = null) =>
     MaintenanceLane.Create(UNOPENED, _instance, new ConnectionLaneOptions { MaintenanceSize = size }, logger ?? new ListLogger(),
-      clock ?? TimeProvider.System);
+      clock ?? new FakeTimeProvider());
 
   private static int _slot(IMaintenanceLaneLease lease) => MaintenanceLane.SlotNumberOf(lease);
 

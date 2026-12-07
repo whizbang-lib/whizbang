@@ -269,7 +269,7 @@ public class ConnectionLaneRegistrationTests {
     var logs = new List<string>();
     var services = _host(settings);
     services.AddSingleton<ILoggerProvider>(new ListLoggerProvider(logs));
-    services.AddSingleton(TimeProvider.System);
+    services.AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
     await using var provider = services.BuildServiceProvider();
 
     await using var lane = ConnectionLaneRegistration.BuildMaintenanceLane(provider, configure: null);
