@@ -77,7 +77,7 @@ public class CommitOrderStamperRoleTests : EFCoreTestBase {
 
   private PgCommitOrderStamperWorker _workerFor(
       IDutyElector elector, ISignalBus? bus = null, ILogger<PgCommitOrderStamperWorker>? logger = null,
-      TimeSpan? polling = null, TimeSpan? retry = null, INotificationDataSource? dataSource = null) => new(
+      TimeSpan? polling = null, TimeSpan? retry = null, ICoordinationDataSource? dataSource = null) => new(
     Options.Create(_notification()),
     Options.Create(new CommitOrderStamperOptions {
       PollingInterval = polling ?? TimeSpan.FromMilliseconds(100),
@@ -140,7 +140,7 @@ public class CommitOrderStamperRoleTests : EFCoreTestBase {
   public async Task TheRoleHolder_StampsUnderTheFence_AndIsTheOnlyLeaderAsync(CancellationToken cancellationToken) {
     var a = await _joinAsync(cancellationToken);
     var b = await _joinAsync(cancellationToken);
-    await using var dataSource = new NotificationDataSource(new NpgsqlDataSourceBuilder(ConnectionString).Build());
+    await using var dataSource = new ConnectionLaneDataSource(new NpgsqlDataSourceBuilder(ConnectionString).Build(), ownsDataSource: true);
     var leaderA = _workerFor(_electorFor(a), dataSource: dataSource);
     var follower = _workerFor(_electorFor(b));
     var led = _when(h => leaderA.OnBecameLeader += h);

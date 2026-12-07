@@ -68,7 +68,7 @@ public class DatabaseAvailabilityWiringTests {
   }
 
   [Test]
-  public async Task EveryWakeProbe_GetsTheSharedState_AndNeverTheListenConnectionsPoolAsync() {
+  public async Task EveryWakeProbe_GetsTheSharedState_AndTheProbeLaneNeverTheListenConnectionsPoolAsync() {
     await using var provider = _build(new() { ["ConnectionStrings:app-db"] = "Host=h;Database=d;Username=u;Password=p" });
     var availability = provider.GetRequiredService<IDatabaseAvailability>();
 
@@ -81,16 +81,17 @@ public class DatabaseAvailabilityWiringTests {
     await Assert.That(probes).Count().IsEqualTo(4);
     foreach (var probe in probes) {
       var (shared, lane) = probe switch {
-        PgOutboxWorkAvailablePollSource p => (p.DatabaseAvailability, p.NotificationDataSource),
-        PgInboxWorkAvailablePollSource p => (p.DatabaseAvailability, p.NotificationDataSource),
-        PgPerspectiveWorkAvailablePollSource p => (p.DatabaseAvailability, p.NotificationDataSource),
-        PgScheduleDuePollSource p => (p.DatabaseAvailability, p.NotificationDataSource),
+        PgOutboxWorkAvailablePollSource p => (p.DatabaseAvailability, p.ProbeDataSource),
+        PgInboxWorkAvailablePollSource p => (p.DatabaseAvailability, p.ProbeDataSource),
+        PgPerspectiveWorkAvailablePollSource p => (p.DatabaseAvailability, p.ProbeDataSource),
+        PgScheduleDuePollSource p => (p.DatabaseAvailability, p.ProbeDataSource),
         _ => throw new InvalidOperationException("unexpected probe"),
       };
       await Assert.That(ReferenceEquals(shared, availability)).IsTrue();
-      await Assert.That(lane).IsNull()
-        .Because("the notification data source holds the LISTEN connection; a probe drawing from it could make a LISTEN "
-               + "reconnect wait for a free connection");
+      // #2910: the probe lane, its own one-connection data source. The signal lane holds the LISTEN connection; a probe
+      // drawing from it could make a LISTEN reconnect wait for a free connection.
+      await Assert.That(ReferenceEquals(lane, provider.GetRequiredService<IProbeDataSource>())).IsTrue();
+      await Assert.That(lane!.DataSource).IsNotSameReferenceAs(provider.GetRequiredService<INotificationDataSource>().DataSource);
     }
   }
 

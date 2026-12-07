@@ -1,0 +1,220 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Configuration;
+using Whizbang.Core.Observability;
+using Whizbang.Data.Postgres.Notifications;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
+
+/// <summary>
+/// #2910: the single notification pool of eight is three small lanes, each its own data source with its own size and
+/// application name: the reserved signal lane (<c>whizbang-&lt;instance&gt;</c>, unchanged), the coordination lane and
+/// the probe lane. Each resolves its string through the one resolver with its own role (#2917).
+/// </summary>
+/// <code-under-test>src/Whizbang.Data.Postgres/Notifications/ConnectionLaneRegistration.cs</code-under-test>
+[Category("Shard1")]
+public class ConnectionLaneRegistrationTests {
+  private const string DIRECT = "Host=direct-host;Username=tenant-user;Password=secret-value";
+  private const string SIGNAL = "Host=signal-host;Username=tenant-user;Password=secret-value";
+
+  private static ServiceCollection _host(Dictionary<string, string?>? settings = null) {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings ?? []).Build();
+    services.AddSingleton<IConfiguration>(configuration);
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration));
+    services.AddWhizbangPostgresNotifications();
+    return services;
+  }
+
+  private static Dictionary<string, string?> _keyed(params (string Key, string? Value)[] extra) {
+    var settings = new Dictionary<string, string?> {
+      ["Whizbang:Database:ConnectionStringKey"] = "db",
+      ["ConnectionStrings:db-direct"] = DIRECT,
+    };
+    foreach (var (key, value) in extra) {
+      settings[key] = value;
+    }
+    return settings;
+  }
+
+  private static NpgsqlConnectionStringBuilder _settingsOf(NpgsqlDataSource? dataSource) => new(dataSource!.ConnectionString);
+
+  [Test]
+  public async Task TheThreeLanes_AreSeparateDataSources_SizedAndNamedPerLaneAsync() {
+    await using var provider = _host(_keyed()).BuildServiceProvider();
+    var instance = provider.GetRequiredService<IServiceInstanceProvider>().InstanceId;
+
+    var signal = provider.GetRequiredService<INotificationDataSource>().DataSource;
+    var coordination = provider.GetRequiredService<ICoordinationDataSource>().DataSource;
+    var probe = provider.GetRequiredService<IProbeDataSource>().DataSource;
+
+    await Assert.That(signal).IsNotSameReferenceAs(coordination);
+    await Assert.That(signal).IsNotSameReferenceAs(probe);
+    await Assert.That(coordination).IsNotSameReferenceAs(probe);
+
+    await Assert.That(_settingsOf(signal).ApplicationName).IsEqualTo($"whizbang-{instance:D}")
+      .Because("claim_work and wh_live_instances match the LISTEN connection's name by equality");
+    await Assert.That(_settingsOf(coordination).ApplicationName).IsEqualTo($"whizbang-{instance:D}-coordination");
+    await Assert.That(_settingsOf(probe).ApplicationName).IsEqualTo($"whizbang-{instance:D}-probe");
+
+    await Assert.That(_settingsOf(signal).MaxPoolSize).IsEqualTo(3);
+    await Assert.That(_settingsOf(coordination).MaxPoolSize).IsEqualTo(3);
+    await Assert.That(_settingsOf(probe).MaxPoolSize).IsEqualTo(1);
+    await Assert.That(_settingsOf(coordination).Host).IsEqualTo("direct-host");
+  }
+
+  [Test]
+  public async Task EachLane_TakesItsSizeFromConfigurationAsync() {
+    await using var provider = _host(_keyed(
+      ("Whizbang:ConnectionLanes:SignalSize", "2"),
+      ("Whizbang:ConnectionLanes:CoordinationSize", "6"),
+      ("Whizbang:ConnectionLanes:ProbeSize", "2"))).BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).MaxPoolSize).IsEqualTo(2);
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).MaxPoolSize).IsEqualTo(6);
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).MaxPoolSize).IsEqualTo(2);
+  }
+
+  /// <summary>Only the signal lane reads <c>&lt;key&gt;-signal</c>; the others stay on <c>&lt;key&gt;-direct</c>.</summary>
+  [Test]
+  public async Task OnlyTheSignalLane_ReadsTheSignalSuffixAsync() {
+    await using var provider = _host(_keyed(("ConnectionStrings:db-signal", SIGNAL))).BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).Host).IsEqualTo("signal-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("direct-host");
+  }
+
+  /// <summary>A lane takes the command timeout key of the entry its string came from.</summary>
+  [Test]
+  public async Task ALane_TakesTheTimeoutKeyOfItsEntryAsync() {
+    await using var provider = _host(_keyed(
+      ("ConnectionStrings:db-signal", SIGNAL),
+      ("Whizbang:Postgres:db-signal:CommandTimeoutSeconds", "41"),
+      ("Whizbang:Postgres:db-direct:CommandTimeoutSeconds", "42"))).BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).CommandTimeout).IsEqualTo(41);
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).CommandTimeout).IsEqualTo(42);
+  }
+
+  /// <summary>A string given in code wins over configuration, for every lane.</summary>
+  [Test]
+  public async Task AnExplicitNotificationDataSourceString_BuildsEveryLaneAsync() {
+    var services = _host(_keyed());
+    services.AddWhizbangNotificationDataSource("Host=explicit-host;Username=tenant-user;Password=secret-value");
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).Host).IsEqualTo("explicit-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("explicit-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("explicit-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).MaxPoolSize).IsEqualTo(3);
+  }
+
+  /// <summary>Registered alone, with no configuration in the host, the explicit string still builds the lanes.</summary>
+  [Test]
+  public async Task AnExplicitString_WithNoConfigurationRegistered_BuildsTheLanesAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(new ConfigurationBuilder().Build()));
+    services.AddWhizbangNotificationDataSource("Host=explicit-host;Username=tenant-user;Password=secret-value");
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("explicit-host");
+  }
+
+  /// <summary>With no credential in configuration every lane borrows the application's data source and owns none.</summary>
+  [Test]
+  public async Task WithNoCredential_EveryLaneBorrowsTheApplicationsDataSourceAsync() {
+    var application = NpgsqlDataSource.Create(DIRECT);
+    var services = _host();
+    services.AddSingleton(application);
+    var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<ICoordinationDataSource>().DataSource).IsSameReferenceAs(application);
+    await Assert.That(provider.GetRequiredService<IProbeDataSource>().DataSource).IsSameReferenceAs(application);
+    await provider.DisposeAsync();
+
+    await using var stillUsable = application.CreateConnection();
+    await Assert.That(stillUsable).IsNotNull();
+    await application.DisposeAsync();
+  }
+
+  [Test]
+  public async Task WithNothingAtAll_EveryLaneHasNoDataSourceAsync() {
+    await using var provider = _host().BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<ICoordinationDataSource>().DataSource).IsNull();
+    await Assert.That(provider.GetRequiredService<IProbeDataSource>().DataSource).IsNull();
+  }
+
+  /// <summary>A coordination lane landing on an entry marked as behind a transaction pooler warns once.</summary>
+  [Test]
+  public async Task ACoordinationLaneOnAPoolerEntry_WarnsOnceAsync() {
+    var logged = new List<string>();
+    var services = _host(new Dictionary<string, string?> {
+      ["Whizbang:Database:ConnectionStringKey"] = "db",
+      ["ConnectionStrings:db"] = DIRECT,
+      ["Whizbang:Postgres:db:TransactionPooler"] = "true",
+    });
+    services.AddLogging(b => b.AddProvider(new ListLoggerProvider(logged)));
+    await using var provider = services.BuildServiceProvider();
+
+    _ = provider.GetRequiredService<ICoordinationDataSource>();
+    _ = provider.GetRequiredService<IProbeDataSource>();
+
+    await Assert.That(logged.Count(m => m.Contains("TransactionPooler", StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("the coordination lane holds session advisory locks; the probe lane needs no session");
+  }
+
+  [Test]
+  public async Task TheLaneDataSource_OwnsOnlyWhatItBuiltAsync() {
+    var borrowed = NpgsqlDataSource.Create(DIRECT);
+    await new ConnectionLaneDataSource(borrowed).DisposeAsync();
+    await using (var stillUsable = borrowed.CreateConnection()) {
+      await Assert.That(stillUsable).IsNotNull();
+    }
+
+    var owned = NpgsqlDataSource.Create(DIRECT);
+    await new ConnectionLaneDataSource(owned, ownsDataSource: true).DisposeAsync();
+    await Assert.That(() => owned.CreateConnection()).Throws<ObjectDisposedException>();
+
+    await new ConnectionLaneDataSource(null, ownsDataSource: true).DisposeAsync();
+    await Assert.That(() => new ConnectionLaneDataSource(null!)).Throws<ArgumentNullException>();
+    await borrowed.DisposeAsync();
+  }
+
+  [Test]
+  [Arguments(ConnectionRole.Signal, "")]
+  [Arguments(ConnectionRole.Coordination, "-coordination")]
+  [Arguments(ConnectionRole.Probe, "-probe")]
+  public async Task EachLane_HasItsApplicationNameAsync(ConnectionRole role, string suffix) {
+    var instance = Guid.Parse("0193d4a4-0000-7000-8000-000000000001");
+
+    await Assert.That(ConnectionLaneRegistration.ApplicationNameOf(instance, role)).IsEqualTo($"whizbang-{instance:D}{suffix}");
+    await Assert.That(ConnectionLaneRegistration.ApplicationNameOf(instance, role).Length).IsLessThanOrEqualTo(63)
+      .Because("Postgres truncates an application name past NAMEDATALEN - 1");
+  }
+
+  private sealed class ListLoggerProvider(List<string> sink) : ILoggerProvider {
+    public ILogger CreateLogger(string categoryName) => new ListLogger(sink);
+    public void Dispose() { }
+
+    private sealed class ListLogger(List<string> sink) : ILogger {
+      public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+      public bool IsEnabled(LogLevel logLevel) => true;
+      public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+        lock (sink) {
+          sink.Add(formatter(state, exception));
+        }
+      }
+    }
+  }
+}

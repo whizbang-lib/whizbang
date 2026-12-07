@@ -102,7 +102,7 @@ public class NotificationDataSourceConfigurationIntegrationTests : EFCoreTestBas
       sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
       Microsoft.Extensions.Logging.Abstractions.NullLogger<PgRoleElector>.Instance,
       libraryVersion: null,
-      notificationDataSource: sp.GetService<INotificationDataSource>()));
+      notificationDataSource: sp.GetService<ICoordinationDataSource>()));
 
     await using var sp = services.BuildServiceProvider();
 
