@@ -1686,6 +1686,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("    // writes, whether or not this context carries the options extension whose type mapping makes it one");
       sb.AppendLine("    // (#2518).");
       sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdConvention.Apply(modelBuilder, this);");
+      sb.AppendLine("    // A protected member of a perspective model is read through the protected reader, sealed or plaintext, and never");
+      sb.AppendLine("    // written by Entity Framework (#2918). Last, so it sees each member's stored type.");
+      sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.ProtectedDocumentMembers.Apply(modelBuilder);");
       sb.AppendLine("  }");
       sb.AppendLine();
       if (dbContext.OwnOnConfiguring is { } ownOnConfiguring) {
