@@ -140,7 +140,37 @@ and ref-counted leases; generated converters; write and read lease wiring; `subj
 applies plaintext; with the key destroyed the event still materializes with that field redacted and other
 keys' fields intact; a protected type serialized outside a lease throws.
 
+### S1 status
+Shipped in #2876 (S1, #2875) and #2908 (the key-store startup check over consumed and written types, #2900).
+
 ### S2. Protected projections and the query guard
+**S2 decisions (owner, 2026-12-07):**
+- **The projection storage default stays runtime configuration** (`Whizbang:DataProtection:DefaultProjectionStorage`,
+  shipped `Ciphertext`). Consequences: the compile-time analyzer treats an unmarked member as ciphertext (querying it
+  needs an explicit `Storage = Plaintext`, or `Indexed = true` for equality); the runtime guard uses the resolved storage;
+  readers accept both stored forms for every protected member, so flipping the default never breaks a written row (new
+  writes take the new form, a rebuild converts the rest); the key goes through the normal options and config-key
+  machinery.
+- Queries the database cannot answer are refused (analyzer error with a new WHIZ id, runtime translation error naming
+  model, member and operator), never an empty or misordered result.
+- `Indexed = true` stores a keyed HMAC beside the ciphertext, key per (class, purpose) in the key store; equality (and
+  `Contains` over values if cheap) is rewritten to the hash; range, prefix, sort and LIKE stay refused; the hash lives
+  only in projection rows.
+
+**S2a shipped on `feat/2918-protected-projections` (storage and lens reads):** `ProtectedStorage` and
+`ProtectedAttribute.Storage`; `DataProtectionOptions.DefaultProjectionStorage`; perspective models protected by the
+generator (`ProtectedDocumentFieldConverter`, a getter that names the model so the value is sealed under its subject,
+the document envelope also naming its key: `sub`, `cls`, `pur`); `ProtectedDocuments` names the flow's keys (the
+perspective worker, every runner, the EF Core store and every lens query name them; the Dapper store relies on the
+pipeline); Entity Framework reads each protected document member through `ProtectedJsonValueReaderWriter` and never
+writes one; the analyzer treats a perspective model like a message. A protected member that is not a scalar the
+document maps (`[PhysicalField]`, a split model's promoted column, a nested object) is refused when the EF model is
+built.
+
+**S2 remaining:** the hashed index (`Indexed`, HMAC key per (class, purpose) in the key store, startup preload, the
+query rewrite, an index the lookup uses) and the lens query guard (analyzer error plus runtime translation error).
+Until the guard lands, a query over a ciphertext member compares against sealed values and finds nothing.
+
 Per-field projection storage (plaintext or ciphertext, service default), ciphertext through the Persistence
 profile, decrypt once per drain batch on load and encrypt once on save. Hashed index columns for `Indexed`
 fields. Lens query guard: analyzer error plus runtime translation error for filter/sort/group/join over a

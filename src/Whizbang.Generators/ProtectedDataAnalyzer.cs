@@ -25,8 +25,8 @@ public class ProtectedDataAnalyzer : DiagnosticAnalyzer {
   private const string CATEGORY = "Whizbang.DataProtection";
 
   /// <summary>
-  /// WHIZ149: Error. A command or event has a <c>[Protected]</c> member but no <c>[DataSubjectId]</c> member, on itself or a
-  /// base type, so there is no subject to hold the member's key.
+  /// WHIZ149: Error. A command, event or perspective model has a <c>[Protected]</c> member but no <c>[DataSubjectId]</c>
+  /// member, on itself or a base type, so there is no subject to hold the member's key.
   /// </summary>
   /// <docs>operations/diagnostics/whiz149</docs>
   /// <tests>tests/Whizbang.Generators.Tests/ProtectedDataAnalyzerTests.cs:AProtectedMember_WithNoSubjectId_ReportsWHIZ149Async</tests>
