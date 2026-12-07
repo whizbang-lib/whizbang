@@ -30,9 +30,14 @@ public class GenericMessageTypeAnalyzer : DiagnosticAnalyzer {
   private const string I_MESSAGE = "Whizbang.Core.IMessage";
 
   private static void _analyze(SymbolAnalysisContext context) {
-    // An interface is not a message type the generators name; only a generic class or struct declaration is
-    // an open type they would have emitted literally.
-    if (context.Symbol is not INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Class or TypeKind.Struct } type) {
+    // Registered for SymbolKind.NamedType only.
+    var type = (INamedTypeSymbol)context.Symbol;
+
+    // Only a concrete generic class or struct is an open type the generators would have emitted literally. An
+    // abstract type is never sent: an interface is not a message type the generators name, and for an abstract
+    // generic base the messages that close it are what they name (#2894). Roslyn reports an interface as abstract,
+    // and a generic delegate cannot implement IMessage, so no type-kind check is needed.
+    if (!type.IsGenericType || type.IsAbstract) {
       return;
     }
     if (!type.AllInterfaces.Any(static i => TypeNameUtilities.Display(i) == I_MESSAGE)) {
