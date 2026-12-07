@@ -327,8 +327,17 @@ public readonly record struct EventTypeSampleRequest(
   /// A sample of pages reads each page with the same probability, so the bytes it reads are, in expectation, the
   /// table's bytes times that share.
   /// </remarks>
-  public long Extrapolate(long sampledBytes) =>
-    (long)Math.Round(sampledBytes * 100d / SamplePercent, MidpointRounding.AwayFromZero);
+  public long Extrapolate(long sampledBytes) => Extrapolate(sampledBytes, SamplePercent);
+
+  /// <summary>
+  /// The bytes a whole table holds, estimated from the bytes a sample of <paramref name="percent"/> of its pages read
+  /// (#2912: each table of the sample is read at its own share).
+  /// </summary>
+  /// <param name="sampledBytes">The bytes the sample read.</param>
+  /// <param name="percent">The share of the table's pages the sample read, greater than 0 and at most 100.</param>
+  /// <returns>The sampled bytes scaled up by the share of the table that was not read.</returns>
+  public static long Extrapolate(long sampledBytes, double percent) =>
+    (long)Math.Round(sampledBytes * 100d / percent, MidpointRounding.AwayFromZero);
 }
 
 /// <summary>

@@ -85,7 +85,8 @@ public sealed partial class EventTypeBytesSampler(
           new EventTypeSampleRequest(
             CLAIM_PREFIX + window.ToString(CultureInfo.InvariantCulture),
             _options.EventTypeSamplePercent,
-            _options.MaxEventTypes),
+            _options.MaxEventTypes,
+            _options.EventTypeSampleMaxRows),
           stoppingToken).ConfigureAwait(false);
         metrics.UpdateEventTypeBytes(sample ?? _nothing);
         SampleCompleted?.Invoke(sample is not null);

@@ -34,6 +34,9 @@ public sealed class TableStatisticsOptionsValidator : IValidateOptions<TableStat
       failures.Add(_failure(nameof(options.EventTypeSamplePercent), "must be greater than 0 and at most 100",
         options.EventTypeSamplePercent));
     }
+    if (options.EventTypeSampleMaxRows < 1) {
+      failures.Add(_failure(nameof(options.EventTypeSampleMaxRows), "must be at least 1", options.EventTypeSampleMaxRows));
+    }
     if (options.MaxEventTypes < 1) {
       failures.Add(_failure(nameof(options.MaxEventTypes), "must be at least 1", options.MaxEventTypes));
     }

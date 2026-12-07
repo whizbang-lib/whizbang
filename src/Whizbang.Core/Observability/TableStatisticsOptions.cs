@@ -48,14 +48,17 @@ public sealed class TableStatisticsOptions {
   public const double DEFAULT_SAMPLE_JITTER = 0.25;
 #pragma warning restore CA1707
 
-  /// <summary>The default for <see cref="PendingReclamationSampleInterval"/>: five minutes.</summary>
-  public static readonly TimeSpan DefaultPendingReclamationSampleInterval = TimeSpan.FromMinutes(5);
+  /// <summary>
+  /// The default for <see cref="PendingReclamationSampleInterval"/>: thirty minutes (#2912; five before, which read every
+  /// database of a shared server every five minutes for a gauge).
+  /// </summary>
+  public static readonly TimeSpan DefaultPendingReclamationSampleInterval = TimeSpan.FromMinutes(30);
 
   /// <summary>The default for <see cref="CollectionInterval"/>: five minutes (#2349; thirty seconds before).</summary>
   public static readonly TimeSpan DefaultCollectionInterval = TimeSpan.FromMinutes(5);
 
-  /// <summary>The default for <see cref="EventTypeSampleInterval"/>: fifteen minutes.</summary>
-  public static readonly TimeSpan DefaultEventTypeSampleInterval = TimeSpan.FromMinutes(15);
+  /// <summary>The default for <see cref="EventTypeSampleInterval"/>: one hour (#2912; fifteen minutes before).</summary>
+  public static readonly TimeSpan DefaultEventTypeSampleInterval = TimeSpan.FromHours(1);
 
   /// <summary>
   /// How often each instance reads the tables' sizes, rows, bloat, unused indexes and queue depths into the gauges.
@@ -102,7 +105,7 @@ public sealed class TableStatisticsOptions {
   /// </summary>
   /// <remarks>
   /// Configuration key <c>Whizbang:TableStatistics:EventTypeSampleInterval</c>, environment variable
-  /// <c>Whizbang__TableStatistics__EventTypeSampleInterval</c>. Default <c>00:15:00</c>.
+  /// <c>Whizbang__TableStatistics__EventTypeSampleInterval</c>. Default <c>01:00:00</c> (#2912).
   /// </remarks>
   public TimeSpan EventTypeSampleInterval { get; set; } = DefaultEventTypeSampleInterval;
 
@@ -146,7 +149,7 @@ public sealed class TableStatisticsOptions {
   /// </summary>
   /// <remarks>
   /// Configuration key <c>Whizbang:TableStatistics:PendingReclamationSampleInterval</c>, environment variable
-  /// <c>Whizbang__TableStatistics__PendingReclamationSampleInterval</c>. Default <c>00:05:00</c>.
+  /// <c>Whizbang__TableStatistics__PendingReclamationSampleInterval</c>. Default <c>00:30:00</c> (#2912).
   /// </remarks>
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:ThePendingReclamationReading_BindsFromTheTableStatisticsSectionAsync</tests>
