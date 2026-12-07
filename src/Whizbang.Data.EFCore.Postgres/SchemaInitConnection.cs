@@ -39,6 +39,11 @@ public sealed class SchemaInitConnection(string? connectionString) {
   /// <param name="legacyConnectionStringName">The pre-convention name read as a fallback, or <see langword="null"/>.</param>
   /// <returns>The resolved value, carrying <see langword="null"/> when nothing is configured.</returns>
   public static SchemaInitConnection FromConfiguration(
+      IConfiguration? configuration, string connectionStringName, string? legacyConnectionStringName,
+      Microsoft.Extensions.Logging.ILogger? logger) => FromConfiguration(configuration, connectionStringName, legacyConnectionStringName);
+
+  /// <summary>stub</summary>
+  public static SchemaInitConnection FromConfiguration(
       IConfiguration? configuration, string connectionStringName, string? legacyConnectionStringName) {
     ArgumentException.ThrowIfNullOrEmpty(connectionStringName);
     if (configuration is null) {

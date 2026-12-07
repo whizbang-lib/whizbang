@@ -5,6 +5,8 @@ using Microsoft.Extensions.Configuration;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Microsoft.Extensions.Logging;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Notifications;
 
 namespace Whizbang.Core.Tests.Notifications;
@@ -204,5 +206,76 @@ public class NotificationConnectionStringResolverTests {
 
     await Assert.That(result.ConnectionString).IsNull();
     await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.None);
+  }
+  // #2917: the notification resolver is the shared resolver with a role. The coordination role (the overloads without
+  // a role) keeps today's order exactly; the signal role adds its own <key>-signal ahead of <key>-direct.
+
+  [Test]
+  public async Task Resolve_WithoutARole_IsTheCoordinationRole_AndNeverReadsTheSignalSuffixAsync() {
+    var opts = new WhizbangNotificationOptions { ConnectionStringKey = "db" };
+    var config = _config(new() {
+      ["ConnectionStrings:db-signal"] = "Host=signal",
+      ["ConnectionStrings:db-direct"] = "Host=direct",
+      ["ConnectionStrings:db"] = "Host=pooled",
+    });
+
+    var result = NotificationConnectionStringResolver.Resolve(opts, config, fallback: null);
+
+    await Assert.That(result.ConnectionString).IsEqualTo("Host=direct");
+    await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.DirectKey);
+    await Assert.That(result.ConnectionName).IsEqualTo("db-direct");
+  }
+
+  [Test]
+  public async Task Resolve_TheSignalRole_ReadsItsOwnSuffixFirstAsync() {
+    var opts = new WhizbangNotificationOptions { ConnectionStringKey = "db" };
+    var config = _config(new() {
+      ["ConnectionStrings:db-signal"] = "Host=signal",
+      ["ConnectionStrings:db-direct"] = "Host=direct",
+    });
+
+    var result = NotificationConnectionStringResolver.Resolve(opts, config, fallback: null, ConnectionRole.Signal);
+
+    await Assert.That(result.ConnectionString).IsEqualTo("Host=signal");
+    await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.RoleSuffix);
+    await Assert.That(result.ConnectionName).IsEqualTo("db-signal");
+  }
+
+  [Test]
+  public async Task Resolve_NamesTheEntryOnlyWhenANamedEntrySuppliedTheStringAsync() {
+    var opts = new WhizbangNotificationOptions { ConnectionStringKey = "db" };
+
+    var pooled = NotificationConnectionStringResolver.Resolve(opts, _config(new() { ["ConnectionStrings:db"] = "Host=p" }));
+    await Assert.That(pooled.ConnectionName).IsEqualTo("db");
+
+    var explicitOption = NotificationConnectionStringResolver.Resolve(
+      new WhizbangNotificationOptions { DirectConnectionString = "Host=x" }, _config([]));
+    await Assert.That(explicitOption.ConnectionName).IsNull();
+
+    var fallback = NotificationConnectionStringResolver.Resolve(opts, _config([]), new FixedFallback("Host=f"));
+    await Assert.That(fallback.ConnectionName).IsNull();
+  }
+
+  [Test]
+  public async Task Resolve_TheSignalRoleOnAPoolerEntry_WarnsOnceAsync() {
+    var logged = new List<string>();
+    var opts = new WhizbangNotificationOptions { ConnectionStringKey = "db" };
+    var config = _config(new() {
+      ["ConnectionStrings:db"] = "Host=pgbouncer",
+      ["Whizbang:Postgres:db:TransactionPooler"] = "true",
+    });
+
+    NotificationConnectionStringResolver.Resolve(opts, config, fallback: null, ConnectionRole.Signal, new ListLogger(logged));
+    NotificationConnectionStringResolver.Resolve(opts, config, fallback: null, ConnectionRole.Signal, new ListLogger(logged));
+
+    await Assert.That(logged).Count().IsEqualTo(1);
+    await Assert.That(logged[0]).Contains("Signal").And.Contains("ConnectionStrings:db-signal");
+  }
+
+  private sealed class ListLogger(List<string> sink) : ILogger {
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+      sink.Add(formatter(state, exception));
   }
 }

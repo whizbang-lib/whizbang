@@ -24,7 +24,13 @@ public static class NotificationConnectionStringResolver {
   /// <c>Search Path</c> already inside the connection string wins over both (applied by the
   /// Postgres-side helper, not here — this layer is provider-agnostic).
   /// </param>
-  public sealed record Resolution(string? ConnectionString, ResolutionSource Source, string? SearchPath = null);
+  public sealed record Resolution(string? ConnectionString, ResolutionSource Source, string? SearchPath = null) {
+    /// <summary>
+    /// The <c>ConnectionStrings</c> entry that supplied the string (<c>db-signal</c>, <c>db-direct</c>, <c>db</c>), which
+    /// also keys its <c>Whizbang:Postgres:&lt;name&gt;</c> settings; null for an explicit string, the fallback or nothing.
+    /// </summary>
+    public string? ConnectionName { get; init; }
+  }
 
   /// <summary>Provenance of a resolved connection string.</summary>
   public enum ResolutionSource {
@@ -41,6 +47,8 @@ public static class NotificationConnectionStringResolver {
     /// the EF Core DbContext's connection string surfaced by <c>.WithDriver.Postgres&lt;TDbContext&gt;()</c>.
     /// </summary>
     DbContextFallback,
+    /// <summary>Used the role's own suffix, <c>ConnectionStrings:{Key}-signal</c> for the signal connection (#2917).</summary>
+    RoleSuffix,
   }
 
   /// <summary>
@@ -61,6 +69,14 @@ public static class NotificationConnectionStringResolver {
   /// <paramref name="fallback"/> (if provided) for a last-resort connection string. The fallback
   /// is never consulted when an explicit value resolves — explicit notification config always wins.
   /// </summary>
+  public static Resolution Resolve(
+      WhizbangNotificationOptions options,
+      IConfiguration config,
+      INotificationConnectionStringFallback? fallback,
+      Whizbang.Core.Configuration.ConnectionRole role,
+      Microsoft.Extensions.Logging.ILogger? logger = null) => Resolve(options, config, fallback);
+
+  /// <summary>stub</summary>
   public static Resolution Resolve(
       WhizbangNotificationOptions options,
       IConfiguration config,
