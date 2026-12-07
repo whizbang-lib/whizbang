@@ -191,6 +191,39 @@ public class ProtectedDocumentFieldConverterTests {
   }
 
   [Test]
+  public async Task Write_UnderAnEnteredLeaseHoldingTheKeys_SealsWithThem_WithoutAskingTheStoreAsync() {
+    var (leases, store, cache) = _leases();
+    await using var held = await cache.AcquireOrCreateAsync(ProtectedTypes.WriteRefsOf(_account));
+    var asked = store.GetManyCalls + store.GetOrCreateManyCalls;
+
+    var json = await Task.Run(() => {
+      ProtectedDocuments.Use(leases);
+      using (SubjectKeyLeaseScope.Enter(held, new AesGcmFieldCipher())) {
+        return JsonSerializer.Serialize(_account, _options);
+      }
+    });
+
+    await Assert.That(store.GetManyCalls + store.GetOrCreateManyCalls).IsEqualTo(asked);
+    await Assert.That(await _readAsync<Account>(leases, json)).IsEqualTo(_account);
+  }
+
+  [Test]
+  public async Task Read_UnderAnEnteredLeaseWithoutTheKey_OpensFromTheCacheAsync() {
+    var (leases, _, cache) = _leases();
+    var json = await _writeAsync(leases, _account);
+    await using var unrelated = await cache.AcquireOrCreateAsync([new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Other)]);
+
+    var read = await Task.Run(() => {
+      ProtectedDocuments.Use(leases);
+      using (SubjectKeyLeaseScope.Enter(unrelated, new AesGcmFieldCipher())) {
+        return JsonSerializer.Deserialize<Account>(json, _options);
+      }
+    });
+
+    await Assert.That(read).IsEqualTo(_account);
+  }
+
+  [Test]
   public async Task Write_OutsideThePipeline_Throws_RatherThanWritePlaintextAsync() {
     await Assert.That(async () => await _writeAsync(null, _account))
       .Throws<ProtectedDataException>()
