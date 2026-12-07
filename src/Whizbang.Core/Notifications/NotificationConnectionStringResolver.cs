@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Whizbang.Core.Configuration;
 
 namespace Whizbang.Core.Notifications;
 
@@ -72,15 +74,31 @@ public static class NotificationConnectionStringResolver {
   public static Resolution Resolve(
       WhizbangNotificationOptions options,
       IConfiguration config,
-      INotificationConnectionStringFallback? fallback,
-      Whizbang.Core.Configuration.ConnectionRole role,
-      Microsoft.Extensions.Logging.ILogger? logger = null) => Resolve(options, config, fallback);
+      INotificationConnectionStringFallback? fallback) =>
+    Resolve(options, config, fallback, ConnectionRole.Coordination);
 
-  /// <summary>stub</summary>
+  /// <summary>
+  /// Resolves the connection string for one notification-layer <paramref name="role"/> through the shared resolver
+  /// (<see cref="WhizbangConnectionStrings.Resolve"/>, #2917): <see cref="WhizbangNotificationOptions.DirectConnectionString"/>,
+  /// the role's own suffix (<c>{ConnectionStringKey}-signal</c> for <see cref="ConnectionRole.Signal"/>),
+  /// <c>{ConnectionStringKey}-direct</c>, <c>{ConnectionStringKey}</c>, then <paramref name="fallback"/>. The overloads
+  /// without a role resolve the <see cref="ConnectionRole.Coordination"/> role, which is the order every notification
+  /// connection used before roles existed.
+  /// </summary>
+  /// <param name="options">The notification options.</param>
+  /// <param name="config">The host configuration.</param>
+  /// <param name="fallback">The last-resort source, typically the DbContext's connection string.</param>
+  /// <param name="role">The connection's role.</param>
+  /// <param name="logger">Where a session role behind a transaction pooler is reported, once.</param>
+  /// <returns>The resolved string, its provenance and its search path.</returns>
+  /// <docs>operations/configuration/configuration-reference#connection-roles</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/NotificationConnectionStringResolverTests.cs</tests>
   public static Resolution Resolve(
       WhizbangNotificationOptions options,
       IConfiguration config,
-      INotificationConnectionStringFallback? fallback) {
+      INotificationConnectionStringFallback? fallback,
+      ConnectionRole role,
+      ILogger? logger = null) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(config);
 
@@ -91,27 +109,22 @@ public static class NotificationConnectionStringResolver {
       ? options.SearchPath
       : fallback?.GetSearchPath();
 
-    if (options.DirectConnectionString?.Reveal() is { } explicitString && !string.IsNullOrWhiteSpace(explicitString)) {
-      return new Resolution(explicitString, ResolutionSource.ExplicitOption, searchPath);
-    }
-
-    if (!string.IsNullOrWhiteSpace(options.ConnectionStringKey)) {
-      var direct = config.GetConnectionString($"{options.ConnectionStringKey}-direct");
-      if (!string.IsNullOrWhiteSpace(direct)) {
-        return new Resolution(direct, ResolutionSource.DirectKey, searchPath);
-      }
-
-      var pooled = config.GetConnectionString(options.ConnectionStringKey);
-      if (!string.IsNullOrWhiteSpace(pooled)) {
-        return new Resolution(pooled, ResolutionSource.PooledKeyFallback, searchPath);
-      }
-    }
-
-    var fallbackValue = fallback?.GetConnectionString();
-    if (!string.IsNullOrWhiteSpace(fallbackValue)) {
-      return new Resolution(fallbackValue, ResolutionSource.DbContextFallback, searchPath);
-    }
-
-    return new Resolution(null, ResolutionSource.None, searchPath);
+    var resolved = WhizbangConnectionStrings.Resolve(config,
+      new ConnectionStringRequest(role, string.IsNullOrWhiteSpace(options.ConnectionStringKey) ? null : options.ConnectionStringKey) {
+        ExplicitConnectionString = options.DirectConnectionString?.Reveal(),
+        Fallback = fallback is null ? null : fallback.GetConnectionString,
+      },
+      logger);
+    return new Resolution(resolved.ConnectionString, _sourceOf(resolved.Source), searchPath) { ConnectionName = resolved.Name };
   }
+
+  // No notification option names an entry, so ExplicitName never arrives; it would be an explicit option if it did.
+  private static ResolutionSource _sourceOf(ConnectionStringSource source) => source switch {
+    ConnectionStringSource.None => ResolutionSource.None,
+    ConnectionStringSource.RoleSuffix => ResolutionSource.RoleSuffix,
+    ConnectionStringSource.DirectKey => ResolutionSource.DirectKey,
+    ConnectionStringSource.Key => ResolutionSource.PooledKeyFallback,
+    ConnectionStringSource.DbContextFallback => ResolutionSource.DbContextFallback,
+    _ => ResolutionSource.ExplicitOption,
+  };
 }

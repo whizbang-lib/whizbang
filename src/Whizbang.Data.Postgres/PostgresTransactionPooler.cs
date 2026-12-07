@@ -23,15 +23,12 @@ namespace Whizbang.Data.Postgres;
 /// <docs>operations/configuration/configuration-reference#transaction-mode-poolers</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PostgresTransactionPoolerTests.cs</tests>
 public static class PostgresTransactionPooler {
-  private const string SECTION = "Whizbang:Postgres";
-  private const string KEY = "TransactionPooler";
-
   /// <summary>Whether <paramref name="connectionName"/> is marked as behind a transaction-mode pooler.</summary>
   /// <param name="configuration">The configuration, or null.</param>
   /// <param name="connectionName">The connection's name.</param>
   /// <returns>True only when the key is set to true.</returns>
   public static bool IsConfigured(IConfiguration? configuration, string connectionName) =>
-    bool.TryParse(configuration?.GetSection(SECTION).GetSection(connectionName)[KEY], out var marked) && marked;
+    Whizbang.Core.Configuration.WhizbangConnectionStrings.IsMarkedTransactionPooler(configuration, connectionName);
 
   /// <summary>Stops the session reset on close when the connection is marked as behind a pooler.</summary>
   /// <param name="configuration">The configuration, or null.</param>

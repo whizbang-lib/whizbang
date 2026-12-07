@@ -1175,9 +1175,10 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = registration!.SourceText.ToString();
 
-    // Should try the name-init connection string first, the convention-based PgBouncer bypass —
+    // Should try the name-init connection string first, the convention-based PgBouncer bypass, through the one
+    // resolver's schema-initialization role (#2917).
     await Assert.That(sourceText).Contains("-init");
-    await Assert.That(sourceText).Contains("GetConnectionString");
+    await Assert.That(sourceText).Contains("SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger)");
 
     // Should resolve IConfiguration from the service provider
     await Assert.That(sourceText).Contains("IConfiguration");
