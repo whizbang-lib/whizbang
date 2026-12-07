@@ -36,6 +36,13 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     return services.GetService(typeof(ProtectedPayloadLeases)) as ProtectedPayloadLeases ?? None;
   }
 
+  /// <summary>
+  /// The service's <c>Whizbang:DataProtection:DefaultProjectionStorage</c>: how a protected member of a perspective model
+  /// that names no storage of its own is written.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public Attributes.ProtectedStorage DefaultProjectionStorage { get; init; } = Attributes.ProtectedStorage.Ciphertext;
+
   private readonly ISubjectKeyCache? _cache = cache;
   private readonly IFieldCipher _cipher = cipher ?? throw new ArgumentNullException(nameof(cipher));
 

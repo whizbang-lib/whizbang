@@ -18,7 +18,20 @@ namespace Whizbang.Core.DataProtection;
 /// <param name="SubjectIndex">The index of its subject among the type's subject id members, in declaration order.</param>
 /// <docs>fundamentals/security/subject-data-protection#declaring-protected-data</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedTypesTests.cs</tests>
-public sealed record ProtectedMember(string Name, string DataClass, string? Purpose, int SubjectIndex);
+public sealed record ProtectedMember(string Name, string DataClass, string? Purpose, int SubjectIndex) {
+  /// <summary>
+  /// How the member is stored in a projection row, as declared (<see cref="Attributes.ProtectedAttribute.Storage"/>);
+  /// <see cref="Attributes.ProtectedStorage.ServiceDefault"/> when the declaration names none.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public Attributes.ProtectedStorage Storage { get; init; }
+
+  /// <summary>How the member is stored under a service whose default is <paramref name="serviceDefault"/>.</summary>
+  /// <param name="serviceDefault">The service's <c>Whizbang:DataProtection:DefaultProjectionStorage</c>.</param>
+  /// <returns><see cref="Attributes.ProtectedStorage.Plaintext"/> or <see cref="Attributes.ProtectedStorage.Ciphertext"/>.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public Attributes.ProtectedStorage StorageUnder(Attributes.ProtectedStorage serviceDefault) => Storage == serviceDefault ? Storage : Attributes.ProtectedStorage.ServiceDefault;
+}
 
 /// <summary>
 /// The message types with protected members, each with how to read its subject ids, registered by every assembly's
