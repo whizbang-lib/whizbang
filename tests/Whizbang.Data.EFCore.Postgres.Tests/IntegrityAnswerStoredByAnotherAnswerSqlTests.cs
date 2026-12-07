@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 
@@ -137,7 +138,7 @@ public class IntegrityAnswerStoredByAnotherAnswerSqlTests : EFCoreTestBase {
     var marked = await coordinator.IntegrityMarkUnhealableBatchAsync(
       origin, [key], new RedeliveryAnswerWindow(null, null), [filled], _t0.AddMinutes(5));
 
-    await Assert.That(marked!).IsEmpty()
+    await Assert.That(marked).IsEmpty()
       .Because("the bucket's event arrived after the deficit was recorded, so the reconcile does not judge it unchanged");
     await Assert.That(await _scalarAsync<bool>(conn,
       "SELECT unhealable_at IS NULL FROM wh_integrity_ledger WHERE stream_id = $1", stream)).IsTrue();
@@ -156,7 +157,7 @@ public class IntegrityAnswerStoredByAnotherAnswerSqlTests : EFCoreTestBase {
     var marked = await coordinator.IntegrityMarkUnhealableBatchAsync(
       origin, [key], new RedeliveryAnswerWindow(null, null), [held], _t0.AddMinutes(5));
 
-    await Assert.That(marked!).IsEquivalentTo([key]).Because("a true 'cannot change' is still marked by the reconcile");
+    await Assert.That(marked).IsEquivalentTo([key]).Because("a true 'cannot change' is still marked by the reconcile");
   }
 
   // ===== Helpers =====
