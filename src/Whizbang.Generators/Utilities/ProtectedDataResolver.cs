@@ -84,6 +84,13 @@ internal static class ProtectedDataResolver {
       ? purpose
       : null;
 
+  /// <summary>
+  /// The projection storage a <c>[Protected]</c> attribute names with <c>Storage</c>, as the enum's value: 0
+  /// (<c>ServiceDefault</c>) when it names none.
+  /// </summary>
+  public static int StorageOf(AttributeData attribute) =>
+    attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Storage").Value.Value is int storage ? storage : 0;
+
   /// <summary>The subject a <c>[Protected]</c> attribute names with <c>Subject</c>, or <see langword="null"/>.</summary>
   public static string? SubjectOf(AttributeData attribute) =>
     attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Subject").Value.Value as string;
@@ -105,7 +112,7 @@ internal static class ProtectedDataResolver {
   /// with -1 for a member whose subject is unknown, so a suppressed error makes the write fail rather than go out in
   /// plaintext.
   /// </summary>
-  public static ProtectedTypeInfo? Resolve(INamedTypeSymbol type) {
+  public static ProtectedTypeInfo? Resolve(INamedTypeSymbol type, bool isDocument = false) {
     var protectedMembers = Members(type, PROTECTED_ATTRIBUTE);
     if (protectedMembers.Count == 0) {
       return null;
@@ -114,7 +121,9 @@ internal static class ProtectedDataResolver {
     return new ProtectedTypeInfo(
       subjects.Select(static s => new ProtectedSubjectInfo(s.Property.Name, JsonNameOf(s.Property))).ToArray(),
       protectedMembers.Select(m => new ProtectedMemberInfo(
-        m.Property.Name, DataClassOf(m.Attribute), PurposeOf(m.Attribute), SubjectIndexOf(m.Attribute, subjects))).ToArray());
+        m.Property.Name, DataClassOf(m.Attribute), PurposeOf(m.Attribute), SubjectIndexOf(m.Attribute, subjects),
+        StorageOf(m.Attribute))).ToArray(),
+      isDocument);
   }
 
   /// <summary>The name the framework's generated JSON contexts write a property under: its <c>[JsonPropertyName]</c> or its own.</summary>
@@ -124,13 +133,18 @@ internal static class ProtectedDataResolver {
       ?.ConstructorArguments[0].Value as string ?? property.Name;
 }
 
-/// <summary>A message type's protection, as the generator emits it.</summary>
+/// <summary>A message type's or perspective model's protection, as the generator emits it.</summary>
 /// <param name="Subjects">The subject id members, in declaration order (nearest type first).</param>
 /// <param name="Members">The protected members.</param>
-internal sealed record ProtectedTypeInfo(EquatableArray<ProtectedSubjectInfo> Subjects, EquatableArray<ProtectedMemberInfo> Members);
+/// <param name="IsDocument">Whether the type is a perspective model, stored as a document (#2918), rather than a message.</param>
+internal sealed record ProtectedTypeInfo(
+  EquatableArray<ProtectedSubjectInfo> Subjects, EquatableArray<ProtectedMemberInfo> Members, bool IsDocument);
 
 /// <summary>One subject id member: its CLR name and the JSON name it is written under.</summary>
 internal sealed record ProtectedSubjectInfo(string Name, string JsonName);
 
-/// <summary>One protected member: its CLR name, class, purpose and the index of its subject (-1 when unknown).</summary>
-internal sealed record ProtectedMemberInfo(string Name, string DataClass, string? Purpose, int SubjectIndex);
+/// <summary>
+/// One protected member: its CLR name, class, purpose, the index of its subject (-1 when unknown) and its declared
+/// projection storage (the enum's value, 0 for the service default).
+/// </summary>
+internal sealed record ProtectedMemberInfo(string Name, string DataClass, string? Purpose, int SubjectIndex, int Storage);

@@ -29,9 +29,18 @@ public partial class MessageJsonContextGenerator {
     if (member is null) {
       return null;
     }
-    return $"  properties[{index.ToString(CultureInfo.InvariantCulture)}].CustomConverter = "
-      + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
-      + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));";
+    var at = index.ToString(CultureInfo.InvariantCulture);
+    if (!message.Protection!.IsDocument) {
+      return $"  properties[{at}].CustomConverter = "
+        + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
+        + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));";
+    }
+    // #2918: a perspective model's member is stored by the document converter, and its getter names the model it is read
+    // from, so the converter seals the value under that model's subject.
+    return $"  properties[{at}].CustomConverter = "
+      + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedDocumentFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
+      + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));\n"
+      + $"  properties[{at}].Get = {DATA_PROTECTION_NAMESPACE}.ProtectedDocuments.Owned(properties[{at}].Get!);";
   }
 
   /// <summary>Every protected command or event's registration, for the context's module initializer.</summary>
@@ -57,5 +66,13 @@ public partial class MessageJsonContextGenerator {
     $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember(\"{_stringLiteralContent(member.Name)}\", "
     + $"\"{_stringLiteralContent(member.DataClass)}\", "
     + (member.Purpose is null ? "null" : $"\"{_stringLiteralContent(member.Purpose)}\"")
-    + $", {member.SubjectIndex.ToString(CultureInfo.InvariantCulture)})";
+    + $", {member.SubjectIndex.ToString(CultureInfo.InvariantCulture)})"
+    + _storageInitializer(member.Storage);
+
+  // The declared storage, as the enum's member; nothing for the service default.
+  private static string _storageInitializer(int storage) => storage switch {
+    1 => " { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Plaintext }",
+    2 => " { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Ciphertext }",
+    _ => string.Empty,
+  };
 }
