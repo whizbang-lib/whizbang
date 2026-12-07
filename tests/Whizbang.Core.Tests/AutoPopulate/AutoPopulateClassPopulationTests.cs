@@ -151,7 +151,8 @@ public class AutoPopulateClassPopulationTests {
 
   private static (MessageHop Hop, CorrelationId Correlation, DateTimeOffset Timestamp) _hop() {
     var correlation = CorrelationId.New();
-    var timestamp = DateTimeOffset.UtcNow;
+    // Fixed: the tests only check that the hop's timestamp is copied onto the message.
+    var timestamp = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
     var hop = new MessageHop {
       Type = HopType.Current,
       ServiceInstance = new ServiceInstanceInfo {
