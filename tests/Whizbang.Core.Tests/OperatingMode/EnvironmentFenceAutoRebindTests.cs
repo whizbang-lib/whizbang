@@ -50,10 +50,10 @@ public class EnvironmentFenceAutoRebindTests {
 
     await Assert.That(state.Mode).IsEqualTo(NORMAL);
     await Assert.That(state.Fence!.Verdict).IsEqualTo(EnvironmentFenceVerdict.Match);
-    var rebind = bindings.Rebinds.Single();
-    await Assert.That(rebind.Binding.BoundBy).IsEqualTo("configuration");
-    await Assert.That(rebind.Binding.Identity.DatabaseName).IsEqualTo("app_slot1");
-    await Assert.That(rebind.Reason).Contains("AutoRebindFrom").And.Contains("'dev'");
+    var (binding, reason) = bindings.Rebinds.Single();
+    await Assert.That(binding.BoundBy).IsEqualTo("configuration");
+    await Assert.That(binding.Identity.DatabaseName).IsEqualTo("app_slot1");
+    await Assert.That(reason).Contains("AutoRebindFrom").And.Contains("'dev'");
     await Assert.That(store.History).Contains("Fence:Isolated->Normal:configuration");
   }
 
