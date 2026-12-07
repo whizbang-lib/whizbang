@@ -21,6 +21,7 @@ public class OperatingModeDiagnosticsTests {
     await Assert.That(OperatingModeDiagnostics.UndeclaredCapability.Id).IsEqualTo("WHIZ708");
     await Assert.That(OperatingModeDiagnostics.LoosenRefused.Id).IsEqualTo("WHIZ709");
     await Assert.That(OperatingModeDiagnostics.RebindLeftSet.Id).IsEqualTo("WHIZ710");
+    await Assert.That(OperatingModeDiagnostics.AutoRebindSkipped.Id).IsEqualTo("WHIZ712");
     await Assert.That(new WhizbangRuntimeDiagnostic("WHIZ999", "t").ToString()).IsEqualTo("WHIZ999: t");
   }
 
