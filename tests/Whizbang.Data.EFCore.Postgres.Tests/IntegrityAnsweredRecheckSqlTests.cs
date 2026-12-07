@@ -75,6 +75,25 @@ public class IntegrityAnsweredRecheckSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Claim_AnAnsweredRowReCheckedSinceItsAnswer_WaitsLikeAnyOtherRowAsync() {
+    // #2903 corrected this test: it said "the answer has been compared once", but no comparison runs here; the claim only
+    // sent the ask. What holds is that a row just asked about is not asked again on the next ticks: its answer may still
+    // come. Whether it is asked again once the answer wait passes is the next test.
+    var coordinator = _coordinator();
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var now = _t0.AddDays(1);
+    var answered = await _reportAsync(coordinator, conn, origin, now.AddMinutes(-30));
+    await _answerAsync(coordinator, conn, answered, now.AddMinutes(-5));
+    _ = await _claimAsync(coordinator, origin, now, 10);
+
+    var soon = await _claimAsync(coordinator, origin, now + _answerWait - TimeSpan.FromSeconds(1), 10);
+
+    await Assert.That(soon).IsEmpty()
+      .Because("the ask was just sent and its answer may still come; a row asked about again every tick would flood its origin");
+  }
+
+  [Test]
   public async Task Claim_AnAnsweredRowAskedSinceItsAnswer_WaitsTheAnswerWait_ThenIsAskedAgainWithNoComparisonInBetweenAsync() {
     // #2903: the claim stamps the row when the ask is sent, not when its answer is compared. An answer that is never
     // compared (refused by the compare gate or the pair guard, dropped by the generation guard, never sent by a silent
