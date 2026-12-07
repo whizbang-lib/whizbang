@@ -62,6 +62,14 @@ public sealed class EnvironmentFenceOptions {
   public bool RebindEnvironment { get; set; }
 
   /// <summary>
+  /// Environment ids whose restored copies rebind automatically when this instance's environment id is listed too
+  /// (for example <c>sand,dev,qa</c>): lower environments restored into one another. Never list production.
+  /// </summary>
+  /// <docs>operations/operating-mode/environment-fence#auto-rebind</docs>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceAutoRebindTests.cs</tests>
+  public IList<string> AutoRebindFrom { get; } = [];
+
+  /// <summary>
   /// Whether <paramref name="brokerNamespace"/> is protected against an instance of <paramref name="environmentId"/>:
   /// it is listed and its owner is another environment (or no environment id is set).
   /// </summary>
