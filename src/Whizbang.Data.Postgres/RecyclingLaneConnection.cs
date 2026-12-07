@@ -75,7 +75,7 @@ public sealed class RecyclingLaneConnection : IAsyncDisposable {
   /// <param name="heavyCycleEnded">True when the cycle ran heavy work (a maintenance pass, an integrity sweep).</param>
   /// <returns>True when the connection was closed.</returns>
   public async ValueTask<bool> EndCycleAsync(bool heavyCycleEnded) {
-    if (_connection is null || Recycles >= 0 || _policy.ShouldRecycle(_timeProvider.GetUtcNow() - _openedAt, heavyCycleEnded)) {
+    if (_connection is null || !_policy.ShouldRecycle(_timeProvider.GetUtcNow() - _openedAt, heavyCycleEnded)) {
       return false;
     }
     await ReleaseAsync().ConfigureAwait(false);
@@ -100,7 +100,7 @@ public sealed class RecyclingLaneConnection : IAsyncDisposable {
   public static string ShapeConnectionString(string connectionString, string slotName) {
     ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
     ArgumentException.ThrowIfNullOrWhiteSpace(slotName);
-    var builder = new NpgsqlConnectionStringBuilder(connectionString);
+    var builder = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
     var name = string.IsNullOrEmpty(builder.ApplicationName) ? DEFAULT_APPLICATION_NAME : builder.ApplicationName;
     builder.ApplicationName = name + "-" + slotName;
     return builder.ConnectionString;
