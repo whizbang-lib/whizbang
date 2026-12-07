@@ -252,6 +252,19 @@ public class WhizbangConnectionStringsTests {
     await Assert.That(logged).Count().IsEqualTo(2);
   }
 
+  /// <summary>An explicitly named entry with no database key behind it is still checked, and the warning names it.</summary>
+  [Test]
+  public async Task AnExplicitlyNamedPoolerEntry_WithNoKey_WarnsWithItsNameAsync() {
+    var logged = new List<(LogLevel Level, string Message)>();
+    var config = _config(["named"], ("Whizbang:Postgres:named:TransactionPooler", "true"));
+
+    WhizbangConnectionStrings.Resolve(config,
+      new ConnectionStringRequest(ConnectionRole.Pinned, null) { ExplicitName = "named" }, new ListLogger(logged));
+
+    await Assert.That(logged).Count().IsEqualTo(1);
+    await Assert.That(logged[0].Message).Contains("ConnectionStrings:named-direct");
+  }
+
   [Test]
   [Arguments(ConnectionRole.Pooled)]
   [Arguments(ConnectionRole.Probe)]
