@@ -50,7 +50,7 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly ILogger _logger;
   private readonly INotificationConnectionStringFallback? _connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource;
+  private readonly IProbeDataSource? _notificationDataSource;
   private readonly INotifySignalingGate? _signalingGate;
   private readonly TimeSpan _relaxedInterval;
   private volatile bool _notifyDown;
@@ -68,7 +68,7 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     ILogger logger,
     INotificationConnectionStringFallback? connectionStringFallback = null,
     INotifySignalingGate? signalingGate = null,
-    INotificationDataSource? notificationDataSource = null
+    IProbeDataSource? notificationDataSource = null
   ) : base(clock, interval, WorkAvailablePollDefaults.IdleBackoff) {
     _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
     ArgumentNullException.ThrowIfNull(configuration);
@@ -120,8 +120,8 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     }
   }
 
-  /// <summary>The notification data source this probe opens connections from, or null for its own connection string.</summary>
-  internal INotificationDataSource? NotificationDataSource => _notificationDataSource;
+  /// <summary>The probe lane this probe opens connections from (#2910), or null for its own connection string.</summary>
+  internal IProbeDataSource? ProbeDataSource => _notificationDataSource;
 
   /// <summary>
   /// The schema-ready gate. While it is closed a tick detects nothing and sends no query: the tables the detection
@@ -146,11 +146,11 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     if (DatabaseAvailability is { WaitBeforeAttempt: var wait } && wait > TimeSpan.Zero) {
       return false;   // #2915: the instance found the database unavailable; wait out its window without connecting
     }
-    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback, Whizbang.Core.Configuration.ConnectionRole.Probe).WithAppliedSearchPath();
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForProbe(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return false;   // no connection available — nothing to detect; NOTIFY path will drive us when the DB comes back
     }

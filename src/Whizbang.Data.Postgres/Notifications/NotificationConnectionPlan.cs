@@ -65,12 +65,31 @@ public sealed class NotificationConnectionPlan {
   /// </summary>
   public static NotificationConnectionPlan Create(
       INotificationDataSource? notificationDataSource,
-      NotificationConnectionStringResolver.Resolution resolution) {
+      NotificationConnectionStringResolver.Resolution resolution) =>
+    _create(notificationDataSource?.DataSource, resolution);
+
+  /// <summary>A plan on the coordination lane (#2910), falling back to the resolved string when the lane has none.</summary>
+  /// <param name="coordinationDataSource">The coordination lane, or null.</param>
+  /// <param name="resolution">The connection string resolution.</param>
+  /// <returns>The plan.</returns>
+  public static NotificationConnectionPlan ForCoordination(
+      ICoordinationDataSource? coordinationDataSource,
+      NotificationConnectionStringResolver.Resolution resolution) =>
+    _create(coordinationDataSource?.DataSource, resolution);
+
+  /// <summary>A plan on the probe lane (#2910), falling back to the resolved string when the lane has none.</summary>
+  /// <param name="probeDataSource">The probe lane, or null.</param>
+  /// <param name="resolution">The connection string resolution.</param>
+  /// <returns>The plan.</returns>
+  public static NotificationConnectionPlan ForProbe(
+      IProbeDataSource? probeDataSource,
+      NotificationConnectionStringResolver.Resolution resolution) =>
+    _create(probeDataSource?.DataSource, resolution);
+
+  private static NotificationConnectionPlan _create(
+      NpgsqlDataSource? dataSource, NotificationConnectionStringResolver.Resolution resolution) {
     ArgumentNullException.ThrowIfNull(resolution);
-    return new NotificationConnectionPlan(
-        notificationDataSource?.DataSource,
-        resolution.ConnectionString,
-        resolution.Source);
+    return new NotificationConnectionPlan(dataSource, resolution.ConnectionString, resolution.Source);
   }
 
   /// <summary>

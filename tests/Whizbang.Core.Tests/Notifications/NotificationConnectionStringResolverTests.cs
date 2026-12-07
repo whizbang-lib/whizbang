@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Microsoft.Extensions.Logging;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Notifications;
 

@@ -86,6 +86,9 @@ Whizbang:CompositeBatches:MaxBufferedBytes
 Whizbang:CompositeBatches:MaxBufferedMessages
 Whizbang:CompositeBatches:MaxWait
 Whizbang:Configuration:UnknownKeys
+Whizbang:ConnectionLanes:CoordinationSize
+Whizbang:ConnectionLanes:ProbeSize
+Whizbang:ConnectionLanes:SignalSize
 Whizbang:Core:DefaultQueryScope
 Whizbang:Core:EmptyStreamIdPolicy
 Whizbang:Core:EnableTagProcessing

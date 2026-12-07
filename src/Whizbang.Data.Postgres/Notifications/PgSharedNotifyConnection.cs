@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 
@@ -169,7 +170,7 @@ public sealed partial class PgSharedNotifyConnection(
   public async Task<bool> ProbeNowAsync(CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     var resolution = NotificationConnectionStringResolver.Resolve(
-      _options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+      _options, _configuration, _connectionStringFallback, ConnectionRole.Signal).WithAppliedSearchPath();
     if (resolution.ConnectionString is null && _dataSource is null) {
       MarkUnavailable("no connection string resolvable");
       return false;
@@ -419,8 +420,9 @@ public sealed partial class PgSharedNotifyConnection(
       return;
     }
 
+    // #2917: the signal role reads <key>-signal first, and warns once when it lands on a transaction pooler.
     var resolution = NotificationConnectionStringResolver.Resolve(
-      _options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+      _options, _configuration, _connectionStringFallback, ConnectionRole.Signal, _logger).WithAppliedSearchPath();
     if (resolution.ConnectionString is null && _dataSource is null) {
       if (_options.SignalingMode == WorkSignalingMode.ListenNotify) {
         throw new InvalidOperationException(

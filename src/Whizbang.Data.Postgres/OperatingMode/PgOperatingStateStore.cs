@@ -31,7 +31,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   private readonly WhizbangNotificationOptions _options;
   private readonly IConfiguration _configuration;
   private readonly Func<INotificationConnectionStringFallback?> _connectionStringFallback;
-  private readonly Func<INotificationDataSource?> _notificationDataSource;
+  private readonly Func<ICoordinationDataSource?> _notificationDataSource;
 
   /// <summary>Creates the store over the given connection sources.</summary>
   /// <param name="options">The notification options (connection string, search path).</param>
@@ -42,7 +42,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
       IOptions<WhizbangNotificationOptions> options,
       IConfiguration configuration,
       INotificationConnectionStringFallback? connectionStringFallback = null,
-      INotificationDataSource? notificationDataSource = null)
+      ICoordinationDataSource? notificationDataSource = null)
     : this(options, configuration, () => connectionStringFallback, () => notificationDataSource) {
   }
 
@@ -54,7 +54,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
       IOptions<WhizbangNotificationOptions> options,
       IConfiguration configuration,
       Func<INotificationConnectionStringFallback?> connectionStringFallback,
-      Func<INotificationDataSource?> notificationDataSource) {
+      Func<ICoordinationDataSource?> notificationDataSource) {
     _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
     _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     _connectionStringFallback = connectionStringFallback;
@@ -248,7 +248,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
 
   private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback()).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource(), resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource(), resolution);
     if (!plan.IsAvailable) {
       throw new InvalidOperationException(
         "No database connection is available for the operating state; the state stays unresolved and messaging stays held.");

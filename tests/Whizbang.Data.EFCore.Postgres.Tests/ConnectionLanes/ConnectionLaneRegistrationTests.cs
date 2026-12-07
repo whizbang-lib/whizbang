@@ -24,6 +24,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 public class ConnectionLaneRegistrationTests {
   private const string DIRECT = "Host=direct-host;Username=tenant-user;Password=secret-value";
   private const string SIGNAL = "Host=signal-host;Username=tenant-user;Password=secret-value";
+  // Nothing listens on port 1, so an open fails at once with a connection error, never a disposal.
+  private const string REFUSING = "Host=127.0.0.1;Port=1;Username=tenant-user;Password=secret-value;Timeout=2";
 
   private static ServiceCollection _host(Dictionary<string, string?>? settings = null) {
     var services = new ServiceCollection();
@@ -133,7 +135,7 @@ public class ConnectionLaneRegistrationTests {
   /// <summary>With no credential in configuration every lane borrows the application's data source and owns none.</summary>
   [Test]
   public async Task WithNoCredential_EveryLaneBorrowsTheApplicationsDataSourceAsync() {
-    var application = NpgsqlDataSource.Create(DIRECT);
+    var application = NpgsqlDataSource.Create(REFUSING);
     var services = _host();
     services.AddSingleton(application);
     var provider = services.BuildServiceProvider();
@@ -142,8 +144,8 @@ public class ConnectionLaneRegistrationTests {
     await Assert.That(provider.GetRequiredService<IProbeDataSource>().DataSource).IsSameReferenceAs(application);
     await provider.DisposeAsync();
 
-    await using var stillUsable = application.CreateConnection();
-    await Assert.That(stillUsable).IsNotNull();
+    await Assert.That(await _openFailureAsync(application)).IsNotTypeOf<ObjectDisposedException>()
+      .Because("the lanes borrowed the application's data source; disposing the host must not dispose it");
     await application.DisposeAsync();
   }
 
@@ -174,21 +176,32 @@ public class ConnectionLaneRegistrationTests {
       .Because("the coordination lane holds session advisory locks; the probe lane needs no session");
   }
 
+  /// <summary>
+  /// A lane disposes only a data source it built. Opening is the observable: a disposed data source refuses with
+  /// <see cref="ObjectDisposedException"/>, a live one tries the (refusing) server and fails with something else.
+  /// </summary>
   [Test]
   public async Task TheLaneDataSource_OwnsOnlyWhatItBuiltAsync() {
-    var borrowed = NpgsqlDataSource.Create(DIRECT);
+    var borrowed = NpgsqlDataSource.Create(REFUSING);
     await new ConnectionLaneDataSource(borrowed).DisposeAsync();
-    await using (var stillUsable = borrowed.CreateConnection()) {
-      await Assert.That(stillUsable).IsNotNull();
-    }
+    await Assert.That(await _openFailureAsync(borrowed)).IsNotTypeOf<ObjectDisposedException>();
 
-    var owned = NpgsqlDataSource.Create(DIRECT);
+    var owned = NpgsqlDataSource.Create(REFUSING);
     await new ConnectionLaneDataSource(owned, ownsDataSource: true).DisposeAsync();
-    await Assert.That(() => owned.CreateConnection()).Throws<ObjectDisposedException>();
+    await Assert.That(await _openFailureAsync(owned)).IsTypeOf<ObjectDisposedException>();
 
     await new ConnectionLaneDataSource(null, ownsDataSource: true).DisposeAsync();
     await Assert.That(() => new ConnectionLaneDataSource(null!)).Throws<ArgumentNullException>();
     await borrowed.DisposeAsync();
+  }
+
+  private static async Task<Exception?> _openFailureAsync(NpgsqlDataSource dataSource) {
+    try {
+      await using var connection = await dataSource.OpenConnectionAsync();
+      return null;
+    } catch (Exception ex) {
+      return ex;
+    }
   }
 
   [Test]

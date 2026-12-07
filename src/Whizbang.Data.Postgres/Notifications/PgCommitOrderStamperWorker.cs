@@ -60,7 +60,7 @@ public sealed partial class PgCommitOrderStamperWorker(
   ILogger<PgCommitOrderStamperWorker> logger,
   IDutyElector? dutyElector = null,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null,
+  ICoordinationDataSource? notificationDataSource = null,
   INotifySignalingGate? notifySignalingGate = null,
   TimeProvider? timeProvider = null
 ) : BackgroundService {
@@ -77,7 +77,7 @@ public sealed partial class PgCommitOrderStamperWorker(
   private readonly CommitOrderStampSizer _sizer = new(stamperOptions.Value.BatchSize, stamperOptions.Value.DrainBatchSize);
   // Measures each stamp call, which the next call's size answers to (#1327).
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
-  // Opt-in: register an INotificationDataSource via DI when the DbContext is
+  // Opt-in: register an ICoordinationDataSource via DI when the DbContext is
   // configured via UseNpgsql(NpgsqlDataSource) — that's the only path that
   // works because Npgsql strips credentials from both NpgsqlConnection.
   // ConnectionString and NpgsqlDataSource.ConnectionString. Marker-interface

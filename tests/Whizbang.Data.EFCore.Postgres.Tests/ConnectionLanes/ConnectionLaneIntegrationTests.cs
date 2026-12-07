@@ -64,11 +64,12 @@ public class ConnectionLaneIntegrationTests : EFCoreTestBase {
 
     var names = await _applicationNamesAsync(instanceId, cancellationToken);
 
-    await Assert.That(names).IsEquivalentTo(new[] {
+    string[] expected = [
       $"whizbang-{instanceId:D}",
       $"whizbang-{instanceId:D}-coordination",
       $"whizbang-{instanceId:D}-probe",
-    });
+    ];
+    await Assert.That(names).IsEquivalentTo(expected);
   }
 
   /// <summary>

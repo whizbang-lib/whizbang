@@ -28,7 +28,7 @@ public sealed class PgScheduleDuePollSource(
   ILogger<PgScheduleDuePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
   INotifySignalingGate? signalingGate = null,
-  INotificationDataSource? notificationDataSource = null
+  IProbeDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<ScheduleDueSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
