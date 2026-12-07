@@ -523,6 +523,14 @@ that class's single closure class `<>c`, whichever partial file it was written i
 A contracts assembly with 1,375 message types reached 61,332 methods in `MessageJsonContext/<>c`, and two new envelope
 fields pushed it to 66,830. A 5,000-type synthetic set had 160,023.
 
+#2859: `StreamIdExtractors` held an extractor, a Guid extractor and a writer per message type in one class, and the
+per-type table's lambdas in its `<>c`, about three methods per message type, so it would have failed to load at roughly
+21,700 message types; a 5,000-type set gave it 15,010 methods, and its dispatch methods, each checking every type
+inline, overflowed a 1 MB stack. Its per-type members now live in `EventExtractorsN`, `CommandExtractorsN` and
+`CompositeExtractorsN` nested classes of at most 512 message types, cut in order from the most-derived-first lists, and
+each public method asks the classes in turn. A class answers with whether it knows the type, so a known type whose
+answer is null or false stops the dispatch instead of falling through to a base type's class.
+
 ### How
 
 1. **Write what is the same for every type once, as a generic method.** `MessageEnvelope<T>` metadata is built by one
@@ -550,6 +558,9 @@ fields pushed it to 66,830. A 5,000-type synthetic set had 160,023.
 every `TypeDefinition` with `System.Reflection.Metadata`, and fails if any type reaches half the limit; it also pins
 the generated methods one message type costs, so a per-message envelope accessor fails it. It also round-trips every envelope
 on a 1 MB-stack thread and checks every nested type reads as a compiler-generated helper of the context.
+`StreamIdExtractorsMethodLimitTests` does the same for the stream id extractors: it bounds every generated type of a
+5,000-type set, shows the largest extractor class is the same size for 1,500 and 3,000 types, runs every message through
+every public entry point on a 1 MB-stack thread, and checks the generated file does not depend on declaration order.
 `MessageJsonContextQualifiedNameTests` walks the semantic model of the whole generated output and fails on any framework
 type named without qualification, and compiles messages beside look-alike framework types. A generator that emits
 per-type members into one class needs the same kind of test.

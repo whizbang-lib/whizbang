@@ -40,6 +40,12 @@ internal static class StreamIdExtractorInitializer {
 /// Generated stream ID extractors for zero-reflection AOT compatibility.
 /// Handles [StreamId] attribute on events, commands, and perspective models.
 /// </summary>
+/// <remarks>
+/// The extractors, writers and table entries of each message type live in nested classes of at most a fixed number of
+/// message types, and each public method asks those classes in turn, most derived types first. A .NET type holds at most
+/// 65,535 methods and an assembly with a type past that fails to load, so no class here grows with the number of message
+/// types the assembly carries (#2859).
+/// </remarks>
 public static partial class StreamIdExtractors {
 
   /// <summary>
@@ -50,7 +56,7 @@ public static partial class StreamIdExtractors {
     global::System.ArgumentNullException.ThrowIfNull(@event);
 
     #region RESOLVE_EVENT_DISPATCH
-    // Type-based dispatch to correct extractor for events
+    // Each event class, in order
     #endregion
 
     throw new global::System.InvalidOperationException(
@@ -66,7 +72,7 @@ public static partial class StreamIdExtractors {
     global::System.ArgumentNullException.ThrowIfNull(command);
 
     #region RESOLVE_COMMAND_DISPATCH
-    // Type-based dispatch to correct extractor for commands
+    // Each command class, in order
     #endregion
 
     throw new global::System.InvalidOperationException(
@@ -85,7 +91,7 @@ public static partial class StreamIdExtractors {
     if (@event == null) return null;
 
     #region TRY_RESOLVE_EVENT_DISPATCH
-    // Type-based dispatch returning Guid? for events
+    // Each event class, in order
     #endregion
 
     return null;
@@ -102,7 +108,7 @@ public static partial class StreamIdExtractors {
     if (command == null) return null;
 
     #region TRY_RESOLVE_COMMAND_DISPATCH
-    // Type-based dispatch returning Guid? for commands
+    // Each command class, in order
     #endregion
 
     return null;
@@ -128,7 +134,7 @@ public static partial class StreamIdExtractors {
     }
 
     #region TRY_RESOLVE_OTHER_DISPATCH
-    // Type-based dispatch for perspective DTOs and other types
+    // Each composite class, in order
     #endregion
 
     return null;
@@ -142,7 +148,7 @@ public static partial class StreamIdExtractors {
   /// <returns>A tuple of (ShouldGenerate, OnlyIfEmpty) indicating the generation policy</returns>
   public static (bool ShouldGenerate, bool OnlyIfEmpty) GetGenerationPolicy(object message) {
     #region GENERATION_POLICY_DISPATCH
-    // Type-based dispatch to determine generation policy
+    // Each event class, then each command class
     #endregion
 
     return (false, false);
@@ -170,7 +176,7 @@ public static partial class StreamIdExtractors {
   /// <returns>True if the StreamId was set; false if the message type is not recognized or the value is refused</returns>
   public static bool SetStreamId(object message, global::System.Guid streamId, global::System.Type? sourceStreamIdType) {
     #region SET_STREAM_ID_DISPATCH
-    // Type-based dispatch to set StreamId on the message
+    // Each event class, then each command class
     #endregion
 
     return false;
@@ -184,7 +190,7 @@ public static partial class StreamIdExtractors {
   /// <returns>The strong-id type, Guid, or null</returns>
   public static global::System.Type? GetStreamIdType(global::System.Type messageType) {
     #region GET_STREAM_ID_TYPE_DISPATCH
-    // Type-based dispatch to the stream-id type
+    // Each event class, then each command class, then each composite class
     #endregion
 
     return null;
@@ -192,33 +198,17 @@ public static partial class StreamIdExtractors {
 
   /// <summary>
   /// One entry per message type this assembly compiles, including types that only inherit their [StreamId], for the
-  /// per-type table (#1905, #1908). Ordered by type name, so the generated file does not depend on discovery order.
+  /// per-type table (#1905, #1908). A type that is both an event and a command gets the event's entry.
   /// </summary>
   /// <returns>The entries.</returns>
   internal static global::Whizbang.Core.Registry.StreamIdTypeEntry[] TypeEntries() => [
     #region TYPE_ENTRIES
-    // One StreamIdTypeEntry per message type
+    // The entries of each class
     #endregion
   ];
 
-  #region TYPE_ENTRY_SETTERS
-  // One writer per table entry whose stream id can be written
-  #endregion
-
-  #region EVENT_EXTRACTORS
-  // Individual extractor methods for each event type
-  #endregion
-
-  #region COMMAND_EXTRACTORS
-  // Individual extractor methods for each command type
-  #endregion
-
-  #region OTHER_EXTRACTORS
-  // Individual extractor methods for perspective DTOs and other types
-  #endregion
-
-  #region TRY_EXTRACT_METHODS
-  // Individual TryExtractAsGuid methods for all types
+  #region EXTRACTOR_CLASSES
+  // One nested class per slice of the events, commands and composites
   #endregion
 }
 

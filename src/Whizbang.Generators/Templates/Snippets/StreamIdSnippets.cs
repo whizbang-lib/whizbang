@@ -20,7 +20,7 @@ public class StreamIdSnippets {
   public string DispatchExample() {
     #region DISPATCH_CASE
     if (@event is __EVENT_TYPE__ e__INDEX__) {
-      return Extract(e__INDEX__);
+      return (true, Extract(e__INDEX__));
     }
     #endregion
 
@@ -73,7 +73,7 @@ public class StreamIdSnippets {
   public Guid? TryDispatchExample() {
     #region TRY_DISPATCH_CASE
     if (@event is __EVENT_TYPE__ e__INDEX__) {
-      return TryExtractAsGuid(e__INDEX__);
+      return (true, TryExtractAsGuid(e__INDEX__));
     }
     #endregion
 
@@ -87,7 +87,7 @@ public class StreamIdSnippets {
   public Guid? OtherTryDispatchExample(object message) {
     #region OTHER_TRY_DISPATCH_CASE
     if (message is __EVENT_TYPE__ o__INDEX__) {
-      return TryExtractAsGuid(o__INDEX__);
+      return (true, TryExtractAsGuid(o__INDEX__));
     }
     #endregion
 
@@ -203,7 +203,7 @@ public class StreamIdSnippets {
   public (bool, bool) GenerationPolicyExample() {
     #region GENERATION_POLICY_CASE
     if (message is __EVENT_TYPE__) {
-      return (__SHOULD_GENERATE__, __ONLY_IF_EMPTY__);
+      return (true, (__SHOULD_GENERATE__, __ONLY_IF_EMPTY__));
     }
     #endregion
 
@@ -317,7 +317,7 @@ public class StreamIdSnippets {
   public string CommandDispatchExample() {
     #region COMMAND_DISPATCH_CASE
     if (command is __COMMAND_TYPE__ c__INDEX__) {
-      return ExtractFromCommand(c__INDEX__);
+      return (true, ExtractFromCommand(c__INDEX__));
     }
     #endregion
 
@@ -330,7 +330,7 @@ public class StreamIdSnippets {
   public Guid? CommandTryDispatchExample() {
     #region COMMAND_TRY_DISPATCH_CASE
     if (command is __COMMAND_TYPE__ c__INDEX__) {
-      return TryExtractAsGuidFromCommand(c__INDEX__);
+      return (true, TryExtractAsGuidFromCommand(c__INDEX__));
     }
     #endregion
 
@@ -471,5 +471,79 @@ public class StreamIdSnippets {
     #endregion
 
     return null;
+  }
+
+  // ========================================
+  // EXTRACTOR CLASSES (#2859)
+  // ========================================
+
+  /// <summary>
+  /// Example showing one nested extractor class of events or commands: dispatch methods over its own types, each
+  /// answering whether the class knows the type, its slice of the per-type table, and its types' extractors. A .NET type
+  /// holds at most 65,535 methods, so the per-type members are spread across classes of bounded size (#2859).
+  /// </summary>
+  public void MessageExtractorClassExample() {
+    #region MESSAGE_EXTRACTOR_CLASS
+    /// <summary>The stream id extractors of a slice of this assembly's message types, most derived first.</summary>
+    private static class __CLASS_NAME__ {
+      internal static (bool Matched, string StreamId) Resolve(global::Whizbang.Core.__MESSAGE_INTERFACE__ __PARAMETER__) {
+        __RESOLVE_CASES__
+        return (false, "");
+      }
+
+      internal static (bool Matched, global::System.Guid? StreamId) TryResolveAsGuid(global::Whizbang.Core.__MESSAGE_INTERFACE__ __PARAMETER__) {
+        __TRY_RESOLVE_CASES__
+        return (false, null);
+      }
+
+      internal static (bool Matched, (bool ShouldGenerate, bool OnlyIfEmpty) Policy) GetGenerationPolicy(object message) {
+        __POLICY_CASES__
+        return (false, (false, false));
+      }
+
+      internal static bool? SetStreamId(object message, global::System.Guid streamId, global::System.Type? sourceStreamIdType) {
+        __SET_CASES__
+        return null;
+      }
+
+      internal static global::System.Type? GetStreamIdType(global::System.Type messageType) {
+        __STREAM_ID_TYPE_CASES__
+        return null;
+      }
+
+      internal static global::Whizbang.Core.Registry.StreamIdTypeEntry[] TypeEntries() => [
+        __TYPE_ENTRIES__
+      ];
+
+      __MEMBERS__
+    }
+    #endregion
+  }
+
+  /// <summary>
+  /// Example showing one nested extractor class of composites: resolved as Guids through the object-typed dispatch,
+  /// typed, and given table entries, but never resolved as text or written.
+  /// </summary>
+  public void CompositeExtractorClassExample() {
+    #region COMPOSITE_EXTRACTOR_CLASS
+    /// <summary>The stream id extractors of a slice of this assembly's composites, most derived first.</summary>
+    private static class __CLASS_NAME__ {
+      internal static (bool Matched, global::System.Guid? StreamId) TryResolveAsGuid(object message) {
+        __TRY_RESOLVE_CASES__
+        return (false, null);
+      }
+
+      internal static global::System.Type? GetStreamIdType(global::System.Type messageType) {
+        __STREAM_ID_TYPE_CASES__
+        return null;
+      }
+
+      internal static global::Whizbang.Core.Registry.StreamIdTypeEntry[] TypeEntries() => [
+        __TYPE_ENTRIES__
+      ];
+
+      __MEMBERS__
+    }
+    #endregion
   }
 }
