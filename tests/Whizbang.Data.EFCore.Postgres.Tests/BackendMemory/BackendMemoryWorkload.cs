@@ -24,6 +24,9 @@ internal sealed class BackendMemoryWorkload(IWorkCoordinator coordinator, string
   private const string PERSPECTIVE = "Memory.Perspective";
   private const int PARTITIONS = 10_000;
 
+  // The time the sweeps and the integrity reads are asked about: any fixed time is the same workload to the caches.
+  private static readonly DateTimeOffset _now = new(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+
   private readonly Guid _instanceId = Guid.CreateVersion7();
   private readonly List<string> _failures = [];
 
@@ -97,7 +100,7 @@ internal sealed class BackendMemoryWorkload(IWorkCoordinator coordinator, string
     await _stepAsync("find_stuck_inbox_rows", () => coordinator.FindStuckInboxRowsAsync(5, 100, cancellationToken));
     await _stepAsync("find_stuck_outbox_rows", () => coordinator.FindStuckOutboxRowsAsync(5, 100, cancellationToken));
     await _stepAsync("purge_orphan_inbox", () => coordinator.PurgeOrphanInboxAsync(["TestHandler"], cancellationToken));
-    await _stepAsync("sweep_handled_ledger", () => coordinator.SweepHandledLedgerAsync(DateTimeOffset.UtcNow, TimeSpan.FromDays(1), cancellationToken));
+    await _stepAsync("sweep_handled_ledger", () => coordinator.SweepHandledLedgerAsync(_now, TimeSpan.FromDays(1), cancellationToken));
     await _stepAsync("sweep_operational_retention", () => coordinator.SweepOperationalRetentionAsync(
       new Dictionary<Whizbang.Core.Workers.OperationalCategory, TimeSpan>(), 1000, cancellationToken));
     await _stepAsync("prune_ancient_ephemeral_pointers", () => coordinator.PruneAncientEphemeralPointersAsync(cancellationToken));
@@ -115,7 +118,7 @@ internal sealed class BackendMemoryWorkload(IWorkCoordinator coordinator, string
 
   /// <summary>One integrity sweep: epoch closing, verification and recheck, digests, and the ledger's claims and rechecks.</summary>
   public async Task IntegrityAsync(CancellationToken cancellationToken = default) {
-    var now = DateTimeOffset.UtcNow;
+    var now = _now;
     var origins = new[] { Guid.CreateVersion7() };
     string[] types = ["Test.X, Test"];
     await _stepAsync("close_digest_epochs", () => coordinator.CloseDigestEpochsAsync(60, 100, cancellationToken));

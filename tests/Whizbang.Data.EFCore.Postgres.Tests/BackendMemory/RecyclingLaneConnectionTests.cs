@@ -132,7 +132,7 @@ public class RecyclingLaneConnectionTests : EFCoreTestBase {
 
   [Test]
   public async Task TheSlot_RefusesNoPolicyOrClockAsync() {
-    await Assert.That(() => new RecyclingLaneConnection(ConnectionString, SLOT, null!, TimeProvider.System))
+    await Assert.That(() => new RecyclingLaneConnection(ConnectionString, SLOT, null!, new FakeTimeProvider()))
       .Throws<ArgumentNullException>();
     await Assert.That(() => new RecyclingLaneConnection(ConnectionString, SLOT, new LaneConnectionRecyclePolicy(LaneConnectionRecycleSettings.Default), null!))
       .Throws<ArgumentNullException>();
