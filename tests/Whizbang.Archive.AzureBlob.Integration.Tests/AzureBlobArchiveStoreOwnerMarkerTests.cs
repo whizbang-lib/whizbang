@@ -179,6 +179,11 @@ public partial class AzureBlobArchiveStoreTests {
       _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
     }
     await _crashAfterUploadAsync(orphan, clock);
+    if (failing == "PUT") {
+      // The crashing write claimed the container; a marker the sweep can read is a claim it needs no write for (#2899).
+      // Gone, the sweep must write it, and that write fails.
+      _ = await _container().GetBlobClient(PostgresObjectArchiveStore.OWNER_MARKER_NAME).DeleteAsync();
+    }
     var before = await _objectsAsync();
 
     var swept = await store.SweepOrphanedObjectsAsync();
