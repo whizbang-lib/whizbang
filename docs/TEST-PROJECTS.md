@@ -116,9 +116,9 @@ the tags that were already broken, each with a reason.
 
 ## Projects
 
-### Unit (41)
+### Unit (42)
 
-`tests/`: `Whizbang.CLI.Tests`, `Whizbang.Core.Tests`,
+`tests/`: `Whizbang.CLI.Tests`, `Whizbang.Core.Tests`, `Whizbang.Core.Unit.DataProtection.Tests`,
 `Whizbang.Core.Unit.Dispatcher.Tests`, `Whizbang.Core.Unit.Messaging.Tests`, `Whizbang.Core.Unit.Perspectives.Tests`,
 `Whizbang.Core.Unit.Workers.Tests`, `Whizbang.Data.Schema.Tests`,
 `Whizbang.Data.Tests`, `Whizbang.Documentation.Tests`, `Whizbang.Execution.Tests`,
@@ -134,7 +134,10 @@ The unit tests of `Whizbang.Core` are split across `Whizbang.Core.Tests` and the
 projects by folder, so that no one test compile dominates the build's memory (#2392): Dispatcher (Dispatcher, Security,
 Dispatch, SystemEvents, Audit), Messaging (Messaging, Tags, Lifecycle, Transports), Perspectives (Perspectives, Lenses,
 MultiStream, Scoping, Archival, Temporal), Workers (Workers, Routing, Startup, Capabilities, Health, Schema), and
-`Whizbang.Core.Tests` for the rest. Namespaces stay `Whizbang.Core.Tests.*`. The `Unit` in the name keeps the assembly
+`Whizbang.Core.Tests` for the rest. `Whizbang.Core.Unit.DataProtection.Tests` is not part of that split: it is a host of
+its own for the subject key store startup check over a real generated registry (#2900), because an unscoped host counts
+every receptor in its assembly and its protected receptors would stop every other host in a shared project from starting
+without a key store. Namespaces stay `Whizbang.Core.Tests.*`. The `Unit` in the name keeps the assembly
 name, and with it the namespace of its generated code, out of `Whizbang.Core`'s own namespaces (`Whizbang.Core.Dispatcher`
 is a type, and `Whizbang.Core.Perspectives.System` would capture the generated code's `System.` names). A helper
 used by more than one of them has one home and is linked into the others (`<Compile Include ... Link>`); a file that
