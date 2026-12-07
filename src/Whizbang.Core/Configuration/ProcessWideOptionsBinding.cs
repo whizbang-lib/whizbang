@@ -257,6 +257,31 @@ internal static class ProcessWideOptionsBinding {
     services.TryAddSingleton(sp => sp.GetRequiredService<IOptions<DatabaseFailureEscalationOptions>>().Value);
   }
 
+  /// <summary>
+  /// Registers the instance's shared <see cref="IDatabaseAvailability"/> and its <see cref="DatabaseAvailabilityOptions"/>,
+  /// bound from <c>Whizbang:DatabaseAvailability</c> and validated when first read (#2915). Idempotent; a host's own
+  /// state is left in place.
+  /// </summary>
+  /// <docs>fundamentals/workers/transient-database-failures#database-unavailable</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/DatabaseAvailabilityWiringTests.cs</tests>
+  internal static void AddDatabaseAvailability(IServiceCollection services) {
+    services.AddOptions<DatabaseAvailabilityOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<DatabaseAvailabilityOptions>, DatabaseAvailabilityOptionsValidator>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<DatabaseAvailabilityOptions>, DatabaseAvailabilityBinding>());
+    services.TryAddSingleton<IDatabaseAvailability>(sp => new DatabaseAvailability(
+      sp.GetRequiredService<IOptions<DatabaseAvailabilityOptions>>().Value, sp.GetService<TimeProvider>() ?? TimeProvider.System));
+  }
+
+  /// <summary>Applies <c>Whizbang:DatabaseAvailability</c> to <see cref="DatabaseAvailabilityOptions"/>.</summary>
+  /// <param name="services">The provider the host's configuration is read from.</param>
+  private sealed class DatabaseAvailabilityBinding(IServiceProvider services) : IConfigureOptions<DatabaseAvailabilityOptions> {
+    public void Configure(DatabaseAvailabilityOptions options) {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+      Section(services, DatabaseAvailabilityOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+    }
+  }
+
   /// <summary>Applies <c>Whizbang:DatabaseFailureEscalation</c> to <see cref="DatabaseFailureEscalationOptions"/>.</summary>
   /// <param name="services">The provider the host's configuration is read from.</param>
   private sealed class DatabaseFailureEscalationBinding(IServiceProvider services) : IConfigureOptions<DatabaseFailureEscalationOptions> {

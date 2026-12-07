@@ -106,6 +106,9 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
       sp.GetService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
       sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton<Messaging.IEventTypeProvider>(Messaging.NullEventTypeProvider.Instance);
+    // #2915: the instance's one shared database-unavailable state, bound from Whizbang:DatabaseAvailability, so every
+    // component that connects backs off together.
+    Configuration.ProcessWideOptionsBinding.AddDatabaseAvailability(services);
     // Concurrency governors are keyed per worker: each worker sizes its own from its own options,
     // and a host that wants a different strategy for one worker registers it under that key.
     services.TryAddKeyedSingleton<Execution.IConcurrencyGovernor>(Workers.OutboxDrainWorker.GOVERNOR_KEY, (sp, _) =>

@@ -539,6 +539,8 @@ public static class WorkerPipelineExtensions {
       Microsoft.Extensions.Hosting.IHostedService, Whizbang.Core.Archival.ArchivedStreamRowsConfigurator>());
     // Schema-init behavior (blocking by default; opt-in non-blocking + optional migration timeout).
     services.AddOptions<SchemaInitializationOptions>();
+    // #2915: a retry ceiling below the retry delay is refused when the options are first read.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SchemaInitializationOptions>, SchemaInitializationOptionsValidator>());
     services.TryAddSingleton(TimeProvider.System);
     services.TryAddSingleton(sp => new Whizbang.Core.Fingerprint.TypeDefinitionReconciler(
       sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),

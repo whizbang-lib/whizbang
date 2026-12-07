@@ -158,7 +158,10 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     // TimeProvider is resolved from DI so tests can inject a FakeTimeProvider.
     services.TryAddSingleton<TimeProvider>(_ => TimeProvider.System);
     // #1636: each reads the schema-ready gate and sends nothing while it is closed, because the tables it reads may
-    // not exist yet. Constructed by a factory naming the constructor, so the gate is handed to it.
+    // not exist yet. Constructed by a factory naming the constructor, so the gate is handed to it. #2909: each reports
+    // to the instance's shared database-unavailable state, so a probe never storms a server that is down. A probe is
+    // deliberately NOT given the notification data source: that pool holds the LISTEN connection, and a probe must
+    // never make a LISTEN reconnect wait for a connection.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgOutboxWorkAvailablePollSource>(sp =>
       new PgOutboxWorkAvailablePollSource(
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
@@ -166,6 +169,7 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<ILogger<PgOutboxWorkAvailablePollSource>>(),
         sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgInboxWorkAvailablePollSource>(sp =>
       new PgInboxWorkAvailablePollSource(
@@ -174,6 +178,7 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<ILogger<PgInboxWorkAvailablePollSource>>(),
         sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgPerspectiveWorkAvailablePollSource>(sp =>
       new PgPerspectiveWorkAvailablePollSource(
@@ -182,6 +187,7 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<ILogger<PgPerspectiveWorkAvailablePollSource>>(),
         sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     // Temporal engine (F2): backstop pull source for due schedules.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgScheduleDuePollSource>(sp =>
@@ -191,6 +197,7 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<ILogger<PgScheduleDuePollSource>>(),
         sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     // Temporal engine (F2): the authoritative claimer (wh_claim_due_schedules) + the firing worker.
     // ScheduleWorker wakes on the ScheduleDueSignal doorbell (poll source / arm-on-mutation NOTIFY)

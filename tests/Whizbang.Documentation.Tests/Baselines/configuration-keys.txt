@@ -135,6 +135,9 @@ Whizbang:Database:StartupWork:PermitPollInterval
 Whizbang:Database:StartupWork:PermitWaitLimit
 Whizbang:Database:TcpKeepAliveInterval
 Whizbang:Database:TcpKeepAliveTime
+Whizbang:DatabaseAvailability:InitialBackoff
+Whizbang:DatabaseAvailability:MaxBackoff
+Whizbang:DatabaseAvailability:RefusalFloor
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
 Whizbang:DataProtection:KeyCache:Ttl

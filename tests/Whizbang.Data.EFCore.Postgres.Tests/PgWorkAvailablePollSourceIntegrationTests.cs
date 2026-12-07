@@ -178,4 +178,38 @@ public class PgWorkAvailablePollSourceIntegrationTests : EFCoreTestBase {
 
     await Assert.That(sink.Received).IsEqualTo(0);
   }
+
+  /// <summary>
+  /// #2915: a probe whose query the database answers reports the database available, so an instance that found it
+  /// unavailable (here, after a refused connection) closes its shared backoff window on the first answer.
+  /// </summary>
+  [Test]
+  public async Task AnsweredProbe_ReportsTheDatabaseAvailableToTheSharedStateAsync() {
+    var availability = new Whizbang.Core.Workers.DatabaseAvailability(
+      new Whizbang.Core.Workers.DatabaseAvailabilityOptions(), new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
+    availability.ReportFailure(new PostgresException("too many clients already", "FATAL", "FATAL", "53300"));
+    var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+    var source = new PgOutboxWorkAvailablePollSource(
+      clock, Options.Create(new WhizbangNotificationOptions { DirectConnectionString = ConnectionString }),
+      new ConfigurationBuilder().AddInMemoryCollection([]).Build(),
+      new ServiceInstanceProvider(Guid.NewGuid(), "utest-svc", "utest-host", processId: 1),
+      NullLogger<PgOutboxWorkAvailablePollSource>.Instance) {
+      DatabaseAvailability = new WindowPassed(availability),
+    };
+    await source.StartAsync(new CountingSink());
+
+    await source.TickForTestsAsync(CancellationToken.None);
+
+    await Assert.That(availability.IsAvailable).IsTrue()
+      .Because("the probe's query reached the database, so the instance's shared state is available again");
+  }
+
+  /// <summary>The shared state with its window already passed, so the probe connects instead of waiting.</summary>
+  private sealed class WindowPassed(Whizbang.Core.Workers.DatabaseAvailability inner) : Whizbang.Core.Workers.IDatabaseAvailability {
+    public bool IsAvailable => inner.IsAvailable;
+    public TimeSpan WaitBeforeAttempt => TimeSpan.Zero;
+    public event Action<bool>? AvailabilityChanged { add => inner.AvailabilityChanged += value; remove => inner.AvailabilityChanged -= value; }
+    public TimeSpan ReportFailure(Exception exception) => inner.ReportFailure(exception);
+    public void ReportSuccess() => inner.ReportSuccess();
+  }
 }
