@@ -311,10 +311,10 @@ public class ProtectedDocumentFieldConverterTests {
       ProtectedDocuments.Use(leases);
       var written = JsonSerializer.Serialize(_account with { Email = null }, _options);
       // On the same thread, a converter the generator did not wire finds no owner left behind by the null.
-      return (written, Assert.Throws<ProtectedDataException>(() => JsonSerializer.Serialize(new Loose("x@example.com"), _options)));
+      return (written, refused: Assert.Throws<ProtectedDataException>(() => JsonSerializer.Serialize(new Loose("x@example.com"), _options)));
     });
 
     await Assert.That(json.written).Contains("\"Email\":null");
-    await Assert.That(json.Item2.Message).Contains("outside the model that declares it");
+    await Assert.That(json.refused.Message).Contains("outside the model that declares it");
   }
 }

@@ -144,11 +144,11 @@ public class ProtectedDocumentMembersTests {
       ProtectedDocumentMembers.UseKeysOf(empty);
       var afterEmpty = ProtectedDocuments.Current;
       ProtectedDocumentMembers.UseKeysOf(keyed);
-      return (afterNone, afterEmpty, ProtectedDocuments.Current);
+      return (afterNone, afterEmpty, afterKeyed: ProtectedDocuments.Current);
     });
 
     await Assert.That(named.afterNone).IsNull();
     await Assert.That(named.afterEmpty).IsNull();
-    await Assert.That(named.Item3).IsSameReferenceAs(leases);
+    await Assert.That(named.afterKeyed).IsSameReferenceAs(leases);
   }
 }
