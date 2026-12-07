@@ -152,7 +152,9 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
     try {
       await using var reset = new NpgsqlCommand("RESET application_name", connection);
       await reset.ExecuteNonQueryAsync().ConfigureAwait(false);
-    } catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException) {
+    } catch (Exception ex) {
+      // A lost or broken connection fails the reset (an NpgsqlException, or InvalidOperationException once it is
+      // closed); either way the connection is closed below, and the name goes with its backend.
       LogResetFailed(logger, kind, ex);
     } finally {
       await connection.DisposeAsync().ConfigureAwait(false);

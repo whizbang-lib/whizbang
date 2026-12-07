@@ -136,7 +136,7 @@ public class MaintenanceWorkerLifecycleTests {
     var (worker, _) = _build(coord,
       delay: (wait, ct) => {
         waits.Writer.TryWrite(wait);
-        return wait == TimeSpan.FromMinutes(2.5) ? release.Task.WaitAsync(ct) : Task.Delay(Timeout.Infinite, ct);
+        return wait == TimeSpan.FromMinutes(2.5) ? release.Task.WaitAsync(ct) : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
       },
       options: new MaintenanceWorkerOptions { IntervalMinutes = 10, FirstPassJitter = 0.5 }, draw: 0.5);
 
@@ -156,13 +156,35 @@ public class MaintenanceWorkerLifecycleTests {
   }
 
   [Test]
+  public async Task ExecuteAsync_StoppedDuringTheFirstPassWait_RunsNoPassAsync() {
+    var coord = new FakeCoordinator();
+    var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var (worker, _) = _build(coord,
+      delay: (_, ct) => {
+        waiting.TrySetResult();
+        return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
+      },
+      options: new MaintenanceWorkerOptions { IntervalMinutes = 10, FirstPassJitter = 1 }, draw: 0.5);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await waiting.Task.WaitAsync(TimeSpan.FromSeconds(60));
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue()
+      .Because("a stop during the first pass's wait is the normal way out, not a failure");
+    await Assert.That(coord.MaintenanceCalls).IsEqualTo(0);
+  }
+
+  [Test]
   public async Task ExecuteAsync_WithNoFirstPassJitter_TheFirstPassRunsAtOnceAsync() {
     var coord = new FakeCoordinator();
     var waits = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     var (worker, _) = _build(coord,
       delay: (wait, ct) => {
         waits.Writer.TryWrite(wait);
-        return Task.Delay(Timeout.Infinite, ct);
+        return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
       },
       options: new MaintenanceWorkerOptions { IntervalMinutes = 10, FirstPassJitter = 0 }, draw: 0.9);
 

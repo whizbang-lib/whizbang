@@ -102,6 +102,31 @@ public class EventTypeBytesSamplerTests {
   }
 
   [Test]
+  public async Task ADatabaseNameThatCannotBeRead_IsLogged_AndTheSampleStillRunsAsync() {
+    var provider = new ScriptedProvider(_sample) { DatabaseFailure = new InvalidOperationException("no catalog") };
+    var options = new TableStatisticsOptions();
+    await using var host = new SamplerHost(provider, options);
+
+    var took = await host.StartAndWaitForSampleAsync();
+
+    await Assert.That(took).IsTrue();
+    await Assert.That(provider.Requests[0].ClaimKey)
+      .IsEqualTo("whizbang:event-type-bytes:" + _windowAfter(_start, options, "").ToString(CultureInfo.InvariantCulture))
+      .Because("#2911: an unnamed database still has windows, phased as the empty name's");
+  }
+
+  [Test]
+  public async Task AProviderDisposedWhileTheDatabaseIsNamed_StopsTheSamplerAsync() {
+    var provider = new ScriptedProvider(_sample) { DatabaseFailure = new ObjectDisposedException("data source") };
+    await using var host = new SamplerHost(provider, new TableStatisticsOptions());
+
+    await host.StartAsync();
+    await host.Sampler.ExecuteTask!.WaitAsync(_wait);
+
+    await Assert.That(provider.Requests).IsEmpty();
+  }
+
+  [Test]
   public async Task AZeroInterval_NeverAsksTheProviderAsync() {
     var provider = new ScriptedProvider(_sample);
     await using var host = new SamplerHost(provider, new TableStatisticsOptions { EventTypeSampleInterval = TimeSpan.Zero });
@@ -278,7 +303,11 @@ public class EventTypeBytesSamplerTests {
     /// <summary>The database the provider names; its windows' phase is read from it.</summary>
     public string? Database { get; init; }
 
-    public Task<string?> GetDatabaseNameAsync(CancellationToken ct = default) => Task.FromResult(Database);
+    /// <summary>Thrown instead of naming the database, when set.</summary>
+    public Exception? DatabaseFailure { get; init; }
+
+    public Task<string?> GetDatabaseNameAsync(CancellationToken ct = default) =>
+      DatabaseFailure is null ? Task.FromResult(Database) : Task.FromException<string?>(DatabaseFailure);
 
     public List<EventTypeSampleRequest> Requests { get; } = [];
 

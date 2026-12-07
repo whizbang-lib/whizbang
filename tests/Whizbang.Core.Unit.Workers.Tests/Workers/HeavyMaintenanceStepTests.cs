@@ -141,9 +141,13 @@ public class HeavyMaintenanceStepTests {
   }
 
   [Test]
-  public async Task TheOnlineTableRewrite_IsAHeavyStepAsync() =>
-    await Assert.That(typeof(IHeavyMaintenanceStep).IsAssignableFrom(typeof(OnlineTableRewriteStep))).IsTrue()
+  public async Task TheOnlineTableRewrite_IsAHeavyStepAsync() {
+    IMaintenanceStep step = new OnlineTableRewriteStep([], Options.Create(new MaintenanceWorkerOptions()), capabilities: null,
+      Microsoft.Extensions.Logging.Abstractions.NullLogger<OnlineTableRewriteStep>.Instance);
+
+    await Assert.That(step is IHeavyMaintenanceStep { HeavyWorkKind: "table-rewrite" }).IsTrue()
       .Because("a table rewrite runs only under the server-wide admission");
+  }
 
   [Test]
   public async Task AStepThatIsNotHeavy_IsNeverAdmittedAsync() {
