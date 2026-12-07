@@ -105,6 +105,7 @@ public static class OperationalTableRegistry {
     _state("wh_environment_binding",
       "configuration: the environment binding and a restored copy's provisional bindings; a rebind replaces them all (#2712)"),
     _rolling("wh_ephemeral_blockers", OperationalCategory.Reports, "replaced on every history walk; bounded by type pairs"),
+    _state("wh_ephemeral_reap_scan_cursors", "scans: one row per ephemeral reap scan (#2916)"),
     _state("wh_ephemeral_type_grace", "configuration: one row per ephemeral type"),
     _state("wh_event_archive", "archived event data; removed on restore or delete"),
     _state("wh_event_archive_cursors", "archived streams"),
