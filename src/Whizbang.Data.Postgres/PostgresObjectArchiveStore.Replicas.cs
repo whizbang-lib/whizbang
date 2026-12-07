@@ -76,15 +76,21 @@ public sealed partial class PostgresObjectArchiveStore {
   private static bool _heldIn(ManifestRow row, long[] configured) =>
     (row.LocationId is long home && configured.Contains(home)) || row.Verified.Any(configured.Contains) || row.Suspect.Any(configured.Contains);
 
+  // The same rule in SQL, for the manifest row aliased alias: its home is a configured location, or a
+  // configured location holds a copy of it. The position read-back reads, awaits and counts exactly the objects a read
+  // finds, so an object homed in a replica, or held only as a copy where the archive now lives, is read back too.
+  private string _heldFilter(long[] configured, string alias) {
+    var match = configured.Length == 1 ? "= $1" : "= ANY($1)";
+    return $"({alias}.location_id {match} OR EXISTS (SELECT 1 FROM {_prefix}wh_archive_object_copies held " +
+      $"WHERE held.stream_id = {alias}.stream_id AND held.first_version = {alias}.first_version AND held.location_id {match}))";
+  }
+
   private Place? _placeOf(long location, long?[] ids) {
     var index = Array.IndexOf(ids, location);
     return index < 0 ? null : _places[index];
   }
 
-  // A filter on one configured location id, or on any of several: one location keeps the equality it always had.
-  private static string _locationFilter(long[] configured, string column) =>
-    configured.Length == 1 ? $"{column} = $1" : $"{column} = ANY($1)";
-
+  // The parameter of _heldFilter: one configured location id, or the several; one location keeps the equality it always had.
   private static void _addLocationFilter(NpgsqlCommand command, long[] configured) {
     if (configured.Length == 1) {
       command.Parameters.AddWithValue(configured[0]);

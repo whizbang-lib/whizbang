@@ -766,8 +766,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// rolling deploy (<c>wh_archive_manifest.positions_indexed</c> false). Each object is read and checked like any read,
   /// the position of each event written here with a commit sequence is recorded
   /// (<c>wh_record_archived_event_positions</c>, under the stream's lock), and the object is marked indexed whether it held
-  /// such an event or not, so it is read once. Only objects of <see cref="ConfiguredLocation"/> are read; a database that
-  /// never wrote there reads nothing. An object a restore or delete removed meanwhile records nothing and is not counted.
+  /// such an event or not, so it is read once. Only objects a configured location holds are read (#2870: homed in the
+  /// primary or a replica, or held there as a copy, the rule a read applies), from wherever a copy is; a database that
+  /// never wrote to any of them reads nothing. An object a restore or delete removed meanwhile records nothing and is not counted.
   /// The same read also records, for an object listed before migration 908 (<c>carried_indexed</c> false), the received
   /// events it holds without an origin position, which a cut carried before cuts recorded them (#2727,
   /// <c>wh_record_archived_carried_events</c>): once every object of the stream is read they go into
@@ -807,13 +808,13 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       plan = await _readPlanAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
       var after = _indexAfter;
       // #2727: the walk also reads the objects whose carried events are not recorded yet, each once for whatever it owes.
-      // #2870: the objects whose home is any configured location, read from wherever a verified copy is.
+      // #2870: the objects any configured location holds, as a read finds them, read from wherever a verified copy is.
       await using var command = new NpgsqlCommand(
         "SELECT m.stream_id, m.first_version, m.last_version, m.event_count, m.relative_path, m.byte_length, m.sha256, " +
         "m.positions_indexed, m.carried_indexed, m.location_id, " +
         $"ARRAY(SELECT c.location_id FROM {_prefix}wh_archive_object_copies c WHERE c.stream_id = m.stream_id " +
         "AND c.first_version = m.first_version AND c.verified_at IS NOT NULL) " +
-        $"FROM {_prefix}wh_archive_manifest m WHERE {_locationFilter(configured, "m.location_id")} AND (NOT m.positions_indexed OR NOT m.carried_indexed) " +
+        $"FROM {_prefix}wh_archive_manifest m WHERE {_heldFilter(configured, "m")} AND (NOT m.positions_indexed OR NOT m.carried_indexed) " +
         (after is null ? string.Empty : "AND (m.stream_id, m.first_version) > ($3, $4) ") +
         "ORDER BY m.stream_id, m.first_version LIMIT $2", connection);
       _addLocationFilter(command, configured);
@@ -853,31 +854,36 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   }
 
   /// <summary>
-  /// Whether an object of <see cref="ConfiguredLocation"/> still awaits the read-back of its events' positions (#2863): an
+  /// Whether an object a configured location holds still awaits the read-back of its events' positions (#2863): an
   /// object listed before the archive kept positions (<c>wh_archive_manifest.positions_indexed</c> false), which
   /// <see cref="IndexArchivedPositionsAsync"/> has not read yet. Until it has, the origin cannot tell an event it archived
-  /// into such an object from one it never wrote, so its position answer says "not placed yet" instead of "unknown". False
-  /// when this database never wrote to the location: the read-back reads only there.
+  /// into such an object from one it never wrote, so its position answer says "not placed yet" instead of "unknown". The
+  /// objects awaited are exactly those the read-back reads (#2870): homed in the primary or a replica, or held in one as a
+  /// copy. False when this database never wrote to any configured location: the read-back reads only there.
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>True while at least one such object is left to read.</returns>
   /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_AnEventNotFoundIsNotPlacedYet_NotUnknownAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:HasObjectsAwaitingPositions_IsFalse_ForADatabaseThatNeverWroteToTheLocationAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.PositionReadBack.cs:PositionsOf_AnObjectHomedInAReplica_AwaitingItsReadBack_IsNotPlacedYet_NotUnknownAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.PositionReadBack.cs:PositionReadBack_AnObjectHeldOnlyAsACopyInTheConfiguredLocation_IsAwaited_AndReadBackAsync</tests>
   public async Task<bool> HasObjectsAwaitingPositionsAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    if (await _locationIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false) is not long location) {
+    var configured = _known(await _lookupIdsAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false));
+    if (configured.Length == 0) {
       return false;
     }
-    // A probe of the read-back's partial index (800), empty once every object is read.
+    // A probe of the read-back's partial index (800, 908), empty once every object is read.
     await using var command = new NpgsqlCommand(
-      $"SELECT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest WHERE location_id = $1 AND NOT positions_indexed)", connection);
-    command.Parameters.AddWithValue(location);
+      $"SELECT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest m WHERE {_heldFilter(configured, "m")} AND NOT m.positions_indexed)",
+      connection);
+    _addLocationFilter(command, configured);
     return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
-  // #2727: the objects of the configured location the read-back still has to read, for the remaining gauge; none when
-  // this database never wrote there. A count over the walk's partial index, empty once caught up.
+  // #2727: the objects the read-back still has to read (#2870: those a configured location holds), for the remaining
+  // gauge; none when this database never wrote to any of them. A count over the walk's partial index, empty once caught up.
   internal async Task<long> CountObjectsToIndexAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     var configured = _known(await _lookupIdsAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false));
@@ -885,7 +891,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       return 0;
     }
     await using var command = new NpgsqlCommand(
-      $"SELECT count(*) FROM {_prefix}wh_archive_manifest WHERE {_locationFilter(configured, "location_id")} AND (NOT positions_indexed OR NOT carried_indexed)",
+      $"SELECT count(*) FROM {_prefix}wh_archive_manifest m WHERE {_heldFilter(configured, "m")} AND (NOT m.positions_indexed OR NOT m.carried_indexed)",
       connection);
     _addLocationFilter(command, configured);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
