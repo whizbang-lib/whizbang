@@ -47,14 +47,6 @@ public sealed class SubjectKeyStoreStartupStep(
   private readonly IConsumerRegistry? _consumers = consumers;
   private readonly IAuthorRegistry? _authors = authors;
 
-  /// <summary>Creates the step over the event types this service's perspectives read only.</summary>
-  /// <param name="store">The registered key store, or <see langword="null"/>.</param>
-  /// <param name="eventTypes">The event types this service's perspectives read.</param>
-  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs:ProtectedTypes_WithNoKeyStore_FailStart_NamingTheTypesAsync</tests>
-  public SubjectKeyStoreStartupStep(ISubjectKeyStore? store, IEventTypeProvider eventTypes)
-    : this(store, eventTypes, null, null) {
-  }
-
   /// <inheritdoc />
   public StartupStepDescriptor Descriptor { get; } = new() { Name = STEP_NAME, Blocking = true };
 

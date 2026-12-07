@@ -12,7 +12,7 @@ namespace Whizbang.Core.Tests.DataProtection;
 public class SubjectKeyStoreStartupStepTests {
   [Test]
   public async Task ProtectedTypes_WithNoKeyStore_FailStart_NamingTheTypesAsync() {
-    var step = new SubjectKeyStoreStartupStep(null, new Reads([typeof(GeneratedProtectionRegistered), typeof(string)]));
+    var step = new SubjectKeyStoreStartupStep(null, new Reads([typeof(GeneratedProtectionRegistered), typeof(string)]), null, null);
 
     await Assert.That(async () => await step.ExecuteAsync(CancellationToken.None))
       .Throws<ProtectedDataException>().WithMessageContaining(nameof(GeneratedProtectionRegistered));
@@ -22,7 +22,7 @@ public class SubjectKeyStoreStartupStepTests {
 
   [Test]
   public async Task ProtectedTypes_WithAKeyStore_CompleteAsync() {
-    var step = new SubjectKeyStoreStartupStep(new FakeSubjectKeyStore(), new Reads([typeof(GeneratedProtectionRegistered)]));
+    var step = new SubjectKeyStoreStartupStep(new FakeSubjectKeyStore(), new Reads([typeof(GeneratedProtectionRegistered)]), null, null);
 
     var report = await step.ExecuteAsync(CancellationToken.None);
 
@@ -31,7 +31,7 @@ public class SubjectKeyStoreStartupStepTests {
 
   [Test]
   public async Task NoProtectedTypes_IsSkipped_WithOrWithoutAStoreAsync() {
-    var report = await new SubjectKeyStoreStartupStep(null, new Reads([typeof(string)])).ExecuteAsync(CancellationToken.None);
+    var report = await new SubjectKeyStoreStartupStep(null, new Reads([typeof(string)]), null, null).ExecuteAsync(CancellationToken.None);
 
     await Assert.That(report.Outcome).IsEqualTo(StartupStepOutcome.Skipped);
     await Assert.That(report.Reason).IsNotNull();
@@ -39,7 +39,6 @@ public class SubjectKeyStoreStartupStepTests {
 
   [Test]
   public async Task Constructor_RefusesANullEventTypeProviderAsync() {
-    await Assert.That(() => new SubjectKeyStoreStartupStep(null, null!)).Throws<ArgumentNullException>();
     await Assert.That(() => new SubjectKeyStoreStartupStep(null, null!, new Consumes([]), new Writes([]))).Throws<ArgumentNullException>();
   }
 
