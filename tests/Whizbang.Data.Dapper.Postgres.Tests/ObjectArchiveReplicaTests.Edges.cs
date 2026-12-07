@@ -220,7 +220,12 @@ public partial class ObjectArchiveReplicaTests {
     primary.Faults = static (operation, _) => operation == "get" ? Fault.Unexpected : Fault.None;
 
     await Assert.That(() => _completedAsync(_readCountAsync(coordinator, stream))).Throws<InvalidOperationException>();
-    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync())).Throws<InvalidOperationException>();
+    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync())).Throws<InvalidOperationException>()
+      .Because("the run reads every location's owner marker first (#2899), and a provider bug there surfaces");
+    // Past the marker: the provider bug lands on reading an object from its source for the optional replica's copy.
+    primary.Faults = static (operation, path) => operation == "get" && path!.Contains('/', StringComparison.Ordinal) ? Fault.Unexpected : Fault.None;
+    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync())).Throws<InvalidOperationException>()
+      .Because("a provider bug reading a repair's source is not a failed copy: it surfaces");
     await Assert.That(_objectRequests(replica, "get")).IsEqualTo(0).Because("a provider bug is not a lost copy: nothing falls back and nothing is marked");
     await Assert.That(await _copiesAsync(stream, PRIMARY)).All(c => c.EndsWith("|true", StringComparison.Ordinal));
   }
