@@ -1487,9 +1487,9 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   private async Task _runAcceptorEvaluationLoopAsync(CancellationToken stopToken) {
-    // Stopping disposes the timer, which ends the wait with false: the loop's own exit is the way out on
-    // shutdown, as in the receive-liveness watchdog, so every shutdown takes that exit and the wait takes no
-    // token (#2891).
+    // Stopping disposes the timer, which ends the wait with false: the loop's own exit is the way out on shutdown, so
+    // the wait itself takes no token, and a token already canceled ends the loop before the first tick (the same shape
+    // as ReceiveLivenessWatchdog).
     using var timer = new PeriodicTimer(_options.AcceptorEvaluationInterval, _timeProvider);
     await using var stopping = stopToken.Register(timer.Dispose);
     while (await timer.WaitForNextTickAsync(CancellationToken.None)) {
@@ -1502,6 +1502,9 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       }
     }
   }
+
+  /// <summary>The adaptive acceptor evaluation loop, once a governed session subscription has started it; for tests.</summary>
+  internal Task? AcceptorEvaluationLoop => _acceptorLoopTask;
 
   /// <summary>
   /// Idle ops-rate self-check: re-projects this instance's cumulative worst-case idle broker-op
@@ -2858,7 +2861,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   private static readonly string[] _filterMetadataKeys =
-    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey];
+    ["RoutingPatterns", "DestinationFilter", TransportSubscriptionBuilder.ExcludedEventSubjectsMetadataKey,
+      TransportSubscriptionBuilder.BrokerFilteringModeMetadataKey];
 
   /// <summary>The filter metadata a subscription converges on, as one comparable string.</summary>
   private static string _filterSignature(TransportDestination destination) {
