@@ -1242,4 +1242,117 @@ public class AutoPopulateDiscoveryGeneratorTests {
     await Assert.That(populator).Contains(
       "(m.TenantId == global::System.Guid.Empty ? (_parseGuid(_extractTenantId(hop)) ?? global::System.Guid.Empty) : m.TenantId)");
   }
+
+  // ============================================================================
+  // Generic Type Definitions (#2894)
+  // ============================================================================
+
+  /// <summary>
+  /// An abstract generic base between the declaring base and the messages (#2894). The open
+  /// <c>BaseCommand&lt;TStreamId&gt;</c> has no name the generated code can use, so it gets no registration; the
+  /// message that closes it does, and the generated code compiles.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_AbstractGenericBase_InheritingPopulateProps_IsSkipped_AndCompilesAsync() {
+    const string source = """
+            using System;
+            using Whizbang.Core.Attributes;
+
+            namespace TestApp;
+
+            public class BaseCommand {
+              [PopulateTimestamp(TimestampKind.SentAt)] public virtual DateTimeOffset SentAt { get; set; }
+              [PopulateFromService(ServiceKind.ServiceName)] public virtual string OriginatingService { get; set; } = "";
+            }
+
+            public abstract class BaseCommand<TStreamId> : BaseCommand where TStreamId : struct {
+              public TStreamId TypedStreamId { get; set; }
+            }
+
+            public class ShipOrder : BaseCommand<Guid> { }
+            """;
+
+    var errors = GeneratorTestHelper.GetGeneratedCompilationErrors<AutoPopulateDiscoveryGenerator>(source);
+    await Assert.That(errors).IsEmpty()
+      .Because($"An open generic base must not be named in generated code; errors: {string.Join("; ", errors.Select(e => e.GetMessage(System.Globalization.CultureInfo.InvariantCulture)))}");
+
+    var result = GeneratorTestHelper.RunGenerator<AutoPopulateDiscoveryGenerator>(source);
+    var registry = GeneratorTestHelper.GetGeneratedSource(result, "AutoPopulateRegistry.g.cs");
+    await Assert.That(registry).IsNotNull();
+    await Assert.That(registry!).DoesNotContain("TStreamId");
+    await Assert.That(registry).Contains("typeof(global::TestApp.ShipOrder)");
+  }
+
+  /// <summary>
+  /// A generic base that declares the populate properties itself (#2894). It gets no case, so each class that
+  /// closes it gets its own; a class deriving from one of those is covered by that case and gets none.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_GenericBaseDeclaringPopulateProps_ClosingClassGetsTheCaseAsync() {
+    const string source = """
+            using System;
+            using Whizbang.Core.Attributes;
+
+            namespace TestApp;
+
+            public abstract class BaseEvent<TKey> {
+              public TKey? Key { get; set; }
+              [PopulateTimestamp(TimestampKind.SentAt)] public DateTimeOffset SentAt { get; set; }
+            }
+
+            public class OrderShipped : BaseEvent<Guid> { }
+            public class OrderExpedited : OrderShipped { }
+            public class InvoiceSent : BaseEvent<int> { }
+            """;
+
+    var errors = GeneratorTestHelper.GetGeneratedCompilationErrors<AutoPopulateDiscoveryGenerator>(source);
+    await Assert.That(errors).IsEmpty()
+      .Because($"errors: {string.Join("; ", errors.Select(e => e.GetMessage(System.Globalization.CultureInfo.InvariantCulture)))}");
+
+    var result = GeneratorTestHelper.RunGenerator<AutoPopulateDiscoveryGenerator>(source);
+    var populator = GeneratorTestHelper.GetGeneratedSource(result, "AutoPopulatePopulator.g.cs");
+    await Assert.That(populator).IsNotNull();
+    await Assert.That(populator!).DoesNotContain("TKey");
+    await Assert.That(populator).Contains("case global::TestApp.OrderShipped m")
+      .Because("No case can name the open base, so the class that closes it populates its instances.");
+    await Assert.That(populator).Contains("case global::TestApp.InvoiceSent m");
+    await Assert.That(populator.Contains("global::TestApp.OrderExpedited m")).IsFalse()
+      .Because("OrderShipped's case already populates its derived instances in place.");
+  }
+
+  /// <summary>
+  /// A type nested in a generic type is open too: its name carries the outer type parameter (#2894).
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_TypeNestedInAGenericType_IsSkipped_AndCompilesAsync() {
+    const string source = """
+            using System;
+            using Whizbang.Core.Attributes;
+
+            namespace TestApp;
+
+            public class Envelope<T> {
+              public class Stamp {
+                [PopulateTimestamp(TimestampKind.SentAt)] public DateTimeOffset SentAt { get; set; }
+              }
+            }
+
+            public class OrderPlaced {
+              [PopulateTimestamp(TimestampKind.SentAt)] public DateTimeOffset SentAt { get; set; }
+            }
+            """;
+
+    var errors = GeneratorTestHelper.GetGeneratedCompilationErrors<AutoPopulateDiscoveryGenerator>(source);
+    await Assert.That(errors).IsEmpty()
+      .Because($"errors: {string.Join("; ", errors.Select(e => e.GetMessage(System.Globalization.CultureInfo.InvariantCulture)))}");
+
+    var result = GeneratorTestHelper.RunGenerator<AutoPopulateDiscoveryGenerator>(source);
+    var registry = GeneratorTestHelper.GetGeneratedSource(result, "AutoPopulateRegistry.g.cs");
+    await Assert.That(registry).IsNotNull();
+    await Assert.That(registry!).DoesNotContain("Envelope");
+    await Assert.That(registry).Contains("typeof(global::TestApp.OrderPlaced)");
+  }
 }

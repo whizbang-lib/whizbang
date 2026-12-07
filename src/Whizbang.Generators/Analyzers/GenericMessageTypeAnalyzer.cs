@@ -31,8 +31,9 @@ public class GenericMessageTypeAnalyzer : DiagnosticAnalyzer {
 
   private static void _analyze(SymbolAnalysisContext context) {
     // An interface is not a message type the generators name; only a generic class or struct declaration is
-    // an open type they would have emitted literally.
-    if (context.Symbol is not INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Class or TypeKind.Struct } type) {
+    // an open type they would have emitted literally. An abstract generic base is never sent either: the messages
+    // that close it are, and the generators name those (#2894).
+    if (context.Symbol is not INamedTypeSymbol { IsGenericType: true, IsAbstract: false, TypeKind: TypeKind.Class or TypeKind.Struct } type) {
       return;
     }
     if (!type.AllInterfaces.Any(static i => TypeNameUtilities.Display(i) == I_MESSAGE)) {
