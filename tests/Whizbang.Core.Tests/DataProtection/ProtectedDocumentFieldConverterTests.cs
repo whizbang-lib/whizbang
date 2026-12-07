@@ -24,6 +24,10 @@ public class ProtectedDocumentFieldConverterTests {
 
   internal sealed record Alias(string? Nickname);
 
+  internal sealed record Loose(string? Email);
+
+  internal sealed record Card(Guid CardId, string? Nickname);
+
   private static readonly ProtectedMember _email = new("Email", DataClass.PersonalData, "Contact", 0) { Storage = ProtectedStorage.Ciphertext };
   private static readonly ProtectedMember _nickname = new("Nickname", DataClass.PersonalData, null, 0) { Storage = ProtectedStorage.Plaintext };
   private static readonly ProtectedMember _score = new("Score", DataClass.Financial, null, 0);
@@ -31,19 +35,22 @@ public class ProtectedDocumentFieldConverterTests {
   static ProtectedDocumentFieldConverterTests() {
     ProtectedTypes.Register(typeof(Account), static p => [ProtectedTypes.SubjectIdOf(((Account)p).AccountId)], ["AccountId"],
       [_email, _nickname, _score]);
+    ProtectedTypes.Register(typeof(Card), static p => [ProtectedTypes.SubjectIdOf(((Card)p).CardId)], ["CardId"], [_nickname]);
   }
 
   private static readonly JsonSerializerOptions _options = new() {
     TypeInfoResolver = new DefaultJsonTypeInfoResolver {
       Modifiers = {
         static info => {
-          if (info.Type == typeof(Account)) {
-            info.OnSerializing = ProtectedDocuments.EnterObject;
-            info.OnSerialized = ProtectedDocuments.ExitObject;
-          } else if (info.Type != typeof(Unowned) && info.Type != typeof(Alias)) {
+          if (info.Type != typeof(Account) && info.Type != typeof(Unowned) && info.Type != typeof(Alias) && info.Type != typeof(Loose)
+              && info.Type != typeof(Card)) {
             return;
           }
           foreach (var property in info.Properties) {
+            // Loose's member is left unwrapped: a converter used where the generator did not wire it.
+            if (info.Type != typeof(Loose) && property.Name is "Email" or "Nickname" or "Score") {
+              property.Get = ProtectedDocuments.Owned(property.Get!);
+            }
             property.CustomConverter = property.Name switch {
               "Email" => new ProtectedDocumentFieldConverter<string?>(_email, _info<string?>()),
               "Nickname" => new ProtectedDocumentFieldConverter<string?>(_nickname, _info<string?>()),
@@ -242,5 +249,37 @@ public class ProtectedDocumentFieldConverterTests {
     await Assert.That(async () => await _writeAsync(leases, new Unowned("x@example.com")))
       .Throws<ProtectedDataException>()
       .WithMessageContaining("outside the model that declares it");
+    await Assert.That(async () => await _writeAsync(leases, new Loose("x@example.com")))
+      .Throws<ProtectedDataException>()
+      .WithMessageContaining("outside the model that declares it");
+  }
+
+  [Test]
+  public async Task Write_OfAPlaintextMember_LeavesNoOwnerForAConverterWrittenNextOnTheSameThreadAsync() {
+    var (leases, _, _) = _leases();
+
+    var refused = await Task.Run(() => {
+      ProtectedDocuments.Use(leases);
+      JsonSerializer.Serialize(new Card(Guid.CreateVersion7(), "Ada"), _options);
+      return Assert.Throws<ProtectedDataException>(() => JsonSerializer.Serialize(new Loose("x@example.com"), _options));
+    });
+
+    await Assert.That(refused.Message).Contains("outside the model that declares it")
+      .Because("a value is never sealed under the subject of a model written before it");
+  }
+
+  [Test]
+  public async Task Write_OfANullMember_WritesNull_AndNamesNoOwnerForTheNextAsync() {
+    var (leases, _, _) = _leases();
+
+    var json = await Task.Run(() => {
+      ProtectedDocuments.Use(leases);
+      var written = JsonSerializer.Serialize(_account with { Email = null }, _options);
+      // On the same thread, a converter the generator did not wire finds no owner left behind by the null.
+      return (written, Assert.Throws<ProtectedDataException>(() => JsonSerializer.Serialize(new Loose("x@example.com"), _options)));
+    });
+
+    await Assert.That(json.written).Contains("\"Email\":null");
+    await Assert.That(json.Item2.Message).Contains("outside the model that declares it");
   }
 }

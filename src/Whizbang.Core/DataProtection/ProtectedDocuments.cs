@@ -4,6 +4,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Whizbang.Core.Attributes;
 
 namespace Whizbang.Core.DataProtection;
 
@@ -38,20 +39,40 @@ public static class ProtectedDocuments {
   /// <param name="leases">The service's leases.</param>
   public static void Use(ProtectedPayloadLeases leases) {
     ArgumentNullException.ThrowIfNull(leases);
+    _leases.Value = leases;
   }
 
   /// <summary>The leases this flow names, or <see langword="null"/> outside the perspective pipeline.</summary>
   public static ProtectedPayloadLeases? Current => _leases.Value;
 
-  /// <summary>Called by generated code before a perspective model with protected members is serialized.</summary>
-  /// <param name="value">The model about to be serialized.</param>
-  [EditorBrowsable(EditorBrowsableState.Never)]
-  public static void EnterObject(object value) => _ = value;
+  // The subject ids of the model whose protected member is about to be written. Serialization is synchronous: the
+  // serializer reads a member through its getter and writes it at once, on the same thread, so the getter names the owner
+  // and the member's converter takes it. Taken, never peeked, so a value is never sealed under another model's subject.
+  [ThreadStatic]
+  private static Guid?[]? _pendingOwner;
 
-  /// <summary>Called by generated code after a perspective model with protected members is serialized.</summary>
-  /// <param name="value">The model just serialized.</param>
+  [ThreadStatic]
+  private static bool _ownerPending;
+
+  /// <summary>
+  /// Called by generated code: wraps a protected model member's getter so the member's converter knows the model it is
+  /// written from, and so its subject.
+  /// </summary>
+  /// <param name="get">The member's getter.</param>
+  /// <returns>The getter, naming the owner of each value it returns.</returns>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public static void ExitObject(object value) => _ = value;
+  public static Func<object, object?> Owned(Func<object, object?> get) {
+    ArgumentNullException.ThrowIfNull(get);
+    return owner => {
+      var value = get(owner);
+      // A null value is written by the serializer itself, never by the converter, so it names no owner.
+      if (value is not null) {
+        _pendingOwner = ProtectedTypes.SubjectSlotsOf(owner);
+        _ownerPending = true;
+      }
+      return value;
+    };
+  }
 
   /// <summary>
   /// Reads a protected document member's stored value, sealed or plaintext: the one reading rule every document reader
@@ -64,12 +85,56 @@ public static class ProtectedDocuments {
   /// <exception cref="ProtectedDataException">A sealed value is read outside the perspective pipeline.</exception>
   public static T? Read<T>(JsonElement stored, JsonTypeInfo<T> info) {
     ArgumentNullException.ThrowIfNull(info);
-    return stored.Deserialize(info);
+    if (!ProtectedEnvelopeJson.IsEnvelope(stored)) {
+      // Written as plaintext: by a member stored so, or before its storage changed.
+      return stored.Deserialize(info);
+    }
+    var envelope = ProtectedEnvelopeJson.Read(stored);
+    if (SubjectKeyLeaseScope.Current is { } frame && frame.Lease.FindByDekId(envelope.DekId) is { } held) {
+      return JsonSerializer.Deserialize(frame.Cipher.Decrypt(held, envelope), info);
+    }
+    var leases = _leases.Value ?? throw _outsideThePipeline("read", TypeNameFormatter.DisplayName(typeof(T)) + " value");
+    var reference = ProtectedEnvelopeJson.KeyOf(stored) ?? throw new ProtectedDataException(
+      $"A sealed {TypeNameFormatter.DisplayName(typeof(T))} value in a perspective document names no key: it was sealed in a "
+      + "message's form, which only the message's own reader can open.");
+    // A key the store no longer holds, or holds anew under another id, was destroyed: the value is erased.
+    if (leases.KeyForRead(reference) is not { } key || key.DekId != envelope.DekId) {
+      return default;
+    }
+    return JsonSerializer.Deserialize(leases.Cipher.Decrypt(key, envelope), info);
   }
 
   /// <summary>Writes a protected document member's value in the storage it resolves to.</summary>
   internal static void Write<T>(Utf8JsonWriter writer, ProtectedMember member, T value, JsonTypeInfo<T> inner) {
-    _ = member;
-    JsonSerializer.Serialize(writer, value, inner);
+    // Taken first, whatever the storage, so an owner named for this value is never left for another.
+    var owned = _ownerPending;
+    var subjects = _pendingOwner;
+    _ownerPending = false;
+    _pendingOwner = null;
+    var leases = _leases.Value;
+    if (member.Storage != ProtectedStorage.Plaintext && leases is null) {
+      throw _outsideThePipeline("written", $"member '{member.Name}'");
+    }
+    if (member.StorageUnder(leases?.DefaultProjectionStorage ?? ProtectedStorage.Plaintext) == ProtectedStorage.Plaintext) {
+      JsonSerializer.Serialize(writer, value, inner);
+      return;
+    }
+    if (!owned || subjects is null) {
+      throw new ProtectedDataException(
+        $"Protected member '{member.Name}' was written outside the model that declares it, so its subject is unknown.");
+    }
+    var subject = ProtectedTypes.SubjectAt(subjects, member.SubjectIndex)
+      ?? throw new ProtectedDataException(
+        $"Protected member '{member.Name}' is sealed under its subject's key, but the model's subject id is not set.");
+    var reference = new SubjectKeyRef(subject, member.DataClass, member.Purpose);
+    var frame = SubjectKeyLeaseScope.Current;
+    var cipher = leases!.Cipher;
+    var key = frame?.Lease[reference] ?? leases.KeyForWrite(reference);
+    ProtectedEnvelopeJson.Write(writer, cipher.Encrypt(key, JsonSerializer.SerializeToUtf8Bytes(value, inner)), reference);
   }
+
+  private static ProtectedDataException _outsideThePipeline(string action, string what) =>
+    new($"A protected perspective document {what} was {action} outside the perspective pipeline. Sealed values are never "
+      + "written in plaintext or read without their keys: the perspective workers, the perspective stores and the lens "
+      + "queries name the service's keys for the documents they write and read, so this is a call that bypassed them.");
 }

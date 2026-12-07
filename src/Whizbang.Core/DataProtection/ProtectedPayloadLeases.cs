@@ -44,7 +44,6 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   public Attributes.ProtectedStorage DefaultProjectionStorage { get; init; } = Attributes.ProtectedStorage.Ciphertext;
 
   private readonly ISubjectKeyCache? _cache = cache;
-  private readonly IFieldCipher _cipher = cipher ?? throw new ArgumentNullException(nameof(cipher));
 
   /// <summary>Resolves, creating where needed, the keys writing <paramref name="payload"/> needs.</summary>
   /// <param name="payload">The typed payload about to be serialized.</param>
@@ -57,7 +56,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     }
     var keys = _cacheFor(payload.GetType());
     var lease = await keys.AcquireOrCreateAsync(ProtectedTypes.WriteRefsOf(payload), cancellationToken).ConfigureAwait(false);
-    return new ProtectedPayloadLease(lease, _cipher);
+    return new ProtectedPayloadLease(lease, Cipher);
   }
 
   /// <summary>Resolves the keys reading stored or received payloads needs, one lease for the whole batch.</summary>
@@ -81,7 +80,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
       return ProtectedPayloadLease.None;
     }
     var lease = await _cache!.AcquireAsync(refs, cancellationToken).ConfigureAwait(false);
-    return new ProtectedPayloadLease(lease, _cipher);
+    return new ProtectedPayloadLease(lease, Cipher);
   }
 
   /// <summary>Resolves the keys reading one stored or received payload needs.</summary>
@@ -169,6 +168,37 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     _cache is null
       ? ValueTask.FromResult(ProtectedPayloadLease.None)
       : AcquireForStreamEventsAsync(rows, eventTypes, cancellationToken);
+
+  /// <summary>The cipher protected values are sealed and opened with.</summary>
+  internal IFieldCipher Cipher { get; } = cipher ?? throw new ArgumentNullException(nameof(cipher));
+
+  /// <summary>
+  /// The key <paramref name="reference"/> names, for a document reader that sees one value at a time: a cache hit at once,
+  /// a miss waits for the key store. <see langword="null"/> when the store no longer holds it.
+  /// </summary>
+  internal SubjectKey? KeyForRead(SubjectKeyRef reference) {
+    using var lease = _waitFor(_documentCache().AcquireAsync([reference]));
+    return lease[reference];
+  }
+
+  /// <summary>The key <paramref name="reference"/> names, created on first use, for a document writer.</summary>
+  internal SubjectKey KeyForWrite(SubjectKeyRef reference) {
+    using var lease = _waitFor(_documentCache().AcquireOrCreateAsync([reference]));
+    return lease[reference]!;
+  }
+
+  // A document reader or writer is synchronous: a cache hit has completed already, a miss waits for the key store.
+  private static IKeyLease _waitFor(ValueTask<IKeyLease> pending) {
+#pragma warning disable VSTHRD002, S4462 // a synchronous serializer cannot await: a cache hit has completed already
+    return pending.AsTask().GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002, S4462
+  }
+
+  private ISubjectKeyCache _documentCache() =>
+    _cache ?? throw new ProtectedDataException(
+      "A perspective document has sealed protected members, but no subject key store is registered. Register one (for "
+      + "example AddWhizbangSubjectKeyDatabase) so its keys can be resolved; protected values are never written or read "
+      + "without their keys.");
 
   // A lease entered for the synchronous serializer call that follows. The pipeline's serializers are synchronous, so a key
   // that is not cached is waited for here; the dispatcher and the drain resolve keys ahead, so this is usually a cache hit,
