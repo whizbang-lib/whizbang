@@ -63,6 +63,8 @@ public class IntegrityAnsweredTypeLaneRecheckSqlTests : EFCoreTestBase {
     var withinTheInterval = await _claimAsync(coordinator, lane, first + _interval - TimeSpan.FromSeconds(1));
     var pastTheInterval = await _claimAsync(coordinator, lane, first + _interval + TimeSpan.FromSeconds(1));
     var afterThat = first + _interval + TimeSpan.FromSeconds(1);
+    // The type is asked for again (a new gap, or the drain's re-ask), and that ask's answer lands.
+    _ = await coordinator.IntegrityMarkAnswerPendingAsync(lane.OriginServiceId, [lane], 101, 501, afterThat.AddMinutes(1), _answerTimeout);
     await _answerAsync(coordinator, lane, afterThat.AddMinutes(5));
     var newerAnswer = await _claimAsync(coordinator, lane, afterThat.AddMinutes(10));
 
