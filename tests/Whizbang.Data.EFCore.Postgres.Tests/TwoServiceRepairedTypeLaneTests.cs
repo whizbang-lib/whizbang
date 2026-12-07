@@ -19,6 +19,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// until they are quiet, so the assertion reads the state after the comparison has completed, never after a wait.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/997_AnAnsweredTypeLaneIsRechecked.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/998_ACheckpointGapsUnansweredAskIsAskedAgain.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Workers/RepairDrainWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/IntegrityLedgerRecheckWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/IntegrityManifestReceptors.cs</code-under-test>
 /// <docs>resilience/stream-integrity#an-answered-type-lane-is-rechecked-over-the-whole-history</docs>
@@ -55,6 +57,39 @@ public class TwoServiceRepairedTypeLaneTests : EFCoreTestBase {
 
     await Assert.That(await _laneRowsAsync(h)).IsEqualTo(0L)
       .Because("the re-check compared the type over its whole history, found it complete, and healed its type lane");
+  }
+
+  [Test]
+  public async Task Drain_ACheckpointGapWhoseFirstAskTheOriginDropped_IsAskedAgain_Repaired_AndHealedAsync() {
+    // #2907: the checkpoint path's ask never reached the origin (it is recorded and the request is lost), so no answer
+    // comes. Once the wait lapses the drain asks again, the origin's answer repairs the gap, and the re-check heals the lane.
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, []);
+    var stream = TrackedGuid.New().Value;
+    var held = await h.EmitAsync(
+      new TwoServiceEmit(stream, TYPE, 0, null, """{"n":1}"""),
+      new TwoServiceEmit(stream, TYPE, 0, null, """{"n":2}"""));
+    await h.DeliverAsync(held);
+    // The audit teaches the consumer the origin's address while nothing is missing.
+    await h.AuditAsync(TwoServiceAudit.Streams, TYPE);
+    var missing = (await h.EmitAsync(new TwoServiceEmit(stream, TYPE, 0, null, """{"n":3}""")))[0];
+    var head = await TwoServiceHarness.CountAsync(h.Origin, "SELECT COALESCE(MAX(commit_sequence), 0) FROM wh_event_store");
+    var lane = new IntegrityRepairLedger.DivergenceKey(h.OriginId, null, await _storedTypeAsync(h, held[0]), Guid.Empty);
+    await using (var ctx = new WorkCoordinationDbContext(h.Consumer.Options)) {
+      var consumer = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+      // The gap over the origin's whole range, granted and recorded as the checkpoint receptor records it; the request
+      // itself is dropped.
+      await Assert.That(await consumer.IntegrityTryBeginRepairAsync(lane, _gapAt, TimeSpan.FromSeconds(300), 8)).IsTrue();
+      _ = await consumer.IntegrityMarkAnswerPendingAsync(h.OriginId, [lane], 1, head + 1, _gapAt, TimeSpan.FromMinutes(180));
+    }
+    await Assert.That(await h.ConsumerHoldsAsync(missing)).IsFalse().Because("precondition: the gap is open");
+
+    await h.RunConsumerDrainAsync(_gapAt.AddDays(1));
+    await h.RunConsumerRecheckAsync();
+
+    await Assert.That(await h.ConsumerHoldsAsync(missing)).IsTrue()
+      .Because("the drain asked again once the dropped ask's wait lapsed, and the origin's answer brought the event");
+    await Assert.That(await _laneRowsAsync(h)).IsEqualTo(0L)
+      .Because("the answered lane was compared over the whole history and healed");
   }
 
   private static Task<long> _answeredLanesAsync(TwoServiceHarness h) =>
