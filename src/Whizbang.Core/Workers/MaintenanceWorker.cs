@@ -53,6 +53,9 @@ public sealed partial class MaintenanceWorker(
   /// tick on a signal, instead of waiting out a real interval.</summary>
   internal Func<TimeSpan, CancellationToken, Task> DelayAsync { get; init; } = RealDelayAsync;
 
+  /// <summary>Draws the first pass's wait after a start (#2911). A test replaces it with a fixed draw.</summary>
+  internal Random Random { get; init; } = Random.Shared;
+
   /// <summary>The production wait between ticks.</summary>
   internal static readonly Func<TimeSpan, CancellationToken, Task> RealDelayAsync = static (delay, ct) => Task.Delay(delay, ct);
 
@@ -66,6 +69,7 @@ public sealed partial class MaintenanceWorker(
       return;
     }
 
+    _ = Random.NextDouble() * _options.FirstPassJitter;   // RED: drawn but the first pass still runs at once (#2911)
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await RunMaintenanceOnceAsync(stoppingToken);
@@ -2036,6 +2040,19 @@ public sealed class MaintenanceWorkerOptions {
   /// </para>
   /// </summary>
   public int IntervalMinutes { get; set; } = 10;
+
+  /// <summary>
+  /// How long the first maintenance pass after a start waits, at most, as a share of <see cref="IntervalMinutes"/>,
+  /// drawn at random for each start (#2911). A pass that ran the moment every instance started put every database on a
+  /// shared server through its first cycle together after a fleet-wide restart. From 0 (run at once) to 1.
+  /// </summary>
+  /// <remarks>
+  /// Configuration key <c>Whizbang:Workers:Maintenance:FirstPassJitter</c>, environment variable
+  /// <c>Whizbang__Workers__Maintenance__FirstPassJitter</c>. Default 0.5.
+  /// </remarks>
+  /// <docs>fundamentals/workers/maintenance-steps#the-first-pass-after-a-start</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MaintenanceWorkerLifecycleTests.cs:ExecuteAsync_TheFirstPass_WaitsADrawnShareOfTheInterval_BeforeItRunsAsync</tests>
+  public double FirstPassJitter { get; set; } = 0.5;
 
   /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>

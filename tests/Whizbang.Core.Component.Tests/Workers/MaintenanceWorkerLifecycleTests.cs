@@ -102,20 +102,78 @@ public class MaintenanceWorkerLifecycleTests {
   private static (MaintenanceWorker Worker, CapturingLogger Logger) _build(
       FakeCoordinator coord,
       HousekeepingCoordinator? housekeeping = null,
-      Func<TimeSpan, CancellationToken, Task>? delay = null) {
+      Func<TimeSpan, CancellationToken, Task>? delay = null,
+      MaintenanceWorkerOptions? options = null,
+      double draw = 0) {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coord);
     var sp = services.BuildServiceProvider();
     var logger = new CapturingLogger();
     var worker = new MaintenanceWorker(
       sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1 }),
+      Options.Create(options ?? new MaintenanceWorkerOptions { IntervalMinutes = 1, FirstPassJitter = 0 }),
       logger,
       metrics: null,
       housekeeping: housekeeping) {
       DelayAsync = delay ?? MaintenanceWorker.RealDelayAsync,
+      Random = new FixedDraw(draw),
     };
     return (worker, logger);
+  }
+
+  /// <summary>A random source that always draws the same share.</summary>
+  private sealed class FixedDraw(double draw) : Random {
+    public override double NextDouble() => draw;
+  }
+
+  [Test]
+  public async Task ExecuteAsync_TheFirstPass_WaitsADrawnShareOfTheInterval_BeforeItRunsAsync() {
+    // #2911: a pass the moment the worker started put every database on a shared server through its first cycle
+    // together after a fleet-wide restart. The first pass waits a drawn share of the interval instead.
+    var coord = new FakeCoordinator();
+    var waits = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var (worker, _) = _build(coord,
+      delay: (wait, ct) => {
+        waits.Writer.TryWrite(wait);
+        return wait == TimeSpan.FromMinutes(2.5) ? release.Task.WaitAsync(ct) : Task.Delay(Timeout.Infinite, ct);
+      },
+      options: new MaintenanceWorkerOptions { IntervalMinutes = 10, FirstPassJitter = 0.5 }, draw: 0.5);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    var first = await waits.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(60));
+    var ranBeforeTheWait = coord.MaintenanceCalls;
+    release.TrySetResult();
+    await coord.FirstMaintenance.Task.WaitAsync(TimeSpan.FromSeconds(60));
+    var second = await waits.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(60));
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(first).IsEqualTo(TimeSpan.FromMinutes(2.5)).Because("half of half of ten minutes");
+    await Assert.That(ranBeforeTheWait).IsEqualTo(0);
+    await Assert.That(second).IsEqualTo(TimeSpan.FromMinutes(10)).Because("after the first pass the interval is the wait");
+  }
+
+  [Test]
+  public async Task ExecuteAsync_WithNoFirstPassJitter_TheFirstPassRunsAtOnceAsync() {
+    var coord = new FakeCoordinator();
+    var waits = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
+    var (worker, _) = _build(coord,
+      delay: (wait, ct) => {
+        waits.Writer.TryWrite(wait);
+        return Task.Delay(Timeout.Infinite, ct);
+      },
+      options: new MaintenanceWorkerOptions { IntervalMinutes = 10, FirstPassJitter = 0 }, draw: 0.9);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await coord.FirstMaintenance.Task.WaitAsync(TimeSpan.FromSeconds(60));
+    var first = await waits.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(60));
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(first).IsEqualTo(TimeSpan.FromMinutes(10)).Because("no wait is armed before the first pass");
   }
 
   [Test]
@@ -177,7 +235,7 @@ public class MaintenanceWorkerLifecycleTests {
     var waits = 0;
     var worker = new MaintenanceWorker(
       sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1 }),
+      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1, FirstPassJitter = 0 }),
       logger) {
       DelayAsync = (_, ct) => {
         if (Interlocked.Increment(ref waits) > 1) {

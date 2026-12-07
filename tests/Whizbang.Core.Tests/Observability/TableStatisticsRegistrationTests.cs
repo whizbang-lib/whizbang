@@ -118,6 +118,9 @@ public class TableStatisticsRegistrationTests {
   [Arguments("CollectionInterval", "-00:00:01")]
   [Arguments("PendingReclamationSampleInterval", "-00:00:01")]
   [Arguments("PendingReclamationCountCap", "0")]
+  [Arguments("SampleJitter", "-0.1")]
+  [Arguments("SampleJitter", "0.51")]
+  [Arguments("SampleJitter", "NaN")]
   public async Task AValueNoReadingCouldHonor_IsRefusedNamingItsKeyAsync(string setting, string value) {
     var exception = Assert.Throws<OptionsValidationException>(() => _bound(new Dictionary<string, string?> {
       ["Whizbang:TableStatistics:" + setting] = value,
@@ -217,6 +220,14 @@ public class TableStatisticsRegistrationTests {
     var options = _bound(new Dictionary<string, string?> { ["Whizbang:TableStatistics:CollectionJitter"] = "0.5" });
 
     await Assert.That(options.CollectionJitter).IsEqualTo(0.5);
+  }
+
+  [Test]
+  public async Task TheSampleJitter_BindsFromTheTableStatisticsSection_AndIsAQuarterByDefaultAsync() {
+    var options = _bound(new Dictionary<string, string?> { ["Whizbang:TableStatistics:SampleJitter"] = "0.5" });
+
+    await Assert.That(options.SampleJitter).IsEqualTo(0.5);
+    await Assert.That(_bound([]).SampleJitter).IsEqualTo(0.25);
   }
 
   private static TableStatisticsOptions _bound(Dictionary<string, string?> settings) {

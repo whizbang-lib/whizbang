@@ -35,6 +35,7 @@ namespace Whizbang.Core.Observability;
 /// <param name="options">The interval and the cap.</param>
 /// <param name="logger">Optional logger.</param>
 /// <param name="timeProvider">The clock the window is read from; null is the system clock.</param>
+/// <param name="random">Draws each run's jitter inside its window; null is the shared random source.</param>
 /// <docs>operations/observability/metrics#pending-reclamation</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/PendingReclamationSamplerTests.cs</tests>
 public sealed partial class PendingReclamationSampler(
@@ -42,13 +43,15 @@ public sealed partial class PendingReclamationSampler(
     MaintenanceMetrics metrics,
     IOptions<TableStatisticsOptions> options,
     ILogger<PendingReclamationSampler>? logger,
-    TimeProvider? timeProvider = null) : BackgroundService {
+    TimeProvider? timeProvider = null,
+    Random? random = null) : BackgroundService {
 
   private const string CLAIM_PREFIX = "whizbang:pending-reclamation:";
 
   private readonly TableStatisticsOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
   private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+  private readonly Random _random = random ?? Random.Shared;   // RED: drawn but not yet used for the windows (#2911)
 
   /// <summary>Raised after each reading, with whether this instance took the window.</summary>
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
@@ -63,6 +66,7 @@ public sealed partial class PendingReclamationSampler(
       return;
     }
 
+    _ = _random.NextDouble();
     while (true) {
       var now = _time.GetUtcNow().UtcTicks;
       var window = now - (now % interval.Ticks);

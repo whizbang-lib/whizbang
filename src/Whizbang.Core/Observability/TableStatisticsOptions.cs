@@ -40,6 +40,9 @@ public sealed class TableStatisticsOptions {
 
   /// <summary>The default for <see cref="PendingReclamationCountCap"/>.</summary>
   public const int DEFAULT_PENDING_RECLAMATION_COUNT_CAP = 10_000;
+
+  /// <summary>The default for <see cref="SampleJitter"/>.</summary>
+  public const double DEFAULT_SAMPLE_JITTER = 0.25;
 #pragma warning restore CA1707
 
   /// <summary>The default for <see cref="PendingReclamationSampleInterval"/>: five minutes.</summary>
@@ -144,4 +147,18 @@ public sealed class TableStatisticsOptions {
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:WithoutConfiguration_PendingReclamationIsReadEveryFiveMinutes_CountingUpToTenThousandAsync</tests>
   public int PendingReclamationCountCap { get; set; } = DEFAULT_PENDING_RECLAMATION_COUNT_CAP;
+
+  /// <summary>
+  /// How far into its window the event-type sample and the pending-reclamation reading start, at most, as a share of
+  /// their interval drawn at random for each run (#2911). Each database's windows are already shifted by a phase read
+  /// from its name, so databases sharing a server read at different times; this spreads one database's instances inside
+  /// the window too. From 0 to 0.5, so a run never leaves the window it claims.
+  /// </summary>
+  /// <remarks>
+  /// Configuration key <c>Whizbang:TableStatistics:SampleJitter</c>, environment variable
+  /// <c>Whizbang__TableStatistics__SampleJitter</c>. Default 0.25.
+  /// </remarks>
+  /// <docs>operations/observability/metrics#when-the-readings-run</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Observability/PendingReclamationSamplerTests.cs:TheJitter_DelaysTheRunInsideItsWindow_AndTheClaimIsStillTheWindowAsync</tests>
+  public double SampleJitter { get; set; } = DEFAULT_SAMPLE_JITTER;
 }

@@ -42,7 +42,7 @@ public class EventTypeBytesSamplerTests {
 
   [Test]
   public async Task TheInstanceThatTakesTheWindow_ReportsItsSample_UnderTheWindowsClaimAsync() {
-    var provider = new ScriptedProvider(_sample);
+    var provider = new ScriptedProvider(_sample) { Database = "orders_db" };
     await using var host = new SamplerHost(provider, new TableStatisticsOptions {
       EventTypeSamplePercent = 2.5,
       MaxEventTypes = 7,
@@ -51,11 +51,11 @@ public class EventTypeBytesSamplerTests {
     var took = await host.StartAndWaitForSampleAsync();
     var readings = host.Read();
 
-    var window = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks;
+    var window = _windowAfter(_start, new TableStatisticsOptions(), "orders_db");
     await Assert.That(took).IsTrue();
     await Assert.That(provider.Requests[0]).IsEqualTo(new EventTypeSampleRequest(
       "whizbang:event-type-bytes:" + window.ToString(CultureInfo.InvariantCulture), 2.5, 7))
-      .Because("every instance names the window the same way, from the clock, so exactly one of them gets it");
+      .Because("every instance of the database names the window the same way, so exactly one of them gets it");
     await Assert.That(readings).Contains(("whizbang.event_store.estimated_type_bytes", 360_000d, ORDER_PLACED));
     await Assert.That(readings).Contains(("whizbang.event_store.estimated_type_bytes", 720_000d, ORDER_PLACED));
   }
@@ -69,15 +69,16 @@ public class EventTypeBytesSamplerTests {
 
     await host.StartAndWaitForSampleAsync();
     var before = host.Read();
-    await host.Clock.WaitForArmedAsync(TimeSpan.FromMinutes(8), _wait);
+    var due = await host.Clock.NextArmedAsync(_wait);
     var next = host.NextSample();
-    host.Clock.Advance(TimeSpan.FromMinutes(8));
+    host.Clock.Advance(due);
     var took = await next.WaitAsync(_wait);
 
     await Assert.That(before).IsNotEmpty();
     await Assert.That(took).IsFalse();
     await Assert.That(host.Read()).IsEmpty();
-    var nextWindow = new DateTimeOffset(2026, 1, 1, 0, 15, 0, TimeSpan.Zero).UtcTicks;
+    var options = new TableStatisticsOptions();
+    var nextWindow = _windowAfter(_start, options, "") + options.EventTypeSampleInterval.Ticks;
     await Assert.That(provider.Requests[1].ClaimKey).IsEqualTo("whizbang:event-type-bytes:" + nextWindow.ToString(CultureInfo.InvariantCulture))
       .Because("the sampler waits for the start of the next window, the moment every instance asks for it");
   }
@@ -87,10 +88,11 @@ public class EventTypeBytesSamplerTests {
     var provider = new ScriptedProvider(new InvalidOperationException("the store refused"), _sample);
     await using var host = new SamplerHost(provider, new TableStatisticsOptions());
 
-    var next = host.NextSample();
     await host.StartAsync();
-    await host.Clock.WaitForArmedAsync(TimeSpan.FromMinutes(8), _wait);
-    host.Clock.Advance(TimeSpan.FromMinutes(8));
+    host.Clock.Advance(await host.Clock.NextArmedAsync(_wait));
+    var due = await host.Clock.NextArmedAsync(_wait);
+    var next = host.NextSample();
+    host.Clock.Advance(due);
     var took = await next.WaitAsync(_wait);
 
     await Assert.That(took).IsTrue()
@@ -127,6 +129,7 @@ public class EventTypeBytesSamplerTests {
     await using var host = new SamplerHost(provider, new TableStatisticsOptions());
 
     await host.StartAsync();
+    host.Clock.Advance(await host.Clock.NextArmedAsync(_wait));
     await host.Sampler.ExecuteTask!.WaitAsync(_wait);
 
     await Assert.That(provider.Requests.Count).IsEqualTo(1);
@@ -142,7 +145,8 @@ public class EventTypeBytesSamplerTests {
     var sampler = new EventTypeBytesSampler(
       container.GetRequiredService<IServiceScopeFactory>(),
       new TableStatisticsMetrics(new WhizbangMetrics(factory)),
-      Options.Create(new TableStatisticsOptions()),
+      // The system clock and random source: a one-tick interval so the first window starts at once.
+      Options.Create(new TableStatisticsOptions { EventTypeSampleInterval = TimeSpan.FromTicks(1) }),
       logger: null);
     var sampled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     sampler.SampleCompleted += took => sampled.TrySetResult(took);
@@ -170,6 +174,15 @@ public class EventTypeBytesSamplerTests {
       .Because("the interval, share and cap all come from the options; there is no safe default for a missing one");
   }
 
+  /// <summary>The window the first sample after <paramref name="now"/> claims, with no jitter drawn.</summary>
+  private static long _windowAfter(DateTimeOffset now, TableStatisticsOptions options, string database) =>
+    SampleWindows.For(options.EventTypeSampleInterval, database, options.SampleJitter).Next(now, 0).Window;
+
+  /// <summary>A random source that always draws the same share.</summary>
+  private sealed class FixedDraw(double draw) : Random {
+    public override double NextDouble() => draw;
+  }
+
   /// <summary>A sampler on a fake clock, with a listener on its own meter.</summary>
   private sealed class SamplerHost : IAsyncDisposable {
     private readonly ServiceProvider _container;
@@ -179,7 +192,7 @@ public class EventTypeBytesSamplerTests {
     private readonly CancellationTokenSource _stopping = new();
     private TaskCompletionSource<bool> _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public SamplerHost(ScriptedProvider? provider, TableStatisticsOptions options) {
+    public SamplerHost(ScriptedProvider? provider, TableStatisticsOptions options, double draw = 0) {
       var services = new ServiceCollection();
       if (provider is not null) {
         services.AddSingleton<ITableStatisticsProvider>(provider);
@@ -191,7 +204,8 @@ public class EventTypeBytesSamplerTests {
         metrics,
         Options.Create(options),
         NullLogger<EventTypeBytesSampler>.Instance,
-        Clock);
+        Clock,
+        new FixedDraw(draw));
       Sampler.SampleCompleted += took => Volatile.Read(ref _next).TrySetResult(took);
 
       var meter = _factory.CreatedMeters[0];
@@ -218,9 +232,11 @@ public class EventTypeBytesSamplerTests {
 
     public Task StartAsync() => Sampler.StartAsync(_stopping.Token);
 
+    /// <summary>Starts the sampler, lets the clock reach its first window, and returns that sample's outcome.</summary>
     public async Task<bool> StartAndWaitForSampleAsync() {
       var next = NextSample();
       await StartAsync();
+      Clock.Advance(await Clock.NextArmedAsync(_wait));
       return await next.WaitAsync(_wait);
     }
 
@@ -258,6 +274,11 @@ public class EventTypeBytesSamplerTests {
   private sealed class ScriptedProvider(params object?[] outcomes) : ITableStatisticsProvider {
     private int _calls;
 
+    /// <summary>The database the provider names; its windows' phase is read from it.</summary>
+    public string? Database { get; init; }
+
+    public Task<string?> GetDatabaseNameAsync(CancellationToken ct = default) => Task.FromResult(Database);
+
     public List<EventTypeSampleRequest> Requests { get; } = [];
 
     public Task<IReadOnlyDictionary<string, EventTypeBytes>?> SampleEventTypeBytesAsync(
@@ -288,13 +309,10 @@ public class EventTypeBytesSamplerTests {
       return timer;
     }
 
-    /// <summary>Completes once a timer with <paramref name="due"/> has been armed.</summary>
-    public async Task WaitForArmedAsync(TimeSpan due, TimeSpan timeout) {
+    /// <summary>The due time of the next timer armed.</summary>
+    public async Task<TimeSpan> NextArmedAsync(TimeSpan timeout) {
       using var cts = new CancellationTokenSource(timeout);
-      TimeSpan armed;
-      do {
-        armed = await _armed.Reader.ReadAsync(cts.Token);
-      } while (armed != due);
+      return await _armed.Reader.ReadAsync(cts.Token);
     }
   }
 }
