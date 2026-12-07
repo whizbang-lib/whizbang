@@ -225,11 +225,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     if (messages.Length == 0) { return "[]"; }
     foreach (var message in messages) {
       _guidOrdering.ValidateMessageId(message.MessageId, message.MessageType, INBOX_ENTRY_POINT);
-      if (message.StreamId is { } streamId) {
-        // A remote producer's stream id may reach this service only here (#2549): reported, or refused at Error
-        // before any SQL runs, resolved through the message type's stored name
-        _guidOrdering.ReportStreamId(streamId, message.MessageType, INBOX_ENTRY_POINT);
-      }
+      // A remote producer's stream id may reach this service only here (#2549): reported, or refused at Error before
+      // any SQL runs, resolved through the message type's stored name. A composite's own row is not (#2898).
+      _guidOrdering.ReportInboxStreamId(message, INBOX_ENTRY_POINT);
     }
     var typeInfo = _jsonOptions.GetTypeInfo(typeof(InboxMessage[]));
     return JsonSerializer.Serialize(messages, typeInfo);
@@ -1712,9 +1710,24 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// history) with neither (#2208). A row it healed by its stored digest is counted closed (when still open) and left out,
   /// since nothing is left to ask; a lifted unhealable mark is counted reopened. A failure propagates: the re-check worker
   /// logs it and retries next tick.</remarks>
-  public async Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
+  public Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
       IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit, IntegrityGivenUpRearm rearm,
-      CancellationToken cancellationToken = default) {
+      CancellationToken cancellationToken = default) =>
+    _claimLedgerRecheckAsync(originIds, reportedBefore, answerWaitBefore: null, now, limit, rearm, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>#2903 (migration 996): the claim's trailing p_answer_wait_before, which an older release's call leaves at its
+  /// default and so claims as before.</remarks>
+  public Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
+      IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset answerWaitBefore, DateTimeOffset now, int limit,
+      IntegrityGivenUpRearm rearm, CancellationToken cancellationToken = default) =>
+    _claimLedgerRecheckAsync(originIds, reportedBefore, answerWaitBefore, now, limit, rearm, cancellationToken);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "The claim's origins, its two cut-offs, the clock, the bound, the re-arm and cancellation, as both public overloads take them.")]
+  private async Task<IReadOnlyList<IntegrityRepairDrainItem>> _claimLedgerRecheckAsync(
+      IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset? answerWaitBefore, DateTimeOffset now, int limit,
+      IntegrityGivenUpRearm rearm, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(originIds);
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
     var schema = _resolveSchema(typeof(OutboxRecord));
@@ -1728,10 +1741,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.AddWithValue(P_NOW, now);
     cmd.Parameters.AddWithValue(P_LIMIT, limit);
     _bindRearm(cmd, rearm);
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_answer_wait_before", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
+      Value = (object?)answerWaitBefore ?? DBNull.Value
+    });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
     cmd.CommandText =
       "SELECT origin_service_id, tenant_scope, event_type, stream_id, window_from, window_until, healed, was_open, rearmed, reopened " +
-      $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_ledger_recheck_rearming")}(@p_origin_ids, @p_reported_before, @p_now, @p_limit, @p_max_attempts, @p_rearm_first, @p_rearm_max)";
+      $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_ledger_recheck_rearming")}(@p_origin_ids, @p_reported_before, @p_now, @p_limit, @p_max_attempts, @p_rearm_first, @p_rearm_max, @p_answer_wait_before)";
 #pragma warning restore S2077
     var items = new List<IntegrityRepairDrainItem>();
     var closed = 0;

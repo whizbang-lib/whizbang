@@ -268,6 +268,29 @@ public class LedgerRecheckWorkerTests {
   }
 
   [Test]
+  public async Task RecheckTick_AnAskWhoseAnswerIsNeverCompared_IsAskedAgainOnceTheAnswerWaitHasPassedAsync() {
+    // #2903: the claim re-takes an answered row whose last ask is older than the answer wait, so an answer the compare
+    // gate, the pair guard or the generation guard refused, or one that never came, is asked for again.
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, _, _) = _build(new StreamIntegrityOptions { LedgerRecheckAnswerWaitMinutes = 15 }, origin);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    await Assert.That(coordinator.AnswerWaitsBefore.Single()).IsEqualTo(_fixedNow.AddMinutes(-15))
+      .Because("an answered row last asked more than the answer wait ago is claimed again");
+  }
+
+  [Test]
+  public async Task RecheckTick_ByDefault_AsksAgainAfterTenMinutesAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (worker, coordinator, _, _) = _build(new StreamIntegrityOptions(), origin);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    await Assert.That(coordinator.AnswerWaitsBefore.Single()).IsEqualTo(_fixedNow.AddMinutes(-10));
+  }
+
+  [Test]
   public async Task RecheckTick_RowsThatShareAWindow_AreAskedInOneRequest_OthersInTheirOwnAsync() {
     var origin = TrackedGuid.New().Value;
     var (worker, coordinator, transport, metrics) = _build(new StreamIntegrityOptions(), origin);
@@ -547,6 +570,18 @@ public class LedgerRecheckWorkerTests {
 
     /// <summary>#2742: the re-arm each stream-level claim was given.</summary>
     public List<IntegrityGivenUpRearm> Rearms { get; } = [];
+
+    /// <summary>#2903: the answer wait each stream-level claim was given.</summary>
+    public List<DateTimeOffset> AnswerWaitsBefore { get; } = [];
+
+    public Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
+        IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset answerWaitBefore, DateTimeOffset now, int limit,
+        IntegrityGivenUpRearm rearm, CancellationToken cancellationToken = default) {
+      lock (Claims) {
+        AnswerWaitsBefore.Add(answerWaitBefore);
+      }
+      return IntegrityClaimLedgerRecheckAsync(originIds, reportedBefore, now, limit, rearm, cancellationToken);
+    }
 
     public Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
         IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit, IntegrityGivenUpRearm rearm,

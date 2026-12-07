@@ -192,10 +192,12 @@ public class StreamIntegrityOptionsValidatorTests {
   [Arguments("LedgerRecheckIntervalSeconds")]
   [Arguments("LedgerRecheckRowsPerTick")]
   [Arguments("LedgerRecheckAfterMinutes")]
+  [Arguments("LedgerRecheckAnswerWaitMinutes")]
   public async Task Validate_ALedgerRecheckBoundBelowOne_FailsNamingTheKeyAsync(string key) {
     var options = key switch {
       "LedgerRecheckIntervalSeconds" => new StreamIntegrityOptions { LedgerRecheckIntervalSeconds = 0 },
       "LedgerRecheckRowsPerTick" => new StreamIntegrityOptions { LedgerRecheckRowsPerTick = 0 },
+      "LedgerRecheckAnswerWaitMinutes" => new StreamIntegrityOptions { LedgerRecheckAnswerWaitMinutes = 0 },
       _ => new StreamIntegrityOptions { LedgerRecheckAfterMinutes = 0 },
     };
 
@@ -215,6 +217,8 @@ public class StreamIntegrityOptionsValidatorTests {
     await Assert.That(options.LedgerRecheckRowsPerTick).IsEqualTo(500);
     await Assert.That(options.LedgerRecheckAfterMinutes).IsEqualTo(2 * options.AuditSettleWindowMinutes)
       .Because("twice the settle window: a row reported more recently than that was compared over settled history already");
+    await Assert.That(options.LedgerRecheckAnswerWaitMinutes).IsEqualTo(10)
+      .Because("#2903: an ask whose answer is never compared is asked again after ten minutes, not after the threshold");
   }
 
   // ── #2742: the back-off before a row repair gave up on is asked again ──

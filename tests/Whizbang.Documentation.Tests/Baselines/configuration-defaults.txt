@@ -259,6 +259,7 @@ Whizbang:StreamIntegrity:IntegrityDeliveryIntervalSeconds=15
 Whizbang:StreamIntegrity:IntegrityDeliveryLeaseSeconds=300
 Whizbang:StreamIntegrity:IntegrityDeliveryRetryBackoffSeconds=30
 Whizbang:StreamIntegrity:LedgerRecheckAfterMinutes=120
+Whizbang:StreamIntegrity:LedgerRecheckAnswerWaitMinutes=10
 Whizbang:StreamIntegrity:LedgerRecheckEnabled=true
 Whizbang:StreamIntegrity:LedgerRecheckIntervalSeconds=60
 Whizbang:StreamIntegrity:LedgerRecheckRowsPerTick=500

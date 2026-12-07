@@ -976,6 +976,17 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityClaimLedgerRecheckAsync_WithAnAnswerWait_WithoutProviderSupport_ClaimsAsTheOlderOverloadDoesAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var claimed = await coordinator.IntegrityClaimLedgerRecheckAsync(
+      [Guid.NewGuid()], DateTimeOffset.MinValue, DateTimeOffset.MinValue, DateTimeOffset.MinValue, 10, default);
+
+    await Assert.That(claimed).IsEmpty()
+      .Because("#2903: a driver that does not know the answer wait claims as its older overload does, here nothing");
+  }
+
+  [Test]
   public async Task IntegrityForgetNonOwnerLedgerRowsAsync_WithoutProviderSupport_ForgetsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

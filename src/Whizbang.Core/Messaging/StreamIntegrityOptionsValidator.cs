@@ -61,6 +61,9 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the ledger rows one re-check tick claims, and a bound below one re-checks nothing (#2115)");
     _atLeastOne(failures, "LedgerRecheckAfterMinutes", options.LedgerRecheckAfterMinutes,
       "it is how stale a row's report must be before it is re-checked, and below one minute a row just reported is asked again (#2115)");
+    _atLeastOne(failures, "LedgerRecheckAnswerWaitMinutes", options.LedgerRecheckAnswerWaitMinutes,
+      "it is how long an answered row's re-check ask waits for its answer to be compared before the row is asked again, and "
+      + "below one minute it is asked again on every tick (#2903)");
     _atLeastOne(failures, "GivenUpRearmAfterMinutes", options.GivenUpRearmAfterMinutes,
       "it is how long a row repair gave up on waits before it is asked again, and below one minute it is asked again at once (#2742)");
     if (options.GivenUpRearmMaxMinutes < options.GivenUpRearmAfterMinutes) {
