@@ -28,7 +28,13 @@ namespace Whizbang.Core.DataProtection;
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#registration</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs</tests>
-public sealed class SubjectKeyStoreStartupStep : IStartupStep {
+/// <tests>tests/Whizbang.Core.Unit.DataProtection.Tests/ProtectedTypeStartupCheckTests.cs</tests>
+/// <param name="store">The registered key store, or <see langword="null"/>.</param>
+/// <param name="eventTypes">The event types this service's perspectives read.</param>
+/// <param name="consumers">The consumer registry, or <see langword="null"/> when none is registered.</param>
+/// <param name="authors">The author registry, or <see langword="null"/> when none is registered.</param>
+public sealed class SubjectKeyStoreStartupStep(
+    ISubjectKeyStore? store, IEventTypeProvider eventTypes, IConsumerRegistry? consumers, IAuthorRegistry? authors) : IStartupStep {
   /// <summary>The step's name.</summary>
   public const string STEP_NAME = "SubjectKeyStore";
 
@@ -36,10 +42,10 @@ public sealed class SubjectKeyStoreStartupStep : IStartupStep {
   private const string CONSUMED = "consumed";
   private const string WRITTEN = "written";
 
-  private readonly ISubjectKeyStore? _store;
-  private readonly IEventTypeProvider _eventTypes;
-  private readonly IConsumerRegistry? _consumers;
-  private readonly IAuthorRegistry? _authors;
+  private readonly ISubjectKeyStore? _store = store;
+  private readonly IEventTypeProvider _eventTypes = eventTypes ?? throw new ArgumentNullException(nameof(eventTypes));
+  private readonly IConsumerRegistry? _consumers = consumers;
+  private readonly IAuthorRegistry? _authors = authors;
 
   /// <summary>Creates the step over the event types this service's perspectives read only.</summary>
   /// <param name="store">The registered key store, or <see langword="null"/>.</param>
@@ -47,20 +53,6 @@ public sealed class SubjectKeyStoreStartupStep : IStartupStep {
   /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs:ProtectedTypes_WithNoKeyStore_FailStart_NamingTheTypesAsync</tests>
   public SubjectKeyStoreStartupStep(ISubjectKeyStore? store, IEventTypeProvider eventTypes)
     : this(store, eventTypes, null, null) {
-  }
-
-  /// <summary>Creates the step over everything this service reads, consumes and writes.</summary>
-  /// <param name="store">The registered key store, or <see langword="null"/>.</param>
-  /// <param name="eventTypes">The event types this service's perspectives read.</param>
-  /// <param name="consumers">The consumer registry, or <see langword="null"/> when none is registered.</param>
-  /// <param name="authors">The author registry, or <see langword="null"/> when none is registered.</param>
-  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreStartupStepTests.cs:AConsumedProtectedType_WithNoKeyStore_FailsStart_NamingItAsConsumedAsync</tests>
-  public SubjectKeyStoreStartupStep(
-      ISubjectKeyStore? store, IEventTypeProvider eventTypes, IConsumerRegistry? consumers, IAuthorRegistry? authors) {
-    _store = store;
-    _eventTypes = eventTypes ?? throw new ArgumentNullException(nameof(eventTypes));
-    _consumers = consumers;
-    _authors = authors;
   }
 
   /// <inheritdoc />
