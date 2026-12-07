@@ -595,6 +595,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<IClosedRunReclaimer>(_ => new PostgresClosedRunReclaimer(ct => OpenConnectionAsync(connectionString, ct)));
     // The built-in archive store (WS-3 S7): the prefix truncate's archive path writes through it.
     services.TryAddSingleton(_ => new PostgresArchiveConnection(ct => OpenConnectionAsync(connectionString, ct), Schema: null));
+    // #2913: heavy maintenance and integrity work is admitted server-wide, through the same database.
+    PostgresHeavyWorkAdmission.Register(services);
     // What a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>
       new PostgresArchivedStreamExtents(sp.GetRequiredService<PostgresArchiveConnection>()));

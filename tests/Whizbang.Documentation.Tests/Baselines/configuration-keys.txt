@@ -204,6 +204,11 @@ Whizbang:GuidOrderingViolationSeverity
 Whizbang:Health:Components:*
 Whizbang:Health:Default
 Whizbang:Health:SourceTimeout
+Whizbang:HeavyWork:Enabled
+Whizbang:HeavyWork:MaxBackendShare
+Whizbang:HeavyWork:MaxConcurrent
+Whizbang:HeavyWork:MaxWait
+Whizbang:HeavyWork:RetryDelay
 Whizbang:Housekeeping:MaxConsecutiveDeferrals
 Whizbang:Housekeeping:MaxDeferral
 Whizbang:Housekeeping:SettledCooldown

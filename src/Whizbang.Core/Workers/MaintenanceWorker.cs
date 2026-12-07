@@ -41,6 +41,12 @@ public sealed partial class MaintenanceWorker(
   /// </summary>
   internal const int UNCASCADED_DRAIN_BATCHES_PER_CYCLE = 20;
 
+  /// <summary>The heavy-work kind of the scan for the bodies about to be reaped (#2913).</summary>
+  internal const string EPHEMERAL_REAP_SCAN = "ephemeral-reap-scan";
+
+  /// <summary>The heavy-work kind of the scan for the pairs owed a snapshot before the reap (#2913).</summary>
+  internal const string EPHEMERAL_SNAPSHOT_SCAN = "ephemeral-snapshot-scan";
+
   // #2752: the passes this process has run, so a step can tell the first after the start from the ones on the interval.
   // A tick that was deferred or was not this instance's turn is not a pass and does not count.
   private long _passes;
@@ -729,13 +735,44 @@ public sealed partial class MaintenanceWorker(
     var context = pass with { StepCount = steps.Count };
     foreach (var step in steps) {
       try {
-        await step.RunAsync(context).ConfigureAwait(false);
+        await _runStepAsync(step, context).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         LogMaintenanceStepFailed(_logger, step.Name, ex);
       }
     }
+  }
+
+  /// <summary>
+  /// Runs one step; a heavy step (#2913) only inside a server-wide admission, released when it returns or throws, and
+  /// not at all for this pass when the admission defers it.
+  /// </summary>
+  private async Task _runStepAsync(IMaintenanceStep step, MaintenanceRunContext context) {
+    if (step is not IHeavyMaintenanceStep heavy) {
+      await step.RunAsync(context).ConfigureAwait(false);
+      return;
+    }
+    var (admitted, lease) = await _admitAsync(context.Services, heavy.HeavyWorkKind, context.CancellationToken).ConfigureAwait(false);
+    if (!admitted) {
+      LogHeavyWorkDeferred(_logger, step.Name, heavy.HeavyWorkKind);
+      return;
+    }
+    await using (lease) {
+      await step.RunAsync(context).ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>
+  /// Asks the server-wide admission of heavy work (#2913) to run <paramref name="kind"/>: admitted, with a lease to
+  /// dispose (none where no admission is registered), or deferred.
+  /// </summary>
+  private static async Task<(bool Admitted, IAsyncDisposable? Lease)> _admitAsync(IServiceProvider services, string kind, CancellationToken ct) {
+    if (services.GetService<IHeavyWorkAdmission>() is not { } admission) {
+      return (true, null);
+    }
+    var lease = await admission.TryAdmitAsync(kind, ct).ConfigureAwait(false);
+    return (lease is not null, lease);
   }
 
   // Snapshots each (stream, perspective) the reaper is about to strand, using the runner's bootstrap hook.
@@ -1224,7 +1261,17 @@ public sealed partial class MaintenanceWorker(
     if (registry is null) {
       return;
     }
-    var targets = await coordinator.GetEphemeralPairsNeedingSnapshotAsync(ct);
+    // #2913: the scan for the pairs owed a snapshot is heavy work, read under the server-wide admission; a busy server
+    // defers it to the next cycle, and the reap's coverage gate keeps every body those snapshots would have covered.
+    var (admitted, lease) = await _admitAsync(sp, EPHEMERAL_SNAPSHOT_SCAN, ct).ConfigureAwait(false);
+    if (!admitted) {
+      LogHeavyWorkDeferred(_logger, "reap_driven_snapshots", EPHEMERAL_SNAPSHOT_SCAN);
+      return;
+    }
+    IReadOnlyList<EphemeralSnapshotTarget> targets;
+    await using (lease) {
+      targets = await coordinator.GetEphemeralPairsNeedingSnapshotAsync(ct);
+    }
     foreach (var target in targets) {
       ct.ThrowIfCancellationRequested();
       var runner = registry.GetRunner(target.PerspectiveName, sp);
@@ -1282,7 +1329,17 @@ public sealed partial class MaintenanceWorker(
     if (hook is null && stageTypes.Count == 0) {
       return DestructionBatch.None;
     }
-    var targets = await coordinator.GetEphemeralBodiesAboutToReapAsync(ct);
+    // #2913: the read of the bodies about to be reaped is heavy work, under the server-wide admission. A busy server
+    // defers it, and the reap then deletes nothing this cycle (an empty batch was seen), never every eligible body.
+    var (admitted, lease) = await _admitAsync(sp, EPHEMERAL_REAP_SCAN, ct).ConfigureAwait(false);
+    if (!admitted) {
+      LogHeavyWorkDeferred(_logger, "ephemeral_destruction_hooks", EPHEMERAL_REAP_SCAN);
+      return DestructionBatch.Seen([]);
+    }
+    IReadOnlyList<Whizbang.Core.Messaging.EphemeralDestructionTarget> targets;
+    await using (lease) {
+      targets = await coordinator.GetEphemeralBodiesAboutToReapAsync(ct);
+    }
     // #1999: the reap deletes only what was read here, so a body that becomes eligible while the hook or the compaction
     // handler runs waits for the next cycle's read instead of going unseen. Held bodies stay in the list: their hold keeps
     // them, and a forced delete after a failing hook must still reach them.
@@ -1851,6 +1908,10 @@ public sealed partial class MaintenanceWorker(
   [LoggerMessage(EventId = 59, Level = LogLevel.Warning,
     Message = "Maintenance step {StepName} failed; the remaining steps still ran and it retries next cycle")]
   private static partial void LogMaintenanceStepFailed(ILogger logger, string stepName, Exception exception);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Maintenance {Work} deferred to a later cycle: the database server is too busy for heavy work ({Kind})")]
+  private static partial void LogHeavyWorkDeferred(ILogger logger, string work, string kind);
 
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "Stuck inbox row sentinel: message_id={MessageId} type={MessageType} stream={StreamId} attempts={Attempts} since={ClaimedSince:o} — row claimed past MaxInboxAttempts but never drained. Investigate; see operations/observability/stuck-row-sentinel.")]

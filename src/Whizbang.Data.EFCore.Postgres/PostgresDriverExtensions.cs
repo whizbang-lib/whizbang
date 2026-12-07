@@ -392,6 +392,9 @@ public static class PostgresDriverExtensions {
         // How an archive store reaches this database, shared by the table store and any store that keeps state here.
         selector.Services.TryAddSingleton(sp =>
           new PostgresArchiveConnection(sp.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync, defaultSchema(sp)));
+        // TURNKEY: #2913: heavy maintenance and integrity work is admitted server-wide, through the same data source.
+        // <docs>operations/infrastructure/storage-maintenance#server-wide-admission-of-heavy-work</docs>
+        PostgresHeavyWorkAdmission.Register(selector.Services);
         // TURNKEY: what a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
         // <docs>fundamentals/perspectives/rebuild#archived-data</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>
