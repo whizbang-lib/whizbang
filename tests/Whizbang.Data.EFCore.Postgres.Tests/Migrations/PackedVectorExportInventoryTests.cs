@@ -194,7 +194,7 @@ public partial class PackedVectorExportInventoryTests {
   private static IEnumerable<(string Name, string Sql)> _migrations() =>
     Directory.EnumerateFiles(Path.Combine(_repositoryRoot(), "src", "Whizbang.Data.Postgres", "Migrations"), "*.sql")
       .Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal))
-      .Order(StringComparer.Ordinal)
+      .Order(MigrationFileOrder.Instance)
       .Select(f => (Path.GetFileName(f), File.ReadAllText(f)));
 
   /// <summary>The repository root, found by walking up to the directory holding <c>src</c> and <c>tests</c>.</summary>

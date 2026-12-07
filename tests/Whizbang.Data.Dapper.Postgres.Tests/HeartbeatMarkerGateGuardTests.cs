@@ -7,6 +7,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -71,7 +72,7 @@ public partial class HeartbeatMarkerGateGuardTests {
 
   private static async Task<Dictionary<string, string>> _migrationsAsync() {
     var files = new Dictionary<string, string>(StringComparer.Ordinal);
-    foreach (var path in Directory.GetFiles(_migrationsDirectory(), "*.sql").Order(StringComparer.Ordinal)) {
+    foreach (var path in Directory.GetFiles(_migrationsDirectory(), "*.sql").Order(MigrationFileOrder.Instance)) {
       files[Path.GetFileName(path)] = await File.ReadAllTextAsync(path);
     }
     return files;

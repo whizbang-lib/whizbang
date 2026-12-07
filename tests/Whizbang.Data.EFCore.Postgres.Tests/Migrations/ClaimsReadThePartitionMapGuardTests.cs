@@ -35,9 +35,7 @@ public partial class ClaimsReadThePartitionMapGuardTests {
     var sql = new Whizbang.Data.Postgres.PostgresMigrationProvider(
         typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly, "__SCHEMA__")
       .GetMigrations()
-      .Where(m => migrations(m.Name) && m.Sql.Contains($"FUNCTION __SCHEMA__.{function}(", StringComparison.Ordinal))
-      .OrderBy(m => m.Name, StringComparer.Ordinal)
-      .Last().Sql;
+      .Last(m => migrations(m.Name) && m.Sql.Contains($"FUNCTION __SCHEMA__.{function}(", StringComparison.Ordinal)).Sql;
     var at = sql.IndexOf($"CREATE OR REPLACE FUNCTION __SCHEMA__.{function}(", StringComparison.Ordinal);
     var end = sql.IndexOf("\n$$", at, StringComparison.Ordinal);
     return sql[at..end];

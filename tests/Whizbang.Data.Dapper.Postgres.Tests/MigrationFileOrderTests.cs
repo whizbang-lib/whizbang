@@ -65,6 +65,13 @@ public class MigrationFileOrderTests {
   }
 
   [Test]
+  public async Task ANameThatIsOnlyANumber_OrAllZeros_IsOrderedByItsValueAsync() {
+    await Assert.That(_sorted("1006", "993", "000_B.sql", "0_A.sql", "1_C.sql"))
+      .IsEquivalentTo(["000_B.sql", "0_A.sql", "1_C.sql", "993", "1006"], CollectionOrdering.Matching)
+      .Because("zeros alone are the number 0, and a name may end where its digits do");
+  }
+
+  [Test]
   public async Task APath_IsOrderedByItsFileNameAsync() {
     await Assert.That(_sorted("/repo/Migrations/1006_B.sql", "/repo/Migrations/993_A.sql"))
       .IsEquivalentTo(["/repo/Migrations/993_A.sql", "/repo/Migrations/1006_B.sql"], CollectionOrdering.Matching);
