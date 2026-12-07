@@ -164,7 +164,7 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
     _retired = retired.Value;
     _catalog = catalog;
     _absorbedNamespaces = routingOptions.Value.AbsorbedNamespaces;
-    _hookedTagAttributes = coreOptions?.Tags.HookRegistrations.Select(h => h.AttributeType).ToHashSet() ?? [];
+    _hookedTagAttributes = HookedTagTypes.AttributesOf(coreOptions);
     _skippedCounter = meter.CreatePassiveCounter<long>(
       COUNTER_NAME,
       unit: "{message}",

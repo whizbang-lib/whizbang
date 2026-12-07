@@ -505,8 +505,7 @@ public static class TransportConsumerBuilderExtensions {
   /// <param name="sp">The service provider.</param>
   /// <returns>The hooked tag attribute types.</returns>
   internal static IReadOnlySet<Type> HookedTagAttributesOf(IServiceProvider sp) =>
-    sp.GetService<Whizbang.Core.Configuration.WhizbangCoreOptions>()?.Tags.HookRegistrations
-      .Select(hook => hook.AttributeType).ToHashSet() ?? [];
+    HookedTagTypes.AttributesOf(sp.GetService<Whizbang.Core.Configuration.WhizbangCoreOptions>());
 
   /// <summary>
   /// Gets the service name from <see cref="IServiceInstanceProvider"/> or falls back to assembly name.
