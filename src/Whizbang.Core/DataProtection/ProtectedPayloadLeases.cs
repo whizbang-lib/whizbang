@@ -210,9 +210,9 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     var store = IndexKeyStore ?? throw new ProtectedDataException(
       "A perspective model declares hashed lookups ([Protected(..., Indexed = true)]), but no subject key store is registered "
       + "to hold their index keys. Register one (for example AddWhizbangSubjectKeyDatabase).");
-    _ = store;
-    _ = cancellationToken;
-    Interlocked.Add(ref _blockingFetches, 0);
+    foreach (var (slice, key) in await store.GetOrCreateIndexKeysAsync(slices, cancellationToken).ConfigureAwait(false)) {
+      _indexKeys[slice] = key;
+    }
   }
 
   /// <summary>The index key of <paramref name="slice"/>: held since startup; loaded and kept, waiting, when it is not.</summary>
@@ -243,8 +243,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     if (refs.Length == 0) {
       return;
     }
-    _ = refs;
-    _ = cancellationToken;
+    (await _cache.AcquireOrCreateAsync(refs, cancellationToken).ConfigureAwait(false)).Dispose();
   }
 
   /// <summary>
@@ -297,6 +296,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
 #pragma warning restore VSTHRD002
       return;
     }
+    Interlocked.Increment(ref _blockingFetches);
 #pragma warning disable VSTHRD002, S4462, MA0045 // a synchronous serializer cannot await; the wait is bounded
     if (Task.WaitAny([task], KeyFetchTimeout) < 0) {
 #pragma warning restore VSTHRD002, S4462, MA0045

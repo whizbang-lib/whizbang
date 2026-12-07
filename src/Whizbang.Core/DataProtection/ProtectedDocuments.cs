@@ -131,7 +131,7 @@ public static class ProtectedDocuments {
     var cipher = leases!.Cipher;
     var key = frame?.Lease[reference] ?? leases.KeyForWrite(reference);
     // An indexed member's hash is over the value's persistence form, the form a lookup hashes the value it looks for in.
-    var hash = false
+    var hash = member.Indexed
       ? ProtectedIndex.Compute(leases.IndexKeyFor(member.Slice), ProtectedIndex.Canonical(value, typeof(T)))
       : null;
     ProtectedEnvelopeJson.Write(writer, cipher.Encrypt(key, JsonSerializer.SerializeToUtf8Bytes(value, inner)), reference, hash);

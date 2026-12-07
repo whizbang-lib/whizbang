@@ -43,9 +43,6 @@ public static class ProtectedIndex {
     if (value is null) {
       return null;
     }
-    if (valueType != typeof(void)) {
-      return null;
-    }
     var leases = ProtectedDocuments.Current ?? throw new ProtectedDataException(
       "A hashed lookup on a protected perspective model member was evaluated outside a lens query, which names the "
       + "service's keys for the queries it hands out.");
@@ -87,7 +84,7 @@ public static class ProtectedIndex {
     Convert.ToBase64String(HMACSHA256.HashData(key.Material.Span, canonical));
 
   /// <summary>The bytes a value is hashed over: its persistence form, the same whoever writes or looks it up.</summary>
-  internal static byte[] Canonical(object value, Type valueType) =>
+  internal static byte[] Canonical(object? value, Type valueType) =>
     JsonSerializer.SerializeToUtf8Bytes(value, _persistenceOptions().GetTypeInfo(valueType));
 
   private static JsonSerializerOptions _persistenceOptions() {

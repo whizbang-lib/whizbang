@@ -36,7 +36,7 @@ public sealed class DataProtectionOptions {
   internal static DataProtectionOptions Read(IConfiguration? configuration) {
     var options = new DataProtectionOptions();
     if (configuration?[KEY_FETCH_TIMEOUT_KEY] is { } timeout) {
-      _ = TimeSpan.TryParse(timeout, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+      options.KeyFetchTimeout = TimeSpan.TryParse(timeout, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
         && parsed > TimeSpan.Zero
         ? parsed
         : throw new InvalidOperationException($"{KEY_FETCH_TIMEOUT_KEY} is '{timeout}', which is not a positive time span.");

@@ -69,7 +69,7 @@ public sealed class SubjectKeyStoreStartupStep(
     }
     IReadOnlyList<ProtectedIndexSlice> indexed = _store is not null && Leases is not null ? ProtectedTypes.IndexedSlices() : [];
     if (indexed.Count > 0) {
-      await Task.CompletedTask;
+      await Leases!.LoadIndexKeysAsync(indexed, cancellationToken).ConfigureAwait(false);
     }
     return used.Count == 0 && indexed.Count == 0
       ? new StartupStepReport(StartupStepOutcome.Skipped, "No message this service reads, consumes or writes has protected members.")
