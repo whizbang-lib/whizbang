@@ -137,6 +137,7 @@ Whizbang:Database:TcpKeepAliveInterval
 Whizbang:Database:TcpKeepAliveTime
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
+Whizbang:DataProtection:DefaultProjectionStorage
 Whizbang:DataProtection:KeyCache:Ttl
 Whizbang:DataProtection:KeyDatabase:ConnectionString
 Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
