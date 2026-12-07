@@ -682,6 +682,130 @@ public class Empty {}
     await Assert.That(errors).IsEmpty();
   }
 
+  // ===== WrittenMessageTypes (#2900) =====
+
+  private const string WRITTEN_SHAPES_SOURCE = """
+    using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
+    using Whizbang.Core;
+    using Whizbang.Core.Dispatch;
+
+    namespace MyApp;
+
+    public record Start : ICommand;
+    public record SingleOne : IEvent;
+    public record TupleFirst : IEvent;
+    public record NestedDeep : IEvent;
+    public record InArray : IEvent;
+    public record InList : IEvent;
+    public record InEnumerable : IEvent;
+    public record RoutedOne : IEvent;
+    public record FollowUp : ICommand;
+    public record struct Maybe : IEvent;
+    public record VoidOnly : IEvent;
+    public abstract record AbstractEvent : IEvent;
+    public interface IMarkerEvent : IEvent;
+    public sealed class Outer { public record Inner : IEvent; }
+
+    public class SingleOut : IReceptor<Start, SingleOne> {
+      public ValueTask<SingleOne> HandleAsync(Start message, CancellationToken cancellationToken = default) => new(new SingleOne());
+    }
+    public class TupleOut : ISyncReceptor<Start, (TupleFirst, (NestedDeep, string))> {
+      public (TupleFirst, (NestedDeep, string)) Handle(Start message) => default;
+    }
+    public class ArrayOut : ISyncReceptor<Start, InArray[]> {
+      public InArray[] Handle(Start message) => [];
+    }
+    public class ListOut : ISyncReceptor<Start, IReadOnlyList<InList>> {
+      public IReadOnlyList<InList> Handle(Start message) => [];
+    }
+    public class EnumerableOut : ISyncReceptor<Start, IEnumerable<InEnumerable>> {
+      public IEnumerable<InEnumerable> Handle(Start message) => [];
+    }
+    public class RoutedOut : ISyncReceptor<Start, Routed<RoutedOne>> {
+      public Routed<RoutedOne> Handle(Start message) => Route.Local(new RoutedOne());
+    }
+    public class CommandAndNullableOut : ISyncReceptor<Start, (FollowUp, Maybe?)> {
+      public (FollowUp, Maybe?) Handle(Start message) => default;
+    }
+    public class NestedTypeOut : ISyncReceptor<Start, Outer.Inner> {
+      public Outer.Inner Handle(Start message) => new();
+    }
+    public class AbstractOut : ISyncReceptor<Start, (AbstractEvent, IMarkerEvent, IEvent, int)> {
+      public (AbstractEvent, IMarkerEvent, IEvent, int) Handle(Start message) => default;
+    }
+    public class VoidReceptor : IReceptor<VoidOnly> {
+      public ValueTask HandleAsync(VoidOnly message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+    """;
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_WrittenMessageTypes_UnwrapEveryCascadedShapeAsync() {
+    // The written set is what the cascade writes: a receptor's response unwrapped through tuples (nested too), arrays,
+    // collections, Routed<T> and nullable values, commands and events alike, in the wire form the registry compares.
+    var result = GeneratorTestHelper.RunGenerator<ReceptorRegistryQueryGenerator>(WRITTEN_SHAPES_SOURCE);
+
+    var generated = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangReceptorRegistryQueryRegistration.g.cs");
+    await Assert.That(generated).IsNotNull();
+    var written = _extractRegion(generated!, "WrittenMessageTypes");
+    string[] expected = [
+      "MyApp.FollowUp, TestAssembly", "MyApp.InArray, TestAssembly", "MyApp.InEnumerable, TestAssembly",
+      "MyApp.InList, TestAssembly", "MyApp.Maybe, TestAssembly", "MyApp.NestedDeep, TestAssembly",
+      "MyApp.Outer+Inner, TestAssembly", "MyApp.RoutedOne, TestAssembly", "MyApp.SingleOne, TestAssembly",
+      "MyApp.TupleFirst, TestAssembly",
+    ];
+    var listed = written.Split('"').Where((_, i) => i % 2 == 1).ToArray();
+    await Assert.That(listed).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("every cascaded message is listed once, in ordinal order, and nothing else is");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_WrittenMessageTypes_LeaveOutVoidAbstractAndNonMessageResponsesAsync() {
+    var result = GeneratorTestHelper.RunGenerator<ReceptorRegistryQueryGenerator>(WRITTEN_SHAPES_SOURCE);
+
+    var written = _extractRegion(GeneratorTestHelper.GetGeneratedSource(result, "WhizbangReceptorRegistryQueryRegistration.g.cs")!, "WrittenMessageTypes");
+    await Assert.That(written).DoesNotContain("VoidOnly").Because("a void receptor returns nothing to cascade");
+    await Assert.That(written).DoesNotContain("Start").Because("the message a receptor handles is consumed, not written");
+    await Assert.That(written).DoesNotContain("AbstractEvent").Because("an abstract type names no concrete message");
+    await Assert.That(written).DoesNotContain("IMarkerEvent");
+    await Assert.That(written).DoesNotContain("System.").Because("a value that is not a message is not written");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_NoResponseReceptor_EmitsAnEmptyWrittenListAsync() {
+    // Always emitted, so an empty list says "writes nothing here" and only an older generator's contribution reads as unknown.
+    const string source = """
+      using System.Threading;
+      using System.Threading.Tasks;
+      using Whizbang.Core;
+
+      namespace MyApp;
+
+      public record Ping : IEvent;
+      public class PingReceptor : IReceptor<Ping> {
+        public ValueTask HandleAsync(Ping message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+      }
+      """;
+
+    var generated = GeneratorTestHelper.GetGeneratedSource(
+      GeneratorTestHelper.RunGenerator<ReceptorRegistryQueryGenerator>(source), "WhizbangReceptorRegistryQueryRegistration.g.cs");
+
+    await Assert.That(generated).Contains("WrittenMessageTypes = new string[] {");
+    await Assert.That(_extractRegion(generated!, "WrittenMessageTypes")).DoesNotContain("\"");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_WrittenMessageTypesEmission_CompilesCleanlyAsync() {
+    var errors = GeneratorTestHelper.GetGeneratedCompilationErrors<ReceptorRegistryQueryGenerator>(WRITTEN_SHAPES_SOURCE);
+
+    await Assert.That(errors).IsEmpty();
+  }
+
   // ===== Helpers =====
 
   /// <summary>
