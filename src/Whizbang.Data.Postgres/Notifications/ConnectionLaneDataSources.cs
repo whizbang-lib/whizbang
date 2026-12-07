@@ -80,4 +80,23 @@ public static class ConnectionLaneNames {
   /// <param name="instanceId">The instance.</param>
   /// <returns>The application name.</returns>
   public static string Probe(Guid instanceId) => Signal(instanceId) + "-probe";
+
+  /// <summary>The maintenance lane (skeleton).</summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <returns>The name.</returns>
+  public static string Maintenance(Guid instanceId) => Probe(instanceId);
+
+  /// <summary>The maintenance slot prefix (skeleton).</summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <returns>The prefix.</returns>
+  public static string MaintenanceSlotPrefix(Guid instanceId) => Probe(instanceId);
+
+  /// <summary>A maintenance slot's name (skeleton).</summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <param name="slot">The slot.</param>
+  /// <returns>The name.</returns>
+  public static string MaintenanceSlot(Guid instanceId, int slot) {
+    _ = slot;
+    return Probe(instanceId);
+  }
 }

@@ -10,6 +10,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Observability;
+using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Notifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
@@ -208,12 +209,42 @@ public class ConnectionLaneRegistrationTests {
   [Arguments(ConnectionRole.Signal, "")]
   [Arguments(ConnectionRole.Coordination, "-coordination")]
   [Arguments(ConnectionRole.Probe, "-probe")]
+  [Arguments(ConnectionRole.Maintenance, "-maintenance")]
   public async Task EachLane_HasItsApplicationNameAsync(ConnectionRole role, string suffix) {
     var instance = Guid.Parse("0193d4a4-0000-7000-8000-000000000001");
 
     await Assert.That(ConnectionLaneRegistration.ApplicationNameOf(instance, role)).IsEqualTo($"whizbang-{instance:D}{suffix}");
     await Assert.That(ConnectionLaneRegistration.ApplicationNameOf(instance, role).Length).IsLessThanOrEqualTo(63)
       .Because("Postgres truncates an application name past NAMEDATALEN - 1");
+  }
+
+  /// <summary>
+  /// A maintenance slot is named <c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>, numbered from 1, so a reader
+  /// of <c>pg_stat_activity</c> (the heavy-work admission count, an operator) can count the lane's backends by prefix,
+  /// and the largest slot number still fits the server's name length.
+  /// </summary>
+  [Test]
+  public async Task EachMaintenanceSlot_IsNamedForItsNumber_UnderTheLanePrefixAsync() {
+    var instance = Guid.Parse("0193d4a4-0000-7000-8000-000000000001");
+
+    await Assert.That(ConnectionLaneNames.MaintenanceSlot(instance, 1)).IsEqualTo($"whizbang-{instance:D}-maintenance-1");
+    await Assert.That(ConnectionLaneNames.MaintenanceSlot(instance, ConnectionLaneOptions.MAX_MAINTENANCE_SIZE))
+      .IsEqualTo($"whizbang-{instance:D}-maintenance-{ConnectionLaneOptions.MAX_MAINTENANCE_SIZE}");
+    await Assert.That(ConnectionLaneNames.MaintenanceSlot(instance, ConnectionLaneOptions.MAX_MAINTENANCE_SIZE).Length).IsLessThanOrEqualTo(63);
+    await Assert.That(ConnectionLaneNames.MaintenanceSlot(instance, 2)).StartsWith(ConnectionLaneNames.MaintenanceSlotPrefix(instance));
+    await Assert.That(ConnectionLaneNames.MaintenanceSlotPrefix(instance)).IsEqualTo($"whizbang-{instance:D}-maintenance-");
+    await Assert.That(() => ConnectionLaneNames.MaintenanceSlot(instance, 0)).Throws<ArgumentOutOfRangeException>();
+  }
+
+  [Test]
+  [Arguments(ConnectionRole.Signal, 4)]
+  [Arguments(ConnectionRole.Coordination, 5)]
+  [Arguments(ConnectionRole.Probe, 6)]
+  [Arguments(ConnectionRole.Maintenance, 7)]
+  public async Task EachLane_IsSizedByItsOwnOptionAsync(ConnectionRole role, int expected) {
+    var lanes = new ConnectionLaneOptions { SignalSize = 4, CoordinationSize = 5, ProbeSize = 6, MaintenanceSize = 7 };
+
+    await Assert.That(ConnectionLaneRegistration.SizeOf(lanes, role)).IsEqualTo(expected);
   }
 
   private sealed class ListLoggerProvider(List<string> sink) : ILoggerProvider {

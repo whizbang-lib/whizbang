@@ -56,6 +56,12 @@ public sealed class RecyclingLaneConnection : IAsyncDisposable {
   /// <summary>The connection string the slot opens: the lane's, unpooled and named for the slot.</summary>
   public string ConnectionString { get; }
 
+  /// <summary>Whether the slot holds a connection (skeleton).</summary>
+  public bool HoldsConnection => _connection is null && _disposed;
+
+  /// <summary>Closes the connection without awaiting (skeleton).</summary>
+  public void Release() => _openedAt = _openedAt.AddTicks(0);
+
   /// <summary>How many times the slot has closed its connection to recycle it.</summary>
   public int Recycles { get; private set; }
 

@@ -57,6 +57,24 @@ public sealed class ConnectionLaneOptions {
 
   /// <summary>The most direct connections the lanes can hold: the sum of the three sizes.</summary>
   public int MaxDirectConnections => SignalSize + CoordinationSize + ProbeSize;
+
+  /// <summary>The most maintenance slots (skeleton).</summary>
+  public const int MAX_MAINTENANCE_SIZE = 8;
+
+  /// <summary>The maintenance lane's size (skeleton).</summary>
+  public int MaintenanceSize { get; set; }
+
+  /// <summary>Recycle after a heavy cycle (skeleton).</summary>
+  public bool RecycleAfterHeavyCycle { get; set; }
+
+  /// <summary>The lifetime cap in seconds (skeleton).</summary>
+  public int MaxLifetimeSeconds { get; set; }
+
+  /// <summary>The most direct connections on the maintainer (skeleton).</summary>
+  public int MaxDirectConnectionsOnMaintainer => MaxDirectConnections;
+
+  /// <summary>The recycle settings (skeleton).</summary>
+  public Whizbang.Core.Workers.LaneConnectionRecycleSettings RecycleSettings => new(RecycleAfterHeavyCycle, TimeSpan.Zero);
 }
 
 /// <summary>Rejects a lane size outside its range, naming the configuration key.</summary>

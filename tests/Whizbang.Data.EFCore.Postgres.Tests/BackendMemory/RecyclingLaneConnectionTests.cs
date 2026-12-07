@@ -117,6 +117,34 @@ public class RecyclingLaneConnectionTests : EFCoreTestBase {
     await Assert.That(async () => await slot.AcquireAsync(cancellationToken)).Throws<ObjectDisposedException>();
   }
 
+  /// <summary>
+  /// #2910: a connection the slot handed out can be closed under it (a retrying EF Core execution strategy closes a
+  /// broken one and reopens it itself, then closes what it opened). The next acquire replaces a connection that is not
+  /// open, so a cycle never starts on a dead one; and the role-loss release closes the connection without awaiting.
+  /// </summary>
+  [Test]
+  public async Task AConnectionClosedUnderTheSlot_IsReplacedOnTheNextAcquire_AndReleaseClosesItAtOnceAsync(CancellationToken cancellationToken) {
+    await using var slot = _slot(LaneConnectionRecycleSettings.Default, new FakeTimeProvider());
+    await Assert.That(slot.HoldsConnection).IsFalse();
+    var first = await slot.AcquireAsync(cancellationToken);
+    var pid = await _pidAsync(first, cancellationToken);
+    await first.CloseAsync();
+
+    var second = await slot.AcquireAsync(cancellationToken);
+    var secondPid = await _pidAsync(second, cancellationToken);
+    await Assert.That(second).IsNotSameReferenceAs(first);
+    await Assert.That(secondPid).IsNotEqualTo(pid);
+    await Assert.That(slot.HoldsConnection).IsTrue();
+
+#pragma warning disable S6966 // the synchronous release is what the role-loss path calls, so it is the one under test
+    slot.Release();
+    slot.Release();
+#pragma warning restore S6966
+    await _waitUntilGoneAsync(secondPid, cancellationToken);
+    await Assert.That(slot.HoldsConnection).IsFalse();
+    await Assert.That(second.State).IsEqualTo(System.Data.ConnectionState.Closed);
+  }
+
   [Test]
   public async Task TheSlotsConnectionString_IsUnpooled_AndSuffixesTheApplicationNameAsync() {
     var named = new NpgsqlConnectionStringBuilder(
