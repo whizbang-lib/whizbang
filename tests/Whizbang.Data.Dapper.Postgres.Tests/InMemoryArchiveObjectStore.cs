@@ -70,7 +70,7 @@ internal sealed class InMemoryArchiveObjectStore : IArchiveObjectStore {
     byte[]? bytes = null;
     _request("get", path, Faults("get", path), () => {
       if (!_objects.TryGetValue(path, out var stored)) {
-        throw new ArchiveObjectStoreException("get", path, Location, new KeyNotFoundException($"No object {path}."));
+        throw new ArchiveObjectStoreException("get", path, Location, new KeyNotFoundException($"No object {path}.")) { NotFound = true };
       }
       bytes = [.. stored.Bytes];
     });

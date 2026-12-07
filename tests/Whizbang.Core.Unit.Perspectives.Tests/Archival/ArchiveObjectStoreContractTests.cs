@@ -82,6 +82,21 @@ public class ArchiveObjectStoreContractTests {
   }
 
   [Test]
+  public async Task StoreException_SaysAnObjectIsMissing_OnlyWhenTheProviderSetsItAsync() {
+    // #2899: a failed request is never read as an empty container; only a provider that saw "not there" says so.
+    var failed = new ArchiveObjectStoreException("get", MARKER, _location, new TimeoutException("timed out"));
+    var missing = new ArchiveObjectStoreException("get", MARKER, _location, new KeyNotFoundException("404")) {
+      NotFound = true,
+    };
+
+    await Assert.That(failed.NotFound).IsFalse();
+    await Assert.That(new ArchiveObjectStoreException("m").NotFound).IsFalse();
+    await Assert.That(missing.NotFound).IsTrue();
+  }
+
+  private const string MARKER = "whizbang-archive-owner";
+
+  [Test]
   public async Task Registration_ExplicitReplaces_TryAddKeepsTheFirst_AndTheStepIsAddedOnceAsync() {
     var first = new ArchiveObjectStoreSelection(new NoObjects(), "first");
     var explicitly = new ArchiveObjectStoreSelection(new NoObjects(), "code");

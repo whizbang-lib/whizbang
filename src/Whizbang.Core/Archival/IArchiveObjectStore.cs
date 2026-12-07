@@ -17,7 +17,10 @@ namespace Whizbang.Core.Archival;
 /// <item><description><see cref="PutAsync"/> creates an object and never replaces one: when an object already holds the
 /// path it returns <see langword="false"/> and leaves it as it is. The coordinator names objects by their content hash, so
 /// a retried write finds its own bytes; it reads them back and compares.</description></item>
-/// <item><description><see cref="GetAsync"/> returns an object's bytes exactly as they were put.</description></item>
+/// <item><description><see cref="GetAsync"/> returns an object's bytes exactly as they were put. An object (or a
+/// container) that does not exist is thrown with <see cref="ArchiveObjectStoreException.NotFound"/> set, and any other
+/// failure without it: the coordinator tells a container that lost its owner marker from one it cannot reach this way
+/// (#2899), and claims a container only when it can show the marker is missing.</description></item>
 /// <item><description><see cref="DeleteAsync"/> is the provider's one delete and counts an object already gone as
 /// deleted. On storage with soft delete, it is the ordinary delete the retention period covers.</description></item>
 /// <item><description><see cref="ListAsync"/> lists every object with its creation time; only the orphan sweep lists, and
@@ -63,7 +66,8 @@ public interface IArchiveObjectStore {
   /// <param name="path">The object's path from the location's root.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The object's bytes, exactly as they were put.</returns>
-  /// <exception cref="ArchiveObjectStoreException">The object does not exist, or storage refused or failed the request.</exception>
+  /// <exception cref="ArchiveObjectStoreException">The object does not exist (<see cref="ArchiveObjectStoreException.NotFound"/>
+  /// set), or storage refused or failed the request.</exception>
   Task<byte[]> GetAsync(string path, CancellationToken cancellationToken = default);
 
   /// <summary>Deletes the object <paramref name="path"/>; an object already gone counts as deleted.</summary>
