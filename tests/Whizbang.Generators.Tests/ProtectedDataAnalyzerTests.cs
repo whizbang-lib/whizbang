@@ -137,6 +137,51 @@ public class ProtectedDataAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task AProtectedMemberOfAPerspectiveModel_IsNotWHIZ147_WhereverTheModelIsDeclaredAsync() {
+    var diagnostics = await _diagnosticsAsync("""
+      public sealed record AccountOpened([property: StreamId] Guid AccountId) : IEvent;
+      public sealed record AccountModel {
+        [DataSubjectId] public Guid AccountId { get; init; }
+        [Protected(DataClass.PersonalData, Storage = ProtectedStorage.Plaintext)] public string? Email { get; init; }
+      }
+      public sealed class AccountPerspective : Whizbang.Core.Perspectives.IPerspectiveFor<AccountModel, AccountOpened> {
+        public AccountModel Apply(AccountModel current, AccountOpened @event) => current;
+      }
+      public static class Elsewhere {
+        public sealed record Chart([property: DataSubjectId] Guid PatientId, [property: Protected(DataClass.Health)] string? Note);
+      }
+      public sealed class ChartPerspective : Whizbang.Core.Perspectives.IPerspectiveFor<Elsewhere.Chart, AccountOpened> {
+        public Elsewhere.Chart Apply(Elsewhere.Chart current, AccountOpened @event) => current;
+      }
+      """);
+
+    await Assert.That(diagnostics.Length).IsEqualTo(0);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task APerspectiveModel_WithNoSubject_OrAnAmbiguousOne_ReportsWHIZ149AndWHIZ146Async() {
+    var diagnostics = await _diagnosticsAsync("""
+      public sealed record Opened([property: StreamId] Guid Id) : IEvent;
+      public sealed record NoSubject([property: Protected(DataClass.Health)] string? Note);
+      public sealed record TwoSubjects(
+          [property: DataSubjectId] Guid PayerId,
+          [property: DataSubjectId] Guid PayeeId,
+          [property: Protected(DataClass.Financial)] string? Memo);
+      public sealed class NoSubjectPerspective : Whizbang.Core.Perspectives.IPerspectiveFor<NoSubject, Opened> {
+        public NoSubject Apply(NoSubject current, Opened @event) => current;
+      }
+      public sealed class TwoSubjectsPerspective : Whizbang.Core.Perspectives.IPerspectiveFor<TwoSubjects, Opened> {
+        public TwoSubjects Apply(TwoSubjects current, Opened @event) => current;
+      }
+      """);
+
+    await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["WHIZ149", "WHIZ146"]);
+    await Assert.That(diagnostics.Single(d => d.Id == "WHIZ146").GetMessage(CultureInfo.InvariantCulture)).Contains("Memo");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task ASubjectIdOfAnotherType_ReportsWHIZ148Async() {
     var diagnostics = await _diagnosticsAsync("""
       public sealed record Registered(
