@@ -19,7 +19,8 @@ namespace Whizbang.Data.Postgres;
 /// or check; sustained non-zero means objects storage lost or altered, whose events their origin cannot place.
 /// <b>PositionIndexObjectsRemaining</b> reports, after each maintenance cycle of the read-back, the archived objects of
 /// the configured location still to read for their events' positions or their carried events (#2727); it reports nothing
-/// until the first cycle measured it, and falls to zero once the read-back caught up.
+/// until the first cycle measured it, and falls to zero once the read-back caught up. <b>LocationCopiesReset</b> counts the
+/// copies marked unverified when a location's container is found emptied (#2899).
 /// </remarks>
 /// <docs>operations/deployment/restoring-an-environment-with-an-archive#one-database-per-container</docs>
 /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreOwnerMarkerTests.cs</tests>
@@ -56,6 +57,16 @@ public sealed class ArchiveSweepMetrics {
   /// <docs>fundamentals/events/archive-store#reading-across-replicas</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Read_AnObjectMissingFromThePrimary_FallsBackToAReplica_CountsIt_AndRepairPutsItBackAsync</tests>
   public PassiveCounter<long> ReplicaReadFallbacks { get; }
+
+  /// <summary>
+  /// Object copies marked unverified because their location's container lost its owner marker while the database recorded
+  /// them (#2899): emptied or replaced, as by a restore. Tagged <c>container</c> and <c>endpoint</c>; any increase means
+  /// a location is being refilled by the repair step.
+  /// </summary>
+  /// <docs>operations/deployment/restoring-an-environment-with-an-archive#one-database-per-container</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:AReplicaEmptiedByARestore_GoesBackToBackfilling_IsRefilledWithEveryChecksumVerified_ThenIsInSyncAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:TwoInstancesFindingTheSameEmptiedReplica_ResetItOnce_AndEveryCopyEndsVerifiedAsync</tests>
+  public PassiveCounter<long> LocationCopiesReset { get; }
 
   /// <summary>Objects each configured location still lacks, as the last repair run measured them (#2870), tagged <c>container</c> and <c>endpoint</c>.</summary>
   /// <docs>fundamentals/events/archive-store#backfilling-a-replica-added-later</docs>
@@ -98,6 +109,9 @@ public sealed class ArchiveSweepMetrics {
     ReplicaReadFallbacks = meter.CreatePassiveCounter<long>(
       "whizbang.archive.replica.read_fallbacks",
       description: "Archive reads that fell back to the next location because a copy was missing or failed its check, tagged by the container that failed");
+    LocationCopiesReset = meter.CreatePassiveCounter<long>(
+      "whizbang.archive.location.copies_reset", unit: "{copy}",
+      description: "Archive object copies marked unverified because their location's container lost its owner marker (emptied or replaced, as by a restore), tagged by the location");
     ReplicaObjectsRemaining = meter.CreateObservableGauge(
       "whizbang.archive.replica.objects_remaining", () => _replica(p => p.ObjectsRemaining), unit: "{object}",
       description: "Archived objects a configured archive location still lacks, as the last repair run measured them");

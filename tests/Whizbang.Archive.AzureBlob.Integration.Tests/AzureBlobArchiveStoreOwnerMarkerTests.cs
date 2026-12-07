@@ -179,6 +179,11 @@ public partial class AzureBlobArchiveStoreTests {
       _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
     }
     await _crashAfterUploadAsync(orphan, clock);
+    if (failing == "PUT") {
+      // The crashing write claimed the container; a marker the sweep can read is a claim it needs no write for (#2899).
+      // Gone, the sweep must write it, and that write fails.
+      _ = await _container().GetBlobClient(PostgresObjectArchiveStore.OWNER_MARKER_NAME).DeleteAsync();
+    }
     var before = await _objectsAsync();
 
     var swept = await store.SweepOrphanedObjectsAsync();
@@ -208,6 +213,31 @@ public partial class AzureBlobArchiveStoreTests {
     await Assert.That(swept).IsEqualTo(1);
     await Assert.That(await _markerAsync()).IsEqualTo(await _databaseIdAsync(_db.ConnectionString));
     await Assert.That(await _objectsAsync()).IsEquivalentTo(named);
+  }
+
+  [Test]
+  public async Task Write_ToAContainerEmptiedAfterArchiving_UnverifiesItsCopies_BeforeClaimingItAgainAsync() {
+    // #2899: storage reports the missing marker as not found (404), never as a failed request, so an emptied container
+    // is told apart from one the coordinator cannot reach.
+    _ = await _archiveAnotherStreamAsync();
+    await foreach (var blob in _container().GetBlobsAsync()) {
+      _ = await _container().GetBlobClient(blob.Name).DeleteAsync();
+    }
+    var (stream, _) = await _seedAsync(3);
+    var logger = new ListLogger();
+
+    _ = await _store(maxEventsPerChunk: 10, logger: logger).WriteAsync(ArchiveBatch.WholeStream(stream));
+
+    await using var connection = await _openAsync();
+    await using (var copies = new NpgsqlCommand(
+        "SELECT count(*) FILTER (WHERE verified_at IS NULL), count(*) FILTER (WHERE verified_at IS NOT NULL) FROM wh_archive_object_copies", connection)) {
+      await using var reader = await copies.ExecuteReaderAsync();
+      await reader.ReadAsync();
+      await Assert.That(reader.GetInt64(0)).IsEqualTo(1L).Because("the object archived before the container was emptied is no longer held there");
+      await Assert.That(reader.GetInt64(1)).IsEqualTo(1L).Because("the new write's object is");
+    }
+    await Assert.That(logger.Messages).Contains(m => m.Level == LogLevel.Warning && m.Text.Contains("has no owner marker", StringComparison.Ordinal));
+    await Assert.That(await _markerAsync()).IsEqualTo(await _databaseIdAsync(_db.ConnectionString));
   }
 
   [Test]

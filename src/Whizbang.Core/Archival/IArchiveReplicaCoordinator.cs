@@ -21,6 +21,9 @@ public interface IArchiveReplicaCoordinator {
   /// every object a configured location lacks or holds a copy of that failed its check, from a verified copy in another
   /// configured location; continues where the previous run stopped, and marks a backfilling replica in sync once it
   /// holds every object. Paused locations are skipped. With no replicas it does nothing.
+  /// Each run first checks every location the database knows for its owner marker (#2899): one whose container lost it
+  /// while the database records verified copies there (emptied or replaced, as by a restore) has those copies marked
+  /// unverified, a replica goes back to backfilling, and the run refills it.
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What the run copied and could not copy.</returns>

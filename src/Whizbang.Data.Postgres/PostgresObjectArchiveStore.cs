@@ -66,8 +66,11 @@ namespace Whizbang.Data.Postgres;
 public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinator, IArchiveReplicaCoordinator {
   /// <summary>
   /// The name of the object that claims a container for one database (#2367): written create-only by the first write,
-  /// holding the database's <c>archive_database_id</c>, and never updated. Only the orphan sweep depends on it.
+  /// holding the database's <c>archive_database_id</c>, and never updated. The orphan sweep depends on it, and a container
+  /// that lost it while the database records verified copies there is taken to have been emptied or replaced (#2899): its
+  /// copies are marked unverified, and committed, before the marker is written again, so the repair step refills it.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:ASingleLocationEmptied_IsReportedByTheNextWrite_AndItsCopiesAreUnverifiedAsync</tests>
   public const string OWNER_MARKER_NAME = "whizbang-archive-owner";
 
   /// <summary>Why an orphan sweep refused to run: the <c>reason</c> tag of the refusal metric and the log.</summary>
@@ -381,7 +384,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // never depends on the marker: a location another database claimed, or one that cannot be claimed, is logged and the
   // write goes on; only the orphan sweep is refused.
   // #2870: each configured location is prepared and claimed the first time this process writes to it.
-  private async Task _ensureReadyAsync(Place place, NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) {
+  // #2899: the claim may reset the location's records on a connection of its own, so the caller's transaction must hold
+  // no lock on the location's row or its copies: an archive write claims before it reads the locations FOR SHARE, and a
+  // repair copy claims before it opens its transaction.
+  private async Task _ensureReadyAsync(Place place, NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken) {
     if (Volatile.Read(ref place.Ready) == 0) {
       await place.Store.PrepareAsync(cancellationToken).ConfigureAwait(false);
       var databaseId = await _databaseIdAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
@@ -402,25 +408,53 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
-  // Claims the container for the database (a create-only marker holding its id), or reads the marker already there and
-  // compares. Null when the container is this database's; otherwise why it cannot be shown to be. Never updates a marker.
+  // Reads the marker already there and compares, or claims the container for the database (a create-only marker holding
+  // its id). Null when the container is this database's; otherwise why it cannot be shown to be. Never updates a marker.
+  // The one place a marker is written, so every write, repair and sweep that claims a location also checks it (#2899).
   private async Task<string?> _claimAsync(Place place, string databaseId, CancellationToken cancellationToken) {
+    byte[] marker;
     try {
-      if (await place.Store.PutAsync(OWNER_MARKER_NAME, System.Text.Encoding.UTF8.GetBytes(databaseId), cancellationToken).ConfigureAwait(false)) {
-        return null;
+      marker = await place.Store.GetAsync(OWNER_MARKER_NAME, cancellationToken).ConfigureAwait(false);
+    } catch (ArchiveObjectStoreException ex) when (ex.NotFound) {
+      // #2899: no marker. A container the database records verified copies in has been emptied or replaced (a restore
+      // that empties it, a container swapped outside the platform): its records are reset, and committed, before the
+      // marker is written again. A crash in between leaves the marker missing, so the next claim only repeats the reset.
+      await _resetEmptiedAsync(place, cancellationToken).ConfigureAwait(false);
+      try {
+        await place.Store.PrepareAsync(cancellationToken).ConfigureAwait(false);
+        if (await place.Store.PutAsync(OWNER_MARKER_NAME, System.Text.Encoding.UTF8.GetBytes(databaseId), cancellationToken).ConfigureAwait(false)) {
+          return null;
+        }
+        // Another instance claimed it in between: its marker is read and compared.
+        marker = await place.Store.GetAsync(OWNER_MARKER_NAME, cancellationToken).ConfigureAwait(false);
+      } catch (ArchiveObjectStoreException claimFailure) {
+        LogMarkerUnavailable(_logger, claimFailure, place.Location.Container);
+        return SweepRefusal.MARKER_UNCLAIMABLE;
       }
-      // Claimed already: by this database (an earlier write or process), or by another.
-    } catch (ArchiveObjectStoreException ex) {
+    } catch (ArchiveObjectStoreException ex) when (!cancellationToken.IsCancellationRequested) {
+      // A failure under shutdown is thrown, as everywhere in the repair step, not read as a marker that cannot be reached.
       LogMarkerUnavailable(_logger, ex, place.Location.Container);
       return SweepRefusal.MARKER_UNCLAIMABLE;
     }
-    try {
-      var owner = System.Text.Encoding.UTF8.GetString(await place.Store.GetAsync(OWNER_MARKER_NAME, cancellationToken).ConfigureAwait(false));
-      return string.Equals(owner, databaseId, StringComparison.Ordinal) ? null : SweepRefusal.FOREIGN_MARKER;
-    } catch (ArchiveObjectStoreException ex) {
-      LogMarkerUnavailable(_logger, ex, place.Location.Container);
-      return SweepRefusal.MARKER_UNCLAIMABLE;
+    return string.Equals(System.Text.Encoding.UTF8.GetString(marker), databaseId, StringComparison.Ordinal) ? null : SweepRefusal.FOREIGN_MARKER;
+  }
+
+  // #2899: the location's verified copies become unverified and a replica goes back to backfilling (994), in a
+  // transaction of its own that commits before the marker is written. Nothing is reset where the database records no
+  // verified copy: a new location, or one already reset by another instance.
+  private async Task _resetEmptiedAsync(Place place, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_reset_emptied_archive_location($1, $2, $3, $4, $5)", connection);
+    _addLocation(command, place.Location);
+    command.Parameters.AddWithValue(!place.Primary);
+    var reset = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    if (reset == 0) {
+      return;
     }
+    LogLocationEmptied(_logger, place.Location, place.Primary, reset);
+    Metrics?.LocationCopiesReset.Add(reset,
+      new KeyValuePair<string, object?>("container", place.Location.Container),
+      new KeyValuePair<string, object?>("endpoint", place.Location.Endpoint));
   }
 
   private void _refuseSweep(Place place, string reason) {
@@ -1392,6 +1426,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Archive object '{RelativePath}' of stream {StreamId} in {Location} failed its check; it is replaced with a verified copy")]
   static partial void LogReplicaRecopied(ILogger logger, string relativePath, Guid streamId, ArchiveLocation location);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Archive location {Location} (primary {Primary}) has no owner marker, yet the database records {CopiesReset} verified object copies there: its container was emptied or replaced, as a restore that empties it does. The copies are marked unverified, so reads use another location and the repair step copies every object back; a replica is not read until it holds them all again (#2899)")]
+  static partial void LogLocationEmptied(ILogger logger, ArchiveLocation location, bool primary, long copiesReset);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Archive location {Location}: filling paused {Paused}")]

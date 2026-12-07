@@ -94,6 +94,7 @@
     <Project Path="tests/Whizbang.Core.Component.Tests/Whizbang.Core.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Integration.Tests/Whizbang.Core.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Tests/Whizbang.Core.Tests.csproj" />
+    <Project Path="tests/Whizbang.Core.Unit.DataProtection.Tests/Whizbang.Core.Unit.DataProtection.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Dispatcher.Tests/Whizbang.Core.Unit.Dispatcher.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Messaging.Tests/Whizbang.Core.Unit.Messaging.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Perspectives.Tests/Whizbang.Core.Unit.Perspectives.Tests.csproj" />
