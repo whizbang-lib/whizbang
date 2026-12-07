@@ -206,6 +206,32 @@ public partial class GuidOrderingValidator(WhizbangOptions options, ILogger logg
   }
 
   /// <summary>
+  /// Reports the stream id of a row the inbox writes, as <see cref="ReportStreamId(Guid, string, string)"/> does, except
+  /// the row of a composite (<see cref="Messaging.EventFlags.Composite"/>), which is never reported or refused (#2898). A
+  /// composite is transport packaging: it is expanded into its children before anything is stored, and its own stream id
+  /// is the lane it rides, such as the broker session a repair answer's origin derives
+  /// (<see cref="Messaging.RedeliveryPump.AnswerSessionFor"/>), never a stream that holds events. Each child's stream id is
+  /// reported where the fan-out writes the child, through this same method. A row without a stream id is not reported.
+  /// Every driver's inbox write calls this, so the rule is the same on each.
+  /// </summary>
+  /// <param name="message">The inbox row.</param>
+  /// <param name="entryPoint">The entry point reporting it, for the report.</param>
+  /// <exception cref="ArgumentNullException">The row is null.</exception>
+  /// <exception cref="GuidOrderingException">The stream id of a row that is not a composite is not v7 and stream ids are
+  /// raised to Error.</exception>
+  /// <docs>fundamentals/identity/whizbang-ids#a-composites-own-stream-id-is-not-reported</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingInboxStreamIdTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreInboxStreamIdReportTests.cs:ARepairAnswersBundle_OnTheSessionItsOriginDerives_IsStoredAndNeverReportedAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperInboxStreamIdReportTests.cs:ARepairAnswersBundle_OnTheSessionItsOriginDerives_IsStoredAndNeverReportedAsync</tests>
+  public void ReportInboxStreamId(Messaging.InboxMessage message, string entryPoint) {
+    ArgumentNullException.ThrowIfNull(message);
+    if (message.StreamId is not { } streamId || (message.Flags & Messaging.EventFlags.Composite) != 0) {
+      return;
+    }
+    ReportStreamId(streamId, message.MessageType, entryPoint);
+  }
+
+  /// <summary>
   /// Whether the stream id type's own rule accepts the value. A grandfathered-values hook that throws is logged at Warning
   /// once per stream id, naming the id type, the stream id and what it threw, and the value counts as not accepted.
   /// </summary>
