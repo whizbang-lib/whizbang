@@ -123,4 +123,55 @@ public class ProtectedDataGeneratorTests {
 
     await Assert.That(context!).Contains("ProtectedMember(\"Diagnosis\", \"Health\", null, -1)");
   }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_APerspectiveModelsProtectedMembers_GetTheDocumentConverter_AnOwnedGetter_AndTheirStorageAsync() {
+    var (context, initializer) = await _generateAsync("""
+      public sealed record AccountOpened([property: StreamId] Guid AccountId) : IEvent;
+
+      public sealed record AccountModel {
+        [DataSubjectId] public Guid AccountId { get; init; }
+        [Protected(DataClass.PersonalData, purpose: "Contact")] public string? Email { get; init; }
+        [Protected(DataClass.PersonalData, Storage = ProtectedStorage.Plaintext)] public string? Nickname { get; init; }
+        [Protected(DataClass.Financial, Storage = ProtectedStorage.Ciphertext)] public int Score { get; init; }
+        public string Region { get; init; } = "";
+      }
+
+      public sealed class AccountPerspective : Whizbang.Core.Perspectives.IPerspectiveFor<AccountModel, AccountOpened> {
+        public AccountModel Apply(AccountModel current, AccountOpened @event) => current;
+      }
+      """);
+
+    await Assert.That(context).Contains(
+      "new global::Whizbang.Core.DataProtection.ProtectedDocumentFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Email\", \"PersonalData\", \"Contact\", 0)");
+    await Assert.That(context).Contains(
+      "new global::Whizbang.Core.DataProtection.ProtectedMember(\"Nickname\", \"PersonalData\", null, 0) { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Plaintext }");
+    await Assert.That(context).Contains(
+      "new global::Whizbang.Core.DataProtection.ProtectedMember(\"Score\", \"Financial\", null, 0) { Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Ciphertext }");
+    await Assert.That(context).Contains("].Get = global::Whizbang.Core.DataProtection.ProtectedDocuments.Owned(properties[");
+    await Assert.That(context).DoesNotContain("ProtectedMember(\"Region\"");
+    await Assert.That(context).DoesNotContain("ProtectedFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Email\"")
+      .Because("a model member is stored by the document converter, never the message one");
+    await Assert.That(initializer).Contains("ProtectedTypes.Register(typeof(global::TestApp.AccountModel)");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_AModelNamedOnlyByItsPerspective_IsProtectedToo_AndAMessageGetsNoOwnedGetterAsync() {
+    var (context, initializer) = await _generateAsync("""
+      public sealed record PatientSeen([property: StreamId, DataSubjectId] Guid PatientId, [Protected(DataClass.Health)] string Note) : IEvent;
+
+      public sealed class ChartPerspective : Whizbang.Core.Perspectives.IPerspectiveFor<ChartPerspective.Chart, PatientSeen> {
+        public sealed record Chart([property: DataSubjectId] Guid PatientId, [property: Protected(DataClass.Health)] string? LastNote);
+
+        public Chart Apply(Chart current, PatientSeen @event) => current;
+      }
+      """);
+
+    await Assert.That(context).Contains("ProtectedDocumentFieldConverter<string?>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"LastNote\", \"Health\", null, 0)");
+    await Assert.That(context).Contains("ProtectedFieldConverter<string>(new global::Whizbang.Core.DataProtection.ProtectedMember(\"Note\", \"Health\", null, 0)");
+    await Assert.That(initializer).Contains("ProtectedTypes.Register(typeof(global::TestApp.ChartPerspective.Chart)");
+    await Assert.That(context.Split("ProtectedDocuments.Owned").Length - 1).IsEqualTo(1);
+  }
 }
