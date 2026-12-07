@@ -931,6 +931,8 @@ public class ArchiveStoreSqlTests : EFCoreTestBase {
       .Because("the driver qualifies the archive table with the context's schema, as it does its other stores");
     await Assert.That(provider.GetRequiredService<PostgresArchiveConnection>().Schema).IsEqualTo("public")
       .Because("a store that keeps state in the database (the blob store's manifest) reaches it the way the table store does");
+    await Assert.That(provider.GetRequiredService<Whizbang.Core.Workers.IHeavyWorkAdmission>()).IsTypeOf<PostgresHeavyWorkAdmission>()
+      .Because("#2913: the server-wide admission of heavy work is turn-key on the EF Core driver");
     var result = await provider.GetRequiredService<Whizbang.Core.Lifecycle.IStreamPrefixTruncator>().TruncateAsync(stream, 2, Whizbang.Core.Lifecycle.Disposition.Archive);
 
     await Assert.That(result).IsEqualTo(new StreamTruncateResult("truncated", 2));

@@ -54,7 +54,7 @@ public readonly record struct MisattributedOriginCorrectionResult(int Batches, l
 /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MisattributedOriginCorrectionSqlTests.cs</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only the schema prefix is formatted in, built by SqlText.Identifier; every value is a bound parameter.")]
-public sealed partial class MisattributedOriginCorrectionStep : IMaintenanceStep {
+public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanceStep {
   private const string CAUGHT_UP = "caught-up";
   private const string BUDGET = "budget";
 
@@ -79,6 +79,13 @@ public sealed partial class MisattributedOriginCorrectionStep : IMaintenanceStep
 
   /// <inheritdoc />
   public string Name => "misattributed-origin-correction";
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// A pass re-walks the store's history a batch at a time, and a migration that sends the walk back to the start makes
+  /// every database re-walk at once after an upgrade; it runs only under the server-wide admission (#2913, #2914).
+  /// </remarks>
+  public string HeavyWorkKind => "origin-correction";
 
   /// <inheritdoc />
   public async Task RunAsync(MaintenanceRunContext context) {

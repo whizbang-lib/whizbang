@@ -194,6 +194,7 @@ Whizbang:Ephemeral:BlockerReport:Enabled
 Whizbang:Ephemeral:PointerPrune:Enabled
 Whizbang:Ephemeral:PointerPrune:IntervalDays
 Whizbang:Ephemeral:PointerPrune:RetentionDays
+Whizbang:Ephemeral:ReapScanBatchSize
 Whizbang:Ephemeral:ReconcileHistoricalOnStartup
 Whizbang:Ephemeral:ReleaseBlockers:*:*
 Whizbang:Ephemeral:RewindGraceSeconds
@@ -213,6 +214,12 @@ Whizbang:GuidOrderingViolationSeverity
 Whizbang:Health:Components:*
 Whizbang:Health:Default
 Whizbang:Health:SourceTimeout
+Whizbang:HeavyWork:Enabled
+Whizbang:HeavyWork:MaxBackendShare
+Whizbang:HeavyWork:MaxConcurrent
+Whizbang:HeavyWork:MaxWait
+Whizbang:HeavyWork:RetryDelay
+Whizbang:HeavyWork:StartupDeferralPasses
 Whizbang:Housekeeping:MaxConsecutiveDeferrals
 Whizbang:Housekeeping:MaxDeferral
 Whizbang:Housekeeping:SettledCooldown
@@ -570,11 +577,13 @@ Whizbang:SystemEvents:ScopeContextEstablishedEnabled
 Whizbang:TableStatistics:CollectionInterval
 Whizbang:TableStatistics:CollectionJitter
 Whizbang:TableStatistics:EventTypeSampleInterval
+Whizbang:TableStatistics:EventTypeSampleMaxRows
 Whizbang:TableStatistics:EventTypeSamplePercent
 Whizbang:TableStatistics:MaxEventTypes
 Whizbang:TableStatistics:MaxTrackedTables
 Whizbang:TableStatistics:PendingReclamationCountCap
 Whizbang:TableStatistics:PendingReclamationSampleInterval
+Whizbang:TableStatistics:SampleJitter
 Whizbang:Tags
 Whizbang:Tags:Coalesce
 Whizbang:Tags:Coalesce:*:Atomicity
@@ -812,6 +821,7 @@ Whizbang:Workers:Maintenance:ConcludeExhaustedInboxRows
 Whizbang:Workers:Maintenance:DestructionRetryBackoffSeconds
 Whizbang:Workers:Maintenance:Enabled
 Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
+Whizbang:Workers:Maintenance:FirstPassJitter
 Whizbang:Workers:Maintenance:IntervalMinutes
 Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays
 Whizbang:Workers:Maintenance:MaintainOnReassignment

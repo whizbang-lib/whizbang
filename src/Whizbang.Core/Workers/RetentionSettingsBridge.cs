@@ -84,6 +84,9 @@ public static class RetentionSettingsBridge {
     new("ephemeral_rewind_grace_seconds", EPHEMERAL + nameof(EphemeralOptions.RewindGraceSeconds), o => o.RewindGraceSeconds),
     new("ephemeral_pointer_retention_days", POINTER_PRUNE + nameof(EphemeralPointerPruneOptions.RetentionDays), o => o.PointerPrune.RetentionDays),
     new("ephemeral_pointer_prune_interval_days", POINTER_PRUNE + nameof(EphemeralPointerPruneOptions.IntervalDays), o => o.PointerPrune.IntervalDays),
+    // #2916: the pointers each reap scan reads in one call.
+    new("ephemeral_reap_scan_batch_size", EPHEMERAL + nameof(EphemeralOptions.ReapScanBatchSize), o => o.ReapScanBatchSize,
+      Minimum: 1, BelowMinimum: "a batch below one reads no pointer, so the reap scans never offer a body"),
   ];
 
   /// <summary>Every <c>wh_settings</c> key this bridge can publish, <c>debug_mode</c> included.</summary>

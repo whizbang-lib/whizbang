@@ -31,6 +31,10 @@ public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<Mainten
     failures.AddRange(QueueIndexReindexStep.ValidateThreshold(options.ReindexBloatThreshold));
     failures.AddRange(QueueIndexReindexStep.ValidateLockTimeout(options.ReindexLockTimeout));
     failures.AddRange(TableRewriteSettings.Validate(options));
+    // #2911: a share of the interval; NaN fails both comparisons and is refused with them.
+    if (!(options.FirstPassJitter >= 0 && options.FirstPassJitter <= 1)) {
+      failures.Add($"Whizbang:Workers:Maintenance:FirstPassJitter must be from 0 to 1 (a share of IntervalMinutes); it is {options.FirstPassJitter}.");
+    }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 }

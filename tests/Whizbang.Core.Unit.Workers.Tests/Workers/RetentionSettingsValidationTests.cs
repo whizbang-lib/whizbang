@@ -89,6 +89,17 @@ public class RetentionSettingsValidationTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task AnEphemeralReapScanBatchBelowOne_IsRejectedByNameAsync(int value) {
+    // #2916: the reap scans read at most this many pointers a call; a batch below one would read none, and offer nothing.
+    var result = new EphemeralOptionsValidator().Validate(null, new EphemeralOptions { ReapScanBatchSize = value });
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Ephemeral:ReapScanBatchSize");
+  }
+
+  [Test]
   public async Task SeveralNegativeValues_AreAllReportedAtOnceAsync() {
     var options = new MaintenanceWorkerOptions {
       Retention = new MaintenanceRetentionOptions { DeduplicationDays = -1, StuckInboxDays = -2 },

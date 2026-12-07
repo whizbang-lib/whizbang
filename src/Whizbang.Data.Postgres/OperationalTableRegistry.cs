@@ -105,6 +105,7 @@ public static class OperationalTableRegistry {
     _state("wh_environment_binding",
       "configuration: the environment binding and a restored copy's provisional bindings; a rebind replaces them all (#2712)"),
     _rolling("wh_ephemeral_blockers", OperationalCategory.Reports, "replaced on every history walk; bounded by type pairs"),
+    _state("wh_ephemeral_reap_scan_cursors", "scans: one row per ephemeral reap scan (#2916)"),
     _state("wh_ephemeral_type_grace", "configuration: one row per ephemeral type"),
     _state("wh_event_archive", "archived event data; removed on restore or delete"),
     _state("wh_event_archive_cursors", "archived streams"),
@@ -270,6 +271,7 @@ public static class OperationalTableRegistry {
       "work in flight: each change is deleted by the fold that takes it in, and the maintenance fold runs whoever asks (#2351)"),
     _state("wh_unsequenced_digest_totals", "origins, tenants and types: one row each (#2351)"),
     _state("wh_vector_unpack_request", "configuration: an operator's unpack request before a downgrade, at most one row (#2627)"),
+    _state("wh_work_table_vacuums", "work tables: one row per work table the framework vacuums (#2914)"),
     _state("wh_written_here_restoration", "one cursor: the one-off return of events written here to the local lane (#2573)"),
   ];
 

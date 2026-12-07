@@ -41,6 +41,12 @@ public sealed partial class MaintenanceWorker(
   /// </summary>
   internal const int UNCASCADED_DRAIN_BATCHES_PER_CYCLE = 20;
 
+  /// <summary>The heavy-work kind of the scan for the bodies about to be reaped (#2913).</summary>
+  internal const string EPHEMERAL_REAP_SCAN = "ephemeral-reap-scan";
+
+  /// <summary>The heavy-work kind of the scan for the pairs owed a snapshot before the reap (#2913).</summary>
+  internal const string EPHEMERAL_SNAPSHOT_SCAN = "ephemeral-snapshot-scan";
+
   // #2752: the passes this process has run, so a step can tell the first after the start from the ones on the interval.
   // A tick that was deferred or was not this instance's turn is not a pass and does not count.
   private long _passes;
@@ -53,6 +59,9 @@ public sealed partial class MaintenanceWorker(
   /// tick on a signal, instead of waiting out a real interval.</summary>
   internal Func<TimeSpan, CancellationToken, Task> DelayAsync { get; init; } = RealDelayAsync;
 
+  /// <summary>Draws the first pass's wait after a start (#2911). A test replaces it with a fixed draw.</summary>
+  internal Random Random { get; init; } = Random.Shared;
+
   /// <summary>The production wait between ticks.</summary>
   internal static readonly Func<TimeSpan, CancellationToken, Task> RealDelayAsync = static (delay, ct) => Task.Delay(delay, ct);
 
@@ -64,6 +73,18 @@ public sealed partial class MaintenanceWorker(
       LogDisabled(_logger);
       try { await Task.Delay(Timeout.Infinite, stoppingToken); } catch (OperationCanceledException) { /* stopping is the normal way out of this wait */ }
       return;
+    }
+
+    // #2911: the first pass waits a drawn share of the interval, so a fleet restarted together does not run every
+    // database's first cycle at the same instant.
+    var firstWait = TimeSpan.FromMinutes(_options.IntervalMinutes * _options.FirstPassJitter * Random.NextDouble());
+    if (firstWait > TimeSpan.Zero) {
+      try {
+        await DelayAsync(firstWait, stoppingToken);
+      } catch (OperationCanceledException) {
+        LogStopped(_logger);
+        return;
+      }
     }
 
     while (!stoppingToken.IsCancellationRequested) {
@@ -716,13 +737,64 @@ public sealed partial class MaintenanceWorker(
     var context = pass with { StepCount = steps.Count };
     foreach (var step in steps) {
       try {
-        await step.RunAsync(context).ConfigureAwait(false);
+        await _runStepAsync(step, context).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         LogMaintenanceStepFailed(_logger, step.Name, ex);
       }
     }
+  }
+
+  /// <summary>
+  /// Runs one step; a heavy step (#2913) only inside a server-wide admission, released when it returns or throws, and
+  /// not at all for this pass when the admission defers it.
+  /// </summary>
+  private async Task _runStepAsync(IMaintenanceStep step, MaintenanceRunContext context) {
+    if (step is not IHeavyMaintenanceStep heavy) {
+      await step.RunAsync(context).ConfigureAwait(false);
+      return;
+    }
+    if (context.Pass < _firstHeavyPass(context.Services)) {
+      LogHeavyStepPutOffAfterStart(_logger, step.Name, context.Pass);
+      return;
+    }
+    var (admitted, lease) = await _admitAsync(context.Services, heavy.HeavyWorkKind, context.CancellationToken).ConfigureAwait(false);
+    if (!admitted) {
+      LogHeavyWorkDeferred(_logger, step.Name, heavy.HeavyWorkKind);
+      return;
+    }
+    await using (lease) {
+      await step.RunAsync(context).ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>
+  /// The first pass after a start on which heavy steps run (#2914): 2 plus a share of
+  /// <see cref="HeavyWorkOptions.StartupDeferralPasses"/> drawn once per start, so a fleet restarted or upgraded together
+  /// does not run every database's catch-up work in its first pass; 1 when the deferral is 0.
+  /// </summary>
+  private long _firstHeavyPass(IServiceProvider services) {
+    if (_firstHeavyPassDrawn == 0) {
+      var passes = (services.GetService<IOptions<HeavyWorkOptions>>()?.Value ?? new HeavyWorkOptions()).StartupDeferralPasses;
+      _firstHeavyPassDrawn = passes <= 0 ? 1 : 2 + (long)(Random.NextDouble() * passes);
+    }
+    return _firstHeavyPassDrawn;
+  }
+
+  // #2914: drawn on the first heavy step of this process; 0 until then.
+  private long _firstHeavyPassDrawn;
+
+  /// <summary>
+  /// Asks the server-wide admission of heavy work (#2913) to run <paramref name="kind"/>: admitted, with a lease to
+  /// dispose (none where no admission is registered), or deferred.
+  /// </summary>
+  private static async Task<(bool Admitted, IAsyncDisposable? Lease)> _admitAsync(IServiceProvider services, string kind, CancellationToken ct) {
+    if (services.GetService<IHeavyWorkAdmission>() is not { } admission) {
+      return (true, null);
+    }
+    var lease = await admission.TryAdmitAsync(kind, ct).ConfigureAwait(false);
+    return (lease is not null, lease);
   }
 
   // Snapshots each (stream, perspective) the reaper is about to strand, using the runner's bootstrap hook.
@@ -1211,7 +1283,17 @@ public sealed partial class MaintenanceWorker(
     if (registry is null) {
       return;
     }
-    var targets = await coordinator.GetEphemeralPairsNeedingSnapshotAsync(ct);
+    // #2913: the scan for the pairs owed a snapshot is heavy work, read under the server-wide admission; a busy server
+    // defers it to the next cycle, and the reap's coverage gate keeps every body those snapshots would have covered.
+    var (admitted, lease) = await _admitAsync(sp, EPHEMERAL_SNAPSHOT_SCAN, ct).ConfigureAwait(false);
+    if (!admitted) {
+      LogHeavyWorkDeferred(_logger, "reap_driven_snapshots", EPHEMERAL_SNAPSHOT_SCAN);
+      return;
+    }
+    IReadOnlyList<EphemeralSnapshotTarget> targets;
+    await using (lease) {
+      targets = await coordinator.GetEphemeralPairsNeedingSnapshotAsync(ct);
+    }
     foreach (var target in targets) {
       ct.ThrowIfCancellationRequested();
       var runner = registry.GetRunner(target.PerspectiveName, sp);
@@ -1269,7 +1351,17 @@ public sealed partial class MaintenanceWorker(
     if (hook is null && stageTypes.Count == 0) {
       return DestructionBatch.None;
     }
-    var targets = await coordinator.GetEphemeralBodiesAboutToReapAsync(ct);
+    // #2913: the read of the bodies about to be reaped is heavy work, under the server-wide admission. A busy server
+    // defers it, and the reap then deletes nothing this cycle (an empty batch was seen), never every eligible body.
+    var (admitted, lease) = await _admitAsync(sp, EPHEMERAL_REAP_SCAN, ct).ConfigureAwait(false);
+    if (!admitted) {
+      LogHeavyWorkDeferred(_logger, "ephemeral_destruction_hooks", EPHEMERAL_REAP_SCAN);
+      return DestructionBatch.Seen([]);
+    }
+    IReadOnlyList<Whizbang.Core.Messaging.EphemeralDestructionTarget> targets;
+    await using (lease) {
+      targets = await coordinator.GetEphemeralBodiesAboutToReapAsync(ct);
+    }
     // #1999: the reap deletes only what was read here, so a body that becomes eligible while the hook or the compaction
     // handler runs waits for the next cycle's read instead of going unseen. Held bodies stay in the list: their hold keeps
     // them, and a forced delete after a failing hook must still reach them.
@@ -1839,6 +1931,14 @@ public sealed partial class MaintenanceWorker(
     Message = "Maintenance step {StepName} failed; the remaining steps still ran and it retries next cycle")]
   private static partial void LogMaintenanceStepFailed(ILogger logger, string stepName, Exception exception);
 
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Heavy maintenance step {Step} put off on pass {Pass} after the start, so a fleet started together does not catch up at once")]
+  private static partial void LogHeavyStepPutOffAfterStart(ILogger logger, string step, long pass);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Maintenance {Work} deferred to a later cycle: the database server is too busy for heavy work ({Kind})")]
+  private static partial void LogHeavyWorkDeferred(ILogger logger, string work, string kind);
+
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "Stuck inbox row sentinel: message_id={MessageId} type={MessageType} stream={StreamId} attempts={Attempts} since={ClaimedSince:o} — row claimed past MaxInboxAttempts but never drained. Investigate; see operations/observability/stuck-row-sentinel.")]
   static partial void LogStuckInboxRow(ILogger logger, Guid messageId, string messageType, Guid? streamId, int attempts, DateTime claimedSince);
@@ -2038,6 +2138,19 @@ public sealed class MaintenanceWorkerOptions {
   /// </para>
   /// </summary>
   public int IntervalMinutes { get; set; } = 10;
+
+  /// <summary>
+  /// How long the first maintenance pass after a start waits, at most, as a share of <see cref="IntervalMinutes"/>,
+  /// drawn at random for each start (#2911). A pass that ran the moment every instance started put every database on a
+  /// shared server through its first cycle together after a fleet-wide restart. From 0 (run at once) to 1.
+  /// </summary>
+  /// <remarks>
+  /// Configuration key <c>Whizbang:Workers:Maintenance:FirstPassJitter</c>, environment variable
+  /// <c>Whizbang__Workers__Maintenance__FirstPassJitter</c>. Default 0.5.
+  /// </remarks>
+  /// <docs>fundamentals/workers/maintenance-steps#the-first-pass-after-a-start</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MaintenanceWorkerLifecycleTests.cs:ExecuteAsync_TheFirstPass_WaitsADrawnShareOfTheInterval_BeforeItRunsAsync</tests>
+  public double FirstPassJitter { get; set; } = 0.5;
 
   /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>

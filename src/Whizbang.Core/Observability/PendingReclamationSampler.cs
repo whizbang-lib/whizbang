@@ -24,10 +24,12 @@ namespace Whizbang.Core.Observability;
 /// same however large the backlog is.
 /// </para>
 /// <para>
-/// The window starts on a multiple of the interval, read from the clock, as the event-type sample's does: every instance
-/// names it the same way, one takes it and reports, and the others clear their reading, so the readings are not counted
-/// twice when summed across instances. A failed reading is logged and costs that window only. An interval of zero turns
-/// the sampler off.
+/// The windows are <see cref="SampleWindows"/> (#2911), as the event-type sample's are: shifted past each multiple of the
+/// interval by a phase read from the database's name, so the databases sharing a server read at different times, and each
+/// run starts at a random point in the head of its window (<see cref="TableStatisticsOptions.SampleJitter"/>). Every
+/// instance of one database names a window the same way, one takes it and reports, and the others clear their reading, so
+/// the readings are not counted twice when summed across instances. A start waits for its database's next window. A
+/// failed reading is logged and costs that window only. An interval of zero turns the sampler off.
 /// </para>
 /// </remarks>
 /// <param name="scopeFactory">Resolves the provider for each reading.</param>
@@ -35,6 +37,7 @@ namespace Whizbang.Core.Observability;
 /// <param name="options">The interval and the cap.</param>
 /// <param name="logger">Optional logger.</param>
 /// <param name="timeProvider">The clock the window is read from; null is the system clock.</param>
+/// <param name="random">Draws each run's jitter inside its window; null is the shared random source.</param>
 /// <docs>operations/observability/metrics#pending-reclamation</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/PendingReclamationSamplerTests.cs</tests>
 public sealed partial class PendingReclamationSampler(
@@ -42,13 +45,15 @@ public sealed partial class PendingReclamationSampler(
     MaintenanceMetrics metrics,
     IOptions<TableStatisticsOptions> options,
     ILogger<PendingReclamationSampler>? logger,
-    TimeProvider? timeProvider = null) : BackgroundService {
+    TimeProvider? timeProvider = null,
+    Random? random = null) : BackgroundService {
 
   private const string CLAIM_PREFIX = "whizbang:pending-reclamation:";
 
   private readonly TableStatisticsOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
   private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+  private readonly Random _random = random ?? Random.Shared;
 
   /// <summary>Raised after each reading, with whether this instance took the window.</summary>
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
@@ -63,16 +68,22 @@ public sealed partial class PendingReclamationSampler(
       return;
     }
 
+    // #2911: windows shifted by this database's phase, and each run drawn into the head of its window, so the databases
+    // sharing a server do not all read at once. The first reading waits for the database's next window.
+    if (await _windowsAsync(interval, stoppingToken).ConfigureAwait(false) is not { } windows) {
+      return;
+    }
+    var (window, wait) = windows.Next(_time.GetUtcNow(), _random.NextDouble());
     while (true) {
-      var now = _time.GetUtcNow().UtcTicks;
-      var window = now - (now % interval.Ticks);
+      try {
+        await Task.Delay(wait, _time, stoppingToken).ConfigureAwait(false);
+      } catch (OperationCanceledException) {
+        return;
+      }
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var provider = scope.ServiceProvider.GetService<ITableStatisticsProvider>();
-        if (provider is null) {
-          LogProviderNotRegistered(_logger);
-          return;
-        }
+        // Registered: the windows were read through it, and a registration does not come and go.
+        var provider = scope.ServiceProvider.GetRequiredService<ITableStatisticsProvider>();
 
         var reading = await provider.SamplePendingReclamationAsync(
           new PendingReclamationRequest(
@@ -86,15 +97,37 @@ public sealed partial class PendingReclamationSampler(
         LogSampleFailed(_logger, ex);
       }
 
-      // Until the next window starts, measured from now, so a slow reading never makes an instance late for it.
-      var untilNext = interval - TimeSpan.FromTicks(_time.GetUtcNow().UtcTicks % interval.Ticks);
-      try {
-        await Task.Delay(untilNext, _time, stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
-        return;
-      }
+      // The next window, measured from now, so a slow reading never makes an instance late for it.
+      (window, wait) = windows.Next(_time.GetUtcNow(), _random.NextDouble(), after: window);
     }
   }
+
+  /// <summary>
+  /// This database's windows (#2911), their phase read from the database's name; null when no provider is registered
+  /// or the host is shutting down. A name that cannot be read is logged and phases the windows as an unnamed database.
+  /// </summary>
+  private async Task<SampleWindows?> _windowsAsync(TimeSpan interval, CancellationToken stoppingToken) {
+    string? database;
+    try {
+      await using var scope = scopeFactory.CreateAsyncScope();
+      var provider = scope.ServiceProvider.GetService<ITableStatisticsProvider>();
+      if (provider is null) {
+        LogProviderNotRegistered(_logger);
+        return null;
+      }
+      database = await provider.GetDatabaseNameAsync(stoppingToken).ConfigureAwait(false);
+    } catch (ObjectDisposedException) {
+      return null;  // the host is shutting down
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogDatabaseNotNamed(_logger, ex);
+      database = null;
+    }
+    return SampleWindows.For(interval, database ?? string.Empty, _options.SampleJitter);
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "The database's name could not be read, so its sample windows are phased as an unnamed database's")]
+  private static partial void LogDatabaseNotNamed(ILogger logger, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Debug,
     Message = "Pending-reclamation reading is off: Whizbang:TableStatistics:PendingReclamationSampleInterval is 00:00:00")]

@@ -119,6 +119,9 @@ public class ConfigurationKeyManifestTests {
     // the driver's and is never built here.
     Whizbang.Core.Observability.TableStatisticsServiceCollectionExtensions.AddWhizbangTableStatistics(
       services, (_, _) => throw new InvalidOperationException("the manifest harness builds no provider"));
+    // #2913: the heavy-work settings are bound by the registration both data drivers call; the admission is the
+    // driver's and is never built here.
+    services.AddWhizbangHeavyWorkAdmission(_ => throw new InvalidOperationException("the manifest harness builds no admission"));
     services.AddGraphQLServer().AddWhizbangStartupStatus();
 
     await using var provider = services.BuildServiceProvider();
