@@ -312,8 +312,14 @@ public readonly record struct UnusedIndex(string TableName, long Bytes);
 /// The most event types reported by name, at least 1; the rest are summed under
 /// <see cref="TableStatisticsOptions.OTHER_EVENT_TYPES"/>.
 /// </param>
+/// <param name="MaxRows">
+/// About how many rows of each table the sample reads, at most (#2912): each table is read at the smaller of
+/// <paramref name="SamplePercent"/> and the share that reads this many rows by the catalog's estimate.
+/// </param>
 /// <docs>operations/observability/metrics#event-type-bytes</docs>
-public readonly record struct EventTypeSampleRequest(string ClaimKey, double SamplePercent, int MaxEventTypes) {
+public readonly record struct EventTypeSampleRequest(
+    string ClaimKey, double SamplePercent, int MaxEventTypes,
+    int MaxRows = TableStatisticsOptions.DEFAULT_EVENT_TYPE_SAMPLE_MAX_ROWS) {
   /// <summary>The bytes the whole table holds, estimated from the bytes the sample read.</summary>
   /// <param name="sampledBytes">The bytes the sample read.</param>
   /// <returns>The sampled bytes scaled up by the share of the table that was not read.</returns>

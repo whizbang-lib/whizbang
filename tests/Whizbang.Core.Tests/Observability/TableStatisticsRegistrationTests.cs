@@ -91,19 +91,23 @@ public class TableStatisticsRegistrationTests {
       ["Whizbang:TableStatistics:EventTypeSampleInterval"] = "00:05:00",
       ["Whizbang:TableStatistics:EventTypeSamplePercent"] = "2.5",
       ["Whizbang:TableStatistics:MaxEventTypes"] = "7",
+      ["Whizbang:TableStatistics:EventTypeSampleMaxRows"] = "900",
     });
 
     await Assert.That(options.EventTypeSampleInterval).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(options.EventTypeSamplePercent).IsEqualTo(2.5);
+    await Assert.That(options.EventTypeSampleMaxRows).IsEqualTo(900);
     await Assert.That(options.MaxEventTypes).IsEqualTo(7)
       .Because("a documented key that binds to nothing is a setting that silently does nothing (#646)");
   }
 
   [Test]
-  public async Task WithoutConfiguration_OnePercentEveryFifteenMinutes_FiftyTypesAsync() {
+  public async Task WithoutConfiguration_OnePercentEveryHour_FiftyTypes_FiveThousandRowsAsync() {
     var options = _bound([]);
 
-    await Assert.That(options.EventTypeSampleInterval).IsEqualTo(TimeSpan.FromMinutes(15));
+    await Assert.That(options.EventTypeSampleInterval).IsEqualTo(TimeSpan.FromHours(1))
+      .Because("#2912: a census every fifteen minutes in every database of a shared server was a steady load for a gauge");
+    await Assert.That(options.EventTypeSampleMaxRows).IsEqualTo(5_000);
     await Assert.That(options.EventTypeSamplePercent).IsEqualTo(1d);
     await Assert.That(options.MaxEventTypes).IsEqualTo(50);
   }
@@ -118,6 +122,7 @@ public class TableStatisticsRegistrationTests {
   [Arguments("CollectionInterval", "-00:00:01")]
   [Arguments("PendingReclamationSampleInterval", "-00:00:01")]
   [Arguments("PendingReclamationCountCap", "0")]
+  [Arguments("EventTypeSampleMaxRows", "0")]
   [Arguments("SampleJitter", "-0.1")]
   [Arguments("SampleJitter", "0.51")]
   [Arguments("SampleJitter", "NaN")]
@@ -170,10 +175,11 @@ public class TableStatisticsRegistrationTests {
   }
 
   [Test]
-  public async Task WithoutConfiguration_PendingReclamationIsReadEveryFiveMinutes_CountingUpToTenThousandAsync() {
+  public async Task WithoutConfiguration_PendingReclamationIsReadEveryThirtyMinutes_CountingUpToTenThousandAsync() {
     var options = _bound([]);
 
-    await Assert.That(options.PendingReclamationSampleInterval).IsEqualTo(TimeSpan.FromMinutes(5));
+    await Assert.That(options.PendingReclamationSampleInterval).IsEqualTo(TimeSpan.FromMinutes(30))
+      .Because("#2912: a reading every five minutes in every database of a shared server was a steady load for a gauge");
     await Assert.That(options.PendingReclamationCountCap).IsEqualTo(10_000)
       .Because("the cap bounds what one task's count reads, so a reading costs the same however large the backlog is");
   }

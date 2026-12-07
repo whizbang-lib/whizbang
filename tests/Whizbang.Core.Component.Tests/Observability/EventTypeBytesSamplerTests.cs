@@ -46,6 +46,7 @@ public class EventTypeBytesSamplerTests {
     await using var host = new SamplerHost(provider, new TableStatisticsOptions {
       EventTypeSamplePercent = 2.5,
       MaxEventTypes = 7,
+      EventTypeSampleMaxRows = 123,
     });
 
     var took = await host.StartAndWaitForSampleAsync();
@@ -54,7 +55,7 @@ public class EventTypeBytesSamplerTests {
     var window = _windowAfter(_start, new TableStatisticsOptions(), "orders_db");
     await Assert.That(took).IsTrue();
     await Assert.That(provider.Requests[0]).IsEqualTo(new EventTypeSampleRequest(
-      "whizbang:event-type-bytes:" + window.ToString(CultureInfo.InvariantCulture), 2.5, 7))
+      "whizbang:event-type-bytes:" + window.ToString(CultureInfo.InvariantCulture), 2.5, 7, 123))
       .Because("every instance of the database names the window the same way, so exactly one of them gets it");
     await Assert.That(readings).Contains(("whizbang.event_store.estimated_type_bytes", 360_000d, ORDER_PLACED));
     await Assert.That(readings).Contains(("whizbang.event_store.estimated_type_bytes", 720_000d, ORDER_PLACED));

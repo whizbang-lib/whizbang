@@ -41,6 +41,9 @@ public sealed class TableStatisticsOptions {
   /// <summary>The default for <see cref="PendingReclamationCountCap"/>.</summary>
   public const int DEFAULT_PENDING_RECLAMATION_COUNT_CAP = 10_000;
 
+  /// <summary>The default for <see cref="EventTypeSampleMaxRows"/>.</summary>
+  public const int DEFAULT_EVENT_TYPE_SAMPLE_MAX_ROWS = 5_000;
+
   /// <summary>The default for <see cref="SampleJitter"/>.</summary>
   public const double DEFAULT_SAMPLE_JITTER = 0.25;
 #pragma warning restore CA1707
@@ -114,6 +117,19 @@ public sealed class TableStatisticsOptions {
   public double EventTypeSamplePercent { get; set; } = DEFAULT_EVENT_TYPE_SAMPLE_PERCENT;
 
   /// <summary>
+  /// About how many rows of each table one event-type sample reads, at most (#2912). Each table is sampled at the smaller
+  /// of <see cref="EventTypeSamplePercent"/> and the share that reads this many rows by the catalog's row estimate, so
+  /// a sample costs the same however large the store grows. Must be at least 1.
+  /// </summary>
+  /// <remarks>
+  /// Configuration key <c>Whizbang:TableStatistics:EventTypeSampleMaxRows</c>, environment variable
+  /// <c>Whizbang__TableStatistics__EventTypeSampleMaxRows</c>. Default 5000.
+  /// </remarks>
+  /// <docs>operations/observability/metrics#event-type-bytes</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventTypeSampleSharesTests.cs:TheShare_ReadsAboutTheCap_AndNeverMoreThanAskedAsync</tests>
+  public int EventTypeSampleMaxRows { get; set; } = DEFAULT_EVENT_TYPE_SAMPLE_MAX_ROWS;
+
+  /// <summary>
   /// The most event types reported by name, the largest by bytes. The rest are summed under
   /// <see cref="OTHER_EVENT_TYPES"/>, so the number of series stays bounded however many types a service
   /// declares. Must be at least 1.
@@ -145,7 +161,7 @@ public sealed class TableStatisticsOptions {
   /// <c>Whizbang__TableStatistics__PendingReclamationCountCap</c>. Default 10000.
   /// </remarks>
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
-  /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:WithoutConfiguration_PendingReclamationIsReadEveryFiveMinutes_CountingUpToTenThousandAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:WithoutConfiguration_PendingReclamationIsReadEveryThirtyMinutes_CountingUpToTenThousandAsync</tests>
   public int PendingReclamationCountCap { get; set; } = DEFAULT_PENDING_RECLAMATION_COUNT_CAP;
 
   /// <summary>
