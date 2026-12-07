@@ -111,6 +111,9 @@ public static class WhizbangReceptorRegistryQuery {
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryHandledCollectiveTests.cs:NoContributionAtAll_IsUnknown_NotEmptyAsync</tests>
   public static IReadOnlyList<string>? GetHandledCollectiveEventTypes() => _currentSnapshot().HandledCollective;
 
+  /// <summary>Stub (#2900).</summary>
+  public static IReadOnlyList<string>? GetWrittenMessageTypes() => null;
+
   /// <summary>
   /// Normalizes a CLR type name to match the C# display format used by the source generator.
   /// The generator uses <c>SymbolDisplayFormat.FullyQualifiedFormat</c> which produces dots for
@@ -300,6 +303,8 @@ internal sealed class ScopedReceptorRegistryQuery(ServiceAssemblyScope scope) {
   public ConsumedMessageInfo? FindConsumedMessage(string messageType) => _current().FindConsumed(messageType);
 
   public IReadOnlyList<string>? GetHandledCollectiveEventTypes() => _current().HandledCollective;
+
+  public IReadOnlyList<string>? GetWrittenMessageTypes() => _current().HandledCollective;
 
   private WhizbangReceptorRegistryQuery.Snapshot _current() {
     var currentCount = AssemblyRegistry<ReceptorRegistryContribution>.Count;
