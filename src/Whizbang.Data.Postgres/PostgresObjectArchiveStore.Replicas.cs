@@ -135,6 +135,14 @@ public sealed partial class PostgresObjectArchiveStore {
     if (_replicas.Count == 0) {
       return targets;
     }
+    // #2899: each Required replica is made ready before the locations are read FOR SHARE: a claim that finds the
+    // container emptied resets it (back to backfilling) on its own connection, which would wait on that lock forever.
+    var unready = new ArchiveObjectStoreException?[_places.Length];
+    for (var i = 1; i < _places.Length; i++) {
+      if (_places[i].Required) {
+        unready[i] = await _tryEnsureReadyAsync(_places[i], connection, transaction, cancellationToken).ConfigureAwait(false);
+      }
+    }
     var states = await _registeredStatesAsync(connection, transaction, primaryId, share: true, cancellationToken).ConfigureAwait(false);
     for (var i = 1; i < _places.Length; i++) {
       var place = _places[i];
@@ -143,18 +151,28 @@ public sealed partial class PostgresObjectArchiveStore {
       }
       var target = new WriteTarget(place, states.Ids[i]!.Value, mustTake: !states.Backfilling[i]);
       targets.Add(target);
-      if (target.MustTake) {
-        await _ensureReadyAsync(place, connection, transaction, cancellationToken).ConfigureAwait(false);
+      if (unready[i] is not { } failure) {
         continue;
       }
-      try {
-        await _ensureReadyAsync(place, connection, transaction, cancellationToken).ConfigureAwait(false);
-      } catch (ArchiveObjectStoreException ex) {
-        target.Failed = true;
-        LogReplicaWriteSkipped(_logger, ex, place.Location, Guid.Empty);
+      // One in sync must take every object, so the archive rolls back; one still backfilling is left to the repair step.
+      if (target.MustTake) {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
       }
+      target.Failed = true;
+      LogReplicaWriteSkipped(_logger, failure, place.Location, Guid.Empty);
     }
     return targets;
+  }
+
+  // The location made ready, or the storage failure that kept it from being so.
+  private async Task<ArchiveObjectStoreException?> _tryEnsureReadyAsync(
+      Place place, NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken) {
+    try {
+      await _ensureReadyAsync(place, connection, transaction, cancellationToken).ConfigureAwait(false);
+      return null;
+    } catch (ArchiveObjectStoreException ex) {
+      return ex;
+    }
   }
 
   // ── Reading ─────────────────────────────────────────────────────────────────────────────────────────
@@ -212,13 +230,28 @@ public sealed partial class PostgresObjectArchiveStore {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:ReplicaAddedLater_IsBackfilledWithEveryEarlierObject_NotReadOrCountedUntilInSync_ThenIsAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Backfill_IsRateLimited_AndResumesAfterARestart_WithNoObjectCopiedTwiceAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.cs:Repair_ACorruptCopy_IsReplacedFromAVerifiedOne_AndEveryCopyEndsIdenticalAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:AReplicaEmptiedByARestore_GoesBackToBackfilling_IsRefilledWithEveryChecksumVerified_ThenIsInSyncAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:APrimaryEmptiedByARestore_IsRefilledFromTheReplica_AndReadsUseTheReplicaMeanwhileAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:TwoInstancesFindingTheSameEmptiedReplica_ResetItOnce_AndEveryCopyEndsVerifiedAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveReplicaTests.Emptied.cs:ACrashAfterTheResetBeforeTheMarker_OnlyRepeatsTheReset_AndTheNextRunRefillsTheReplicaAsync</tests>
   public async Task<ArchiveReplicaRepairResult> RepairReplicasAsync(CancellationToken cancellationToken = default) {
     if (_replicas.Count == 0) {
       return _noRepair;
     }
     PlaceStates states;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
-      states = await _registeredStatesAsync(connection, transaction: null, primaryId: null, share: false, cancellationToken).ConfigureAwait(false);
+      var ids = (await _registeredStatesAsync(connection, transaction: null, primaryId: null, share: false, cancellationToken).ConfigureAwait(false)).Ids;
+      // #2899: every location this database knows is checked for its owner marker on each run, before anything is read or
+      // copied: one emptied or replaced (a restore that empties a container) has its records reset and is refilled
+      // below. A refusal is logged by the claim when the marker cannot be reached, and by the first copy onto the
+      // location when another database's marker is there.
+      var databaseId = await _databaseIdAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
+      for (var i = 0; i < _places.Length; i++) {
+        if (ids[i] is not null) {
+          _ = await _claimAsync(_places[i], databaseId, cancellationToken).ConfigureAwait(false);
+        }
+      }
+      states = await _statesAsync(connection, transaction: null, ids, share: false, cancellationToken).ConfigureAwait(false);
     }
     _repairAfter ??= new RepairCursor?[_places.Length];
     var budget = new RepairBudget(_repairMaxObjects, _repairMaxBytes);
@@ -344,6 +377,11 @@ public sealed partial class PostgresObjectArchiveStore {
       return CopyOutcome.Unrepairable;
     }
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    // #2899: made ready before the transaction, which then holds no lock a claim's reset could wait on.
+    if (await _tryEnsureReadyAsync(place, connection, transaction: null, cancellationToken).ConfigureAwait(false) is { } unavailable) {
+      LogReplicaUnavailable(_logger, unavailable, place.Location);
+      return CopyOutcome.TargetUnavailable;
+    }
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     if (!await _tryLockListedObjectAsync(connection, transaction, item.Stream, item.Row.FirstVersion, cancellationToken).ConfigureAwait(false)) {
       return CopyOutcome.Skipped;
@@ -366,7 +404,6 @@ public sealed partial class PostgresObjectArchiveStore {
     }
     CopyOutcome outcome;
     try {
-      await _ensureReadyAsync(place, connection, transaction, cancellationToken).ConfigureAwait(false);
       outcome = await _putRepairedAsync(place, item, bytes, cancellationToken).ConfigureAwait(false);
     } catch (ArchiveObjectStoreException ex) when (!cancellationToken.IsCancellationRequested) {
       LogReplicaUnavailable(_logger, ex, place.Location);

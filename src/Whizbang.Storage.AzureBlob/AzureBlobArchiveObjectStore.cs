@@ -120,7 +120,8 @@ public sealed class AzureBlobArchiveObjectStore : IArchiveObjectStore {
     try {
       return (await _container.GetBlobClient(path).DownloadContentAsync(cancellationToken).ConfigureAwait(false)).Value.Content.ToArray();
     } catch (RequestFailedException ex) {
-      throw new ArchiveObjectStoreException("get", path, Location, ex);
+      // #2899: a blob or container that is not there (404) is told apart from a request that failed.
+      throw new ArchiveObjectStoreException("get", path, Location, ex) { NotFound = ex.Status == (int)System.Net.HttpStatusCode.NotFound };
     }
   }
 
