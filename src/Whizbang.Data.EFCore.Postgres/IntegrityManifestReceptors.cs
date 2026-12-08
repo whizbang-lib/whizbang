@@ -220,7 +220,10 @@ public sealed partial class IntegrityManifestRequestReceptor(
       // cost is the open window, not the store. A null result means the engine cannot window —
       // the honest fallback is the legacy full answer below (correct, just unbounded) — never a
       // fabricated watermark the engine cannot stand behind.
-      var (until, capEnd) = AuditWindowCap.Clamp(message.SinceSequence, message.UntilSequence, options.MaxAuditWindowSequences);
+      // #2929: an ask for named streams' whole history is bounded by the streams it names, so the cap does not shorten it.
+      var (until, capEnd) = message.WholeStreams && message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 }
+        ? (message.UntilSequence ?? long.MaxValue, (long?)null)
+        : AuditWindowCap.Clamp(message.SinceSequence, message.UntilSequence, options.MaxAuditWindowSequences);
       // #2813: a walk past a shortened window hints its width, so the first fold is about what one chunk holds.
       var hintedEnd = _hintedEnd(message, until);
       until = hintedEnd ?? until;
@@ -927,6 +930,7 @@ public sealed partial class IntegrityManifestReceptor(
     // process died (observed live, fleet-wide).
     var healedKeys = new List<IntegrityRepairLedger.DivergenceKey>();
     var undecidedKeys = new List<IntegrityRepairLedger.DivergenceKey>();
+    var heldUndecided = new List<StreamDigest>();
     var divergent = new List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>();
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
@@ -949,8 +953,9 @@ public sealed partial class IntegrityManifestReceptor(
         continue;   // the bucket changed inside the settle window — in-flight, not divergence.
       }
       if (placement.Verdict == HeldWindowVerdict.Undecided) {
-        // #2102: the window cannot confirm a deficit, so none is kept; the full-history compare decides the stream.
+        // #2102: the window cannot confirm a deficit, so none is kept. #2929: the stream's whole history decides it.
         undecidedKeys.Add(key);
+        heldUndecided.Add(origin);
         continue;
       }
 
@@ -1020,6 +1025,11 @@ public sealed partial class IntegrityManifestReceptor(
       metrics?.UnplacedBuckets.Add(undecidedKeys.Count,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
       LogUnplacedBuckets(logger, undecidedKeys.Count, message.OriginServiceName);
+    }
+    if (heldUndecided.Count > 0) {
+      // #2929: a bucket the window left undecided by events held without the origin's sequence is decided by its stream's
+      // whole history, asked for now, so a real gap below it is found without waiting for the position fill.
+      await _askWholeStreamsAsync(services, options, message, heldUndecided, cancellationToken).ConfigureAwait(false);
     }
     if (healedKeys.Count > 0) {
       // The heal's own delete reports each bucket's first-sighting age — per-stream
@@ -1416,6 +1426,84 @@ public sealed partial class IntegrityManifestReceptor(
   /// </summary>
   private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Origin, string EventType), DateTimeOffset> _lastDrilled = new();
 
+  /// <summary>
+  /// Per-(origin, stream) time of the last whole-stream ask (#2929). In-memory and per-process, as <see cref="_lastDrilled"/>:
+  /// it bounds the asks to one per stream per audit interval, whatever the origin answers (an origin that predates the
+  /// ask answers the capped window, which leaves the bucket undecided again), and a restart merely asks once more.
+  /// </summary>
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Origin, Guid Stream), DateTimeOffset> _wholeStreamsAsked = new();
+
+  /// <summary>
+  /// #2929: asks the origin for the whole history of each stream a windowed comparison left undecided because this service
+  /// holds some of its events without the origin's sequence. Every such event counts in every window, so no window can
+  /// tell a genuine gap from them; the stream's whole history can: its answer is compared with every event held here,
+  /// placed or not, and a stream short of the origin's is a deficit, recorded and repaired as any other. One ask per
+  /// comparison, for the streams not asked about within the audit interval; directed or not at all, as every integrity
+  /// request. A re-check's answer asks nothing: the ledger re-check owns what it compares.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceUndecidedBucketMissingEventTests.cs:AnEventMissingFromABucketTheWindowCannotDecide_IsEventuallyAskedForAndStoredAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WholeStreams.cs</tests>
+  private async Task _askWholeStreamsAsync(
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, List<StreamDigest> undecided,
+      CancellationToken cancellationToken) {
+    if (message.Recheck) {
+      return;
+    }
+    var now = DateTimeOffset.UtcNow;
+    var interval = TimeSpan.FromMinutes(Math.Max(1, options.AuditIntervalMinutes));
+    var due = undecided
+      .Where(d => !_wholeStreamsAsked.TryGetValue((message.OriginServiceId, d.StreamId), out var at) || now - at >= interval)
+      .ToList();
+    var sender = _resolveSender(services, options);
+    var originRequestTopic = services.GetService<IntegrityGapTracker>()?.GetRequestTopic(message.OriginServiceId);
+    if (due.Count == 0 || sender is null || string.IsNullOrEmpty(originRequestTopic)) {
+      return;
+    }
+    var (transport, serializer, instanceProvider, requester, topic) = sender;
+    if (_wholeStreamsAsked.Count > 4096) {
+      _wholeStreamsAsked.Clear();   // the bound is a pace, not state: a cleared entry only lets one stream be asked again.
+    }
+    foreach (var d in due) {
+      _wholeStreamsAsked[(message.OriginServiceId, d.StreamId)] = now;
+    }
+    var types = due.Select(d => d.EventType).Distinct(StringComparer.Ordinal).ToList();
+    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
+      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
+      MessageId = new MessageId(TrackedGuid.New()),
+      Payload = new RequestIntegrityManifest {
+        RequestId = TrackedGuid.New(),
+        TraceParent = IntegrityTracing.CurrentTraceParent,
+        RequesterService = requester,
+        Topic = topic,
+        EventTypes = types,
+        Level = ManifestLevel.Streams,
+        UseRecompute = true,
+        Windowed = true,
+        SinceSequence = 0,
+        StreamIds = [.. due.Select(d => d.StreamId).Distinct()],
+        WholeStreams = true,
+        MaxDigests = options.MaxDigestsPerManifest,
+        KnownOriginGeneration = message.OriginGeneration,
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
+      },
+      Hops = [
+        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, now)
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      Target = message.OriginServiceName,
+    };
+    var serialized = serializer.SerializeEnvelope(envelope);
+    await transport.PublishAsync(serialized.JsonEnvelope,
+      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
+      cancellationToken: cancellationToken).ConfigureAwait(false);
+    LogWholeStreamsAsked(logger, due.Count, message.OriginServiceName);
+  }
+
+  [LoggerMessage(EventId = 89, Level = LogLevel.Debug,
+    Message = "AUDIT asked '{OriginServiceName}' for the whole history of {Count} stream(s) a window left undecided by events held without its sequence (#2929)")]
+  static partial void LogWholeStreamsAsked(ILogger logger, int count, string originServiceName);
+
   private async Task _followResumeCursorAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message,
       List<string> types, CancellationToken cancellationToken) {
@@ -1714,15 +1802,11 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
 
-    var transport = services.GetService<ITransport>();
-    var serializer = services.GetService<IEnvelopeSerializer>();
-    var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var requester = instanceProvider?.ServiceName;
-    var topic = IntegrityRepairSupport.ResolveRepairTopic(options, services);
-    if (transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
+    var sender = _resolveSender(services, options);
+    if (sender is null) {
       return true;   // no drill-down infrastructure: the mismatch re-audits next cycle.
     }
-    var sender = new ControlPlaneSender(transport, serializer, instanceProvider, requester, topic);
+    var (transport, serializer, instanceProvider, requester, topic) = sender;
 
     // Bulk-deficit escalation: a windowed (tenant, type) deficit at or past the threshold skips
     // the stream drill-down entirely — one state-only, range-bounded redelivery of the whole
@@ -2273,6 +2357,19 @@ public sealed partial class IntegrityManifestReceptor(
     IServiceInstanceProvider? InstanceProvider,
     string Requester,
     string Topic);
+
+  /// <summary>The control-plane essentials of this scope, or null when any is missing: no transport, serializer,
+  /// service name or reply topic, so nothing can be asked.</summary>
+  private static ControlPlaneSender? _resolveSender(IServiceProvider services, StreamIntegrityOptions options) {
+    var transport = services.GetService<ITransport>();
+    var serializer = services.GetService<IEnvelopeSerializer>();
+    var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    var requester = instanceProvider?.ServiceName;
+    var topic = IntegrityRepairSupport.ResolveRepairTopic(options, services);
+    return transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)
+      ? null
+      : new ControlPlaneSender(transport, serializer, instanceProvider, requester, topic);
+  }
 
   // Sent only once the caller found the origin's request address, so the tracker holds it.
   private static async Task _sendBulkBackfillRequestAsync(

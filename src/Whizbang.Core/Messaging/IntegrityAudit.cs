@@ -177,6 +177,17 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   public IReadOnlyList<Guid>? StreamIds { get; init; }
 
   /// <summary>
+  /// #2929: with <see cref="StreamIds"/> on a windowed stream-level ask, asks for each named stream's whole history from
+  /// <see cref="SinceSequence"/> to <see cref="UntilSequence"/> (null: the settled head) in one answer, which the origin's
+  /// window cap (<c>MaxAuditWindowSequences</c>) does not shorten: a fold of named streams costs their events, not the
+  /// window's width. Asked for the buckets a window left undecided because events are held there without the origin's
+  /// sequence: every held event of such a stream counts in every window, so only the stream's whole history decides it.
+  /// An origin that predates the field answers the capped window, and the bucket waits for the next audit, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
+  public bool WholeStreams { get; init; }
+
+  /// <summary>
   /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
   /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
   /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
