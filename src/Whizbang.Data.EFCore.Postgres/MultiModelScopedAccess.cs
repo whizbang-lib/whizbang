@@ -42,7 +42,7 @@ internal static class MultiModelScopeHelper {
       where T : class {
     var query = GetQuery<T>(context, filterInfo);
     var row = await query.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-    return PerspectiveDataCoalescer.CoalescedData(row); // WORKAROUND(dotnet/efcore#38625)
+    return LensRowReads.DataOf(row, id);
   }
 
   internal static ScopeFilterInfo? BuildFilterInfo(
