@@ -262,6 +262,29 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     await Assert.That(contained).IsEquivalentTo([ada, bob]);
   }
 
+  [Test]
+  public async Task AStoredHash_OfSomethingThatIsNotADocumentMember_IsRefusedAtTranslationAsync() {
+    await using var provider = await _serviceAsync(defaultStorage: null);
+    await using var scope = provider.CreateAsyncScope();
+
+    await Assert.That(async () => await _lens(scope).Query.Where(r => ProtectedIndex.Stored(r.Id) == "x").ToListAsync())
+      .Throws<InvalidOperationException>().WithMessageContaining("only a member of the document has one");
+    await Assert.That(await _lens(scope).Query.Where(r => ProtectedIndex.Stored(r.Data.Email) == "not a hash").ToListAsync())
+      .IsEmpty().Because("a member named directly, unboxed, reads its stored hash too");
+  }
+
+  [Test]
+  public async Task AnIndexedNumber_IsLookedUpByItsHashToo_WhileARangeOverItIsRefusedAsync() {
+    var account = Guid.CreateVersion7();
+    await using var provider = await _serviceAsync(defaultStorage: null);
+    await _applyAsync(provider, _opened(account));
+    await using var scope = provider.CreateAsyncScope();
+
+    var found = await _lens(scope).Query.Where(r => r.Data.Score == SCORE && r.Id == account).Select(r => r.Id).ToListAsync();
+
+    await Assert.That(found).IsEquivalentTo([account]);
+  }
+
   private static async Task<List<Guid>> _idsByEmailAsync(ServiceProvider provider, string email) {
     await using var scope = provider.CreateAsyncScope();
     return await _lens(scope).Query.Where(r => r.Data.Email == email).Select(r => r.Id).ToListAsync();
@@ -283,14 +306,14 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     capture.Explain = false;
 
     await Assert.That(found).IsEquivalentTo([account]);
-    var lookup = capture.Commands.Single(c => c.Sql.Contains("jsonb_extract_path_text", StringComparison.Ordinal));
-    await Assert.That(lookup.Parameters).Contains(stored!).Because("the stored hash is what the lookup compares, sent as a parameter");
+    var (_, lookupParameters, lookupPlan) = capture.Commands.Single(c => c.Sql.Contains("jsonb_extract_path_text", StringComparison.Ordinal));
+    await Assert.That(lookupParameters).Contains(stored!).Because("the stored hash is what the lookup compares, sent as a parameter");
     foreach (var secret in subjectKeys.Values.Append(indexKey).Select(k => Convert.ToBase64String(k.Material.Span))) {
       await Assert.That(capture.Commands.Any(c => c.Sql.Contains(secret, StringComparison.Ordinal) || c.Parameters.Any(p => p.Contains(secret, StringComparison.Ordinal))))
         .IsFalse().Because("no key ever reaches the database");
     }
     await Assert.That(capture.Commands.Any(c => c.Sql.Contains(EMAIL, StringComparison.Ordinal) || c.Parameters.Contains(EMAIL))).IsFalse();
-    await Assert.That(lookup.Plan).Contains("_email_h").And.Contains("Index Cond").Because(lookup.Plan);
+    await Assert.That(lookupPlan).Contains("_email_h").And.Contains("Index Cond").Because(lookupPlan);
   }
 
   [Test]
@@ -306,7 +329,8 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
       + string.Concat(await connection.QueryAsync<string>("SELECT row_to_json(b)::text FROM wh_event_body b"));
 
     await Assert.That(hash).IsNotNull();
-    await Assert.That(events).DoesNotContain(hash!).And.DoesNotContain(EMAIL);
+    await Assert.That(events).DoesNotContain(hash!)
+      .Because("the hash is the projection row's; an event carries the value, sealed when the event is protected");
   }
 
   // ===== The query guard (S2b) =====

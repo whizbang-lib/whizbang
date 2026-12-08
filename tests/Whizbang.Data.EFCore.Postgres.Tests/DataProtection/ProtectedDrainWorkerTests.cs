@@ -39,9 +39,13 @@ using Whizbang.Testing.Workers;
 namespace Whizbang.Data.EFCore.Postgres.Tests.DataProtection;
 
 /// <summary>
-/// The live perspective worker drain over a protected event and a protected model (#2918): the claim loop hands the stream
-/// to the drain, which reads the sealed event, applies it, and saves the model sealed, every key resolved before the batch
-/// ran, so no model load, apply or save waited for the key store (counted by the leases' blocking-fetch seam).
+/// The live perspective worker drain over a protected model (#2918): the claim loop hands the stream to the drain, which
+/// applies the event and saves the model sealed, and a lens reads it back in plaintext. The drain resolves a batch's keys
+/// before it applies it for the subjects its protected events name; this event is not protected (see
+/// <see cref="ProtectedAccountOpened"/>), so it names none, and the first write of the model waits, bounded by
+/// <c>Whizbang:DataProtection:KeyFetchTimeout</c>, once for each key it is sealed under (counted by the leases'
+/// blocking-fetch seam). The documented limitation this locks: a model whose subject no protected event names waits on its
+/// subject's first write.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Workers/PerspectiveWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/DataProtection/ProtectedPayloadLeases.cs</code-under-test>
@@ -66,7 +70,7 @@ public class ProtectedDrainWorkerTests : EFCoreTestBase {
 
   [Test]
   [Timeout(180_000)]
-  public async Task TheLiveDrain_AppliesAProtectedEvent_SavesTheModelSealed_AndNeverWaitsForAKeyAsync(CancellationToken cancellationToken) {
+  public async Task TheLiveDrain_SavesTheModelSealed_AndWaitsOnceForEachKeyOfASubjectNoProtectedEventNamedAsync(CancellationToken cancellationToken) {
     await using var pipeline = await _composePipelineAsync();
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync(cancellationToken);
@@ -96,8 +100,9 @@ public class ProtectedDrainWorkerTests : EFCoreTestBase {
     await Assert.That(row).DoesNotContain(EMAIL).And.Contains("\"ct\"");
     await Assert.That(read!.Email).IsEqualTo(EMAIL);
     await Assert.That(read.Nickname).IsEqualTo("Dee");
-    await Assert.That(leases.BlockingFetches).IsEqualTo(0)
-      .Because("the drain resolves a batch's keys before it applies it, so no model it loads, applies or saves waits");
+    await Assert.That(leases.BlockingFetches).IsEqualTo(3)
+      .Because("no protected event named the subject, so the first save waits once per key: (PersonalData, Contact), "
+        + "(PersonalData) and (Financial); the lens read after it waits for none");
   }
 
   private async Task<Pipeline> _composePipelineAsync() {

@@ -174,9 +174,12 @@ are loaded by the startup step. The EF Core query compiler runs the guard and re
 `member == value`, `!=` and `Contains` on an indexed member become `jsonb_extract_path_text(data, 'Member', 'h') = @hash`
 with the hash a client-side parameter, served by a generated expression index; every other filter, sort, group or join
 over a sealed member is refused (`ProtectedDataException`, WHIZ152 at build time, WHIZ153 for unstorable members). The
-drain prefetches each batch's document keys before applying; an asynchronous lens query buffers its rows and prefetches
-their keys before materializing; a synchronous query waits, bounded by `Whizbang:DataProtection:KeyFetchTimeout`
-(documented limitation). A destroyed date or time reads as its own default (an optional one reads as its type's default
+drain prefetches each batch's document keys, for the subjects its protected events name, before applying; an asynchronous
+lens query buffers its rows and prefetches their keys before materializing; a synchronous query waits, bounded by
+`Whizbang:DataProtection:KeyFetchTimeout` (documented limitation), and so does the first save of a model whose subject no
+protected event names, once per key (documented limitation, locked by the live drain test; closing it means a prefetch
+ahead of every model serialization in the runner, a follow-up). Protected messages that unscoped hosts read stay out of
+shared test assemblies: the live drain test's event is therefore unprotected. A destroyed date or time reads as its own default (an optional one reads as its type's default
 through Entity Framework, documented and locked).
 
 Per-field projection storage (plaintext or ciphertext, service default), ciphertext through the Persistence

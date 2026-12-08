@@ -31,21 +31,25 @@ public sealed record ProtectedAccountModel {
   public string? Nickname { get; init; }
 
   /// <summary>Stored sealed whatever the default.</summary>
-  [Protected(DataClass.Financial, Storage = ProtectedStorage.Ciphertext)]
+  [Protected(DataClass.Financial, Storage = ProtectedStorage.Ciphertext, Indexed = true)]
   public int Score { get; init; }
 
   /// <summary>Not protected.</summary>
   public string Region { get; init; } = "";
 }
 
-/// <summary>Opens or restates an account: itself protected, so the event store holds no plaintext either.</summary>
+/// <summary>Opens or restates an account.</summary>
+/// <remarks>
+/// Not itself protected: every unscoped host in this shared test assembly reads the events its perspectives read, and a
+/// protected one would stop each of them from starting without a subject key store (the startup check is fail-closed;
+/// protected messages that hosts read live in Whizbang.Core.Unit.DataProtection.Tests for that reason).
+/// </remarks>
 public sealed record ProtectedAccountOpened : IEvent {
-  /// <summary>The account, and the subject.</summary>
-  [StreamId, DataSubjectId]
+  /// <summary>The account.</summary>
+  [StreamId]
   public required Guid AccountId { get; init; }
 
   /// <summary>The email.</summary>
-  [Protected(DataClass.PersonalData)]
   public string? Email { get; init; }
 
   /// <summary>When the account opened.</summary>
