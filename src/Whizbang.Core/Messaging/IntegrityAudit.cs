@@ -463,6 +463,16 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public IReadOnlyList<Guid>? OriginOwnEventIds { get; init; }
 
   /// <summary>
+  /// On a stream-level answer folded over the whole history, the settle cutoff the origin folded against: it left
+  /// out the events created at or after this instant, by its own clock at the moment it folded. The asker's fold leaves out
+  /// the events it received at or after the same instant instead of measuring the settle window again at the later moment
+  /// it compares, when it would count events the answer could not. Null on a windowed or table answer (their bounds are
+  /// positions or update times) and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  public DateTimeOffset? SettledBefore { get; init; }
+
+  /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its
   /// own over the types both name, and halts the pair on a mismatch. Null from a sender on a release that predates the
   /// field, which the receiver treats as a mismatch: it may count differently.

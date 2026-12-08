@@ -206,6 +206,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var shortened = false;
     var nothingSettledAbove = false;
     IReadOnlyList<Guid>? answeredStreams = null;
+    DateTimeOffset? settledBefore = null;
 
     if (message.Windowed && message.Level == ManifestLevel.Types && !message.Recheck
         && _sealTheConsumerHolds(message) is long consumerSeal) {
@@ -303,12 +304,16 @@ public sealed partial class IntegrityManifestRequestReceptor(
         // (the DIM default). The recompute distinguishes them — cheap when truly empty.
         recomputed = digests.Count == 0;
       }
-      if (recomputed) {
+      if (recomputed && message.Level == ManifestLevel.Types) {
         // Types-level answers roll up AT THE STORE — materializing one row per stream to answer a
         // types-level request has memory-killed origins with large stores.
-        digests = message.Level == ManifestLevel.Types
-          ? await coordinator.ComputeTypeDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false)
-          : await coordinator.ComputeStreamDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
+        digests = await coordinator.ComputeTypeDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
+      } else if (recomputed) {
+        // The settle cutoff travels with the answer, so the asker leaves out the same unsettled events however much later
+        // it compares.
+        var settled = await coordinator.ComputeStreamDigestsSettledAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
+        digests = settled.Digests;
+        settledBefore = settled.SettledBefore;
       }
       // #2008: only owned types are this origin's emissions; the rest of the local lane was received from its authors.
       digests = _ownedOnly(services, digests);
@@ -384,6 +389,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           ReceivedFromRequester = receivedFromRequester.Received,
           RequesterLaneDigests = receivedFromRequester.Lanes,
           OriginOwnEventIds = receivedFromRequester.Own,
+          SettledBefore = settledBefore,
           // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
           PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
             ? message.ResumeAfterStreamId ?? Guid.Empty
@@ -987,9 +993,15 @@ public sealed partial class IntegrityManifestReceptor(
       // Sweep manifests compare recompute-to-recompute — now bounded to the chunk's streams.
       // The whole-store recompute survives ONLY as the compat path for engines without the
       // bounded fold; it is the memory-killer on large lanes.
-      local = await coordinator.ComputeStreamDigestsForChunkAsync(
-          message.OriginServiceId, chunkStreams, sinceSequence: null, untilSequence: null, settle,
-          cancellationToken).ConfigureAwait(false)
+      // The answer's settle cutoff, when it carries one: the origin left out what was created after it, by its clock at
+      // the moment it folded, so measuring the settle window again now would count events the answer could not.
+      var chunk = message.SettledBefore is DateTimeOffset settledBefore
+        ? await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(
+            message.OriginServiceId, chunkStreams, settledBefore, cancellationToken).ConfigureAwait(false)
+        : await coordinator.ComputeStreamDigestsForChunkAsync(
+            message.OriginServiceId, chunkStreams, sinceSequence: null, untilSequence: null, settle,
+            cancellationToken).ConfigureAwait(false);
+      local = chunk
         ?? await coordinator.ComputeStreamDigestsAsync(message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     } else {
       // Table manifests keep table-to-table semantics (settle-skip rides UpdatedAt). Only the

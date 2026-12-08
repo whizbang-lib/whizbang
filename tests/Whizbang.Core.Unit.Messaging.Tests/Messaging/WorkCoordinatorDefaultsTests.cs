@@ -1208,6 +1208,30 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ComputeStreamDigestsSettledAsync_WithoutProviderSupport_FoldsAgainstTheHostsCutoffAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var before = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(60);
+
+    var settled = await coordinator.ComputeStreamDigestsSettledAsync(null, null, TimeSpan.FromMinutes(60));
+
+    await Assert.That(settled.SettledBefore).IsGreaterThanOrEqualTo(before)
+      .Because("the cutoff is the host's clock less the settle window, read at the fold");
+    await Assert.That(settled.Digests).IsEquivalentTo(await coordinator.ComputeStreamDigestsAsync(null, null, TimeSpan.FromMinutes(60)));
+  }
+
+  [Test]
+  public async Task ComputeStreamDigestsForChunkSettledBeforeAsync_WithoutProviderSupport_FoldsTheChunkAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var past = await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(Guid.NewGuid(), [Guid.NewGuid()], DateTimeOffset.UtcNow.AddHours(-1));
+    var future = await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(Guid.NewGuid(), [Guid.NewGuid()], DateTimeOffset.UtcNow.AddHours(1));
+
+    await Assert.That(past).IsEqualTo(await coordinator.ComputeStreamDigestsForChunkAsync(Guid.NewGuid(), [], null, null, TimeSpan.Zero))
+      .Because("an engine without the chunk fold answers as it always does");
+    await Assert.That(future).IsEqualTo(past).Because("a cutoff ahead of the host's clock settles everything, as a zero window does");
+  }
+
+  [Test]
   public async Task IntegrityOwnEventIdsAsync_WithoutProviderSupport_NamesNoneAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

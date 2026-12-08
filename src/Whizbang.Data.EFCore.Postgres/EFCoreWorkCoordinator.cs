@@ -4034,6 +4034,23 @@ public class EFCoreWorkCoordinator<TDbContext>(
     Guid originServiceId, IReadOnlyList<Guid> streamIds,
     long? sinceSequence, long? untilSequence, TimeSpan settleWindow,
     CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsForChunkAsync(originServiceId, streamIds, sinceSequence, untilSequence, settleWindow, settledBefore: null,
+      cancellationToken);
+
+  /// <inheritdoc />
+  public Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsForChunkAsync(originServiceId, streamIds, sinceSequence: null, untilSequence: null, TimeSpan.Zero,
+      settledBefore, cancellationToken);
+
+  // The chunk fold, leaving out events created at or after settledBefore when given, else after the settle window measured
+  // from this database's clock now.
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "The chunk fold's own inputs: the origin, the chunk's streams, the window's two bounds, the settle window or its cutoff, and cancellation.")]
+  private Task<IReadOnlyList<StreamDigest>?> _computeStreamDigestsForChunkAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds,
+    long? sinceSequence, long? untilSequence, TimeSpan settleWindow, DateTimeOffset? settledBefore,
+    CancellationToken cancellationToken) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // Bounded by the chunk: stream_id = ANY(named set). A NULL origin sequence never satisfies
       // a window comparison, so windowed folds naturally exclude unsequenced rows — matching the
@@ -4057,7 +4074,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND ((@p_until::bigint) IS NULL OR es.origin_commit_sequence < @p_until)
             AND {DigestRuleSql.EligibleEs}
             AND {DigestRuleSql.SlotCountsEs(schema)}
-            AND es.created_at < NOW() - @p_settle::interval
+            AND es.created_at < COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)
           UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = @p_origin AND d.stream_id = ANY(@p_streams::uuid[]) AND (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL", byType: false)}
         ) f
@@ -4075,6 +4092,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Value = (object?)untilSequence ?? DBNull.Value
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_settled_before", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
+        Value = (object?)settledBefore ?? DBNull.Value
+      });
 
       return (IReadOnlyList<StreamDigest>?)await _readStreamDigestsAsync(
         cmd, hasUpdatedAt: false, typeLevel: false, cancellationToken, hasIdLanes: true).ConfigureAwait(false);
@@ -6191,6 +6211,33 @@ public class EFCoreWorkCoordinator<TDbContext>(
     IReadOnlyList<string>? eventTypes,
     TimeSpan settleWindow,
     CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, settledBefore: null, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>The cutoff is this database's clock, read in its own statement immediately before the fold, less the settle
+  /// window; the fold then leaves out exactly the events created at or after it.</remarks>
+  public async Task<SettledStreamDigests> ComputeStreamDigestsSettledAsync(
+    Guid? originServiceId, IReadOnlyList<string>? eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    var settledBefore = await _databaseNowAsync(cancellationToken).ConfigureAwait(false) - settleWindow;
+    return new SettledStreamDigests(
+      await _computeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, settledBefore, cancellationToken).ConfigureAwait(false),
+      settledBefore);
+  }
+
+  private Task<DateTimeOffset> _databaseNowAsync(CancellationToken cancellationToken) =>
+    _withCoordinatorCommandAsync(async (cmd, _) => {
+      cmd.CommandText = "SELECT NOW()";
+      return new DateTimeOffset((DateTime)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!, TimeSpan.Zero);
+    }, cancellationToken);
+
+  // The whole-history stream recompute, leaving out events created at or after settledBefore when given, else after the
+  // settle window measured from this database's clock now.
+  private Task<IReadOnlyList<StreamDigest>> _computeStreamDigestsAsync(
+    Guid? originServiceId,
+    IReadOnlyList<string>? eventTypes,
+    TimeSpan settleWindow,
+    DateTimeOffset? settledBefore,
+    CancellationToken cancellationToken) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // Two-lane 64-bit XOR of hashtextextended(event_id, seed) — order-independent, self-inverse
       // (deleted rows simply stop contributing; no subtraction bookkeeping). Origin flavor
@@ -6216,7 +6263,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND ((@p_types::text[]) IS NULL OR {DigestRuleSql.DIGEST_TYPE_ES} IN (SELECT {BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION)}(t) FROM unnest(@p_types::text[]) AS t))
             AND {DigestRuleSql.EligibleEs}
             AND {DigestRuleSql.SlotCountsEs(schema)}
-            AND es.created_at < NOW() - @p_settle::interval
+            AND es.created_at < COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)
           UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = COALESCE(@p_origin::uuid, '00000000-0000-0000-0000-000000000000'::uuid)", byType: true)}
         ) f
@@ -6225,6 +6272,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         """;
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_settled_before", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
+        Value = (object?)settledBefore ?? DBNull.Value
+      });
 
       return await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: false, cancellationToken, hasIdLanes: true)
         .ConfigureAwait(false);

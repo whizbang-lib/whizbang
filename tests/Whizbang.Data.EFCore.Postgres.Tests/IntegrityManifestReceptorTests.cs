@@ -3637,6 +3637,15 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>The settle window each answered chunk fold was asked with, in order.</summary>
     public List<TimeSpan> ForChunkSettlesSeen { get; } = [];
 
+    /// <summary>The settle cutoff each whole-history chunk fold against an answer's cutoff was asked with, in order.</summary>
+    public List<DateTimeOffset> ForChunkCutoffsSeen { get; } = [];
+
+    public Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
+      Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) {
+      ForChunkCutoffsSeen.Add(settledBefore);
+      return Task.FromResult<IReadOnlyList<StreamDigest>?>([.. ReceivedDigests.Where(d => streamIds.Contains(d.StreamId))]);
+    }
+
     public async Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkAsync(
       Guid originServiceId, IReadOnlyList<Guid> streamIds,
       long? sinceSequence, long? untilSequence, TimeSpan settleWindow,

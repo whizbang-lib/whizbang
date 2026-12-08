@@ -260,6 +260,16 @@ public sealed record StreamDigest {
 public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? BelowSequence = null);
 
 /// <summary>
+/// A whole-history stream fold and the settle cutoff it was folded against: events created at or after
+/// <paramref name="SettledBefore"/> are not in <paramref name="Digests"/>. An origin's answer carries the cutoff
+/// (<see cref="IntegrityManifest.SettledBefore"/>), so the asker's fold leaves out the same events.
+/// </summary>
+/// <param name="Digests">The per-stream digests.</param>
+/// <param name="SettledBefore">The cutoff, read from the folding store's clock at the moment of the fold.</param>
+/// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+public sealed record SettledStreamDigests(IReadOnlyList<StreamDigest> Digests, DateTimeOffset SettledBefore);
+
+/// <summary>
 /// #2943: one of an origin's own events in a digest bucket (tenant, type, stream): an event it wrote, whether stored or
 /// archived. An asker that holds the bucket's events under that origin leaves these out when it proposes which of them
 /// the origin holds under the asker's lane.

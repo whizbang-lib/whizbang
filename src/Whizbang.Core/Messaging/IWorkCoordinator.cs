@@ -2965,6 +2965,48 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<Guid>>([]);
 
   /// <summary>
+  /// <see cref="ComputeStreamDigestsAsync"/>, folded against a settle cutoff read once, at the moment of the fold,
+  /// from this store's clock, and that cutoff with the result: an asker compares the answer against a fold that leaves out
+  /// exactly the events created after the same instant, however much later it compares. Default: the recompute, with the
+  /// cutoff read from the host's clock just before it.
+  /// </summary>
+  /// <param name="originServiceId">Null for this service's own lane; otherwise the origin whose received lane is folded.</param>
+  /// <param name="eventTypes">The types, or null for every type.</param>
+  /// <param name="settleWindow">Only events created before the fold's moment less this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The digests and the cutoff they were folded against.</returns>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleCutoffTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeStreamDigestsSettledAsync_WithoutProviderSupport_FoldsAgainstTheHostsCutoffAsync</tests>
+  async Task<SettledStreamDigests> ComputeStreamDigestsSettledAsync(
+    Guid? originServiceId, IReadOnlyList<string>? eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    var settledBefore = DateTimeOffset.UtcNow - settleWindow;
+    return new SettledStreamDigests(
+      await ComputeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, cancellationToken).ConfigureAwait(false), settledBefore);
+  }
+
+  /// <summary>
+  /// <see cref="ComputeStreamDigestsForChunkAsync"/> over the whole history of <paramref name="streamIds"/>, counting
+  /// only events created before <paramref name="settledBefore"/>, the cutoff the origin's answer was folded against, so both
+  /// sides leave out the same unsettled events. Null when unsupported. Default: the chunk fold with a settle window that
+  /// reaches back to the cutoff from the host's clock.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose received lane is compared.</param>
+  /// <param name="streamIds">The manifest chunk's stream set.</param>
+  /// <param name="settledBefore">The origin's settle cutoff.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fold, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleCutoffTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeStreamDigestsForChunkSettledBeforeAsync_WithoutProviderSupport_FoldsTheChunkAsync</tests>
+  Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) {
+    var since = DateTimeOffset.UtcNow - settledBefore;
+    return ComputeStreamDigestsForChunkAsync(originServiceId, streamIds, sinceSequence: null, untilSequence: null,
+      since > TimeSpan.Zero ? since : TimeSpan.Zero, cancellationToken);
+  }
+
+  /// <summary>
   /// #2943: the digest buckets this store keeps under <paramref name="requesterServiceId"/>'s lane (the events it holds as
   /// received from that service) for <paramref name="streamIds"/> and <paramref name="eventTypes"/> (null: every type), each
   /// holding something. A cut keeps its bucket, so this is exact for a stream archived here too, where no event is stored
