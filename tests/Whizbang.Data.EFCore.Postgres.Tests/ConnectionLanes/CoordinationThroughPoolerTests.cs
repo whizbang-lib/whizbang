@@ -45,12 +45,72 @@ public class CoordinationThroughPoolerTests : EFCoreTestBase {
 
   [Test]
   [Timeout(300_000)]
-  public async Task TheCoordinationStoresAndProbes_WorkThroughATransactionModePoolerAsync(CancellationToken cancellationToken) {
-    await using var pooler = await PgBouncerPooler.StartAsync(ConnectionString, ALIAS, cancellationToken);
+  public async Task TheCoordinationStoresAndProbes_WorkThroughATransactionModePoolerAsync(CancellationToken cancellationToken) =>
+    await _theStoresAndProbesWorkThroughAsync(PgBouncerPooler.IMAGE, PgBouncerPooler.LENIENT_IGNORED_PARAMETERS, schema: null,
+      cancellationToken);
+
+  /// <summary>
+  /// Hotfix: Azure Database for PostgreSQL's built-in PgBouncer runs in transaction mode, ignores only
+  /// <c>extra_float_digits</c> and tracks no <c>search_path</c> (a PgBouncer before 1.26), so it refuses a <c>search_path</c> startup parameter with
+  /// FATAL 08P01. A service in the <c>public</c> schema (the EF model's default schema, reported by the storage driver's
+  /// fallback) sends none, so its coordination stores and wake probes work through that pooler; sending
+  /// <c>search_path=public</c> crash-looped every pod at startup.
+  /// </summary>
+  [Test]
+  [Timeout(300_000)]
+  [Arguments("public")]
+  [Arguments(null)]
+  public async Task APublicSchemaService_WorksThroughAnAzureLikePooler_ThatRefusesSearchPathAsync(string? schema, CancellationToken cancellationToken) =>
+    await _theStoresAndProbesWorkThroughAsync(PgBouncerPooler.AZURE_IMAGE, PgBouncerPooler.AZURE_IGNORED_PARAMETERS, schema,
+      cancellationToken);
+
+  /// <summary>
+  /// Hotfix: a named schema still sends its <c>search_path</c>, and a pooler that refuses it fails the connection with an
+  /// error that names the remedy (<c>track_extra_parameters</c>, or <c>ignore_startup_parameters</c> with the role's
+  /// default <c>search_path</c>) rather than the bare 08P01, on the lane and on the connection string alike. The
+  /// failure still classifies as the database being unreachable, so the workers back off as before.
+  /// </summary>
+  [Test]
+  [Timeout(300_000)]
+  public async Task ANamedSchemaService_ThroughAPoolerThatRefusesSearchPath_FailsNamingTheRemedyAsync(CancellationToken cancellationToken) {
+    await using var pooler = await PgBouncerPooler.StartAsync(ConnectionString, ALIAS, cancellationToken,
+      ignoreStartupParameters: PgBouncerPooler.AZURE_IGNORED_PARAMETERS, image: PgBouncerPooler.AZURE_IMAGE);
+    var pooled = PgBouncerPooler.AliasedConnectionString(ConnectionString, pooler, ALIAS);
+    await using var provider = _host(new Pod(), pooled, schema: "named_svc");
+    var lane = provider.GetRequiredService<ICoordinationDataSource>();
+    var resolution = new NotificationConnectionStringResolver.Resolution(
+      PgSearchPath.Apply(pooled, "named_svc"), NotificationConnectionStringResolver.ResolutionSource.PooledKeyFallback);
+
+    var onTheLane = await _failureOfAsync(NotificationConnectionPlan.ForCoordination(lane, resolution), cancellationToken);
+    var onTheString = await _failureOfAsync(NotificationConnectionPlan.ForCoordination(null, resolution), cancellationToken);
+
+    foreach (var failure in new[] { onTheLane, onTheString }) {
+      await Assert.That(failure).IsTypeOf<NpgsqlException>();
+      await Assert.That(failure!.Message).Contains("track_extra_parameters").And.Contains("search_path");
+      await Assert.That(failure.InnerException).IsTypeOf<PostgresException>();
+      await Assert.That(((PostgresException)failure.InnerException!).SqlState).IsEqualTo("08P01");
+      await Assert.That(TransientDatabaseFailure.TryClassify(failure, out var transient) && transient.MeansDatabaseUnavailable).IsTrue()
+        .Because("the workers keep backing off on it as they did on the bare 08P01");
+    }
+  }
+
+  private static async Task<Exception?> _failureOfAsync(NotificationConnectionPlan plan, CancellationToken cancellationToken) {
+    try {
+      await using var connection = await plan.OpenAsync(cancellationToken);
+      return null;
+    } catch (NpgsqlException e) {
+      return e;
+    }
+  }
+
+  private async Task _theStoresAndProbesWorkThroughAsync(
+      string image, string ignoreStartupParameters, string? schema, CancellationToken cancellationToken) {
+    await using var pooler = await PgBouncerPooler.StartAsync(ConnectionString, ALIAS, cancellationToken,
+      ignoreStartupParameters: ignoreStartupParameters, image: image);
     var pooled = PgBouncerPooler.AliasedConnectionString(ConnectionString, pooler, ALIAS);
     var a = await _joinAsync(cancellationToken);
     var b = await _joinAsync(cancellationToken);
-    await using var provider = _host(a, pooled);
+    await using var provider = _host(a, pooled, schema);
     var lane = provider.GetRequiredService<ICoordinationDataSource>();
     var probeLane = provider.GetRequiredService<IProbeDataSource>();
 
@@ -135,8 +195,12 @@ public class CoordinationThroughPoolerTests : EFCoreTestBase {
     ];
   }
 
-  private ServiceProvider _host(Pod pod, string pooled) {
+  private ServiceProvider _host(Pod pod, string pooled, string? schema = null) {
     var services = new ServiceCollection();
+    // The storage driver's fallback reports the EF model's default schema: "public" for a single-schema service.
+    if (schema is not null) {
+      services.AddSingleton<INotificationConnectionStringFallback>(new SchemaFallback(schema));
+    }
     services.AddLogging();
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
       ["Whizbang:Database:ConnectionStringKey"] = "db",
@@ -183,6 +247,11 @@ public class CoordinationThroughPoolerTests : EFCoreTestBase {
 #pragma warning disable CS0067 // never raised: the probes only report to this fake
     public event Action<bool>? AvailabilityChanged;
 #pragma warning restore CS0067
+  }
+
+  private sealed class SchemaFallback(string schema) : INotificationConnectionStringFallback {
+    public string? GetConnectionString() => null;
+    public string? GetSearchPath() => schema;
   }
 
   private sealed class NoSink : ISignalSink {
