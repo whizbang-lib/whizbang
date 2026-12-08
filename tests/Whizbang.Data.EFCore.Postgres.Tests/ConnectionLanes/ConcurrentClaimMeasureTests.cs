@@ -66,19 +66,19 @@ public class ConcurrentClaimMeasureTests : EFCoreTestBase {
 
     var latencies = new List<double>[CLAIMERS];
     var failures = 0;
-    var clock = Stopwatch.StartNew();
+    var clock = Stopwatch.StartNew(); // review-checks:allow an explicit benchmark: it measures elapsed time and asserts nothing on it
     await Task.WhenAll(Enumerable.Range(0, CLAIMERS).Select(i => Task.Run(async () => {
       var instance = Guid.CreateVersion7();
       latencies[i] = new List<double>(CLAIMS_PER_CLAIMER);
       for (var n = 0; n < CLAIMS_PER_CLAIMER; n++) {
-        var started = Stopwatch.GetTimestamp();
+        var started = Stopwatch.GetTimestamp(); // review-checks:allow measures a claim's latency for the report
         try {
           await using var connection = await pool.OpenConnectionAsync(cancellationToken);
           await _claimAsync(connection, instance, cancellationToken);
         } catch (NpgsqlException) {
           Interlocked.Increment(ref failures);
         }
-        latencies[i].Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        latencies[i].Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds); // review-checks:allow measures a claim's latency for the report
       }
     }, cancellationToken)));
     clock.Stop();
