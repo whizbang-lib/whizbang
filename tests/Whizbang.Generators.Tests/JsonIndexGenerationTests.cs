@@ -797,7 +797,8 @@ public class JsonIndexGenerationTests {
           [property: StreamId, DataSubjectId] Guid MemberId,
           [property: Protected(DataClass.PersonalData, Indexed = true), JsonPropertyName("mail")] string? Email,
           [property: Protected(DataClass.PersonalData, Indexed = true, Storage = ProtectedStorage.Plaintext)] string? Handle,
-          [property: Protected(DataClass.PersonalData)] string? Name) : BaseMember;
+          [property: Protected(DataClass.PersonalData)] string? Name,
+          [Protected(DataClass.PersonalData, Indexed = true)] string? Alias) : BaseMember;
 
       public class MemberPerspective : IPerspectiveFor<MemberModel, Opened> {
         public MemberModel Apply(MemberModel currentData, Opened eventData) => currentData;
@@ -815,6 +816,8 @@ public class JsonIndexGenerationTests {
     await Assert.That(output).Contains("((jsonb_extract_path_text(data, 'mail', 'h')))", StringComparison.Ordinal);
     await Assert.That(output).Contains("((jsonb_extract_path_text(data, 'Phone', 'h')))", StringComparison.Ordinal)
       .Because("an indexed member a base model declares is indexed too");
+    await Assert.That(output).Contains("((jsonb_extract_path_text(data, 'Alias', 'h')))", StringComparison.Ordinal)
+      .Because("an attribute on a positional record's parameter counts");
     await Assert.That(output).DoesNotContain("'Handle', 'h'", StringComparison.Ordinal).Because("a plaintext member stores no hash");
     await Assert.That(output).DoesNotContain("'Name', 'h'", StringComparison.Ordinal).Because("a member not indexed stores no hash");
   }

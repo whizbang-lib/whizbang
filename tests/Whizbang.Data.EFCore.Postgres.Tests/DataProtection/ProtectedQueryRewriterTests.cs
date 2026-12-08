@@ -70,6 +70,19 @@ public class ProtectedQueryRewriterTests {
 #pragma warning restore WHIZ152
 
   [Test]
+  public async Task AConvertedMember_IsStillRecognized_AndAListOfAPlaintextMemberIsLeftAloneAsync() {
+    List<string> list = ["a"];
+    var converted = _text(_rewrite(_rows.Where(r => (object?)r.Data.Email == (object)"a")));
+    var plaintext = _rows.Where(r => list.Contains(r.Data.Nickname!));
+
+    await Assert.That(converted).Contains("Stored(");
+    await Assert.That(_text(_rewrite(plaintext))).IsEqualTo(_text(plaintext.Expression));
+#pragma warning disable WHIZ152 // the projected sealed value is compared: what the guard refuses
+    await Assert.That(() => _rewrite(_rows.Select(r => (object)r.Data.Score).Distinct())).Throws<ProtectedDataException>();
+#pragma warning restore WHIZ152
+  }
+
+  [Test]
   public async Task Projections_PlaintextMembers_AndOperatorsThatCompareNothing_PassAsTheyAreAsync() {
     var projected = _rows.Select(r => r.Data.Email).Take(3).Skip(1);
     var plaintext = _rows.Where(r => r.Data.Nickname == "Ada").OrderBy(r => r.Data.Region);

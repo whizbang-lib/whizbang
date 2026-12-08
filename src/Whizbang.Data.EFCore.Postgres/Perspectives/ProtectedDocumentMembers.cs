@@ -74,7 +74,7 @@ public static class ProtectedDocumentMembers {
   private static Type? _readerFor(IReadOnlyProperty property) =>
     CanonicalTemporalConvention.KindOf(property.ClrType) is { } kind
       ? ProtectedJsonValueReaderWriter.TypeFor(kind)
-      : ProtectedJsonValueReaderWriter.TypeFor(property.GetValueConverter()?.ProviderClrType ?? property.ClrType);
+      : ProtectedJsonValueReaderWriter.TypeFor(property.ClrType);
 
   private static void _apply(IMutableComplexType document) {
     foreach (var name in ProtectedTypes.MembersOf(document.ClrType).Select(static member => member.Name)) {
@@ -98,7 +98,7 @@ public static class ProtectedDocumentMembers {
   /// <param name="context">The lens's context.</param>
   internal static void UseKeysOf(DbContext context) {
     // A context with no application services, or services that register no leases, leaves the flow's keys as they are.
-    if (context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider is { } services
+    if (context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.ApplicationServiceProvider is { } services
         && services.GetService(typeof(ProtectedPayloadLeases)) is ProtectedPayloadLeases leases) {
       ProtectedDocuments.Use(leases);
     }

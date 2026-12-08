@@ -34,10 +34,11 @@ public sealed class ProtectedIndexTranslator(ISqlExpressionFactory sqlExpression
     if (!method.Equals(_stored)) {
       return null;
     }
+    // The rewrite boxes the member (Stored takes an object); a reference-typed member named directly arrives unboxed.
     var member = arguments[0] is SqlUnaryExpression { OperatorType: System.Linq.Expressions.ExpressionType.Convert } convert
       ? convert.Operand
       : arguments[0];
-    if (member is not JsonScalarExpression { Json: var document } scalar || !scalar.Path.All(static s => s.PropertyName is not null)) {
+    if (member is not JsonScalarExpression { Json: var document } scalar) {
       throw new InvalidOperationException(
         "A hashed lookup reads the hash a perspective document member stores; only a member of the document has one.");
     }

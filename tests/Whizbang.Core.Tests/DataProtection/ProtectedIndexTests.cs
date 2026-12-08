@@ -136,7 +136,7 @@ public class ProtectedIndexTests {
     await leases.LoadIndexKeysAsync([_contact]);
     var subject = Guid.CreateVersion7();
 
-    await leases.PrefetchDocumentKeysAsync([subject, subject]);
+    await leases.PrefetchDocumentKeysAsync([new Member(subject, "a", "1"), new Member(subject, "b", "2"), "not protected", null]);
     var asked = store.GetManyCalls + store.GetOrCreateManyCalls;
     await _inFlowAsync(leases, () => JsonSerializer.Serialize(new Member(subject, "ada@example.com", "1"), _options));
 
@@ -151,8 +151,9 @@ public class ProtectedIndexTests {
     var keyless = new ProtectedPayloadLeases(null, new AesGcmFieldCipher());
 
     await leases.PrefetchDocumentKeysAsync([]);
+    await leases.PrefetchDocumentKeysAsync(["nothing protected"]);
     await leases.PrefetchStoredKeysAsync([]);
-    await keyless.PrefetchDocumentKeysAsync([Guid.CreateVersion7()]);
+    await keyless.PrefetchDocumentKeysAsync([new Member(Guid.CreateVersion7(), "a", "1")]);
     await keyless.PrefetchStoredKeysAsync([new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health)]);
 
     await Assert.That(store.GetManyCalls + store.GetOrCreateManyCalls).IsEqualTo(0);
@@ -223,6 +224,17 @@ public class ProtectedIndexTests {
     await Assert.That(ProtectedTypes.MemberOf(typeof(Member), "Email")).IsEqualTo(_email);
     await Assert.That(ProtectedTypes.MemberOf(typeof(Member), "MemberId")).IsNull();
     await Assert.That(ProtectedTypes.MemberOf(typeof(string), "Length")).IsNull();
+  }
+
+  [Test]
+  public async Task NoConfiguration_ReadsTheDefaults_AndTheDocumentConverterRefusesNullsAsync() {
+    var defaults = DataProtectionOptions.Read(null);
+    var info = (JsonTypeInfo<string?>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string));
+
+    await Assert.That(defaults.DefaultProjectionStorage).IsEqualTo(ProtectedStorage.Ciphertext);
+    await Assert.That(defaults.KeyFetchTimeout).IsEqualTo(TimeSpan.FromSeconds(10));
+    await Assert.That(() => new ProtectedDocumentFieldConverter<string?>(null!, info)).Throws<ArgumentNullException>();
+    await Assert.That(() => new ProtectedDocumentFieldConverter<string?>(_email, null!)).Throws<ArgumentNullException>();
   }
 
   /// <summary>A key store whose reads answer only when told to.</summary>

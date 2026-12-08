@@ -3,8 +3,8 @@
 
 using System.Collections;
 using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -52,12 +52,13 @@ public sealed class ProtectedReadInterceptor : DbCommandInterceptor {
     return buffered;
   }
 
-  // Whether the statement reads the table of a perspective model with protected members.
+  // Whether the statement reads the table, or the view a row with a shared vector field is mapped to, of a perspective
+  // model with protected members.
   private static bool _readsAProtectedModel(DbContext context, string commandText) {
     var tables = _protectedTables.GetValue(context.Model, static model => [..
       model.GetEntityTypes()
-        .Where(static e => e.FindComplexProperty(nameof(PerspectiveRow<object>.Data)) is { } data && ProtectedTypes.IsDocument(data.ClrType))
-        .Select(static e => e.GetTableName())
+        .Where(static e => e.FindComplexProperty(nameof(PerspectiveRow<>.Data)) is { } data && ProtectedTypes.IsDocument(data.ClrType))
+        .SelectMany(static e => new[] { PerspectiveRowTables.TableOf(e), e.GetViewName() })
         .OfType<string>()]);
     return Array.Exists(tables, table => commandText.Contains(table, StringComparison.Ordinal));
   }

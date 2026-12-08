@@ -2079,9 +2079,7 @@ public partial class PerspectiveWorker(
     var typedEvents = _deserializeDrainRows(eventStore, rowsToParse, eventTypes, rowErrors);
     // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
     // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
-    await leases.PrefetchDocumentKeysAsync(
-      typedEvents.SelectMany(static e => Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(e.Payload) ?? []), cancellationToken)
-      .ConfigureAwait(false);
+    await leases.PrefetchDocumentKeysAsync(typedEvents.Select(static e => (object?)e.Payload), cancellationToken).ConfigureAwait(false);
     await _failUnreadableDrainRowsAsync(
       rowsToParse, typedEvents, eventTypes, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);

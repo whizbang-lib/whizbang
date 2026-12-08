@@ -175,13 +175,13 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : 
     }
 
     protected override Expression VisitMethodCall(MethodCallExpression node) {
-      // values.Contains(member), as Enumerable.Contains(values, member) or a collection's own Contains(member).
-      var (values, item) = node switch {
-        { Method.Name: "Contains", Object: null, Arguments.Count: 2 } => (node.Arguments[0], node.Arguments[1]),
-        { Method.Name: "Contains", Object: { } list, Arguments.Count: 1 } when list.Type != typeof(string) => (list, node.Arguments[0]),
-        _ => (null, null),
-      };
-      if (values is not null && _indexed(item!) is { } member && _isClientValue(values)) {
+      // values.Contains(member), as Enumerable.Contains(values, member) or a collection's own Contains(member); a string's
+      // own Contains is a pattern, never a lookup.
+      if (node.Method.Name != nameof(Enumerable.Contains)) {
+        return base.VisitMethodCall(node);
+      }
+      var (values, item) = node.Object is null ? (node.Arguments[0], node.Arguments[1]) : (node.Object, node.Arguments[0]);
+      if (values.Type != typeof(string) && _indexed(item) is { } member && _isClientValue(values)) {
         return Expression.Call(_contains,
           Expression.Call(_hashAll, Expression.Constant(member.Member.DataClass), Expression.Constant(member.Member.Purpose, typeof(string)),
             Expression.Convert(_enumerable(values), typeof(IEnumerable)), Expression.Constant(member.Access.Type, typeof(Type))),

@@ -13,6 +13,7 @@ using TUnit.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Lenses;
+using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.DataProtection;
@@ -150,5 +151,14 @@ public class ProtectedDocumentMembersTests {
     await Assert.That(named.afterNone).IsNull();
     await Assert.That(named.afterEmpty).IsNull();
     await Assert.That(named.afterKeyed).IsSameReferenceAs(leases);
+  }
+
+  [Test]
+  public async Task EveryDateAndTimeKind_IsReadAsItsOwnTypeAsync() {
+    await Assert.That(ProtectedJsonValueReaderWriter.TypeFor(StoredTemporalKind.Instant)).IsEqualTo(typeof(ProtectedJsonValueReaderWriter<DateTime>));
+    await Assert.That(ProtectedJsonValueReaderWriter.TypeFor(StoredTemporalKind.OffsetInstant)).IsEqualTo(typeof(ProtectedJsonValueReaderWriter<DateTimeOffset>));
+    await Assert.That(ProtectedJsonValueReaderWriter.TypeFor(StoredTemporalKind.Day)).IsEqualTo(typeof(ProtectedJsonValueReaderWriter<DateOnly>));
+    await Assert.That(ProtectedJsonValueReaderWriter.TypeFor(StoredTemporalKind.TimeOfDay)).IsEqualTo(typeof(ProtectedJsonValueReaderWriter<TimeOnly>));
+    await Assert.That(ProtectedJsonValueReaderWriter.TypeFor(StoredTemporalKind.Duration)).IsEqualTo(typeof(ProtectedJsonValueReaderWriter<TimeSpan>));
   }
 }

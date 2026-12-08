@@ -227,21 +227,24 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   }
 
   /// <summary>
-  /// Resolves, creating where needed, the keys every protected perspective model member of <paramref name="subjects"/> may be
+  /// Resolves, creating where needed, the keys every protected perspective model member of the subjects <paramref name="payloads"/> name may be
   /// sealed under, in one call, and leaves them cached: what the perspective drain does before it applies a batch, so no
-  /// model it loads, applies, snapshots or saves waits for the key store.
+  /// model of those subjects that it loads, applies, snapshots or saves waits for the key store. Only a protected payload
+  /// names its subjects; a model whose subject no protected event names waits, bounded by <see cref="KeyFetchTimeout"/>, on
+  /// its first save.
   /// </summary>
-  /// <param name="subjects">The subjects the batch's events name.</param>
+  /// <param name="payloads">The batch's event payloads; the subjects each protected one names are the batch's subjects.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the keys are cached.</returns>
   /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
-  public async ValueTask PrefetchDocumentKeysAsync(IEnumerable<Guid> subjects, CancellationToken cancellationToken = default) {
-    ArgumentNullException.ThrowIfNull(subjects);
+  public async ValueTask PrefetchDocumentKeysAsync(IEnumerable<object?> payloads, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(payloads);
     var slices = ProtectedTypes.DocumentSlices();
     if (_cache is null || slices.Count == 0) {
       return;
     }
-    SubjectKeyRef[] refs = [.. subjects.Distinct().SelectMany(subject => slices.Select(s => new SubjectKeyRef(subject, s.DataClass, s.Purpose)))];
+    SubjectKeyRef[] refs = [.. payloads.SelectMany(static p => ProtectedTypes.SubjectIdsOf(p) ?? []).Distinct()
+      .SelectMany(subject => slices.Select(s => new SubjectKeyRef(subject, s.DataClass, s.Purpose)))];
     if (refs.Length == 0) {
       return;
     }

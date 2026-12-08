@@ -608,7 +608,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         KeptObjects: KeepSchemaObjectDiscovery.From(modelType as INamedTypeSymbol),
         IsRecursive: MappedPathDiscovery.IsRecursive(modelType as INamedTypeSymbol),
         StreamIdPropertyName: _guidStreamIdProperty(modelType),
-        ProtectedHashIndexes: _protectedHashIndexes(modelType as INamedTypeSymbol));
+        ProtectedHashIndexes: _protectedHashIndexes(modelType));
   }
 
   /// <summary>
@@ -3438,12 +3438,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// The JSON names of the model's protected members that ask for a hashed lookup (<c>Indexed = true</c>) and are not
   /// declared plaintext: the members whose rows store a hash to index (#2918).
   /// </summary>
-  private static ImmutableArray<string> _protectedHashIndexes(INamedTypeSymbol? modelType) {
-    if (modelType is null) {
-      return [];
-    }
+  private static ImmutableArray<string> _protectedHashIndexes(ITypeSymbol modelType) {
     var builder = ImmutableArray.CreateBuilder<string>();
-    for (var level = modelType; level is not null; level = level.BaseType) {
+    for (var level = modelType as INamedTypeSymbol; level is not null; level = level.BaseType) {
       foreach (var property in level.GetMembers().OfType<IPropertySymbol>()) {
         var attribute = _attributeOf(level, property, PROTECTED_ATTRIBUTE);
         if (attribute is null
