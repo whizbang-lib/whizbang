@@ -46,6 +46,19 @@
 --              lapse, it keeps its attempts and its marker, which is not overwritten with LeaseExpired. It has not run; its
 --              wait is the store's to end. In the UPDATE the claim already makes.
 --
+--              And (C7, option A, the owner's rulings of 2026-12-08) the inbox acquisition's window reads only the claimer's
+--              own intake and the rows of no recorded owner, never another owner's: in map mode a peer's older backlog in its
+--              own partitions filled the window and hid the claimer's due row, which no other instance may take
+--              (MapModeStarvationSqlTests). 1141 records each new row's intake owner (the owner of its partition when it was
+--              stored, rewritten by a flip, re-stamped by the maintainer after one). The three arrival lanes (standard,
+--              background and idle events) each read two ranges, intake_owner = the claimer (map mode only) and
+--              intake_owner IS NULL, each bounded by the window, through the owner-led replacements of their arrival indexes
+--              (built after the migrations); the interactive and command lanes already read their whole class every call (a
+--              priority range, the pending commands) and take the intake owner as a filter. NULL is legacy mode, an older
+--              writer, a row without a partition, a renumbered row: read by every claimer, as before. Ownership is still
+--              decided through wh_i_own on what the window reads (a row whose recorded owner is stale is the maintainer's to
+--              re-stamp).
+--
 --              Cost: four index probes of a 10,000-row table per acquisition instead of reading all of it, and two key reads
 --              of wh_settings for the sweep's mark; no write added. A peer that joins is seen on the next claim (the flag is
 --              read on every call).
@@ -53,7 +66,8 @@
 -- Reversal: reversible (the down file restores 897's, 740's and 923's acquisitions verbatim, then drops the helper and
 --           the index)
 -- Dependencies: 565 (wh_partition_ownership), 566 (idx_partition_ownership_active_owner, wh_partitions_i_own), 571
---               (handing_over), 610 (the publish), 740, 897, 923 (the acquisitions' last words), 1140
+--               (handing_over), 610 (the publish), 740, 897, 923 (the acquisitions' last words), 1141 (wh_inbox_state.intake_owner, read
+--               at run time), 1140
 --               (wh_lapsed_lease_sweep_is_fresh, read at run time: a later number, resolved when the claim runs)
 -- Objects: idx_partition_ownership_not_active, _wh_i_own_every_partition, claim_orphaned_outbox, claim_orphaned_inbox,
 --          claim_orphaned_perspective_events
@@ -590,6 +604,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_inbox');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionMapClaimSqlTests.cs:ClaimWork_Inbox_WithAMap_TakesThePartitionsTheMapGivesIt_NotItsResidueAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SoleOwnerClaimSqlTests.cs</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDrainStoresSqlTests.cs:AHeldBackRow_AcquiredAgain_IsNotChargedAndKeepsItsMarkerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:APeerBacklogOlderThanTheWindow_DoesNotHideTheClaimersDueRowAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_inbox(
   p_instance_id UUID,
   p_instance_rank INTEGER,
@@ -770,6 +785,8 @@ BEGIN
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       -- 1121 (#2958, C7): the claimer's own intake and the rows of no recorded owner; never another owner's.
+       AND (i.intake_owner IS NULL OR (v_map AND i.intake_owner = p_instance_id))
        AND i.priority <= 99
        AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
      ORDER BY i.received_at, i.message_id
@@ -777,7 +794,9 @@ BEGIN
     UNION ALL
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
+     -- 1121 (#2958, C7): the claimer's own intake, the first range of the lane's owner-led index (map mode only).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       AND v_map AND i.intake_owner = p_instance_id
        AND i.is_event = TRUE
        AND i.priority >= 99 + 1
        AND i.priority <= 199
@@ -787,7 +806,36 @@ BEGIN
     UNION ALL
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
+     -- 1121 (#2958, C7): the rows of no recorded owner (legacy mode, an older writer, no partition, renumbered).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       AND i.intake_owner IS NULL
+       AND i.is_event = TRUE
+       AND i.priority >= 99 + 1
+       AND i.priority <= 199
+       AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
+     ORDER BY i.received_at, i.message_id
+     LIMIT (SELECT claim_window FROM params))
+    UNION ALL
+    (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
+     FROM __SCHEMA__.wh_inbox_state i
+     -- 1121 (#2958, C7): the claimer's own intake, the first range of the lane's owner-led index (map mode only).
+     WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       AND v_map AND i.intake_owner = p_instance_id
+       AND i.is_event = TRUE
+       -- 167: bounded above, so the background lane stops at 399 and idle rows are not acquired
+       -- as background. The literal matches the lane index's own literal, which is what lets the
+       -- planner prove the index applies.
+       AND i.priority > 199
+       AND i.priority <= 399
+       AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
+     ORDER BY i.received_at, i.message_id
+     LIMIT (SELECT claim_window FROM params))
+    UNION ALL
+    (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
+     FROM __SCHEMA__.wh_inbox_state i
+     -- 1121 (#2958, C7): the rows of no recorded owner (legacy mode, an older writer, no partition, renumbered).
+     WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       AND i.intake_owner IS NULL
        AND i.is_event = TRUE
        -- 167: bounded above, so the background lane stops at 399 and idle rows are not acquired
        -- as background. The literal matches the lane index's own literal, which is what lets the
@@ -808,7 +856,33 @@ BEGIN
     -- unreachable before 150.
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
+     -- 1121 (#2958, C7): the claimer's own intake, the first range of the lane's owner-led index (map mode only).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       AND v_map AND i.intake_owner = p_instance_id
+       AND i.is_event = TRUE
+       AND i.priority > 399
+       AND (p_idle_max_rows IS NULL OR p_idle_max_rows > 0)
+       AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
+     ORDER BY i.received_at, i.message_id
+     -- Bounded by the slice when there is one, by the ordinary window when the band is admitted
+     -- at full width. This is where "a trickle is bounded by its slice" is actually enforced.
+     LIMIT LEAST(
+       (SELECT claim_window FROM params),
+       COALESCE(p_idle_max_rows, (SELECT claim_window FROM params))))
+    UNION ALL
+    -- 167: the idle band. Acquired only when the caller says the band is admitted this poll --
+    -- settled, past the trickle age, or past the forced-drain floor. The guard is a parameter and
+    -- not a time test here because admission is decided once per poll in claim_work; deciding it
+    -- again per branch would let the two disagree.
+    --
+    -- The bound is a literal so it matches the idle lane's own literal predicate. A computed or
+    -- joined bound cannot be proved against a partial index, which is how the band lanes came to be
+    -- unreachable before 150.
+    (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
+     FROM __SCHEMA__.wh_inbox_state i
+     -- 1121 (#2958, C7): the rows of no recorded owner (legacy mode, an older writer, no partition, renumbered).
+     WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       AND i.intake_owner IS NULL
        AND i.is_event = TRUE
        AND i.priority > 399
        AND (p_idle_max_rows IS NULL OR p_idle_max_rows > 0)
@@ -823,6 +897,8 @@ BEGIN
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
+       -- 1121 (#2958, C7): the claimer's own intake and the rows of no recorded owner; never another owner's.
+       AND (i.intake_owner IS NULL OR (v_map AND i.intake_owner = p_instance_id))
        AND i.is_event = FALSE
        AND i.priority > 99
        AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
@@ -1428,6 +1504,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_inbox(UUID, INTEGER, INTEGER, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, TIMESTAMPTZ, INTEGER, BOOLEAN, INTEGER, BOOLEAN, SMALLINT[], SMALLINT) IS
+  '1121 (#2958, C7): the window reads the claimer''s own intake (intake_owner, map mode) and rows of no recorded owner, never another owner''s. '
   '1121 (#2958, D5): a row held back for its head or predecessor (failure_reason 30 or 32, unstored) is acquired without an attempt and keeps its marker. '
   '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
   'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
