@@ -96,7 +96,7 @@ public class LaneSplitProofSqlTests : EFCoreTestBase {
 
     await Assert.That(own.Select(o => o.EventId)).IsEquivalentTo([stored, archived, indexed])
       .Because("stored with no origin, archived with no origin, or recorded in the object-store position index");
-    await Assert.That(own.All(o => o.StreamId == stream && o.TenantScope == "" && o.EventType == type)).IsTrue();
+    await Assert.That(own.All(o => o.StreamId == stream && o.TenantScope.Length == 0 && o.EventType == type)).IsTrue();
     await Assert.That(none).IsEmpty();
   }
 

@@ -105,6 +105,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string JSON_TRUE = "true";
   private const string JSON_FALSE = "false";
 
+  // A SQL predicate every row satisfies, and one no row satisfies.
+  private const string SQL_EVERY_ROW = "true";
+  private const string SQL_NO_ROW = "false";
+
   // Slice 5 of zero-idle-polling — opportunistic heartbeat update inside
   // CompleteOutboxPublishedAsync skips when the freshness guard says the row
   // was UPDATEd within this many seconds. Same value as the SQL-side guard
@@ -3887,8 +3891,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         "('integrity_cut_waits_for_consumers', @p_consumers, 'boolean', 'A cut of local history also waits for every consumer''s reported seal (Whizbang:StreamIntegrity:Sealing:CutWaitsForConsumers).') " +
         "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value " +
         $"WHERE {settings}.setting_value IS DISTINCT FROM EXCLUDED.setting_value";
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", waitForSeal ? "true" : "false"));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_consumers", waitForConsumers ? "true" : "false"));
+      // The boolean settings' stored text: the same lower-case spellings as JSON.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", waitForSeal ? JSON_TRUE : JSON_FALSE));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_consumers", waitForConsumers ? JSON_TRUE : JSON_FALSE));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
 
@@ -4143,9 +4148,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
       where = windowed
         ? "es.origin_commit_sequence IS NOT NULL AND ((@p_since::bigint) IS NULL OR es.origin_commit_sequence >= @p_since) "
           + "AND ((@p_until::bigint) IS NULL OR es.origin_commit_sequence < @p_until)"
-        : "true";
+        : SQL_EVERY_ROW;
     } else {
-      where = windowed ? "es.origin_commit_sequence IS NULL" : "false";
+      where = windowed ? "es.origin_commit_sequence IS NULL" : SQL_NO_ROW;
     }
 #pragma warning disable S2077 // Built from the validated schema and constant rule fragments; every value is bound.
     cmd.CommandText = $"""
