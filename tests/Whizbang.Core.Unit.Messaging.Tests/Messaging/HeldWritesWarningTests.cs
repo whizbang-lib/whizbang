@@ -8,6 +8,7 @@ using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -140,6 +141,39 @@ public class HeldWritesWarningTests {
   }
 
   [Test]
+  public async Task InvokeAsync_ThresholdConfigured_WarnsPastItAsync() {
+    var time = new FakeTimeProvider();
+    var logs = new List<(LogLevel Level, string Message)>();
+    var registry = new StageRegistry().Add(STAGE, _holding(RECEPTOR, time, TimeSpan.FromSeconds(2), writes: 1));
+    await using var provider = _provider(time, logs,
+      options => options.Guardrails.HeldWritesWarningThreshold = TimeSpan.FromSeconds(1));
+
+    await new ReceptorInvoker(registry, provider).InvokeAsync(_envelope(), STAGE);
+
+    var warnings = logs.Where(l => l.Level == LogLevel.Warning).ToList();
+    await Assert.That(warnings).Count().IsEqualTo(1);
+    await Assert.That(warnings[0].Message).Contains("past the 1.0 s warning threshold");
+  }
+
+  [Test]
+  public async Task InvokeAsync_ThresholdZero_TurnsTheWarningOffButStillRecordsTheHoldAsync() {
+    using var meters = new TestMeterFactory();
+    var metrics = new DispatcherMetrics(new WhizbangMetrics(meters));
+    using var listener = new MetricAssertionHelper(meters.CreatedMeters[0]);
+    var time = new FakeTimeProvider();
+    var logs = new List<(LogLevel Level, string Message)>();
+    var registry = new StageRegistry().Add(STAGE, _holding(RECEPTOR, time, TimeSpan.FromHours(1), writes: 1));
+    await using var provider = _provider(time, logs, options => options.Guardrails.HeldWritesWarningThreshold = TimeSpan.Zero,
+      services => services.AddSingleton(metrics));
+
+    await new ReceptorInvoker(registry, provider).InvokeAsync(_envelope(), STAGE);
+
+    await Assert.That(logs.Where(l => l.Level == LogLevel.Warning)).IsEmpty();
+    await Assert.That(listener.GetByName(HOLD_DURATION)).Count().IsEqualTo(1);
+    await Assert.That(listener.GetByName(LONG_HOLDS).Where(m => m.Value > 0)).IsEmpty();
+  }
+
+  [Test]
   public async Task InvokeAsync_HoldReleased_RecordsTheHoldAndCountsALongOneAsync() {
     using var meters = new TestMeterFactory();
     var metrics = new DispatcherMetrics(new WhizbangMetrics(meters));
@@ -169,12 +203,18 @@ public class HeldWritesWarningTests {
   // Helpers
   // ========================================
 
-  private static ServiceProvider _provider(FakeTimeProvider time, List<(LogLevel Level, string Message)> logs) =>
-    new ServiceCollection()
+  private static ServiceProvider _provider(FakeTimeProvider time, List<(LogLevel Level, string Message)> logs,
+      Action<WhizbangOptions>? configure = null, Action<IServiceCollection>? register = null) {
+    var services = new ServiceCollection()
       .AddSingleton<TimeProvider>(time)
       .AddSingleton<IWorkCoordinatorStrategy>(new RecordingStrategy())
-      .AddLogging(builder => builder.AddProvider(new ListLoggerProvider(logs)))
-      .BuildServiceProvider();
+      .AddLogging(builder => builder.AddProvider(new ListLoggerProvider(logs)));
+    if (configure is not null) {
+      services.Configure(configure);
+    }
+    register?.Invoke(services);
+    return services.BuildServiceProvider();
+  }
 
   /// <summary>A receptor whose body queues <paramref name="writes"/> outbox writes, then works for <paramref name="works"/>.</summary>
   private static ReceptorInfo _holding(string id, FakeTimeProvider time, TimeSpan works, int writes) =>
