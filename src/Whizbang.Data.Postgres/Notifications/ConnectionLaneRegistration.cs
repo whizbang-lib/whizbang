@@ -244,11 +244,13 @@ internal static class ConnectionLaneRegistration {
       .FirstOrDefault(value => !string.IsNullOrEmpty(value) && ConnectionStringCredentialMarkerSummary.Summarize(value).HasSecret);
 
   // The resolved search path (explicit option, else the registered fallback's schema), unless the string carries one.
+  // Only a named schema is sent: public is the server's default, and a transaction-mode pooler that does not track
+  // search_path (Azure's built-in PgBouncer) refuses it as a startup parameter with FATAL 08P01 (#2947).
   private static void _applySearchPath(NpgsqlDataSourceBuilder builder, WhizbangNotificationOptions options, IServiceProvider sp) {
     var searchPath = !string.IsNullOrWhiteSpace(options.SearchPath)
       ? options.SearchPath
       : sp.GetService<INotificationConnectionStringFallback>()?.GetSearchPath();
-    if (!string.IsNullOrWhiteSpace(searchPath) && string.IsNullOrWhiteSpace(builder.ConnectionStringBuilder.SearchPath)) {
+    if (PgSearchPath.NeedsStartupParameter(searchPath) && string.IsNullOrWhiteSpace(builder.ConnectionStringBuilder.SearchPath)) {
       builder.ConnectionStringBuilder.SearchPath = searchPath;
     }
   }

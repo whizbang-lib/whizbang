@@ -94,9 +94,18 @@ public sealed class NotificationConnectionPlan {
 
   /// <summary>
   /// Opens a connection via the preferred path. Throws
-  /// <see cref="InvalidOperationException"/> when <see cref="IsAvailable"/> is false.
+  /// <see cref="InvalidOperationException"/> when <see cref="IsAvailable"/> is false. A pooler's refusal of a startup
+  /// parameter (08P01, #2947) is rethrown with its remedy named, the refusal kept as the cause.
   /// </summary>
   public async ValueTask<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken = default) {
+    try {
+      return await _openAsync(cancellationToken).ConfigureAwait(false);
+    } catch (PostgresException ex) when (PoolerStartupParameterRejection.Matches(ex)) {
+      throw PoolerStartupParameterRejection.Explain(ex);
+    }
+  }
+
+  private async ValueTask<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
     if (DataSource is not null) {
       return await DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     }
