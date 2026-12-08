@@ -117,6 +117,7 @@ Whizbang:Database:ListenReconnectBackoffMultiplier
 Whizbang:Database:ListenReconnectInitialDelay
 Whizbang:Database:ListenReconnectMaxDelay
 Whizbang:Database:PartitionAssigner:AssignmentLease
+Whizbang:Database:PartitionAssigner:HandoverBackstop
 Whizbang:Database:PartitionAssigner:HandoverDeadline
 Whizbang:Database:PartitionAssigner:OwnershipByMap
 Whizbang:Database:PartitionAssigner:RepublishInterval

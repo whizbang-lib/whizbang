@@ -423,18 +423,24 @@ public static class WorkerPipelineExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IPartitionHandoverParticipant, PerspectiveWorker>(sp => sp.GetRequiredService<PerspectiveWorker>()));
     // The participants are resolved on the first pass that hands a partition over, not when the worker is built: a
     // host that never owns by map never builds the perspective worker on its account.
-    services.TryAddSingleton(sp => new PartitionHandoverWorker(
-      sp.GetRequiredService<IServiceScopeFactory>(),
-      sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
-      sp.GetRequiredService<Whizbang.Core.Messaging.PartitionTenures>(),
-      _handoverParticipants(sp),
-      sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PartitionHandoverWorker>>(),
-      new PartitionHandoverWorkerSettings {
-        Landed = sp.GetService<IQueuedWritesLandedSignal>(),
-        Stages = sp.GetService<Whizbang.Core.Startup.IStartupStageGate>(),
-        Time = sp.GetService<TimeProvider>(),
-        LeaveBudget = sp.GetService<Microsoft.Extensions.Options.IOptions<PartitionAssignerOptions>>()?.Value.HandoverDeadline,
-      }));
+    // #2925: it asks when the assigner publishes, on the host's signal bus, and otherwise only on the backstop.
+    services.TryAddSingleton(sp => {
+      var assigner = sp.GetService<Microsoft.Extensions.Options.IOptions<PartitionAssignerOptions>>()?.Value;
+      return new PartitionHandoverWorker(
+        sp.GetRequiredService<IServiceScopeFactory>(),
+        sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
+        sp.GetRequiredService<Whizbang.Core.Messaging.PartitionTenures>(),
+        _handoverParticipants(sp),
+        sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PartitionHandoverWorker>>(),
+        new PartitionHandoverWorkerSettings {
+          Landed = sp.GetService<IQueuedWritesLandedSignal>(),
+          Stages = sp.GetService<Whizbang.Core.Startup.IStartupStageGate>(),
+          Time = sp.GetService<TimeProvider>(),
+          LeaveBudget = assigner?.HandoverDeadline,
+          Signals = sp.GetService<Whizbang.Core.Signals.ISignalBus>(),
+          Backstop = assigner?.HandoverBackstop,
+        });
+    });
     // #2557 graceful leave: a stopping instance hands its partitions over after finishing its work in hand, before it
     // releases its roles and deregisters.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.RunControl.IReleasesHeldWork, PartitionHandoverWorker>(
