@@ -3271,6 +3271,24 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult<IReadOnlyList<Guid>>([.. eventIds.Where(e => HeldAsReceived.ContainsKey((requesterServiceId, e)))]);
     }
 
+    /// <summary>#2943: the buckets this origin holds under a requester's lane, and the lane restores asked of it.</summary>
+    public List<StreamDigest> RequesterLanes { get; } = [];
+    public List<(Guid Requester, IReadOnlyList<string>? Types, IReadOnlyList<Guid> Streams)> LaneLookups { get; } = [];
+    public List<(Guid Origin, string Name, IReadOnlyList<StreamDigest> Buckets)> LaneRestores { get; } = [];
+
+    public Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
+        Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
+        CancellationToken cancellationToken = default) {
+      LaneLookups.Add((requesterServiceId, eventTypes, streamIds));
+      return Task.FromResult<IReadOnlyList<StreamDigest>>([.. RequesterLanes.Where(b => streamIds.Contains(b.StreamId))]);
+    }
+
+    public Task<int> IntegrityRestoreWrittenHereByLaneAsync(
+        Guid originServiceId, string serviceName, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+      LaneRestores.Add((originServiceId, serviceName, buckets));
+      return Task.FromResult(buckets.Count);
+    }
+
     public Task<int> IntegrityRestoreProvenWrittenHereAsync(
         Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
       ProvenRestores.Add((originServiceId, eventIds));

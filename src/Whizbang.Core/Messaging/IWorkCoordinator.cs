@@ -2965,6 +2965,43 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<Guid>>([]);
 
   /// <summary>
+  /// #2943: the digest buckets this store keeps under <paramref name="requesterServiceId"/>'s lane (the events it holds as
+  /// received from that service) for <paramref name="streamIds"/> and <paramref name="eventTypes"/> (null: every type), each
+  /// holding something. A cut keeps its bucket, so this is exact for a stream archived here too, where no event is stored
+  /// any more. Default: none.
+  /// </summary>
+  /// <param name="requesterServiceId">The service whose lane is read.</param>
+  /// <param name="eventTypes">The types, or null for every type.</param>
+  /// <param name="streamIds">The streams.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The buckets, as stream digests.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:RequesterLaneDigests_AreTheBucketsUnderTheAskersLane_ForTheNamedStreamsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRequesterLaneDigestsAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
+    Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamDigest>>([]);
+
+  /// <summary>
+  /// #2943: per bucket <paramref name="originServiceId"/> reports it holds under this service's lane, returns to the local
+  /// lane the events held here under that origin in the bucket whose first hop names <paramref name="serviceName"/>, only
+  /// when they fold to exactly that bucket (both digest lanes, both id lanes and the count), with the bookkeeping
+  /// <see cref="IntegrityRestoreProvenWrittenHereAsync"/> uses. Nothing moves otherwise. Default: nothing moves.
+  /// </summary>
+  /// <param name="originServiceId">The origin that reported the buckets.</param>
+  /// <param name="serviceName">This service's name, as its own publish records it in an event's first hop.</param>
+  /// <param name="buckets">The buckets the origin holds under this service's lane.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The events moved.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:RestoreByLane_ReturnsTheEventsThatFoldToTheOriginsBucket_AndNoneWhenTheyDoNotAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRestoreWrittenHereByLaneAsync_WithoutProviderSupport_MovesNothingAsync</tests>
+  Task<int> IntegrityRestoreWrittenHereByLaneAsync(
+    Guid originServiceId, string serviceName, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
   /// #2657: returns to the local lane exactly the <paramref name="eventIds"/> still stored under
   /// <paramref name="originServiceId"/>, the origin that answered it holds them as received from this service, with the
   /// bookkeeping the written-here restoration uses (digests, sealed epochs, the held set, the repair ledger re-armed).

@@ -206,6 +206,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
           Recheck = true,
           RequesterServiceId = requesterServiceId,
           WrittenHereCandidates = candidates,
+          // #2943: and the rows' streams, so an origin that archived them answers what it holds under this lane.
+          WrittenHereStreams = _writtenHereStreamsOf(candidates, group),
           KnownOriginGeneration = knownGeneration,
           RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(originName, IntegrityPairSide.Consumer, [group.Key.EventType]),
           RequestId = TrackedGuid.New(),
@@ -236,6 +238,13 @@ public sealed partial class IntegrityLedgerRecheckWorker(
   /// </summary>
   private static List<Guid>? _streamsOf(bool windowed, IEnumerable<IntegrityRepairDrainItem> group) =>
     windowed ? [.. group.Select(c => c.StreamId).Distinct()] : null;
+
+  /// <summary>
+  /// #2943: the streams of the rows a re-check names written-here candidates for, each once, so the origin answers what
+  /// it holds under this service's lane there; null when it names no candidate.
+  /// </summary>
+  private static List<Guid>? _writtenHereStreamsOf(IReadOnlyList<Guid>? candidates, IEnumerable<IntegrityRepairDrainItem> group) =>
+    candidates is null ? null : [.. group.Select(c => c.StreamId).Distinct()];
 
   /// <summary>Where a tick's asks go from: the scope's services, the transport and serializer, and this service's name,
   /// return address and clock.</summary>

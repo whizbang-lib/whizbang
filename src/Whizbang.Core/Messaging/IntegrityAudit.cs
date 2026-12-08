@@ -224,6 +224,15 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
   public bool AlignsToEpochs { get; init; }
+
+  /// <summary>
+  /// #2943: with <see cref="WrittenHereCandidates"/>, the streams of the surplus rows the candidates come from: the origin
+  /// answers the digest buckets it holds under the requester's lane for them
+  /// (<see cref="IntegrityManifest.RequesterLaneDigests"/>), which say exactly what it holds as received from the
+  /// requester when it no longer stores the events (a stream archived there). Null from a requester that predates it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? WrittenHereStreams { get; init; }
 }
 
 /// <summary>
@@ -434,6 +443,15 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
   public long? EpochSealedEnd { get; init; }
+
+  /// <summary>
+  /// #2943: the digest buckets the origin holds under the requester's lane for the ask's
+  /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>. The requester returns to its own lane the events it holds
+  /// under the origin that its own publish wrote, when they fold to one of these buckets exactly. Null when the ask named
+  /// no streams or the origin holds nothing under the requester's lane there, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<StreamDigest>? RequesterLaneDigests { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

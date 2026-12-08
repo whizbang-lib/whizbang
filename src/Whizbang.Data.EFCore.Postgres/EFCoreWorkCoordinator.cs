@@ -2511,6 +2511,73 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
   }
 
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_integrity_requester_lane_digests</c> (migration 1036). A failure propagates: the answer fails and
+  /// is asked again.</remarks>
+  public async Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
+      Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    if (streamIds.Count == 0) {
+      return [];
+    }
+    return await _withCoordinatorCommandAsync<IReadOnlyList<StreamDigest>>(async (cmd, schema) => {
+      cmd.CommandText = "SELECT tenant, event_type, stream_id, digest_lo, digest_hi, event_count, id_lo, id_hi " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_requester_lane_digests")}(@p_requester, @p_types, @p_streams)";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_requester", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = requesterServiceId });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = (object?)eventTypes?.ToArray() ?? DBNull.Value
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      return await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: false, cancellationToken, hasIdLanes: true)
+        .ConfigureAwait(false);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_integrity_restore_written_here_by_lane</c> (migration 1036) in its own statement. A failure
+  /// propagates: the manifest answer fails and is retried.</remarks>
+  public async Task<int> IntegrityRestoreWrittenHereByLaneAsync(
+      Guid originServiceId, string serviceName, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    if (buckets.Count == 0) {
+      return 0;
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_restore_written_here_by_lane")}" +
+        "(@p_origin, @p_name, @p_tenants, @p_types, @p_streams, @p_los, @p_his, @p_ilos, @p_ihis, @p_counts)";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_name", NpgsqlTypes.NpgsqlDbType.Text) { Value = serviceName });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenants", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.TenantScope ?? string.Empty).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.EventType).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = buckets.Select(b => b.StreamId).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = buckets.Select(b => b.DigestLo).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = buckets.Select(b => b.DigestHi).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_ilos", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = buckets.Select(b => b.IdLo).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_ihis", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        Value = buckets.Select(b => b.IdHi).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_counts", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer) {
+        Value = buckets.Select(b => b.EventCount).ToArray()
+      });
+      return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
   private static async Task<IReadOnlyList<Guid>> _readGuidsAsync(Npgsql.NpgsqlCommand cmd, CancellationToken cancellationToken) {
     var ids = new List<Guid>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

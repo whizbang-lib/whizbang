@@ -1199,6 +1199,24 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityRequesterLaneDigestsAsync_WithoutProviderSupport_NamesNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var buckets = await coordinator.IntegrityRequesterLaneDigestsAsync(Guid.NewGuid(), null, [Guid.NewGuid()]);
+
+    await Assert.That(buckets).IsEmpty().Because("an engine that keeps no digest buckets proves nothing by them");
+  }
+
+  [Test]
+  public async Task IntegrityRestoreWrittenHereByLaneAsync_WithoutProviderSupport_MovesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(Guid.NewGuid(), "svc", []);
+
+    await Assert.That(moved).IsEqualTo(0);
+  }
+
+  [Test]
   public async Task GetIntegrityEpochGridAsync_WithoutProviderSupport_IsNullAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

@@ -196,7 +196,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
       return;
     }
     // #2657: of the asker's candidates, the events this store holds as received from it: the proof it wrote them.
-    var receivedFromRequester = await _receivedFromRequesterAsync(coordinator, message, cancellationToken).ConfigureAwait(false);
+    var receivedFromRequester = await _receivedFromRequesterAsync(coordinator, message, eventTypes, cancellationToken).ConfigureAwait(false);
     IReadOnlyList<StreamDigest> digests;
     var recomputed = message.UseRecompute;
     long? computedThrough = null;
@@ -381,7 +381,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
           // type-level re-check's, so the asker can tell a type this origin holds nothing of from one it was not asked.
           RequestedEventTypes = message.Level == ManifestLevel.Streams || message.Recheck ? eventTypes : null,
           NothingSettledAbove = nothingSettledAbove,
-          ReceivedFromRequester = receivedFromRequester,
+          ReceivedFromRequester = receivedFromRequester.Received,
+          RequesterLaneDigests = receivedFromRequester.Lanes,
           // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
           PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
             ? message.ResumeAfterStreamId ?? Guid.Empty
@@ -463,9 +464,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
     Justification = "One directed answer: the scope's services and the three collaborators the caller already resolved, the options, the request, the rules, the proof and cancellation.")]
   private static async Task _publishProofAloneAsync(
       IServiceProvider services, IWorkCoordinator coordinator, ITransport transport, IEnvelopeSerializer serializer,
-      StreamIntegrityOptions options, RequestIntegrityManifest message, RuleFingerprint rules, IReadOnlyList<Guid>? proof,
+      StreamIntegrityOptions options, RequestIntegrityManifest message, RuleFingerprint rules, RequesterProof proof,
       CancellationToken cancellationToken) {
-    if (proof is null) {
+    if (proof.Received is null && proof.Lanes is null) {
       return;
     }
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
@@ -481,7 +482,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
         ChunkCount = 1,
         WindowNumber = message.WindowNumber,
         Recheck = message.Recheck,
-        ReceivedFromRequester = proof,
+        ReceivedFromRequester = proof.Received,
+        RequesterLaneDigests = proof.Lanes,
         RuleFingerprint = rules,
         RequestId = message.RequestId,
         TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -538,18 +540,40 @@ public sealed partial class IntegrityManifestRequestReceptor(
   }
 
   /// <summary>
+  /// What this origin proves it holds as received from the requester: which of the request's
+  /// <see cref="RequestIntegrityManifest.WrittenHereCandidates"/> (#2657) and, for the request's
+  /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>, the digest buckets it holds under the requester's lane
+  /// (#2943). Each null when nothing was asked or nothing is held so.
+  /// </summary>
+  private sealed record RequesterProof(IReadOnlyList<Guid>? Received, IReadOnlyList<StreamDigest>? Lanes);
+
+  /// <summary>
   /// #2657: which of the request's <see cref="RequestIntegrityManifest.WrittenHereCandidates"/> this store holds as
   /// received from the requester, at most <see cref="RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES"/> of them
-  /// looked up; null when the request asked nothing (an older requester asks nothing) or none is held so.
+  /// looked up; and (#2943) the buckets it holds under the requester's lane for the request's streams, at most as many
+  /// streams. Nothing is read for a request that asked nothing (an older requester asks nothing).
   /// </summary>
-  private static async Task<IReadOnlyList<Guid>?> _receivedFromRequesterAsync(
-      IWorkCoordinator coordinator, RequestIntegrityManifest message, CancellationToken cancellationToken) {
-    if (message.WrittenHereCandidates is not { Count: > 0 } candidates || message.RequesterServiceId is not Guid requester) {
-      return null;
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs</tests>
+  private static async Task<RequesterProof> _receivedFromRequesterAsync(
+      IWorkCoordinator coordinator, RequestIntegrityManifest message, IReadOnlyList<string>? eventTypes,
+      CancellationToken cancellationToken) {
+    if (message.RequesterServiceId is not Guid requester) {
+      return new RequesterProof(null, null);
     }
-    var held = await coordinator.IntegrityHeldAsReceivedFromAsync(
-      requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
-    return held.Count > 0 ? held : null;
+    IReadOnlyList<Guid>? received = null;
+    if (message.WrittenHereCandidates is { Count: > 0 } candidates) {
+      var held = await coordinator.IntegrityHeldAsReceivedFromAsync(
+        requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
+      received = held.Count > 0 ? held : null;
+    }
+    IReadOnlyList<StreamDigest>? lanes = null;
+    if (message.WrittenHereStreams is { Count: > 0 } streams) {
+      var buckets = await coordinator.IntegrityRequesterLaneDigestsAsync(
+        requester, eventTypes, [.. streams.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
+      lanes = buckets.Count > 0 ? buckets : null;
+    }
+    return new RequesterProof(received, lanes);
   }
 
   /// <summary>
@@ -680,6 +704,11 @@ public sealed partial class IntegrityManifestReceptor(
     // from this service go back to the local lane, so the comparison that follows judges the bucket without them.
     if (message.ReceivedFromRequester is { Count: > 0 } proven) {
       await _returnProvenWrittenHereAsync(message, proven, cancellationToken).ConfigureAwait(false);
+    }
+    // #2943: and the events the origin holds under this service's lane where it no longer stores them (an archived
+    // stream), proven by the bucket they fold to.
+    if (message.RequesterLaneDigests is { Count: > 0 } lanes) {
+      await _returnByRequesterLaneAsync(message, lanes, cancellationToken).ConfigureAwait(false);
     }
     if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted
         && !_isCompleteRecheck(message) && !_isCompleteTypeRecheck(message)) {
@@ -1702,6 +1731,31 @@ public sealed partial class IntegrityManifestReceptor(
   /// #2657: returns to the local lane exactly the events the origin named as received from this service, among those
   /// still stored under that origin; nothing else moves.
   /// </summary>
+  /// <summary>
+  /// #2943: returns to the local lane the events this service holds under the origin that its own publish wrote, per
+  /// bucket the origin holds under this service's lane, when they fold to that bucket exactly. Without this service's
+  /// name (no instance provider) nothing can name it as a writer, and nothing moves.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs</tests>
+  private async Task _returnByRequesterLaneAsync(
+      IntegrityManifest message, IReadOnlyList<StreamDigest> lanes, CancellationToken cancellationToken) {
+    await using var scope = scopeFactory.CreateAsyncScope();
+    var name = scope.ServiceProvider.GetService<IServiceInstanceProvider>()?.ServiceName;
+    if (string.IsNullOrEmpty(name)) {
+      return;
+    }
+    var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(message.OriginServiceId, name, lanes, cancellationToken)
+      .ConfigureAwait(false);
+    LogReturnedByRequesterLane(logger, moved, lanes.Count, message.OriginServiceName);
+  }
+
+  [LoggerMessage(EventId = 91, Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': {Moved} event(s) this service wrote, held under the origin, folded " +
+              "to {Buckets} bucket(s) the origin holds under this service's lane and went back to the local lane (#2943)")]
+  private static partial void LogReturnedByRequesterLane(ILogger logger, int moved, int buckets, string originServiceName);
+
   private async Task _returnProvenWrittenHereAsync(
       IntegrityManifest message, IReadOnlyList<Guid> proven, CancellationToken cancellationToken) {
     await using var scope = scopeFactory.CreateAsyncScope();
