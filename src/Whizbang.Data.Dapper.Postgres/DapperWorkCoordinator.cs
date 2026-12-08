@@ -511,8 +511,8 @@ public partial class DapperWorkCoordinator(
     var now = DateTimeOffset.UtcNow;
     var results = await connection.QueryAsync<StreamEventRow>(
       // 576 (#2551): the read that carries each event's version, its stream position; 902 (#2788): and each row's cursor
-      // generation.
-      $"SELECT * FROM {prefix}get_stream_events_with_cursor_generation(@p_instance_id, @p_stream_ids, @p_now)",
+      // generation; 1052 (#2933): and each row's place against the cursor in its origin's order.
+      $"SELECT * FROM {prefix}get_stream_events_with_origin_order(@p_instance_id, @p_stream_ids, @p_now)",
       new { p_instance_id = instanceId, p_stream_ids = streamIds, p_now = now },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
@@ -531,6 +531,7 @@ public partial class DapperWorkCoordinator(
       Failures = r.out_failures,
       Version = r.out_version,
       CursorGeneration = r.out_cursor_generation,
+      FollowsCursorAt = r.out_follows_cursor_at,
     })], cancellationToken).ConfigureAwait(false);
 
     // #2556: each fetched piece of work is recorded under its stream's claimed tenure, which its result then names.
@@ -1841,6 +1842,10 @@ internal class StreamEventRow {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
     Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
   public long? out_cursor_generation { get; set; }
+  // 1052 (#2933): the cursor's commit sequence when the row is below it yet follows it in its origin's order.
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
+    Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
+  public long? out_follows_cursor_at { get; set; }
 }
 
 /// <summary>

@@ -7206,8 +7206,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     var schema = _resolveSchema(typeof(OutboxRecord));
     // 576 (#2551): the read that carries each event's version, its stream position. 902 (#2788): and each row's cursor
-    // generation, which the drain compares with the cursor it holds.
-    var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_with_cursor_generation");
+    // generation, which the drain compares with the cursor it holds. 1052 (#2933): and each row's place against the cursor
+    // in its origin's order.
+    var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_with_origin_order");
 
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
@@ -7279,6 +7280,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } catch (IndexOutOfRangeException) {
       // An older fetch without the cursor generation (#2788): the field stays null, and the drain keeps its cached cursor.
     }
+    // 1052 (#2933): the cursor's commit sequence when the row is below it yet follows it in its origin's order.
+    var followsOrdinal = reader.GetOrdinal("out_follows_cursor_at");
     var eventDataOrdinal = reader.GetOrdinal("out_event_data");
     while (await reader.ReadAsync(cancellationToken)) {
       // AOT-safe: read columns by ordinal, parse event_data as string
@@ -7314,6 +7317,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         CursorGeneration = generationOrdinal < 0 || await reader.IsDBNullAsync(generationOrdinal, cancellationToken).ConfigureAwait(false)
           ? null
           : reader.GetInt64(generationOrdinal),
+        FollowsCursorAt = await reader.IsDBNullAsync(followsOrdinal, cancellationToken).ConfigureAwait(false)
+          ? null
+          : reader.GetInt64(followsOrdinal),
       });
     }
 
