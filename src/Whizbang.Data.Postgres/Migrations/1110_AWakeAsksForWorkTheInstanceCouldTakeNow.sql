@@ -40,7 +40,7 @@
 --
 -- Reversal: reversible (the down file drops the helper)
 -- Dependencies: 565 (wh_i_own, wh_partition_ownership_by_map), 317 (wh_instance_liveness), 1016 (_wh_claim_idle_oldest),
---               _wh_claimable_candidates (the claim's row filter)
+--               1120 (_wh_claimable_candidates, the claim's row filter; created after this file, resolved when called)
 -- Objects: wh_claimable_work_exists
 
 SELECT __SCHEMA__.drop_all_overloads('wh_claimable_work_exists');
