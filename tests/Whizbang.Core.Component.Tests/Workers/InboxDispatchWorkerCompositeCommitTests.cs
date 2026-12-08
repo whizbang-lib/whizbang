@@ -219,7 +219,7 @@ public class InboxDispatchWorkerCompositeCommitTests {
 
   private static Harness _harness(ICompositeEvent composite, IMessageDiscardPolicy? discardPolicy = null, Exception? commitFailure = null, bool withCoordinator = true,
       StreamIntegrityOptions? integrityOptions = null, Microsoft.Extensions.Logging.ILogger<InboxDispatchWorker>? logger = null,
-      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null) {
+      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null) {
     var coordinator = new RecordingCoordinator { FailWith = commitFailure };
     var factory = new TestMeterFactory();
     var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new FakeEnvelopeSerializer());
@@ -231,6 +231,9 @@ public class InboxDispatchWorkerCompositeCommitTests {
     }
     if (withCoordinator) {
       services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    }
+    if (receptorInvoker is not null) {
+      services.AddScoped(_ => receptorInvoker);
     }
     var sp = services.BuildServiceProvider();
     var metrics = new CompositeMetrics(new WhizbangMetrics(factory));
@@ -284,6 +287,63 @@ public class InboxDispatchWorkerCompositeCommitTests {
 
     await cts.CancelAsync();
     await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task Composite_PreFanoutReceptorStartsWorkThatOutlivesIt_TheWorkSeesNoCollectorAfterTheCommitAsync(CancellationToken cancellationToken) {
+    // #2944: the pre-fanout receptor's writes commit with the expansion; work it started that outlives the hook is not
+    // part of that commit, so once the hook released its collector a write from that work goes through the outbox.
+    var inBody = _outboxMessage();
+    var invoker = new PreFanoutWorkInvoker(inBody);
+    using var h = _harness(new Composite(new RowAdded("a")), receptorInvoker: invoker);
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(cancellationToken);
+    invoker.HookReturned.SetResult();
+    var seenAfterTheHook = await invoker.SeenByTheWork.Task.WaitAsync(cancellationToken);
+
+    await Assert.That(commit.NewOutboxMessages!.Select(m => m.MessageId)).IsEquivalentTo([inBody.MessageId]);
+    await Assert.That(seenAfterTheHook).IsNull()
+      .Because("the hook's collector was released with its commit and is never a write target again");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>A pre-fanout receptor that writes once and starts work that reads the collector after the hook returned.</summary>
+  private sealed class PreFanoutWorkInvoker(OutboxMessage inBody) : IReceptorInvoker {
+    public TaskCompletionSource HookReturned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<DispatchOutboxCollector?> SeenByTheWork { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _started;
+
+    public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
+      if (stage == LifecycleStage.PreInboxInline && Interlocked.Exchange(ref _started, 1) == 0) {
+        DispatchOutboxCollector.Current!.Add(inBody);
+        _ = Task.Run(async () => {
+          await HookReturned.Task;
+          SeenByTheWork.SetResult(DispatchOutboxCollector.Current);
+        }, CancellationToken.None);
+      }
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  private static OutboxMessage _outboxMessage() {
+    var id = (Guid)TrackedGuid.New();
+    return new OutboxMessage {
+      MessageId = id,
+      Envelope = new MessageEnvelope<JsonElement> {
+        MessageId = MessageId.From(id),
+        Payload = JsonElement.Parse("{}"),
+        Hops = [],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      },
+      Metadata = new EnvelopeMetadata { MessageId = MessageId.From(id), Hops = [] },
+      EnvelopeType = "Whizbang.Core.Observability.MessageEnvelope`1[[TestApp.E, TestApp]], Whizbang.Core",
+      MessageType = "TestApp.E, TestApp",
+    };
   }
 
   [Test]
