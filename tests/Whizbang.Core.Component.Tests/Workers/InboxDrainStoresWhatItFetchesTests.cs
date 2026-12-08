@@ -158,4 +158,29 @@ public class InboxDrainStoresWhatItFetchesTests {
     await Assert.That(coordinator.StoredFetchPartitionCounts.All(c => c == 4096)).IsTrue()
       .Because("the drain stores under the partition count the claim stores under");
   }
+
+  [Test]
+  public async Task WithNoClaimOptionsRegistered_TheDrainStoresUnderTheClaimsDefaultPartitionCountAsync() {
+    var streamId = (Guid)TrackedGuid.New();
+    var coordinator = new StoringCoordinator();
+    coordinator.RowsByStream[streamId] = [_row((Guid)TrackedGuid.New(), streamId)];
+    var drain = new DrainChannel();
+    var inbox = new InboxChannel(target: 1);
+    var services = new ServiceCollection();
+    services.AddSingleton<IWorkCoordinator>(coordinator);
+    var sp = services.BuildServiceProvider();
+    var worker = new InboxDrainWorker(
+      sp.GetRequiredService<IServiceScopeFactory>(), new Instance(), drain, inbox,
+      Options.Create(new InboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100 }), _jsonOpts, NullLogger<InboxDrainWorker>.Instance);
+    using var cts = new CancellationTokenSource();
+
+    await worker.StartAsync(cts.Token);
+    await drain.WriteAsync(streamId);
+    await inbox.Reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(coordinator.StoredFetchPartitionCounts.All(c => c == new ClaimWorkerOptions().PartitionCount)).IsTrue();
+    await Assert.That(coordinator.StoredFetchPartitionCounts).IsNotEmpty();
+  }
 }
