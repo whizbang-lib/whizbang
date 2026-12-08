@@ -69,6 +69,22 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ARowOfNoRecordedOwner_IsStillTakenByThePartitionsOwnerAsync() {
+    // An older writer stored no intake owner; every claimer reads such a row through the window as before, and only the
+    // partition's owner takes it.
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    var mine = (Guid)TrackedGuid.New();
+    await _inboxCommandsAsync(conn, A_PARTITION, 1, "INTERVAL '1 minute'", intakeOwner: null, firstId: mine);
+
+    await _claimAsync(conn, _b);
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderAsync(conn, mine)).IsEqualTo(_a);
+  }
+
+  [Test]
   public async Task Outbox_APeerBacklogOlderThanTheWindow_DoesNotHideTheClaimersDueRowAsync() {
     await using var conn = await _openAsync();
     var epoch = await _mapModeAsync(conn);
@@ -197,6 +213,14 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
   /// when given.
   /// </summary>
   private static Task _inboxCommandsAsync(NpgsqlConnection conn, int partition, int count, string age, Guid? firstId = null) =>
+    _inboxCommandsAsync(conn, partition, count, age, _ownerOf(partition), firstId);
+
+  /// <summary>
+  /// As above, recording <paramref name="intakeOwner"/> as the row's intake owner (1141): in map mode the store writes the
+  /// owner of the row's partition; NULL is a row an older writer stored.
+  /// </summary>
+  private static Task _inboxCommandsAsync(NpgsqlConnection conn, int partition, int count, string age, Guid? intakeOwner,
+      Guid? firstId) =>
     _execAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
@@ -207,10 +231,15 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state
-        (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number, instance_id, lease_expiry)
-      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 0, @partition, NULL, NULL
+        (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number, instance_id, lease_expiry,
+         intake_owner)
+      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 0, @partition, NULL, NULL, @owner::uuid
       FROM m
-      """, ("partition", partition), ("count", count), ("first", (object?)firstId ?? DBNull.Value));
+      """, ("partition", partition), ("count", count), ("first", (object?)firstId ?? DBNull.Value),
+      ("owner", (object?)intakeOwner ?? DBNull.Value));
+
+  /// <summary>The owner of a partition in the map [A, B]: even partitions A's, odd ones B's.</summary>
+  private static Guid _ownerOf(int partition) => partition % 2 == 0 ? _a : _b;
 
   private static Task _claimAsync(NpgsqlConnection conn, Guid instance) =>
     _execAsync(conn, """
