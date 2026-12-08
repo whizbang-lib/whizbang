@@ -102,8 +102,11 @@ public class CollectiveReplayReadsAfterStartTests {
     return (applier, store, streams);
   }
 
-  /// <summary>An event store that hands back the collective streams it holds and counts every event it hands back.</summary>
-  private sealed class CountingEventStore(IReadOnlyDictionary<Guid, List<MessageEnvelope<IEvent>>> streams) : IEventStore {
+  /// <summary>
+  /// An event store that hands back the collective streams it holds and counts every event it hands back. It reads in
+  /// batches as the Postgres stores do (<see cref="IEventStore.ReadPolymorphicManyAsync"/>), a batch counted as one read.
+  /// </summary>
+  private sealed class CountingEventStore(IReadOnlyDictionary<Guid, List<MessageEnvelope<IEvent>>> held) : IEventStore {
     private int _read;
     private int _streamReads;
 
@@ -129,10 +132,24 @@ public class CollectiveReplayReadsAfterStartTests {
       Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes,
       CancellationToken cancellationToken = default) {
       Interlocked.Increment(ref _streamReads);
-      return (streams.GetValueOrDefault(streamId) ?? []).Select(e => {
+      return (held.GetValueOrDefault(streamId) ?? []).Select(e => {
         Interlocked.Increment(ref _read);
         return e;
       }).ToAsyncEnumerable();
+    }
+
+    /// <summary>The store's batched read (#2246): one read, however many streams it is asked for.</summary>
+    public Task<IReadOnlyDictionary<Guid, IReadOnlyList<MessageEnvelope<IEvent>>>?> ReadPolymorphicManyAsync(
+        IReadOnlyList<(Guid StreamId, Guid? FromEventId)> streams, IReadOnlyList<Type> eventTypes,
+        CancellationToken cancellationToken = default) {
+      Interlocked.Increment(ref _streamReads);
+      var read = new Dictionary<Guid, IReadOnlyList<MessageEnvelope<IEvent>>>();
+      foreach (var (streamId, _) in streams) {
+        var events = held.GetValueOrDefault(streamId) ?? [];
+        Interlocked.Add(ref _read, events.Count);
+        read[streamId] = events;
+      }
+      return Task.FromResult<IReadOnlyDictionary<Guid, IReadOnlyList<MessageEnvelope<IEvent>>>?>(read);
     }
 
     public Task<List<MessageEnvelope<TMessage>>> GetEventsBetweenAsync<TMessage>(

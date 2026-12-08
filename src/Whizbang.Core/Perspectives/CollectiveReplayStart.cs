@@ -44,14 +44,26 @@ public sealed record CollectiveReplayStart(string? TenantId, Guid? AfterEventId 
   /// <returns>True when the replay folds it.</returns>
   public bool Follows(MessageEnvelope<IEvent> collective) {
     ArgumentNullException.ThrowIfNull(collective);
+    return Follows(collective.MessageId.Value, collective.LocalCommitSequence);
+  }
+
+  /// <summary>
+  /// <see cref="Follows(MessageEnvelope{IEvent})"/> for a collective known only by its id and local commit sequence, as
+  /// the positions read gives it: a replay reads back only the collective streams that hold one that follows (#2936).
+  /// </summary>
+  /// <param name="collectiveId">The collective's message id.</param>
+  /// <param name="localCommitSequence">Its local commit sequence; null while unstamped.</param>
+  /// <returns>True when the replay folds it.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayReadsAfterStartTests.cs:AReplayStartingAfterNineOfTenCollectives_ReadsOnlyTheOneAfterItAsync</tests>
+  public bool Follows(Guid collectiveId, long? localCommitSequence) {
     if (CollectivesThroughSequence is long through) {
-      return collective.LocalCommitSequence is not long stamped || stamped > through;
+      return localCommitSequence is not long stamped || stamped > through;
     }
     if (AfterEventId is not Guid after) {
       return true;
     }
-    return collective.LocalCommitSequence is long sequence && AfterCommitSequence is long start
+    return localCommitSequence is long sequence && AfterCommitSequence is long start
       ? sequence > start
-      : collective.MessageId.Value.CompareTo(after) > 0;
+      : collectiveId.CompareTo(after) > 0;
   }
 }
