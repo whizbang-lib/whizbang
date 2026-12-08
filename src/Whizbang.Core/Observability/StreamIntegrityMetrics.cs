@@ -240,7 +240,8 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>
   /// #1792: deficit buckets a manifest comparison could not add to the paced repair drain's ledger,
   /// deferred to a later audit. Tagged by origin and reason: <c>per_audit_cap</c>
-  /// (<c>MaxAutoRepairRequestsPerAudit</c> new buckets already admitted by this comparison) or
+  /// (<c>MaxRepairDrainAdmissionsPerComparison</c> new buckets already admitted by this comparison; #2931, the tag keeps
+  /// its name) or
   /// <c>backlog_cap</c> (the ledger holds <c>MaxRepairDrainBacklog</c> rows). Sustained growth means
   /// discovery outpaces the drain: raise <c>RepairDrainRatePerSecond</c> or accept the pace.
   /// </summary>

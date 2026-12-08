@@ -154,6 +154,17 @@ public sealed class RedeliveryComposite
   public List<long?>? InnerCommitSequences { get; init; }
 
   /// <summary>
+  /// #2932: the version the origin appended each child at in its stream, parallel to <see cref="InnerEventIds"/>, so a
+  /// repaired event is stored with its origin stream version as a live one is (#2800). Null from an origin that predates
+  /// the field: its children then carry no version, and their commit sequence or id places them as before. A consumer
+  /// that predates the field ignores it.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceRedeliveredEventOriginStreamVersionTests.cs:ARepairedEvent_IsStoredWithTheVersionTheOriginAppendedItAt_AsALiveOneIsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs:InnerStreamVersions_RoundTripOnTheWire_AndAreAbsentFromAnOlderOriginsBundleAsync</tests>
+  public List<long?>? InnerStreamVersions { get; init; }
+
+  /// <summary>
   /// #2832: each child's derivation fingerprint as the origin stored it, parallel to <see cref="InnerEventIds"/>, so a
   /// repaired event is told apart from another emission under its id. Null from an origin that predates the field.
   /// </summary>
@@ -254,6 +265,8 @@ public sealed class RedeliveryComposite
   Guid IIdentityPreservingComposite.OriginServiceId => OriginServiceId;
 
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerCommitSequences => InnerCommitSequences;
+
+  IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
 
   IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
 

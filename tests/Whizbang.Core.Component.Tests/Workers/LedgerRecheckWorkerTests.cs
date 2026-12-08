@@ -157,6 +157,8 @@ public class LedgerRecheckWorkerTests {
     await Assert.That(request.WrittenHereCandidates).IsEquivalentTo([candidate]);
     await Assert.That(request.RequesterServiceId).IsEqualTo(coordinator.LocalServiceId)
       .Because("the origin records this service's id on what it received from here");
+    await Assert.That(request.WrittenHereStreams).IsEquivalentTo([stream])
+      .Because("#2943: the surplus rows' streams, so an origin that archived them answers what it holds under this lane");
     var (calledFor, keys, limit) = coordinator.CandidateCalls.Single();
     await Assert.That(calledFor).IsEqualTo(origin);
     await Assert.That(keys.Single()).IsEqualTo(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", "Contracts.TypeA", stream));
@@ -174,6 +176,7 @@ public class LedgerRecheckWorkerTests {
     var request = _deserializeManifestRequest(transport.Published.Single().Envelope);
     await Assert.That(request.WrittenHereCandidates).IsNull();
     await Assert.That(request.RequesterServiceId).IsNull();
+    await Assert.That(request.WrittenHereStreams).IsNull().Because("#2943: no surplus candidate, no streams to prove");
   }
 
   /// <summary>#2262: a re-check's answer passes the generation guard too, so its ask names the recorded generation.</summary>

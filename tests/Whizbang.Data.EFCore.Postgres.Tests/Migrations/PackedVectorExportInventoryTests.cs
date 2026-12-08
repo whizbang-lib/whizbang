@@ -59,6 +59,8 @@ public partial class PackedVectorExportInventoryTests {
     ["get_stream_events_in_stream_order"] = (Use.InProcess, "the perspective drain: deserialized through the generated readers"),
     ["get_stream_events_with_cursor_generation"] = (Use.InProcess,
       "#2788: the perspective drain's fetch with each row's cursor generation: deserialized through the generated readers"),
+    ["get_stream_events_with_origin_order"] = (Use.InProcess,
+      "#2933: the perspective drain's fetch with each row's place in its origin's order: deserialized through the generated readers"),
     ["wh_superseding_history_rows"] = (Use.InProcess, "the superseding reconcile reads keys from metadata, in process"),
     ["wh_audit_body_apply"] = (Use.InProcess, "edits audit record bodies in place; an audit record has no vector paths"),
     ["wh_finalize_stream"] = (Use.InProcess, "sizes the body for the lifecycle ledger"),

@@ -3271,6 +3271,30 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult<IReadOnlyList<Guid>>([.. eventIds.Where(e => HeldAsReceived.ContainsKey((requesterServiceId, e)))]);
     }
 
+    /// <summary>#2943: the buckets this origin holds under a requester's lane, and the lane restores asked of it.</summary>
+    public List<StreamDigest> RequesterLanes { get; } = [];
+    public List<(Guid Requester, IReadOnlyList<string>? Types, IReadOnlyList<Guid> Streams)> LaneLookups { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<Guid> Own, IReadOnlyList<StreamDigest> Buckets)> LaneRestores { get; } = [];
+    public List<IntegrityOwnEvent> OwnEvents { get; } = [];
+
+    public Task<IReadOnlyList<IntegrityOwnEvent>> IntegrityOwnEventIdsAsync(
+        IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+      Task.FromResult<IReadOnlyList<IntegrityOwnEvent>>([.. OwnEvents.Where(o => buckets.Any(b => b.StreamId == o.StreamId))]);
+
+    public Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
+        Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
+        CancellationToken cancellationToken = default) {
+      LaneLookups.Add((requesterServiceId, eventTypes, streamIds));
+      return Task.FromResult<IReadOnlyList<StreamDigest>>([.. RequesterLanes.Where(b => streamIds.Contains(b.StreamId))]);
+    }
+
+    public Task<int> IntegrityRestoreWrittenHereByLaneAsync(
+        Guid originServiceId, IReadOnlyList<Guid> originOwn, IReadOnlyList<StreamDigest> buckets,
+        CancellationToken cancellationToken = default) {
+      LaneRestores.Add((originServiceId, originOwn, buckets));
+      return Task.FromResult(buckets.Count);
+    }
+
     public Task<int> IntegrityRestoreProvenWrittenHereAsync(
         Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
       ProvenRestores.Add((originServiceId, eventIds));
@@ -3465,6 +3489,37 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(TypeLaneHealAges);
     }
 
+    /// <summary>#2927: the floors this origin announces, and each ask for them (the streams named, null for every one).</summary>
+    public IReadOnlyList<StreamCutFloor> CutFloors { get; set; } = [];
+    public List<IReadOnlyList<Guid>?> CutFloorAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamCutFloor>> IntegrityUncarriedCutFloorsAsync(
+        IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) {
+      CutFloorAsks.Add(streamIds);
+      return Task.FromResult(CutFloors);
+    }
+
+    /// <summary>#2927: the cut prefix this service folds, and each fold asked for (null: unsupported).</summary>
+    public IntegrityCutPrefix? CutPrefix { get; set; }
+    public List<(Guid Origin, IReadOnlyList<StreamCutFloor> Floors, long? Since, long? Until)> CutPrefixAsks { get; } = [];
+
+    public Task<IntegrityCutPrefix?> ComputeCutPrefixDigestsAsync(
+        Guid originServiceId, IReadOnlyList<StreamCutFloor> floors, long? sinceSequence, long? untilSequence,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      CutPrefixAsks.Add((originServiceId, floors, sinceSequence, untilSequence));
+      return Task.FromResult(CutPrefix);
+    }
+
+    /// <summary>#2928: each heal of types neither side holds asked for, and the ages it answers.</summary>
+    public List<(Guid Origin, IReadOnlyList<string> Types)> AbsentTypeHeals { get; } = [];
+    public IReadOnlyList<double>? AbsentTypeHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealTypesAbsentOnBothSidesAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+      AbsentTypeHeals.Add((originServiceId, eventTypes));
+      return Task.FromResult(AbsentTypeHealAges);
+    }
+
     /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
     public List<(Guid Origin, long Since, long Through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys)> UndecidedForgets { get; } = [];
     public IReadOnlyList<double>? UndecidedForgetAges { get; set; }
@@ -3529,8 +3584,16 @@ public partial class IntegrityManifestReceptorTests {
       WindowedUntilSeen = untilSequence;
       WindowedTypesSeen = eventTypes;
       WindowedTypeUntilsSeen.Add(untilSequence);
+      WindowedTypeSincesSeen.Add(sinceSequence);
       return Task.FromResult(WindowedTypeFor is { } answer ? answer(sinceSequence, untilSequence) : WindowedTypeResult);
     }
+
+    /// <summary>#2927: the origin's epoch grid; null keeps none.</summary>
+    public IntegrityEpochGrid? EpochGrid { get; set; }
+    public List<long> WindowedTypeSincesSeen { get; } = [];
+
+    public Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) =>
+      Task.FromResult(EpochGrid);
 
     /// <summary>#2813: when set, the windowed type fold answers per asked window instead of <see cref="WindowedTypeResult"/>.</summary>
     public Func<long, long?, WindowedDigestResult?>? WindowedTypeFor { get; set; }
@@ -3573,6 +3636,26 @@ public partial class IntegrityManifestReceptorTests {
 
     /// <summary>The settle window each answered chunk fold was asked with, in order.</summary>
     public List<TimeSpan> ForChunkSettlesSeen { get; } = [];
+
+    /// <summary>The settle cutoff each whole-history chunk fold against an answer's cutoff was asked with, in order.</summary>
+    public List<DateTimeOffset> ForChunkCutoffsSeen { get; } = [];
+
+    /// <summary>#2946: true to answer the fold at a cutoff as unsupported.</summary>
+    public bool ForChunkCutoffUnsupported { get; set; }
+
+    /// <summary>#2946: the cutoff the origin's whole-history fold reports; null reports none.</summary>
+    public DateTimeOffset? SettledCutoff { get; set; }
+
+    public async Task<SettledStreamDigests> ComputeStreamDigestsSettledAsync(
+      Guid? originServiceId, IReadOnlyList<string>? eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+      new(await ComputeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, cancellationToken), SettledCutoff);
+
+    public Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
+      Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) {
+      ForChunkCutoffsSeen.Add(settledBefore);
+      return Task.FromResult<IReadOnlyList<StreamDigest>?>(
+        ForChunkCutoffUnsupported ? null : [.. ReceivedDigests.Where(d => streamIds.Contains(d.StreamId))]);
+    }
 
     public async Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkAsync(
       Guid originServiceId, IReadOnlyList<Guid> streamIds,

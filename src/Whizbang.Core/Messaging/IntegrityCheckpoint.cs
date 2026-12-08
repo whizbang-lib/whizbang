@@ -182,9 +182,9 @@ public enum IntegrityRepairMode {
   /// <remarks>
   /// Bounded in two dimensions, and both are required. Per occurrence,
   /// <c>MaxAutoRepairRequestsPerAudit</c> / <c>MaxAutoRepairRequestsPerCheckpoint</c> cap one
-  /// batch (with the paced repair drain on, <c>MaxAutoRepairRequestsPerAudit</c> caps the new
-  /// buckets one comparison adds to the drain's ledger, and <c>MaxRepairDrainBacklog</c> caps the
-  /// ledger's total). Across occurrences, the repair ledger's <c>RepairRequestBackoffSeconds</c> and
+  /// batch (with the paced repair drain on, the drain's free room under <c>MaxRepairDrainBacklog</c>
+  /// bounds the new buckets one comparison adds to the drain's ledger, at most
+  /// <c>MaxRepairDrainAdmissionsPerComparison</c>, #2931). Across occurrences, the repair ledger's <c>RepairRequestBackoffSeconds</c> and
   /// <c>MaxRepairAttemptsPerBucket</c> cap how often the SAME bucket may be re-requested.
   /// <para>
   /// The second is what actually prevents a storm; a per-batch cap alone only sets its rate.
@@ -246,6 +246,52 @@ public sealed record StreamDigest {
   /// equivalent of the recompute's created-at settle filter.</summary>
   public DateTimeOffset? UpdatedAt { get; init; }
 }
+
+/// <summary>
+/// #2927: a stream an origin cut before cuts carried their digest, and the stream version the cut reached (inclusive).
+/// Announced in <see cref="IntegrityManifest.CutFloors"/>.
+/// </summary>
+/// <param name="StreamId">The stream.</param>
+/// <param name="ThroughVersion">The last stream version the cut removed.</param>
+/// <param name="BelowSequence">#2927: the lowest position of the origin's own events of the stream it still holds; null
+/// when it holds none (the stream was cut whole). A consumer leaves out an event it holds with the origin's position when
+/// that position is below it, so the floor never depends on the stream versions the consumer numbered its events at.</param>
+/// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? BelowSequence = null);
+
+/// <summary>
+/// #2946: a whole-history stream fold and the settle cutoff it was folded against: events created at or after
+/// <paramref name="SettledBefore"/> are not in <paramref name="Digests"/>. An origin's answer carries the cutoff
+/// (<see cref="IntegrityManifest.SettledBefore"/>), so the asker's fold leaves out the same events.
+/// </summary>
+/// <param name="Digests">The per-stream digests.</param>
+/// <param name="SettledBefore">The cutoff, read from the folding store's clock at the moment of the fold; null from an
+/// engine that does not read one.</param>
+/// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+public sealed record SettledStreamDigests(IReadOnlyList<StreamDigest> Digests, DateTimeOffset? SettledBefore);
+
+/// <summary>
+/// #2943: one of an origin's own events in a digest bucket (tenant, type, stream): an event it wrote, whether stored or
+/// archived. An asker that holds the bucket's events under that origin leaves these out when it proposes which of them
+/// the origin holds under the asker's lane.
+/// </summary>
+/// <param name="StreamId">The bucket's stream.</param>
+/// <param name="TenantScope">The bucket's tenant ('' for none).</param>
+/// <param name="EventType">The bucket's stored event type.</param>
+/// <param name="EventId">The event.</param>
+/// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+public sealed record IntegrityOwnEvent(Guid StreamId, string TenantScope, string EventType, Guid EventId);
+
+/// <summary>
+/// #2927: this service's own events, from one origin, at or below the floors that origin announced: the part of each
+/// bucket a comparison with that origin leaves out. <paramref name="Placed"/> is what the placed fold of the compared
+/// window counts (the events with the origin's sequence inside it; every event, for a fold over the whole history);
+/// <paramref name="Unplaced"/> is what the fold of events held without the origin's sequence counts.
+/// </summary>
+/// <param name="Placed">Per (tenant, type, stream): the prefix the placed fold counts.</param>
+/// <param name="Unplaced">Per (tenant, type, stream): the prefix held without the origin's sequence.</param>
+/// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+public sealed record IntegrityCutPrefix(IReadOnlyList<StreamDigest> Placed, IReadOnlyList<StreamDigest> Unplaced);
 
 /// <summary>
 /// Stream-integrity A1c: the outcome of one <see cref="IWorkCoordinator.VerifyDigestTableAsync"/>
@@ -474,13 +520,11 @@ public sealed class StreamIntegrityOptions {
   /// What the cap counts depends on who dispatches the repairs:
   /// <list type="bullet">
   ///   <item><description><b>Paced drain on</b> (<see cref="RepairDrainEnabled"/>, the default, with
-  ///   <see cref="IntegrityRepairMode.AutoRepairCapped"/>): the cap bounds how many NEW deficit buckets
-  ///   one comparison may add to the repair ledger the drain dispatches from. A bucket the ledger
-  ///   already tracks is refreshed without counting, because it adds nothing to the backlog.
-  ///   <see cref="MaxRepairDrainBacklog"/> bounds the ledger's total across comparisons. A deficit
-  ///   over either cap is deferred, not dropped: it stays divergent, so a later audit re-detects it
-  ///   and admits it once there is room. Deferrals are logged and counted
-  ///   (<c>whizbang.stream_integrity.repairs_deferred</c>).</description></item>
+  ///   <see cref="IntegrityRepairMode.AutoRepairCapped"/>): this cap does not apply. A comparison adds NEW
+  ///   deficit buckets to the repair ledger the drain dispatches from up to the drain's free room (#2931):
+  ///   the headroom under <see cref="MaxRepairDrainBacklog"/>, at most
+  ///   <see cref="MaxRepairDrainAdmissionsPerComparison"/>. A fixed 25 per comparison kept an idle drain idle:
+  ///   a 2,300-bucket backfill took about 92 hourly audits to enter repair while the seal waited.</description></item>
   ///   <item><description><b>Paced drain off</b> (the burst path): the cap bounds the repair requests
   ///   the comparison itself sends.</description></item>
   /// </list>
@@ -488,6 +532,33 @@ public sealed class StreamIntegrityOptions {
   /// <docs>resilience/stream-integrity#repair-caps</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestDrainAdmissionTests.cs</tests>
   public int MaxAutoRepairRequestsPerAudit { get; set; } = 25;
+
+  /// <summary>
+  /// The most NEW deficit buckets one manifest comparison may add to the paced repair drain's ledger (default 500), on
+  /// top of the drain's free room, which bounds it first (#2931).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// With the drain on (<see cref="RepairDrainEnabled"/> and <see cref="IntegrityRepairMode.AutoRepairCapped"/>), a
+  /// comparison admits new deficit buckets while the drain has room: up to the headroom left under
+  /// <see cref="MaxRepairDrainBacklog"/>, and at most this many. A bucket the ledger already tracks is refreshed without
+  /// counting, because it adds nothing to the backlog. A deficit past either bound is deferred, not dropped: it stays
+  /// divergent, so a later audit re-detects it and admits it once there is room. Deferrals are logged and counted
+  /// (<c>whizbang.stream_integrity.repairs_deferred</c>).
+  /// </para>
+  /// <para>
+  /// So an idle drain takes a backfill as fast as it can serve it: admission follows the free room, and the drain's own
+  /// pace (<see cref="RepairDrainRatePerSecond"/>) bounds what the origin is asked for. The ceiling bounds what one
+  /// comparison adds before replicas see each other's rows: concurrent comparisons may each add up to this many past the
+  /// backlog bound. The default is one full manifest chunk (<see cref="MaxDigestsPerManifest"/>), so with the default
+  /// options the drain's free room is the only bound. Must be at least 1; host start fails otherwise.
+  /// </para>
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#repair-caps</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestDrainAdmissionTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceRepairAdmissionTests.cs:WithAnIdleDrain_SixtyDivergentBuckets_AreAllRepairedWithinTwoAuditsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  public int MaxRepairDrainAdmissionsPerComparison { get; set; } = 500;
 
   /// <summary>
   /// Upper bound on the paced repair drain's backlog: the per-stream repair-ledger rows the drain
@@ -504,7 +575,7 @@ public sealed class StreamIntegrityOptions {
   /// </para>
   /// <para>
   /// The bound is checked when a comparison admits buckets, so concurrent comparisons on several
-  /// replicas may each add up to <see cref="MaxAutoRepairRequestsPerAudit"/> past it before they
+  /// replicas may each add up to <see cref="MaxRepairDrainAdmissionsPerComparison"/> past it before they
   /// see each other's rows. At the default drain rate of 5 rows per second, 10,000 rows is a little
   /// over half an hour of dispatch. Must be at least 1; host start fails otherwise. Applies only
   /// while the drain is on and <see cref="RepairMode"/> is

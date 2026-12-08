@@ -121,4 +121,37 @@ public class HeldWithoutOriginSequenceTests {
 
     await Assert.That(placement.Verdict).IsEqualTo(HeldWindowVerdict.Undecided);
   }
+
+  // ===== #2927: a fold without the part of it a cut the origin could not carry left behind =====
+
+  [Test]
+  public async Task Without_ThePartOfAFold_LeavesTheRest_AndItsIdLanesAsync() {
+    var fold = _digest(0b1011, 0b0110, 5) with { IdLo = 7, IdHi = 9 };
+    var part = _digest(0b0010, 0b0100, 3) with { IdLo = 3, IdHi = 1 };
+
+    var left = IntegrityDigestMath.Without(fold, part);
+
+    await Assert.That(left).IsNotNull();
+    await Assert.That((left!.DigestLo, left.DigestHi, left.EventCount)).IsEqualTo((0b1001L, 0b0010L, 2))
+      .Because("a fold is its events' XOR, so XOR-ing the part's digest takes its events out");
+    await Assert.That((left.IdLo, left.IdHi)).IsEqualTo(((long?)4L, (long?)8L));
+    await Assert.That((left.TenantScope, left.EventType, left.StreamId)).IsEqualTo((fold.TenantScope, fold.EventType, fold.StreamId));
+  }
+
+  [Test]
+  public async Task Without_AnIdLaneEitherSideDoesNotKnow_IsUnknownAsync() {
+    var unknownHere = IntegrityDigestMath.Without(_digest(1, 1, 2), _digest(1, 0, 1) with { IdLo = 3, IdHi = 3 });
+    var unknownInPart = IntegrityDigestMath.Without(_digest(1, 1, 2) with { IdLo = 3, IdHi = 3 }, _digest(1, 0, 1));
+
+    await Assert.That((unknownHere!.IdLo, unknownHere.IdHi)).IsEqualTo(((long?)null, (long?)null));
+    await Assert.That((unknownInPart!.IdLo, unknownInPart.IdHi)).IsEqualTo(((long?)null, (long?)null));
+  }
+
+  [Test]
+  public async Task Without_APartThatIsTheWholeFold_LeavesNothing_AndNoFoldStaysNothingAsync() {
+    await Assert.That(IntegrityDigestMath.Without(_digest(5, 6, 2), _digest(5, 6, 2))).IsNull()
+      .Because("a bucket made only of the cut part holds nothing the origin still compares");
+    await Assert.That(IntegrityDigestMath.Without(null, _digest(5, 6, 2))).IsNull();
+    await Assert.That(() => IntegrityDigestMath.Without(_digest(5, 6, 2), null!)).Throws<ArgumentNullException>();
+  }
 }

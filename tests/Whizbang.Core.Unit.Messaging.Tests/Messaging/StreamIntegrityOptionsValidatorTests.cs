@@ -51,6 +51,26 @@ public class StreamIntegrityOptionsValidatorTests {
 
   [Test]
   [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ADrainAdmissionCeilingBelowOne_FailsNamingTheKeyAsync(int ceiling) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { MaxRepairDrainAdmissionsPerComparison = ceiling });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a ceiling below one admits no deficit to the drain, so nothing is ever repaired (#2931)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:MaxRepairDrainAdmissionsPerComparison");
+  }
+
+  [Test]
+  public async Task Defaults_TheDrainAdmissionCeiling_IsOneManifestChunkAsync() {
+    var options = new StreamIntegrityOptions();
+
+    await Assert.That(options.MaxRepairDrainAdmissionsPerComparison).IsEqualTo(options.MaxDigestsPerManifest)
+      .Because("with the defaults, the drain's free room is the only bound on what one comparison admits (#2931)");
+  }
+
+  [Test]
+  [Arguments(0)]
   [Arguments(-1)]
   public async Task Validate_ACompletionWindowBelowOneMinute_FailsNamingTheKeyAsync(int minutes) {
     var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { CompletionWindowMinutes = minutes });

@@ -100,6 +100,27 @@ public class IntegrityManifestDrainAdmissionTests {
     await Assert.That(probe.CounterTotal(metrics.RepairsDeferred.Instrument)).IsEqualTo(0);
   }
 
+  [Test]
+  public async Task DrainOn_ThePerAuditRepairCap_DoesNotBoundAdmission_TheDrainsFreeRoomDoesAsync() {
+    var streams = _streams(40);
+    var options = new StreamIntegrityOptions {
+      RepairMode = IntegrityRepairMode.AutoRepairCapped,
+      RepairDrainEnabled = true,
+      MaxAutoRepairRequestsPerAudit = 2,
+      MaxRepairDrainBacklog = 100,
+    };
+    var harness = new Harness(options) {
+      Probe = (_, keys, _) => new IntegrityRepairBacklogProbe(70, [.. keys.Select(_ => false)]),
+    };
+
+    await harness.CompareAsync(streams);
+
+    await Assert.That(harness.Ledger.ReportedStreams).IsEquivalentTo(streams.Take(30))
+      .Because("#2931: the drain has room for 30 more, so 30 are admitted; the burst path's cap of 2 does not pace the drain");
+    await Assert.That(harness.Logger.Warnings(DEFERRED_LOG)[0]).Contains("0 past the per-comparison admission ceiling")
+      .And.Contains("10 past the backlog bound");
+  }
+
   // ── the total backlog bound ─────────────────────────────────────────────
 
   [Test]
@@ -274,8 +295,9 @@ public class IntegrityManifestDrainAdmissionTests {
   [Test]
   public async Task DrainOff_TheBurstPathKeepsItsOwnCap_AndNeverProbesAsync() {
     var streams = _streams(5);
-    var options = _drain(perComparison: 2, backlog: 1);
+    var options = _drain(perComparison: 25, backlog: 1);
     options.RepairDrainEnabled = false;
+    options.MaxAutoRepairRequestsPerAudit = 2;
     var harness = new Harness(options);
 
     await harness.CompareAsync(streams);
@@ -305,7 +327,7 @@ public class IntegrityManifestDrainAdmissionTests {
   private static StreamIntegrityOptions _drain(int perComparison, int backlog) => new() {
     RepairMode = IntegrityRepairMode.AutoRepairCapped,
     RepairDrainEnabled = true,
-    MaxAutoRepairRequestsPerAudit = perComparison,
+    MaxRepairDrainAdmissionsPerComparison = perComparison,
     MaxRepairDrainBacklog = backlog,
   };
 

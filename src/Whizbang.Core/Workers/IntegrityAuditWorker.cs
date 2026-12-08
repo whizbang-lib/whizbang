@@ -517,6 +517,8 @@ public sealed partial class IntegrityAuditWorker(
           Level = ManifestLevel.Types,
           UseRecompute = sweep,
           Windowed = true,
+          // #2927: an answer aligned to the origin's epoch grid is read as asked; over cut history only it can match.
+          AlignsToEpochs = true,
           SinceSequence = since,
           // #2816: the seal this service holds, which the origin records; a sweep's window starts below it.
           ConsumerSealedThrough = seal,
