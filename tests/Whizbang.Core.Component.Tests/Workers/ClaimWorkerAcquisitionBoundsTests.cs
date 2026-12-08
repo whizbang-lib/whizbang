@@ -29,6 +29,25 @@ namespace Whizbang.Core.Tests.Workers;
 [NotInParallel(Order = 102)]
 public class ClaimWorkerAcquisitionBoundsTests {
 
+  // ---- #2958 (D5): the drain stores what it fetches ------------------------------------------------
+
+  [Test]
+  public async Task Claim_SaysItsDrainStoresWhatItFetches_SoTheClaimRunsNoStorePassAsync() {
+    // The inbox drain fetches through FetchInboxBatchStoredAsync, which stores the held, unstored events of the streams it
+    // fetches (1142); the claim's own store pass is then redundant, and the claim must hand the drain the unstored events.
+    var coord = new ScriptedCoordinator(_ => _emptyBatch());
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+      AdaptiveOutstandingBudget = false,
+    });
+
+    await coord.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+
+    await Assert.That(coord.Requests[0].DrainStores).IsTrue()
+      .Because("the claim loop's drain stores what it fetches, so its claims say so (p_drain_stores)");
+  }
+
   // ---- #714: acquisition is bounded in rows -----------------------------------------------------
 
   [Test]

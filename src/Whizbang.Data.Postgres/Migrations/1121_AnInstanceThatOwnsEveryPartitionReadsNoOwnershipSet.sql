@@ -41,6 +41,11 @@
 --              claim admits it (p_idle_admitted, a new last parameter defaulting to TRUE, the behavior before): it leased
 --              withheld idle events, which the re-offer then skipped, as 170 forbids for the inbox.
 --
+--              And (D5) the inbox acquisition does not charge a row the store holds back for its stream's head or its
+--              predecessor (failure_reason 30 or 32 while unstored, 551 and 853): acquired again after a release or a
+--              lapse, it keeps its attempts and its marker, which is not overwritten with LeaseExpired. It has not run; its
+--              wait is the store's to end. In the UPDATE the claim already makes.
+--
 --              Cost: four index probes of a 10,000-row table per acquisition instead of reading all of it, and two key reads
 --              of wh_settings for the sweep's mark; no write added. A peer that joins is seen on the next claim (the flag is
 --              read on every call).
@@ -584,6 +589,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_inbox');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ClaimPathsDecideThroughTheOwnershipTableGuardTests.cs:EveryClaimFunction_DecidesThroughWhIOwn_AndRanksOnlyInTheLegacyBranchAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionMapClaimSqlTests.cs:ClaimWork_Inbox_WithAMap_TakesThePartitionsTheMapGivesIt_NotItsResidueAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SoleOwnerClaimSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDrainStoresSqlTests.cs:AHeldBackRow_AcquiredAgain_IsNotChargedAndKeepsItsMarkerAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_inbox(
   p_instance_id UUID,
   p_instance_rank INTEGER,
@@ -1267,7 +1273,10 @@ BEGIN
         -- Without this, hung handlers (no exception thrown, lease eventually expires) looked
         -- identical to fresh messages in a consumer's production environment - an extended stuck-message backlog with
         -- attempts=0 across thousands of rows (production audit).
-        attempts = i.attempts + 1,
+        -- 1121 (#2958, D5): except a row the store holds back for its stream's head or its predecessor (failure_reason 30
+        -- or 32, 551 and 853, while it is unstored). It has not run: it is waiting, and its wait is the store's to end. A
+        -- release and a re-acquisition, or another instance taking it over after a lapse, must not spend its attempts.
+        attempts = i.attempts + CASE WHEN i.failure_reason IN (30, 32) AND i.chain_emitted_at IS NULL THEN 0 ELSE 1 END,
         -- 740 (#2633): a row's first claim (attempts 0 before this bump, nothing recorded) records the scheme the
         -- calling build runs its handling under, and every later claim keeps it, so a retry on any build derives the
         -- ids the first run derived. In the update the claim already makes: no write of its own.
@@ -1288,13 +1297,16 @@ BEGIN
         -- history: an expired lease still held by an instance (instance_id IS NOT NULL) means the
         -- previous attempt ended without ever reporting. Guarded on error IS NULL so a real
         -- recorded failure is never papered over - that error is the better diagnostic.
+        -- 1121 (#2958, D5): a held-back row keeps its marker (30 or 32): its lapse is a wait, not an attempt that ended.
         failure_reason = CASE
           WHEN i.instance_id IS NOT NULL AND i.lease_expiry < p_now AND i.error IS NULL
+               AND NOT (i.failure_reason IN (30, 32) AND i.chain_emitted_at IS NULL)
           THEN 6  -- MessageFailureReason.LeaseExpired
           ELSE i.failure_reason
         END,
         error = CASE
           WHEN i.instance_id IS NOT NULL AND i.lease_expiry < p_now AND i.error IS NULL
+               AND NOT (i.failure_reason IN (30, 32) AND i.chain_emitted_at IS NULL)
           THEN 'Attempt ' || i.attempts || ' ended without a reported outcome: lease held by instance '
                || i.instance_id::text || ' expired at ' || i.lease_expiry::text
                || ' (process terminated mid-dispatch, or the handler outran its lease). '
@@ -1416,6 +1428,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_inbox(UUID, INTEGER, INTEGER, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, TIMESTAMPTZ, INTEGER, BOOLEAN, INTEGER, BOOLEAN, SMALLINT[], SMALLINT) IS
+  '1121 (#2958, D5): a row held back for its head or predecessor (failure_reason 30 or 32, unstored) is acquired without an attempt and keeps its marker. '
   '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
   'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
   '411 (#2120): a picked stream''s earlier pending events that no live lease holds are taken ahead of its picked rows, '

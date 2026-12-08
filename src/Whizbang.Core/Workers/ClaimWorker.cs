@@ -1114,7 +1114,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // write again on the next accepted beat, and a registration never overwrites a recorded phase, so a claim that
       // compared the two could only report the row stale on every claim until the next transition.
       AliveLockHeld: aliveLockHeld,
-      AcquireInbox: acquireInbox), ct);
+      AcquireInbox: acquireInbox) {
+      // #2958 (D5): the inbox drain fetches through FetchInboxBatchStoredAsync, which stores what it fetches, so the claim
+      // runs no store pass of its own and hands the drain the streams whose events are still unstored.
+      DrainStores = true,
+    }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);
 
