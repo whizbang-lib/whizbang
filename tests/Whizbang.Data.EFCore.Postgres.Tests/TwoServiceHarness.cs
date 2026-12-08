@@ -194,10 +194,28 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// sequences. Ids are ordered, so a later event is also the newer one by id and by the origin's sequence, unless an
   /// event names its own id (a derived one, which sorts at its cause).</summary>
   public async Task<Guid[]> EmitAsync(params TwoServiceEmit[] events) {
+    var ids = await _emitOnAsync(Origin, events);
+    await using var conn = await _openAsync(Origin);
+    for (var i = 0; i < events.Length; i++) {
+      var seq = await _scalarAsync(conn, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
+      var version = await _scalarAsync(conn, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
+      _emitted[ids[i]] = (events[i], seq, version);
+    }
+    return ids;
+  }
+
+  /// <summary>
+  /// Events the CONSUMER writes itself (its own lane, no origin) through its own outbox emit chain, as a service that
+  /// appends an audit event of its own to a stream for each event it receives on it, so the consumer numbers the stream
+  /// differently from the origin. Returns the ids.
+  /// </summary>
+  public Task<Guid[]> EmitOnConsumerAsync(params TwoServiceEmit[] events) => _emitOnAsync(Consumer, events);
+
+  private async Task<Guid[]> _emitOnAsync(TwoServiceStore store, TwoServiceEmit[] events) {
     Guid[] minted = [.. Enumerable.Range(0, events.Length).Select(_ => (Guid)TrackedGuid.New()).Order()];
     Guid[] ids = [.. events.Select((e, i) => e.Id ?? minted[i])];
     _clock = _clock.AddMinutes(1);
-    await using var conn = await _openAsync(Origin);
+    await using var conn = await _openAsync(store);
     var instanceId = (Guid)TrackedGuid.New();
     for (var i = 0; i < events.Length; i++) {
       await _executeAsync(conn, """
@@ -221,11 +239,6 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       _ = await emit.ExecuteScalarAsync();
     }
     await _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
-    for (var i = 0; i < events.Length; i++) {
-      var seq = await _scalarAsync(conn, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
-      var version = await _scalarAsync(conn, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
-      _emitted[ids[i]] = (events[i], seq, version);
-    }
     return ids;
   }
 
