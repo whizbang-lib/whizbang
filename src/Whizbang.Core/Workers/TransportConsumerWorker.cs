@@ -133,6 +133,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // ClaimWorkerOptions so all three call sites (this consumer, ClaimWorker, and the
   // startup partition recompute) agree by construction.
   private readonly int _partitionCount;
+  // #2958: the receiving instance, whose claimable work an inbox store counts; the claim loop wakes only for that.
+  private readonly Guid _instanceId;
   // Control class (topology arc phase 9): non-durable receive is a migration step consulted LIVE
   // off the shared options instance, so a rollback is a configuration edit, not a redeploy.
   private readonly Routing.ControlClassOptions _controlClass;
@@ -224,6 +226,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     _transportBatchOptions = transportBatchOptions ?? new TransportBatchOptions();
     _workChannelWriter = workChannelWriter;
     _partitionCount = claimWorkerOptions.Value.PartitionCount;
+    _instanceId = serviceInstanceProvider.InstanceId;
     _controlClass = controlClass.Value;
     _controlClassResolver = controlClassResolver;
 
@@ -862,8 +865,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   }
 
   /// <summary>
-  /// Stores the batch's inbox rows in one insert, quarantines poison redeliveries, signals the
-  /// publisher and fires any active body-offload cleanup once the insert has committed.
+  /// Stores the batch's inbox rows in one insert, quarantines poison redeliveries, wakes the claim loop when the store
+  /// made work this instance could claim (#2958) and fires any active body-offload cleanup once the insert has committed.
   /// </summary>
   /// <returns>
   /// The messages the store refused because of what they hold (#2871), found only after the one insert failed; the
@@ -894,12 +897,21 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     //
     // #2871: the batch is still one call. Only when that call fails because of what a message holds is the batch split
     // to find the message(s) the store refuses (InboxStoreIsolation); the rest is stored and the refused ones returned.
+    //
+    // #2958: each store call also says how many stored messages became work this instance could claim now (new rows,
+    // not settled on receive, not duplicates, and with ownership by map only in a partition it owns). Summed over the
+    // parts the store took; a part whose coordinator cannot say makes the sum unknown, which is treated as work.
     var poisonDetector = scopedProvider.GetService<Routing.IPoisonMessageDetector>();
     var partitionCount = _partitionCount;
-    Func<InboxMessage[], CancellationToken, Task<IReadOnlyList<InboxRedeliveryObservation>>> store = poisonDetector is null
-      ? (part, ct) => _storeWithoutObservationsAsync(workCoordinator, part, partitionCount, ct)
-      : (part, ct) => workCoordinator.StoreInboxMessagesWithObservationsAsync(part, partitionCount, ct);
-    var outcome = await InboxStoreIsolation.StoreAsync(store, [.. inboxMessages], cancellationToken);
+    var instanceId = _instanceId;
+    var readObservations = poisonDetector is not null;
+    int? workForInstance = 0;
+    async Task<IReadOnlyList<InboxRedeliveryObservation>> StorePartAsync(InboxMessage[] part, CancellationToken ct) {
+      var report = await workCoordinator.StoreInboxMessagesForInstanceAsync(part, partitionCount, instanceId, readObservations, ct);
+      workForInstance += report.WorkForInstance;
+      return report.Observations;
+    }
+    var outcome = await InboxStoreIsolation.StoreAsync(StorePartAsync, [.. inboxMessages], cancellationToken);
     var stored = inboxMessages;
     if (outcome.Refused.Count > 0) {
       _reportStoreRefusals(outcome.Refused, inboxMessages.Count);
@@ -916,8 +928,13 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox; ACKing transport", stored.Count);
     }
 
-    // Signal the publisher worker to poll immediately so messages are claimed and processed promptly.
-    _workChannelWriter.SignalNewWorkAvailable();
+    // Wake the claim loop so the stored messages are claimed and processed promptly, but only when the store made work
+    // this instance could claim now (#2958). A delivery settled on receive, made of duplicates or, with ownership by map,
+    // stored in another instance's partitions made none: a claim would find nothing, and on a quiet service those wakes
+    // were most of its claims. The store rings a new stream's owner itself; the owner's pull source covers a lost ring.
+    if (workForInstance is not 0) {
+      _workChannelWriter.SignalNewWorkAvailable();
+    }
 
     // Active-cleanup body-offload claims (MessageBodyOffloadOptions.ActiveCleanup=true).
     // Runs AFTER the inbox commit succeeds — a failed insert never deletes a body that's
@@ -929,13 +946,6 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       DetachedWork.Track(_fireActiveCleanupAsync(pendingCleanupClaims, cancellationToken));
     }
     return outcome.Refused;
-  }
-
-  // The store call when no poison detector reads observations: the same call as ever, with no observation read.
-  private static async Task<IReadOnlyList<InboxRedeliveryObservation>> _storeWithoutObservationsAsync(
-      IWorkCoordinator workCoordinator, InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken) {
-    await workCoordinator.StoreInboxMessagesAsync(messages, partitionCount, cancellationToken);
-    return [];
   }
 
   // #2871: counts the refused messages and says once per delivery what the store refused, before each is dead-lettered.

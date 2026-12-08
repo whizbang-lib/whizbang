@@ -285,6 +285,49 @@ public partial class HolderReleaseSqlTests : EFCoreTestBase {
       .IsFalse().Because("a release that clears a lease itself bypasses the stamp, the refund rule and the ring");
   }
 
+  // --- lock order -------------------------------------------------------------------------------------------------
+
+  [Test]
+  public async Task TheSweep_ClaimsAndAReap_RunTogetherOverTheSameRows_AndNeverDeadlockAsync() {
+    // I13: each round seeds a stalled holder's lapsed rows across the owners' partitions and then releases, on one
+    // signal, the sweep, both owners' claims and a reap of a dead holder, each on its own session. A deadlock is recorded,
+    // not thrown, and there must be none.
+    await using var conn = await OpenAsync(ConnectionString);
+    _ = await SplitMapModeAsync(conn);
+    await HeartbeatAsync(conn, C);
+    var deadlocks = new System.Collections.Concurrent.ConcurrentBag<string>();
+    for (var round = 0; round < 8; round++) {
+      for (var i = 0; i < 6; i++) {
+        _ = await HoldAsync(conn, C, i % 2 == 0 ? MOVED : MOVED + 2, attempts: 1, leaseAge: TimeSpan.FromMinutes(20));
+      }
+      var dead = (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New();
+      await HeartbeatAsync(conn, dead);
+      for (var i = 0; i < 4; i++) {
+        _ = await HoldAsync(conn, dead, i % 2 == 0 ? KEPT : MOVED, attempts: 1);
+      }
+      await KillAsync(conn, dead);
+      var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var actors = new[] {
+        "SELECT wh_release_lapsed_leases(INTERVAL '10 minutes')",
+        $"SELECT count(*) FROM claim_work(p_instance_id => '{B}', p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1, p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => 100)",
+        $"SELECT count(*) FROM claim_work(p_instance_id => '{A}', p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1, p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => 100)",
+        "SELECT count(*) FROM cleanup_stale_instances(NULL, NULL)",
+      }.Select(async sql => {
+        await using var session = await OpenAsync(ConnectionString);
+        await start.Task;
+        try {
+          await ExecAsync(session, sql);
+        } catch (Npgsql.PostgresException ex) when (ex.SqlState == "40P01") {
+          deadlocks.Add($"{sql}: {ex.MessageText}");
+        }
+      }).ToArray();
+      start.SetResult();
+      await Task.WhenAll(actors);
+    }
+
+    await Assert.That(deadlocks).IsEmpty();
+  }
+
   // --- helpers ---------------------------------------------------------------------------------------------------
 
   /// <summary>A statement that clears a lease itself (not next_owner_instance_id or assigned_instance_id).</summary>

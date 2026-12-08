@@ -244,6 +244,55 @@ public partial class DapperWorkCoordinator(
     return Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection);
   }
 
+  /// <summary>
+  /// #2958: the same store, counting the stored rows that are work the receiving instance could claim now
+  /// (<see cref="Whizbang.Data.Postgres.InboxStoreWorkSql"/>), and reading the redelivery observations after it when asked,
+  /// exactly as <see cref="StoreInboxMessagesWithObservationsAsync"/> reads them.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperInboxStoreWorkForInstanceTests.cs</tests>
+  public async Task<Whizbang.Core.Messaging.InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (messages.Length == 0) {
+      return new Whizbang.Core.Messaging.InboxStoreReport([], 0);
+    }
+
+    var json = _serializeNewInboxMessages(messages);
+    var observedIds = Array.ConvertAll(messages, static m => m.MessageId);
+    var work = 0;
+    string? projection = null;
+
+    await PostgresDeadlockRetry.ExecuteAsync(async () => {
+      await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
+      var connection = __scope.Attributed;
+      var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+      var now = DateTimeOffset.UtcNow;
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        work = await connection.ExecuteScalarAsync<int>(
+          Whizbang.Data.Postgres.InboxStoreWorkSql.StoreCountingWork(prefix),
+          new { messages = json, now, partitionCount, instanceId },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
+      if (readObservations) {
+        projection = await connection.ExecuteScalarAsync<string>(
+          Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
+          new { observedIds },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
+      // #720: ring the doorbells the store queued, after its commit.
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    }, logger: _logger, cancellationToken: cancellationToken);
+
+    return new Whizbang.Core.Messaging.InboxStoreReport(
+      readObservations ? Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection) : [], work);
+  }
+
   public async Task StoreOutboxMessagesAsync(
     OutboxMessage[] messages,
     int partitionCount,
@@ -616,12 +665,34 @@ public partial class DapperWorkCoordinator(
     => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, null, cancellationToken);
 
   /// <inheritdoc />
-  public async Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchAsync(
+  public Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchAsync(
     IReadOnlyList<Guid> streamIds,
     Guid instanceId,
     int maxPerStream,
     long? maxBytes,
-    CancellationToken cancellationToken = default) {
+    CancellationToken cancellationToken = default)
+    => _fetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, storePartitionCount: null, cancellationToken);
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperDrainStoreTests.cs</tests>
+  public Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchStoredAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int partitionCount,
+    CancellationToken cancellationToken = default)
+    => _fetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, partitionCount, cancellationToken);
+
+  // #2958: with a partition count, the drain's storing fetch (1142), which stores the streams' held, unstored events first.
+  private async Task<IReadOnlyList<InboxBatchRow>> _fetchInboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int? storePartitionCount,
+    CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(streamIds);
     if (streamIds.Count == 0) {
       return [];
@@ -631,16 +702,20 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    using var steppedAside = Whizbang.Data.Postgres.InboxDrainStoreSql.Watch(__scope.Connection, _logger);
     var rows = await connection.QueryAsync<InboxBatchRowDto>(
       // 576 (#2551): the fetch that ranks each stream in stream order and returns the rank; 740 (#2633): and the
       // derivation scheme each row's first claim recorded.
-      $"SELECT * FROM {prefix}{Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)",
+      storePartitionCount is null
+        ? $"SELECT * FROM {prefix}{Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)"
+        : $"SELECT * FROM {prefix}{Whizbang.Data.Postgres.InboxDrainStoreSql.FETCH_FUNCTION}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_partition_count)",
       // NULL = count bound only, the pre-byte-budget behavior.
       new {
         p_stream_ids = streamArr,
         p_instance_id = instanceId,
         p_max_per_stream = maxPerStream,
         p_max_bytes = maxBytes,
+        p_partition_count = storePartitionCount,
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
