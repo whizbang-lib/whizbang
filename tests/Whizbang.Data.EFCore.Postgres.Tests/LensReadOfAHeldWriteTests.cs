@@ -68,6 +68,35 @@ public class LensReadOfAHeldWriteTests {
 
   [Test]
   [MethodDataSource(nameof(Reads))]
+  public async Task GetByIdAsync_RowMissingWhileTheHandlingHoldsItsCreatingWrite_ReturnsNull_SoAnExistenceCheckWorksAsync(Read read) {
+    // "Does it exist yet? If not, create it": a receptor that initializes a row on the first event for its stream reads
+    // by id, finds nothing, and writes. That read must answer null even though the handling (or one around it) already
+    // holds the event that creates the row; failing it broke legitimate existence checks in a consumer.
+    await using var context = _context();
+    var streamId = Guid.CreateVersion7();
+    using var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox(streamId));
+
+    var result = await _readAsync(read, context, streamId);
+
+    await Assert.That(result).IsNull().Because("nothing is committed for that stream yet, and a read reports what is committed");
+  }
+
+  [Test]
+  public async Task GetByIdAsync_RowMissingWhileTheHandlingAroundANestedOneHoldsItsCreatingWrite_ReturnsNullAsync() {
+    await using var context = _context();
+    var streamId = Guid.CreateVersion7();
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_outbox(streamId));
+    using var nested = DispatchOutboxCollector.BeginCollecting();
+
+    var result = await _readAsync(Read.LensDefaultScope, context, streamId);
+
+    await Assert.That(result).IsNull();
+  }
+
+  [Test]
+  [MethodDataSource(nameof(Reads))]
   public async Task GetByIdAsync_RowMissingAndNothingHeld_ReturnsNullAsync(Read read) {
     await using var context = _context();
     using var holding = DispatchOutboxCollector.BeginCollecting();
