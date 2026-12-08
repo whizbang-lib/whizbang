@@ -65,7 +65,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private readonly IntegrityWireDispatcher _consumerDispatcher = new();
   private readonly List<Guid> _restored = [];
   private readonly List<Guid> _redelivered = [];
-  private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq)> _emitted = [];
+  private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq, long Version)> _emitted = [];
   private readonly Dictionary<string, EventFlags> _markers;
   private string _originDbName = "";
   private NpgsqlDataSource? _originDataSource;
@@ -223,7 +223,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     await _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
     for (var i = 0; i < events.Length; i++) {
       var seq = await _scalarAsync(conn, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
-      _emitted[ids[i]] = (events[i], seq);
+      var version = await _scalarAsync(conn, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
+      _emitted[ids[i]] = (events[i], seq, version);
     }
     return ids;
   }
@@ -231,17 +232,19 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <summary>Delivers emitted events to the consumer live, in the order given: through its inbox, with the key and flags
   /// the wire carries and the origin's identity. <paramref name="withSequence"/> false delivers them without the origin's
   /// commit sequence (zero on the wire), as an origin that does not stamp one sends them (held without a sequence). Returns the ids
-  /// stored.</summary>
-  public async Task<List<Guid>> DeliverAsync(IReadOnlyList<Guid> ids, bool withSequence = true) {
+  /// stored. <paramref name="withStreamVersion"/> true also carries the version the origin appended each event at
+  /// (#2800), as a live delivery from a current origin does.</summary>
+  public async Task<List<Guid>> DeliverAsync(IReadOnlyList<Guid> ids, bool withSequence = true, bool withStreamVersion = false) {
     var stored = new List<Guid>();
     foreach (var id in ids) {
-      var (e, seq) = _emitted[id];
-      stored.AddRange(await _storeOnConsumerAsync([_inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false)]));
+      var (e, seq, version) = _emitted[id];
+      stored.AddRange(await _storeOnConsumerAsync(
+        [_inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null)]));
     }
     return stored;
   }
 
-  private InboxMessage _inboxRow(Guid id, TwoServiceEmit e, long seq, bool restoreIfMissing) {
+  private InboxMessage _inboxRow(Guid id, TwoServiceEmit e, long seq, bool restoreIfMissing, long? streamVersion = null) {
     using var payload = JsonDocument.Parse(e.Payload);
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(id),
@@ -250,6 +253,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       SourceServiceId = OriginId,
       SourceCommitSequence = seq,
+      SourceStreamVersion = streamVersion,
     };
     return new InboxMessage {
       MessageId = id,
@@ -263,6 +267,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       Metadata = new EnvelopeMetadata { MessageId = envelope.MessageId, Hops = [], SupersedingKey = e.Key },
       SourceServiceId = OriginId,
       SourceCommitSequence = seq,
+      SourceStreamVersion = streamVersion,
       RestoreIfMissing = restoreIfMissing,
     };
   }
