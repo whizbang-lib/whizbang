@@ -22,7 +22,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1140_EveryReleaseGoesThroughOneFunction.sql</code-under-test>
 [Category("Shard5")]
-public class HolderReleaseSqlTests : EFCoreTestBase {
+public partial class HolderReleaseSqlTests : EFCoreTestBase {
   private static readonly TimeSpan _grace = TimeSpan.FromMinutes(10);
 
   // --- refunds un-record the scheme (740 applied to the acknowledgement) ----------------------------------------
@@ -281,11 +281,15 @@ public class HolderReleaseSqlTests : EFCoreTestBase {
       """, ("f", function));
 
     await Assert.That(definition).Contains("wh_release_holder_leases(");
-    await Assert.That(System.Text.RegularExpressions.Regex.IsMatch(definition, @"(?<![a-z_])instance_id\s*=\s*NULL", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+    await Assert.That(_clearsALease().IsMatch(definition))
       .IsFalse().Because("a release that clears a lease itself bypasses the stamp, the refund rule and the ring");
   }
 
   // --- helpers ---------------------------------------------------------------------------------------------------
+
+  /// <summary>A statement that clears a lease itself (not next_owner_instance_id or assigned_instance_id).</summary>
+  [System.Text.RegularExpressions.GeneratedRegex(@"(?<![a-z_])instance_id\s*=\s*NULL", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+  private static partial System.Text.RegularExpressions.Regex _clearsALease();
 
   private static Task<int> _sweepAsync(NpgsqlConnection conn) =>
     ScalarAsync<int>(conn, "SELECT wh_release_lapsed_leases(@grace)", ("grace", _grace));
