@@ -1645,6 +1645,10 @@ public sealed partial class IntegrityManifestReceptor(
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
         LogSealAdvanced(logger, message.OriginServiceName, through);
+        // #2930: every per-stream row whose window lies below the seal is a gap the advance proved closed, whether the
+        // window was narrowed, capped or reached the head.
+        _recordHeals(services, await coordinator.IntegrityHealStreamRowsThroughAsync(message.OriginServiceId, through, cancellationToken)
+          .ConfigureAwait(false));
         if (message.NarrowingUntil is not null) {
           // #2865: only the first part of a window that did not match is proven. The window above the seal did not match in
           // full, so no match is remembered and no type lane is healed; what is left of the window is narrowed in turn.

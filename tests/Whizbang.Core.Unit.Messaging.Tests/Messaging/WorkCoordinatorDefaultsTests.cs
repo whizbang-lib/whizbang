@@ -1163,6 +1163,15 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityHealStreamRowsThroughAsync_WithoutProviderSupport_HealsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var ages = await coordinator.IntegrityHealStreamRowsThroughAsync(Guid.Empty, 300);
+
+    await Assert.That(ages).IsNull().Because("an engine without a repair ledger has no per-stream row to forget");
+  }
+
+  [Test]
   public async Task IntegrityHealBucketsAbsentOnBothSidesAsync_WithoutProviderSupport_HealsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

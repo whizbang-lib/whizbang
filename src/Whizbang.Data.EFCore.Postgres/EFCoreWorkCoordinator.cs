@@ -1847,6 +1847,29 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>Null on any failure (logged): nothing is forgotten, and the next seal advance asks again.</remarks>
+  public async Task<IReadOnlyList<double>?> IntegrityHealStreamRowsThroughAsync(
+      Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_stream_rows_through")}(@p_origin_service_id,@p_through)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = through });
+        return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next seal advance asks again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_heal_stream_rows_through failed for origin {OriginServiceId}; its per-stream rows below the seal stay until the next advance.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
   /// <remarks>Null on any failure (logged): nothing is forgotten, and the next re-check asks again.</remarks>
   public async Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
       Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,

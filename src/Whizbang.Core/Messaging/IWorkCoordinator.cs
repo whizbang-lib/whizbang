@@ -3813,6 +3813,28 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<double>?>(null);
 
   /// <summary>
+  /// #2930: forgets every per-stream ledger row of the origin whose recorded window ends at or below
+  /// <paramref name="through"/>. Called after every seal advance, through the position the advance proved: the seal moves
+  /// only past history a comparison found equal in every bucket, so a per-stream row whose window lies wholly below it is a
+  /// gap already closed (on the census, rows a repair had answered and one given up on, whose counts agreed on both
+  /// sides). A row with no window (a whole-history comparison recorded it) and a row whose window reaches past
+  /// <paramref name="through"/> are kept, as are the type lanes, which <see cref="IntegrityHealTypeLanesThroughAsync"/>
+  /// heals. Returns each forgotten row's age in seconds (first sighting to heal). Default null (no ledger): nothing is
+  /// forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose seal advanced.</param>
+  /// <param name="through">The exclusive end of the proven history (the seal's new position).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advance-heals-the-stream-rows-below-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:HealStreamRowsThrough_ForgetsTheOriginsStreamRowsBelowTheSeal_AndNothingElseAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServicePerStreamRowBelowSealTests.cs:APerStreamRowWhoseCountsAgree_IsHealedOnceTheSealPassesItsWindowAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityHealStreamRowsThroughAsync_WithoutProviderSupport_HealsNothingAsync</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealStreamRowsThroughAsync(
+    Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
   /// #2702: forgets the per-stream ledger rows of <paramref name="eventTypes"/> whose bucket a complete re-check answer
   /// shows absent on both sides: the origin's answer named none of its stream (<paramref name="presentStreams"/> lists
   /// every stream the answer named) and this service holds no digest of it. Only rows the answer covered: with a window

@@ -293,6 +293,27 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task IntegrityHealStreamRowsThrough_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_stream_rows_through");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealStreamRowsThroughAsync(_originId, 300);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next seal advance asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealStreamRowsThrough_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealStreamRowsThroughAsync(_originId, 300, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityStoredDigestsMatch_WithTheLedgerUnavailable_ReturnsNullAsync() {
     await using var ctx = CreateDbContext();
     await _dropFunctionAsync("wh_integrity_stored_digests_match");
