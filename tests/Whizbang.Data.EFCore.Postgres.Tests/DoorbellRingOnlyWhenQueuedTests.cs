@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -8,6 +9,7 @@ using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -64,15 +66,107 @@ public class DoorbellRingOnlyWhenQueuedTests : EFCoreTestBase {
         + $"work-only completion {afterCompletion} time(s), each a round trip and a transaction of its own");
   }
 
+  /// <summary>
+  /// #2937: a call that queues doorbells says so, once per transaction, in its own response, and the watch then rings
+  /// them: the positive control of the test above, through the same watch the coordinators use.
+  /// </summary>
+  [Test]
+  public async Task AHotPathCallThatQueuesADoorbell_RingsItAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var notices = new List<string>();
+    conn.Notice += (_, e) => notices.Add(e.Notice.MessageText);
+    using var doorbells = DoorbellRinger.Watch(conn);
+
+    await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'a'), _queue_doorbell('wh_watch_test', 'b')");
+    var rung = await doorbells.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, logger: null, CancellationToken.None);
+
+    await Assert.That(doorbells.Queued).IsTrue();
+    await Assert.That(notices.Count(n => n == DoorbellRinger.QUEUED_NOTICE)).IsEqualTo(1)
+      .Because("the notice is raised once per transaction, however many doorbells it queues");
+    await Assert.That(rung).IsEqualTo(2).Because("the watch saw the notice and rang both doorbells");
+  }
+
+  /// <summary>
+  /// #2937: the notice is raised once per transaction: a second transaction that queues raises it again, and a statement
+  /// that queues nothing raises nothing.
+  /// </summary>
+  [Test]
+  public async Task ATransactionThatQueuesDoorbells_RaisesTheNoticeOnceAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var notices = 0;
+    conn.Notice += (_, e) => notices += e.Notice.MessageText == DoorbellRinger.QUEUED_NOTICE ? 1 : 0;
+
+    await using (var tx = await conn.BeginTransactionAsync()) {
+      await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'a')", tx);
+      await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'b')", tx);
+      await tx.CommitAsync();
+    }
+    var afterFirst = notices;
+    await _executeAsync(conn, "SELECT 1");
+    var afterNothing = notices;
+    await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'c')");
+
+    await Assert.That((afterFirst, afterNothing, notices)).IsEqualTo((1, 1, 2))
+      .Because("one notice per transaction that queued, none for one that queued nothing");
+  }
+
+  /// <summary>
+  /// #2937: a call inside its caller's own transaction cannot ring what it queued (nothing is committed yet); the doorbell
+  /// is owed, and the watched calls that follow ring it although they queued nothing, until the owed window has passed.
+  /// The window is measured on a fake clock.
+  /// </summary>
+  [Test]
+  public async Task ADoorbellQueuedInsideACallersTransaction_IsRungByTheNextCallsAsync() {
+    var time = new FakeTimeProvider();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using (var tx = await conn.BeginTransactionAsync()) {
+      using var inside = DoorbellRinger.Watch(conn);
+      await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'owed')", tx);
+      var rungInside = await inside.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, insideCallersTransaction: true, logger: null, time, CancellationToken.None);
+      await Assert.That(rungInside).IsEqualTo(0).Because("inside the caller's transaction nothing is rung");
+      await tx.CommitAsync();
+    }
+
+    async Task<int> nextCallAsync() {
+      using var watch = DoorbellRinger.Watch(conn);
+      return await watch.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, insideCallersTransaction: false, logger: null, time, CancellationToken.None);
+    }
+    var rungNext = await nextCallAsync();
+    await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'left')");   // queued without a watch: owed or not, only a ring takes it
+    time.Advance(DoorbellRinger.OwedRingWindow - TimeSpan.FromTicks(1));
+    var rungInsideWindow = await nextCallAsync();
+    await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'late')");
+    time.Advance(TimeSpan.FromTicks(1));
+    var rungAfterWindow = await nextCallAsync();
+
+    await Assert.That(rungNext).IsEqualTo(1).Because("the next call rings the owed doorbell, though it queued nothing");
+    await Assert.That(rungInsideWindow).IsEqualTo(1).Because("inside the window every call rings");
+    await Assert.That(rungAfterWindow).IsEqualTo(0).Because("past the window nothing is owed, and this call queued nothing");
+  }
+
+  [Test]
+  public async Task TheWatch_RefusesANullConnectionFunctionOrClockAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    using var watch = DoorbellRinger.Watch(conn);
+    await Assert.That(() => DoorbellRinger.Watch(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => watch.RingIfQueuedAsync(null!, logger: null, CancellationToken.None)).Throws<ArgumentNullException>();
+    await Assert.That(() => watch.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, false, null, null!, CancellationToken.None))
+      .Throws<ArgumentNullException>();
+  }
+
   private static async Task<long> _ringsAsync(NpgsqlConnection conn) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT COUNT(*) FROM test_ring_calls";
     return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
-  private static async Task _executeAsync(NpgsqlConnection conn, string sql) {
+  private static async Task _executeAsync(NpgsqlConnection conn, string sql, NpgsqlTransaction? tx = null) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = sql;
+    cmd.Transaction = tx;
     await cmd.ExecuteNonQueryAsync();
   }
 }

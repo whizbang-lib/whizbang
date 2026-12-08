@@ -25,6 +25,14 @@ namespace Whizbang.Data.Postgres;
 /// anything, so the function's batch bounds one commit, not the drain, and it stops only on a call that
 /// found the queue empty, which is what guarantees it rings every doorbell a busy caller left to it.
 /// </para>
+/// <para>
+/// A hot call rings only when it queued a doorbell (#2937). The first doorbell a transaction queues raises
+/// <see cref="QUEUED_NOTICE"/> (migration 1050), which arrives in the call's own response; a caller wraps the call in
+/// <see cref="Watch"/> and rings through the watch, which sends nothing when no such notice arrived. A call that queued
+/// nothing has nothing of its own to ring, and every caller that queued one rings it, so skipping the round trip leaves
+/// no doorbell behind; a doorbell left by a driver that died between its commit and its ring waits for the next ring
+/// from any instance, with the claim poll beneath it as before.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/notifications-and-pgbouncer</docs>
 public static partial class DoorbellRinger {
@@ -34,7 +42,24 @@ public static partial class DoorbellRinger {
   /// <summary>The bare name of the ring function; callers schema-qualify it where <c>search_path</c> does not resolve it.</summary>
 #pragma warning disable CA1707 // Repo style: public const fields are ALL_CAPS_SNAKE per editorconfig.
   public const string FUNCTION_NAME = "ring_doorbells";
+
+  /// <summary>The notice the first doorbell a transaction queues raises (migration 1050, #2937).</summary>
+  public const string QUEUED_NOTICE = "whizbang.doorbell_queued=true";
 #pragma warning restore CA1707
+
+  /// <summary>
+  /// Watches <paramref name="connection"/> for <see cref="QUEUED_NOTICE"/> for as long as the returned watch lives. Wrap
+  /// a hot call in it, then ring through <see cref="DoorbellWatch.RingIfQueuedAsync(string, ILogger?, CancellationToken)"/>, which rings only when the call queued a
+  /// doorbell (#2937).
+  /// </summary>
+  /// <param name="connection">The connection the hot call runs on.</param>
+  /// <returns>The watch; dispose it once the call has run and rung.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoorbellRingOnlyWhenQueuedTests.cs:HotPathCallsThatQueueNoDoorbell_RingNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoorbellRingOnlyWhenQueuedTests.cs:AHotPathCallThatQueuesADoorbell_RingsItAsync</tests>
+  public static DoorbellWatch Watch(NpgsqlConnection connection) {
+    ArgumentNullException.ThrowIfNull(connection);
+    return new DoorbellWatch(connection);
+  }
 
   /// <summary>
   /// Rings queued doorbells on an OPEN connection, one batch per call, until a call rings nothing.
@@ -77,6 +102,109 @@ public static partial class DoorbellRinger {
         LogRingFailed(logger, ex, qualifiedFunctionName);
       }
       return -1;
+    }
+  }
+
+  /// <summary>
+  /// How long a doorbell queued inside a caller's own transaction stays owed (#2937): while it is, every watched call in
+  /// this process rings after it, whether or not that call queued one, as every call did before 1050. The caller's
+  /// transaction commits the doorbell at a time the driver cannot see, so the rings that follow its call are what
+  /// deliver it; a transaction still open after this long leaves its doorbell to the next call that queues one, or to
+  /// the claim poll.
+  /// </summary>
+  public static readonly TimeSpan OwedRingWindow = TimeSpan.FromSeconds(30);
+
+  // Per database and ring function (one per schema): when a doorbell was last queued inside a caller's own transaction.
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _owedSince =
+    new(StringComparer.Ordinal);
+
+  /// <summary>
+  /// Whether a hot call queued a doorbell, read from the notice its transaction raised (#2937). See
+  /// <see cref="Watch"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoorbellRingOnlyWhenQueuedTests.cs:AHotPathCallThatQueuesADoorbell_RingsItAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoorbellRingOnlyWhenQueuedTests.cs:ADoorbellQueuedInsideACallersTransaction_IsRungByTheNextCallsAsync</tests>
+  public sealed class DoorbellWatch : IDisposable {
+    private readonly NpgsqlConnection _connection;
+    private volatile bool _queued;
+
+    internal DoorbellWatch(NpgsqlConnection connection) {
+      _connection = connection;
+      _connection.Notice += _onNotice;
+    }
+
+    /// <summary>Whether a call watched so far queued a doorbell.</summary>
+    public bool Queued => _queued;
+
+    /// <summary>
+    /// Rings as <see cref="DoorbellRinger.RingAsync"/> does when a watched call queued a doorbell, or one queued inside a
+    /// caller's transaction is still owed (<see cref="OwedRingWindow"/>); otherwise sends nothing and returns 0.
+    /// </summary>
+    /// <param name="qualifiedFunctionName">The schema-qualified <c>ring_doorbells</c>, or the bare name.</param>
+    /// <param name="logger">Logs a failed ring.</param>
+    /// <param name="cancellationToken">Cancels the ring.</param>
+    /// <returns>The number of distinct notifications sent, 0 when nothing was rung, or -1 when a ring failed.</returns>
+    public Task<int> RingIfQueuedAsync(string qualifiedFunctionName, ILogger? logger, CancellationToken cancellationToken) =>
+      RingIfQueuedAsync(qualifiedFunctionName, insideCallersTransaction: false, logger, TimeProvider.System, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="RingIfQueuedAsync(string, ILogger?, CancellationToken)"/>, for a call that may have run inside its caller's
+    /// own transaction: there a ring would find nothing committed, so a doorbell the call queued is owed instead, and the
+    /// watched calls that follow ring it.
+    /// </summary>
+    /// <param name="qualifiedFunctionName">The schema-qualified <c>ring_doorbells</c>, or the bare name.</param>
+    /// <param name="insideCallersTransaction">Whether the call ran inside a transaction its caller owns.</param>
+    /// <param name="logger">Logs a failed ring.</param>
+    /// <param name="cancellationToken">Cancels the ring.</param>
+    /// <returns>The number of distinct notifications sent, 0 when nothing was rung, or -1 when a ring failed.</returns>
+    public Task<int> RingIfQueuedAsync(
+        string qualifiedFunctionName, bool insideCallersTransaction, ILogger? logger, CancellationToken cancellationToken) =>
+      RingIfQueuedAsync(qualifiedFunctionName, insideCallersTransaction, logger, TimeProvider.System, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="RingIfQueuedAsync(string, bool, ILogger?, CancellationToken)"/>, with the clock an owed doorbell ages on.
+    /// </summary>
+    /// <param name="qualifiedFunctionName">The schema-qualified <c>ring_doorbells</c>, or the bare name.</param>
+    /// <param name="insideCallersTransaction">Whether the call ran inside a transaction its caller owns.</param>
+    /// <param name="logger">Logs a failed ring.</param>
+    /// <param name="time">The clock <see cref="OwedRingWindow"/> is measured on.</param>
+    /// <param name="cancellationToken">Cancels the ring.</param>
+    /// <returns>The number of distinct notifications sent, 0 when nothing was rung, or -1 when a ring failed.</returns>
+    public Task<int> RingIfQueuedAsync(
+        string qualifiedFunctionName, bool insideCallersTransaction, ILogger? logger, TimeProvider time,
+        CancellationToken cancellationToken) {
+      ArgumentNullException.ThrowIfNull(qualifiedFunctionName);
+      ArgumentNullException.ThrowIfNull(time);
+      var owedKey = $"{_connection.Host}:{_connection.Port}/{_connection.Database}/{qualifiedFunctionName}";
+      if (insideCallersTransaction) {
+        if (_queued) {
+          _owedSince[owedKey] = time.GetTimestamp();
+        }
+        return Task.FromResult(0);
+      }
+      return _queued || _isOwed(owedKey, time)
+        ? DoorbellRinger.RingAsync(_connection, qualifiedFunctionName, logger, cancellationToken)
+        : Task.FromResult(0);
+    }
+
+    /// <inheritdoc />
+    public void Dispose() => _connection.Notice -= _onNotice;
+
+    private static bool _isOwed(string owedKey, TimeProvider time) {
+      if (!_owedSince.TryGetValue(owedKey, out var since)) {
+        return false;
+      }
+      if (time.GetElapsedTime(since) < OwedRingWindow) {
+        return true;
+      }
+      _owedSince.TryRemove(new KeyValuePair<string, long>(owedKey, since));
+      return false;
+    }
+
+    private void _onNotice(object? sender, NpgsqlNoticeEventArgs e) {
+      if (string.Equals(e.Notice.MessageText, QUEUED_NOTICE, StringComparison.Ordinal)) {
+        _queued = true;
+      }
     }
   }
 
