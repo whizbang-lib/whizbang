@@ -5655,7 +5655,10 @@ public abstract partial class Dispatcher(
 
       // Flush ONCE for all messages (a collector's step commits what it holds instead)
       if (queued) {
-        await strategy!.FlushAsync(WorkBatchOptions.SkipInboxClaiming, options.CancellationToken);
+        // Something was queued, so there is a strategy: only a write no open unit held reaches the queue
+#pragma warning disable CS8602
+        await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, options.CancellationToken);
+#pragma warning restore CS8602
       }
 
     } finally {
