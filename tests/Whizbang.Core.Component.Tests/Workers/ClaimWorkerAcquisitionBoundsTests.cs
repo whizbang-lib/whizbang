@@ -272,6 +272,89 @@ public class ClaimWorkerAcquisitionBoundsTests {
       .Because("a store that cannot release must not stop the claim loop; the leases lapse on their own as before");
   }
 
+  // ---- #724 restored (#2958): a release needs an idle consumer, measured in time, and never runs in map mode ----
+
+  [Test]
+  public async Task ARepeatStreak_WithNoTimePassing_ReleasesNothingAsync() {
+    // Self-wakes drive repeats many times a second; the clock does not move, so no consumer has been idle for long.
+    var batch = _batchOfInboxStreams(2);
+    var coord = new ScriptedCoordinator(_ => batch);
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+    }, timeProvider: new FakeTimeProvider());
+
+    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+
+    await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
+      .Because("fifteen re-offers in no time at all are ordinary drain latency, not a stuck instance; counting claims "
+        + "released work a second after it was claimed");
+  }
+
+  [Test]
+  public async Task AnIdleConsumer_PastTheIdleTime_ReleasesOnce_InLegacyModeAsync() {
+    var batch = _batchOfInboxStreams(2);
+    var clock = new FakeTimeProvider();
+    var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+    }, timeProvider: clock);
+
+    await coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10));
+    await coord.WaitForCallsAsync(12, TimeSpan.FromSeconds(10));
+
+    await Assert.That(coord.ReleasedAtCall).IsEqualTo(5)
+      .Because("the consumers were idle from the first repeat (claim 2) and the release follows the claim at which that "
+        + "had lasted 30 s (claim 5, ten seconds a claim), not a count of claims");
+    await Assert.That(coord.ReleaseCalls).IsEqualTo(1).Because("one streak releases once");
+    await Assert.That(coord.ReleasedInboxStreams).IsEquivalentTo(batch.InboxStreamIds);
+  }
+
+  [Test]
+  public async Task InMapMode_ARepeatStreakWithIdleConsumers_NeverReleasesAsync() {
+    var stream = TrackedGuid.New().Value;
+    var batch = new WorkBatch {
+      OutboxWork = [],
+      InboxWork = [],
+      PerspectiveWork = [],
+      InboxStreamIds = [stream],
+      // The epoch of the stream's partition: present only when the service owns partitions by map.
+      StreamEpochs = new Dictionary<Guid, long> { [stream] = 3 },
+    };
+    var clock = new FakeTimeProvider();
+    var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+    }, timeProvider: clock);
+
+    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+
+    await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
+      .Because("with ownership by map only the partition's owner may take the rows, which is the releaser: a release "
+        + "would hand them straight back and charge their attempt again");
+  }
+
+  [Test]
+  public async Task ABusyInboxConsumer_KeepsTheStreamsItHasNotReachedAsync() {
+    var batch = _batchOfInboxStreams(2);
+    var inboxDrain = new FakeInboxDrainChannel();
+    inboxDrain.MarkDraining(TrackedGuid.New().Value);
+    var clock = new FakeTimeProvider();
+    var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+    }, inboxDrainChannel: inboxDrain, timeProvider: clock);
+
+    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+
+    await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
+      .Because("the inbox drain is busy with another stream, so these are queued behind it, not stuck: a release would "
+        + "refund and recharge their attempts for nothing");
+  }
+
   // ---- #714: a slow claim narrows the window; a canceled release ends the loop cleanly ------------
 
   [Test]
@@ -644,6 +727,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
     public bool IsInFlight(Guid streamId) { lock (_inFlight) { return _inFlight.Contains(streamId); } }
     public void MarkDraining(Guid streamId) { lock (_inFlight) { _inFlight.Add(streamId); } }
     public void MarkDrained(Guid streamId) { lock (_inFlight) { _inFlight.Remove(streamId); } }
+    public IEnumerable<Guid> InFlightStreams { get { lock (_inFlight) { return [.. _inFlight]; } } }
   }
 
   /// <summary>
@@ -664,6 +748,8 @@ public class ClaimWorkerAcquisitionBoundsTests {
     public OutstandingWork? OutstandingToReport { get; set; }
     public bool ReleaseThrowsNotImplemented { get; set; }
     public int ReleaseCalls { get; private set; }
+    /// <summary>The claim (1-based) after which the first release was made; null while none has been.</summary>
+    public int? ReleasedAtCall { get; private set; }
     public Guid ReleasedInstanceId { get; private set; }
     public List<Guid> ReleasedInboxStreams { get; } = [];
     public List<Guid> ReleasedPerspectiveStreams { get; } = [];
@@ -698,6 +784,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
           throw new NotImplementedException("this store does not implement ReleaseUnstartedLeasesAsync.");
         }
         ReleasedInstanceId = instanceId;
+        ReleasedAtCall ??= Requests.Count;
         ReleasedInboxStreams.AddRange(inboxStreamIds);
         ReleasedPerspectiveStreams.AddRange(perspectiveStreamIds);
       }
