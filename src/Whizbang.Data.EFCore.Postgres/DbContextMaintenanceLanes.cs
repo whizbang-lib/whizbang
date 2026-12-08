@@ -5,7 +5,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Whizbang.Core;
 using Whizbang.Core.Configuration;
@@ -106,7 +105,7 @@ internal sealed partial class DbContextMaintenanceLanes : IMaintenanceLane, IAsy
       return new DbContextMaintenanceLanes(host, byContext, others);
     }
 
-    var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
+    var logger = ConnectionLaneRegistration.MaintenanceLaneLogger(sp);
     var builder = new OtherLanes(sp, logger, configure, others) { [DatabaseTarget.Of(hostLane.ConnectionString!)] = host };
     using var scope = sp.CreateScope();
     var hostTarget = _targetOf(scope.ServiceProvider, contexts[0].DbContextType);
@@ -132,7 +131,7 @@ internal sealed partial class DbContextMaintenanceLanes : IMaintenanceLane, IAsy
     // The context's own database's lane: from the maintenance role's string under its own name, when its own entry
     // reaches the database the context does and the maintenance string names that database.
     public IMaintenanceLane? LaneOf(MaintenanceLaneContext context, DatabaseTarget target) {
-      var own = _resolve(ConnectionRole.Coordination, context);
+      var own = _resolve(ConnectionRole.Pooled, context);
       var maintenance = _resolve(ConnectionRole.Maintenance, context);
       // Read only once the context's own entry exists, which the maintenance role then always resolves to at least.
       string maintenanceString = maintenance.ConnectionString!;
@@ -176,7 +175,9 @@ internal sealed partial class DbContextMaintenanceLanes : IMaintenanceLane, IAsy
   private readonly record struct DatabaseTarget(string? Host, int Port, string? Database) {
     public static DatabaseTarget Of(string connectionString) {
       var builder = new NpgsqlConnectionStringBuilder(connectionString);
-      return new DatabaseTarget(builder.Host?.ToUpperInvariant(), builder.Port, builder.Database);
+      // Compared as written: a host spelled two ways reads as two servers, which leaves a context pooled, never bound
+      // to another database.
+      return new DatabaseTarget(builder.Host, builder.Port, builder.Database);
     }
   }
 }

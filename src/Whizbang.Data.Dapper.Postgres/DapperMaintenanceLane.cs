@@ -4,7 +4,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Workers;
@@ -36,7 +35,7 @@ internal static class DapperMaintenanceLane {
   /// <returns>The lane, or the unavailable lane when the string carries no credential.</returns>
   internal static IMaintenanceLane Build(IServiceProvider sp) {
     var target = sp.GetRequiredService<DapperConnectionTarget>();
-    var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
+    var logger = ConnectionLaneRegistration.MaintenanceLaneLogger(sp);
     var (connectionString, name) = target.Name is { } named
       ? _resolve(sp.GetService<IConfiguration>(), named, logger)
       : (target.ConnectionString, null);

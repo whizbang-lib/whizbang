@@ -341,7 +341,7 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
 
     // Binds every binder to its lane's connection, borrowing a slot of each other lane the first time one is named.
     public async ValueTask BindAsync(IServiceProvider services, MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
-      services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection);
+      _bindHolder(services);
       foreach (var binder in services.GetServices<IMaintenanceLaneBinder>()) {
         if (binder.LaneOf(hostLane) is not { } lane) {
           continue;
@@ -358,13 +358,16 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
 
     // Every lane a binder names is open already: the parent bound the same binders.
     public void BindChild(IServiceProvider services) {
-      services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection);
+      _bindHolder(services);
       foreach (var binder in services.GetServices<IMaintenanceLaneBinder>()) {
         if (binder.LaneOf(hostLane) is { } lane) {
           binder.Bind(services, _connections[lane]);
         }
       }
     }
+
+    // The scope's connection holder, when the host registers one, names the host lane's connection.
+    private void _bindHolder(IServiceProvider services) => services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection);
 
     public async ValueTask EndOthersAsync(bool heavyCycleEnded) {
       foreach (var lease in _others) {

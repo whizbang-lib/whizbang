@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Data;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
@@ -103,8 +104,9 @@ public static class ServiceCollectionExtensions {
     Action<PostgresOptions>? configureOptions = null) {
     ArgumentNullException.ThrowIfNull(configuration);
     ArgumentException.ThrowIfNullOrWhiteSpace(connectionStringName);
-    var configured = configuration.GetConnectionString(connectionStringName);
-    if (string.IsNullOrWhiteSpace(configured)) {
+    // Through the one resolver (#2917): the pooled role reads the entry itself.
+    var resolution = WhizbangConnectionStrings.Resolve(configuration, new ConnectionStringRequest(ConnectionRole.Pooled, connectionStringName));
+    if (resolution.ConnectionString is not { } configured) {
       throw new InvalidOperationException(
         $"No connection string is configured under ConnectionStrings:{connectionStringName}, which the Whizbang Dapper driver was registered with.");
     }

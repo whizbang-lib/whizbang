@@ -425,7 +425,7 @@ public static class WorkerPipelineExtensions {
     // host that never owns by map never builds the perspective worker on its account.
     // #2925: it asks when the assigner publishes, on the host's signal bus, and otherwise only on the backstop.
     services.TryAddSingleton(sp => {
-      var assigner = sp.GetService<Microsoft.Extensions.Options.IOptions<PartitionAssignerOptions>>()?.Value;
+      var assigner = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PartitionAssignerOptions>>().Value;
       return new PartitionHandoverWorker(
         sp.GetRequiredService<IServiceScopeFactory>(),
         sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
@@ -436,9 +436,9 @@ public static class WorkerPipelineExtensions {
           Landed = sp.GetService<IQueuedWritesLandedSignal>(),
           Stages = sp.GetService<Whizbang.Core.Startup.IStartupStageGate>(),
           Time = sp.GetService<TimeProvider>(),
-          LeaveBudget = assigner?.HandoverDeadline,
+          LeaveBudget = assigner.HandoverDeadline,
           Signals = sp.GetService<Whizbang.Core.Signals.ISignalBus>(),
-          Backstop = assigner?.HandoverBackstop,
+          Backstop = assigner.HandoverBackstop,
         });
     });
     // #2557 graceful leave: a stopping instance hands its partitions over after finishing its work in hand, before it

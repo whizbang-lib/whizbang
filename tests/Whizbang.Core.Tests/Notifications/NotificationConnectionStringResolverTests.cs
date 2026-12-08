@@ -281,4 +281,19 @@ public class NotificationConnectionStringResolverTests {
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
       sink.Add(formatter(state, exception));
   }
+
+  [Test]
+  public async Task SourceOf_NamesEverySourceOfTheSharedResolverAsync() {
+    var named = Enum.GetValues<ConnectionStringSource>().ToDictionary(source => source, NotificationConnectionStringResolver.SourceOf);
+
+    await Assert.That(named).IsEquivalentTo(new Dictionary<ConnectionStringSource, NotificationConnectionStringResolver.ResolutionSource> {
+      [ConnectionStringSource.None] = NotificationConnectionStringResolver.ResolutionSource.None,
+      [ConnectionStringSource.ExplicitName] = NotificationConnectionStringResolver.ResolutionSource.ExplicitOption,
+      [ConnectionStringSource.ExplicitOption] = NotificationConnectionStringResolver.ResolutionSource.ExplicitOption,
+      [ConnectionStringSource.RoleSuffix] = NotificationConnectionStringResolver.ResolutionSource.RoleSuffix,
+      [ConnectionStringSource.DirectKey] = NotificationConnectionStringResolver.ResolutionSource.DirectKey,
+      [ConnectionStringSource.Key] = NotificationConnectionStringResolver.ResolutionSource.PooledKeyFallback,
+      [ConnectionStringSource.DbContextFallback] = NotificationConnectionStringResolver.ResolutionSource.DbContextFallback,
+    }).Because("a source the shared resolver adds must be named here, or the lookup reads past its end");
+  }
 }

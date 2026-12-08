@@ -116,16 +116,24 @@ public static class NotificationConnectionStringResolver {
         Fallback = fallback is null ? null : fallback.GetConnectionString,
       },
       logger);
-    return new Resolution(resolved.ConnectionString, _sourceOf(resolved.Source), searchPath) { ConnectionName = resolved.Name };
+    return new Resolution(resolved.ConnectionString, SourceOf(resolved.Source), searchPath) { ConnectionName = resolved.Name };
   }
 
-  // No notification option names an entry, so ExplicitName never arrives; it would be an explicit option if it did.
-  private static ResolutionSource _sourceOf(ConnectionStringSource source) => source switch {
-    ConnectionStringSource.None => ResolutionSource.None,
-    ConnectionStringSource.RoleSuffix => ResolutionSource.RoleSuffix,
-    ConnectionStringSource.DirectKey => ResolutionSource.DirectKey,
-    ConnectionStringSource.Key => ResolutionSource.PooledKeyFallback,
-    ConnectionStringSource.DbContextFallback => ResolutionSource.DbContextFallback,
-    _ => ResolutionSource.ExplicitOption,
-  };
+  // Indexed by ConnectionStringSource. No notification option names an entry, so ExplicitName never arrives; it would
+  // be an explicit option if it did.
+  private static readonly ResolutionSource[] _sources = [
+    ResolutionSource.None,
+    ResolutionSource.ExplicitOption,
+    ResolutionSource.ExplicitOption,
+    ResolutionSource.RoleSuffix,
+    ResolutionSource.DirectKey,
+    ResolutionSource.PooledKeyFallback,
+    ResolutionSource.DbContextFallback,
+  ];
+
+  /// <summary>Where the shared resolver's answer came from, as the notification resolution names it.</summary>
+  /// <param name="source">The shared resolver's source.</param>
+  /// <returns>The notification resolution's source.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/NotificationConnectionStringResolverTests.cs:SourceOf_NamesEverySourceOfTheSharedResolverAsync</tests>
+  internal static ResolutionSource SourceOf(ConnectionStringSource source) => _sources[(int)source];
 }

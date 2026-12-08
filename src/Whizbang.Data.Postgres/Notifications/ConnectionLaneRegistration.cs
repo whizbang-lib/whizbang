@@ -166,7 +166,7 @@ internal static class ConnectionLaneRegistration {
   internal static MaintenanceLane? BuildMaintenanceLane(IServiceProvider sp, Action<NpgsqlDataSourceBuilder>? configure) {
     var configuration = sp.GetService<IConfiguration>() ?? new ConfigurationBuilder().Build();
     var options = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
-    var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
+    var logger = MaintenanceLaneLogger(sp);
 
     var explicitString = sp.GetService<ExplicitNotificationConnectionString>()?.Value;
     var resolution = explicitString is null
@@ -182,6 +182,12 @@ internal static class ConnectionLaneRegistration {
     return CreateMaintenanceLane(sp, connectionString, resolution.ConnectionName, configure);
   }
 
+  /// <summary>The maintenance lane's logger: the host's, or none when the host registers no logging.</summary>
+  /// <param name="sp">The service provider.</param>
+  /// <returns>The logger.</returns>
+  internal static ILogger MaintenanceLaneLogger(IServiceProvider sp) =>
+    sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
+
   /// <summary>
   /// Builds a maintenance lane on one credential-bearing connection string (#2910, #2939): the connection's own command
   /// timeout and TCP keepalive applied, each slot named <c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>. Opens nothing.
@@ -196,7 +202,7 @@ internal static class ConnectionLaneRegistration {
     var configuration = sp.GetService<IConfiguration>() ?? new ConfigurationBuilder().Build();
     var options = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
     var lanes = sp.GetRequiredService<IOptions<ConnectionLaneOptions>>().Value;
-    var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
+    var logger = MaintenanceLaneLogger(sp);
     var builder = new NpgsqlConnectionStringBuilder(connectionString);
     if (connectionName is { } timeoutConnection) {
       PostgresCommandTimeouts.Apply(configuration, timeoutConnection, builder);
