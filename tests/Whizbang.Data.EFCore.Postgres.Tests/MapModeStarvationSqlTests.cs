@@ -21,7 +21,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </summary>
 /// <remarks>
 /// Instances <c>A</c> and <c>B</c> sort in that order, so in the map [A, B] even partitions are A's and odd ones B's. B's
-/// backlog is one row wider than the window a claim of <see cref="MAX_ROWS"/> rows reads (eight times its rows).
+/// backlog is one row wider than the window a claim of <see cref="MAX_ROWS"/> rows and streams reads (eight times its rows
+/// or streams, in every queue). The owner ruled (2026-12-08) that the fix covers all three queues.
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/740_ARetryKeepsTheIdsItsFirstRunDerived.sql</code-under-test>
@@ -66,6 +67,85 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
       .Because("with the peer's backlog narrower than the window, A's row is inside it and A takes it");
     await Assert.That(await _heldByAsync(conn, _a)).IsEqualTo(1L).Because("A takes nothing in B's partitions");
   }
+
+  [Test]
+  public async Task Outbox_APeerBacklogOlderThanTheWindow_DoesNotHideTheClaimersDueRowAsync() {
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    await _outboxRowsAsync(conn, B_PARTITION, WINDOW + 1, "INTERVAL '10 minutes'");
+    var mine = (Guid)TrackedGuid.New();
+    await _outboxRowsAsync(conn, A_PARTITION, 1, "INTERVAL '1 minute'", mine);
+
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderOfAsync(conn, "wh_outbox", "message_id", mine)).IsEqualTo(_a)
+      .Because($"A's due outbox row must not sit behind B's {WINDOW + 1} older unowned rows in B's partitions");
+  }
+
+  [Test]
+  public async Task Perspective_APeerBacklogAheadOfTheWindow_DoesNotHideTheClaimersEventAsync() {
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    await _perspectiveEventsAsync(conn, B_PARTITION, WINDOW + 1, "00000000");
+    var mine = (Guid)TrackedGuid.New();
+    await _perspectiveEventsAsync(conn, A_PARTITION, 1, "ffffffff", mine);
+
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderOfAsync(conn, "wh_perspective_events", "event_work_id", mine)).IsEqualTo(_a)
+      .Because($"A's event must not sit behind B's {WINDOW + 1} unowned events in B's partitions that the window reads first");
+  }
+
+  [Test]
+  public async Task OutboxAndPerspective_APeerBacklogInsideTheWindow_LeavesTheClaimersRowsToItAsync() {
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    await _outboxRowsAsync(conn, B_PARTITION, WINDOW - 1, "INTERVAL '10 minutes'");
+    await _perspectiveEventsAsync(conn, B_PARTITION, WINDOW - 1, "00000000");
+    var outbox = (Guid)TrackedGuid.New();
+    var perspective = (Guid)TrackedGuid.New();
+    await _outboxRowsAsync(conn, A_PARTITION, 1, "INTERVAL '1 minute'", outbox);
+    await _perspectiveEventsAsync(conn, A_PARTITION, 1, "ffffffff", perspective);
+
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderOfAsync(conn, "wh_outbox", "message_id", outbox)).IsEqualTo(_a);
+    await Assert.That(await _holderOfAsync(conn, "wh_perspective_events", "event_work_id", perspective)).IsEqualTo(_a);
+  }
+
+  /// <summary>
+  /// <paramref name="count"/> pending, unowned outbox rows, one stream each, in the partition, created <paramref name="age"/>
+  /// ago (oldest first by a microsecond each); the first one's id is <paramref name="firstId"/> when given.
+  /// </summary>
+  private static Task _outboxRowsAsync(NpgsqlConnection conn, int partition, int count, string age, Guid? firstId = null) =>
+    _execAsync(conn, $$"""
+      INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
+        stream_id, partition_number)
+      SELECT CASE WHEN g = 1 AND @first::uuid IS NOT NULL THEN @first::uuid ELSE gen_random_uuid() END,
+             'topic', 'TestEvent', '{}', '{}', 0, 0, NOW() - {{age}} + g * INTERVAL '1 microsecond', gen_random_uuid(), @partition
+      FROM generate_series(1, @count) g
+      """, ("partition", partition), ("count", count), ("first", (object?)firstId ?? DBNull.Value));
+
+  /// <summary>
+  /// <paramref name="count"/> pending, unowned perspective events of one priority, one stream each, in the partition. The
+  /// window orders by priority, then event id, so each event's id leads with <paramref name="idPrefix"/> (eight hex
+  /// digits) and counts up; the first one's work id is <paramref name="firstId"/> when given.
+  /// </summary>
+  private static Task _perspectiveEventsAsync(NpgsqlConnection conn, int partition, int count, string idPrefix, Guid? firstId = null) =>
+    _execAsync(conn, """
+      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts,
+        created_at, priority)
+      SELECT CASE WHEN g = 1 AND @first::uuid IS NOT NULL THEN @first::uuid ELSE gen_random_uuid() END,
+             gen_random_uuid(), 'TestPerspective', (@prefix || '-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid,
+             @partition, 0, 0, NOW(), 150
+      FROM generate_series(1, @count) g
+      """, ("partition", partition), ("count", count), ("prefix", idPrefix), ("first", (object?)firstId ?? DBNull.Value));
+
+  private static async Task<Guid?> _holderOfAsync(NpgsqlConnection conn, string table, string key, Guid id) =>
+    await _scalarAsync<object>(conn, $"SELECT instance_id FROM {table} WHERE {key} = @id", ("id", id)) is Guid holder ? holder : null;
 
   private async Task<NpgsqlConnection> _openAsync() {
     var connection = new NpgsqlConnection(ConnectionString);
@@ -136,7 +216,8 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
     _execAsync(conn, """
       SELECT count(*) FROM claim_work(
         p_instance_id => @inst, p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1,
-        p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => @rows)
+        p_max_streams => @rows, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => @rows,
+        p_max_outbox_rows => @rows, p_max_perspective_streams => @rows)
       """, ("inst", instance), ("rows", MAX_ROWS));
 
   private static async Task<Guid?> _holderAsync(NpgsqlConnection conn, Guid messageId) =>
