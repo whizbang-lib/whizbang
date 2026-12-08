@@ -24,6 +24,7 @@ public class ProtectedQueryAnalyzerTests {
     using System.Linq;
     using Whizbang.Core;
     using Whizbang.Core.Attributes;
+    using Whizbang.Core.DataProtection;
     using Whizbang.Core.Lenses;
     namespace TestApp;
 
@@ -46,6 +47,10 @@ public class ProtectedQueryAnalyzerTests {
   private const string END = """
 
       }
+
+      public static bool Check(string? value) => value is null;
+
+      public static IQueryable<PerspectiveRow<Account>> Select(this IQueryable<PerspectiveRow<Account>> rows) => rows;
     }
     """;
 
@@ -69,9 +74,14 @@ public class ProtectedQueryAnalyzerTests {
           _ = rows.OrderBy(r => r.Data.Phone);
           _ = rows.Select(r => r.Data.Email).Where(e => e == value);
           _ = rows.Select(r => r.Data.Score).Distinct();
+          _ = rows.Select(r => (r.Data.Email)).Distinct();
+          _ = rows.Where(r => (r.Data.Phone + "") == value);
+          _ = rows.Where(r => string.Equals(r.Data.Phone, value));
+          _ = rows.Where(r => Check(r.Data.Phone));
+          _ = rows.Where(r => new Tuple<string?>(r.Data.Phone).Item1 == value);
       """);
 
-    await Assert.That(diagnostics.Length).IsEqualTo(13);
+    await Assert.That(diagnostics.Length).IsEqualTo(18);
     var messages = diagnostics.Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToArray();
     await Assert.That(messages).Contains(m => m.Contains("'Account.Email'") && m.Contains("'OrderBy'"));
     await Assert.That(messages).Contains(m => m.Contains("'Account.Phone'") && m.Contains("equality and Contains only"));
@@ -92,6 +102,13 @@ public class ProtectedQueryAnalyzerTests {
           _ = row.Data.Email == value;
           _ = new[] { row }.Where(r => r.Data.Email == value);
           _ = rows.Select(r => r.Data.Nickname).Distinct();
+          _ = rows.Where(r => (string?)r.Data.Phone == value);
+          System.Linq.Expressions.Expression<Func<PerspectiveRow<Account>, string?>> selector = r => r.Data.Nickname;
+          _ = rows.Select(selector).Distinct();
+          _ = rows.First().ToString();
+          _ = rows.Select(r => r.Data.Email).SelectMany(e => e!).ToList();
+          _ = rows.Select().Where(r => r.Data.Region == value);
+          _ = rows.Where(r => ProtectedIndex.Stored(r.Data.Phone) == value);
       """);
 
     await Assert.That(diagnostics.Length).IsEqualTo(0);

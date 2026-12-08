@@ -109,8 +109,8 @@ public class ProtectedQueryAnalyzer : DiagnosticAnalyzer {
         || !(_elementOperators.Contains(method.Name) || node.ArgumentList.Arguments.Any(static a => a.Expression is LambdaExpressionSyntax))) {
       return;
     }
-    if (context.SemanticModel.GetSymbolInfo(source, context.CancellationToken).Symbol is not IMethodSymbol { Name: "Select" } select
-        || !_isQueryable(select)
+    // The source is a Queryable Select: its result is the IQueryable the operator takes.
+    if (context.SemanticModel.GetSymbolInfo(source, context.CancellationToken).Symbol is not IMethodSymbol { Name: "Select" }
         || source.ArgumentList.Arguments.LastOrDefault()?.Expression is not LambdaExpressionSyntax projection
         || _unwrap(projection.Body as ExpressionSyntax) is not MemberAccessExpressionSyntax projected
         || _sealedMember(context.SemanticModel, projected, context.CancellationToken) is not { } sealedMember) {
@@ -149,7 +149,8 @@ public class ProtectedQueryAnalyzer : DiagnosticAnalyzer {
   private static bool _isQueryable(IMethodSymbol method) =>
     TypeNameUtilities.IsFullyQualifiedNamed(method.ContainingType, QUERYABLE);
 
-  // member == x, x != member, or values.Contains(member): what a hashed lookup answers.
+  // member == x, x != member, or values.Contains(member): what a hashed lookup answers; or ProtectedIndex.Stored(member), the
+  // stored hash itself, which the query guard reads too.
   private static bool _isEqualityOperand(ExpressionSyntax member) {
     var current = (SyntaxNode)member;
     while (current.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax
@@ -158,7 +159,7 @@ public class ProtectedQueryAnalyzer : DiagnosticAnalyzer {
     }
     return current.Parent switch {
       BinaryExpressionSyntax binary => binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression),
-      ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "Contains" } } } => true,
+      ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "Contains" or "Stored" } } } => true,
       _ => false,
     };
   }
