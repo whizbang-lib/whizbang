@@ -617,7 +617,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // backstop isn't wired on every host (in-process transport). So keep a max-interval backstop poll
       // even when bus-wired, so claim_work/claim_orphaned still run periodically and no work can wedge
       // forever waiting on a signal that never fires. The interval (PollingMaxIntervalMs, ~10 s) is far
-      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them.
+      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them. Inside the drain
+      // linger (#665) the wait is the linger cadence instead (#2958): the linger is a tail of real polls after work.
       // When the bus isn't wired (legacy DI), fall back to the adaptive backoff.
       try {
         // A pending wake permit short-circuits both waits below, and the system's own completion
@@ -669,6 +670,14 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         }
         if (_signalBus.IsConfigured) {
           var wakeWaitMs = _options.PollingMaxIntervalMilliseconds;
+          // #2958, restoring #665: inside the drain linger the wake wait is the linger cadence, so the loop really
+          // polls while producers may be suppressing doorbells toward it (its watermark is fresh). Waiting out the
+          // backstop here let a suppressed doorbell's work sit until some other wake or the 10 s timeout, past the 7 s
+          // debounce window the linger exists to outlast. A repeat claim does not linger (the nap above damps re-offer
+          // spin), and the backstop stays the longest wait, never the shortest.
+          if (!_lastClaimWasRepeat && _withinDrainLinger()) {
+            wakeWaitMs = Math.Min(LINGER_POLL_MS, wakeWaitMs);
+          }
           WakeWaitStarted?.Invoke(wakeWaitMs);
           _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(wakeWaitMs), stoppingToken);
         } else {
@@ -1555,6 +1564,8 @@ public sealed class ClaimWorkerOptions {
   /// is fresher than that window, and the linger polls are the guaranteed pickup. MUST stay
   /// ABOVE the SQL window so the suppression self-expires while the drainer still polls.
   /// Default 8; 0 disables the linger (and the SQL setting should then be 0 too).
+  /// On a host with the signal bus wired the linger also shortens the wait for a wake to the same cadence (#2958); before,
+  /// that wait was the 10 s backstop whatever the linger said, so the linger polled only where the bus was not wired.
   /// </summary>
   public int NotifyDrainLingerSeconds { get; set; } = 8;
 
