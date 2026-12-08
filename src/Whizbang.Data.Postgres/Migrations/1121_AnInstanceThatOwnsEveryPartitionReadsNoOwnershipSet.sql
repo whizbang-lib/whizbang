@@ -37,6 +37,10 @@
 --              holder's lapsed lease is read per poll, as before. The flag is a constant at plan time, so the narrowed outbox
 --              lane reads the holder's own leases (idx_outbox_outstanding_by_instance).
 --
+--              And (Q10, the owner's ruling of 2026-12-08) the perspective acquisition takes the idle band only when the
+--              claim admits it (p_idle_admitted, a new last parameter defaulting to TRUE, the behavior before): it leased
+--              withheld idle events, which the re-offer then skipped, as 170 forbids for the inbox.
+--
 --              Cost: four index probes of a 10,000-row table per acquisition instead of reading all of it, and two key reads
 --              of wh_settings for the sweep's mark; no write added. A peer that joins is seen on the next claim (the flag is
 --              read on every call).
@@ -1445,6 +1449,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_perspective_events');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ClaimPathsDecideThroughTheOwnershipTableGuardTests.cs:EveryClaimFunction_DecidesThroughWhIOwn_AndRanksOnlyInTheLegacyBranchAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionMapClaimSqlTests.cs:ClaimWork_Perspective_WithAMap_TakesThePartitionsTheMapGivesIt_NotItsResidueAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SoleOwnerClaimSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDueAwarenessSqlTests.cs:WithTheIdleBandWithheld_ThePerspectiveAcquisition_LeasesNoIdleEvent_AndTheClaimEndsAtItsShortCircuitAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_perspective_events(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
@@ -1469,7 +1474,12 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_perspective_events(
   -- 566 (#2558): the published partition map, when the caller's assignment carries one: entry p + 1 is the index in
   -- the assignment's members of the member partition p belongs to. NULL ranks by modulo, as before. Every legacy-mode
   -- partition test in this function reads it through wh_partition_in_share.
-  p_partition_owners SMALLINT[] DEFAULT NULL
+  p_partition_owners SMALLINT[] DEFAULT NULL,
+  -- 1121 (#2958, Q10): whether the idle band (priority above 399) may be acquired on this call, as claim_work decides it
+  -- for the inbox (167). FALSE leaves idle-band events unleased: the perspective re-offer skips the idle bucket while the
+  -- band is withheld, so a leased one would sit unoffered until its lease lapsed (170's rule for the inbox). TRUE, the
+  -- default, acquires them as before, for a caller that has not been taught about the band.
+  p_idle_admitted BOOLEAN DEFAULT TRUE
 ) RETURNS TABLE(
   event_work_id UUID,
   stream_id UUID,
@@ -1552,6 +1562,8 @@ BEGIN
       WHERE (pe.instance_id IS NULL OR (pe.lease_expiry < p_now AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)))
         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
         AND pe.processed_at IS NULL
+        -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+        AND (p_idle_admitted OR pe.priority <= 399)
       ORDER BY pe.priority, pe.event_id
       LIMIT GREATEST(p_max_streams, 1) * 8
     ),
@@ -1850,6 +1862,7 @@ BEGIN
     WHERE (pe.instance_id IS NULL OR (pe.lease_expiry < p_now AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)))
       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
       AND pe.processed_at IS NULL
+      AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
     ORDER BY pe.priority, pe.event_id
     LIMIT GREATEST(p_max_streams, 1) * 8
   ),
@@ -2093,7 +2106,8 @@ BEGIN
   END IF;
 END;
 $$ LANGUAGE plpgsql;
-COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_perspective_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[]) IS
+COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_perspective_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[], BOOLEAN) IS
+  '1121 (#2958, Q10): p_idle_admitted = FALSE acquires no idle-band event (priority above 399), as the inbox withholds the band (167, 170). '
   '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
   'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
   'Acquires unowned/abandoned pending perspective events for an instance, by stream (027 ownership, 140 per-stream gate, 148 stream leases). 150: the streams with the most urgent claimable event are selected first, oldest first within a priority. 160: bounded by ROWS as well as by streams -- it used to take a batch of streams and lease every pending event of each, so one call cost whatever a consumer''s streams happened to hold; a stream deeper than the bound is now captured from its head over consecutive polls. 202: the stream ledger is '

@@ -490,15 +490,18 @@ BEGIN
     v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), FALSE, v_peer_lapsed, 1));
   END IF;
   IF NOT v_has_any_work AND COALESCE(p_max_perspective_streams, p_max_streams) > 0 THEN
-    -- The perspective acquisition has no idle-band filter (923): its idle events are candidates whatever the admission.
-    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1));
+    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, NOW(), FALSE, v_peer_lapsed, 1));
   END IF;
-  IF NOT v_has_any_work AND p_acquire_inbox THEN
+  -- The idle band, of the inbox and (1121, Q10) of the perspective events, which both acquire it only once admitted.
+  IF NOT v_has_any_work AND (p_acquire_inbox OR COALESCE(p_max_perspective_streams, p_max_streams) > 0) THEN
     v_idle_oldest := __SCHEMA__._wh_claim_idle_oldest(p_instance_id, NOW());
     v_idle_probed := TRUE;
     IF v_idle_oldest IS NOT NULL
        AND (p_idle_settled OR v_idle_oldest >= p_idle_force_after OR v_idle_oldest >= p_idle_trickle_after) THEN
-      v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1));
+      v_has_any_work := (p_acquire_inbox
+          AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1)))
+        OR (COALESCE(p_max_perspective_streams, p_max_streams) > 0
+          AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1)));
     END IF;
   END IF;
   -- 462: no probe of the receptor-processing table. Nothing writes it, so the probe found nothing on every poll.
@@ -834,10 +837,10 @@ BEGIN
     -- 158: two index probes; see the outbox guard above.
     -- 1016 (#2919): the same two probes, in _wh_claim_acquisition_open, which keeps their plans between polls.
     -- 1120 (#2958): the guard opens only for an event the acquisition could take, ownership aside: unowned and due, or
-    -- under a lease that ran out. The acquisition has no idle-band filter (923), so neither does its guard (TRUE). And
+    -- under a lease that ran out, the idle band only when this poll admitted it (1121, Q10, as the acquisition). And
     -- not at all when the caller asks for no perspective stream (145, #719): the acquisition takes none then.
     IF COALESCE(p_max_perspective_streams, p_max_streams) > 0
-       AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, v_now, TRUE, v_peer_lapsed, 1)) THEN
+       AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, v_now, v_idle_admitted, v_peer_lapsed, 1)) THEN
       -- 145 (#719): perspective ACQUISITION has its own bound. The caller passes 0 while its drain channel is
       -- above its cap, so a perspective backlog is drained before more is leased; re-emission of held work
       -- below stays on p_max_streams so the drain keeps moving.
@@ -854,7 +857,9 @@ BEGIN
         p_instance_id, v_lease_expiry, v_now, COALESCE(p_max_perspective_streams, p_max_streams), v_rank, v_count,
         COALESCE(p_max_rows, GREATEST(COALESCE(p_max_perspective_streams, p_max_streams), 1) * 8),
         TRUE,
-        v_owners
+        v_owners,
+        -- 1121 (#2958, Q10): the idle band only when this poll admitted it, as the inbox (167).
+        v_idle_admitted
       ) a;
     END IF;
 

@@ -182,7 +182,8 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
 
   /// <summary>
   /// The acquisition of one queue called directly with the arguments claim_work passes it (rank and count as it ranks in
-  /// the legacy mode, the idle band's admission as it decides it), rolled back; returns the rows it leased.
+  /// the legacy mode, the idle band's admission as it decides it, for the inbox and, since Q10, the perspective events),
+  /// rolled back; returns the rows it leased.
   /// </summary>
   private static async Task<long> _acquireDirectlyAsync(NpgsqlConnection conn, short queue, bool idleSettled) {
     var call = queue switch {
@@ -202,7 +203,9 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
         """,
       _ => """
         SELECT count(*) FROM claim_orphaned_perspective_events(@me, NOW() + INTERVAL '300 seconds', NOW(), 100, r.rank_out,
-          r.count_out, 100, TRUE, NULL::SMALLINT[])
+          r.count_out, 100, TRUE, NULL::SMALLINT[],
+          (SELECT a.oldest IS NOT NULL AND (@settled OR a.oldest >= INTERVAL '30 minutes')
+           FROM (SELECT _wh_claim_idle_oldest(@me, NOW()) AS oldest) a))
         """,
     };
     await _execAsync(conn, "BEGIN");
