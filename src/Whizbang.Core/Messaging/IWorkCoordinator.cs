@@ -3845,6 +3845,21 @@ public interface IWorkCoordinator {
     Task.FromResult(0L);
 
   /// <summary>
+  /// #2961: the highest commit sequence an origin's checkpoints announced to this service (the greatest kept,
+  /// <c>wh_integrity_known_origins.last_commit_sequence</c>), or null when none was recorded. An answer that says nothing
+  /// is settled at or above a window's start is no evidence the window matches while the origin announced history there.
+  /// Default null: a store that records no checkpoints knows of no announced history.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The announced head, or null.</returns>
+  /// <docs>resilience/stream-integrity#unchanged-origins-are-not-asked</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityAnnouncedHeadAsync_WithoutProviderSupport_KnowsNoHeadAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ThreeServiceArchivedHistoryTests.cs:AnEmptyAnswerBelowAnAnnouncedHead_IsNotRememberedAsAFullMatchAsync</tests>
+  Task<long?> GetIntegrityAnnouncedHeadAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<long?>(null);
+
+  /// <summary>
   /// Advances the seal after a window proved clean AND complete (every bucket matched, one chunk,
   /// no resume cursor). Monotonic — a late or replayed advance can only move it forward. Default
   /// no-op for engines without the seal store.
