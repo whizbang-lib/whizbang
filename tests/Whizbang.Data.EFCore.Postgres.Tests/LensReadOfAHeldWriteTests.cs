@@ -159,14 +159,17 @@ public class LensReadOfAHeldWriteTests {
     return new TestDbContext(options);
   }
 
+  // A fixed instant: the seeded row's timestamps are not what these tests read
+  private static readonly DateTime _seededAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
   private static async Task _seedAsync(TestDbContext context, Guid id) {
     context.Set<PerspectiveRow<TestModel>>().Add(new PerspectiveRow<TestModel> {
       Id = id,
       Data = new TestModel { Name = "existing", Value = 1 },
-      Metadata = new PerspectiveMetadata { EventType = "OrderCreated", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+      Metadata = new PerspectiveMetadata { EventType = "OrderCreated", EventId = Guid.CreateVersion7().ToString(), Timestamp = _seededAt },
       Scope = new PerspectiveScope { TenantId = TENANT },
-      CreatedAt = DateTime.UtcNow,
-      UpdatedAt = DateTime.UtcNow,
+      CreatedAt = _seededAt,
+      UpdatedAt = _seededAt,
       Version = 1,
     });
     await context.SaveChangesAsync();
