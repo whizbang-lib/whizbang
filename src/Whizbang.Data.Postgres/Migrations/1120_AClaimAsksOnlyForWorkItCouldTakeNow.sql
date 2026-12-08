@@ -56,11 +56,14 @@
 --              read whether the claim returned inbox streams, which counts streams merely re-offered; the count is the
 --              acquisition's own rows, which the claim already aggregates for its ledger pass.
 --
+--              C6: the guards count another holder's lapsed lease except in map mode while the safety sweep runs
+--              (wh_lapsed_lease_sweep_is_fresh, 1140), when the acquisitions leave those leases to the sweep (1121).
+--
 --              Cost: no write added. Over 1,240 timers not yet due the claim now ends at its short-circuit. Rolling
 --              deploys: the signature of claim_work is unchanged; every caller gets the precise guards.
 --
 -- Reversal: reversible (the down file restores 1016's claim_work verbatim and drops the two helpers)
--- Dependencies: 1016 (claim_work, _wh_claim_idle_oldest), 740 (claim_orphaned_inbox's lanes), 897 (claim_orphaned_outbox's
+-- Dependencies: 1140 (wh_lapsed_lease_sweep_is_fresh, read at run time), 1016 (claim_work, _wh_claim_idle_oldest), 740 (claim_orphaned_inbox's lanes), 897 (claim_orphaned_outbox's
 --               window), 923 (claim_orphaned_perspective_events' window), 115 (coalesce-pending rows)
 -- Objects: _wh_claimable_candidates, _wh_claim_holds_work, claim_work
 
@@ -458,6 +461,9 @@ DECLARE
   v_idle_oldest INTERVAL;            -- age of the oldest idle row this instance can see
   -- 1120 (#2958): set when the short-circuit already read v_idle_oldest, so the poll does not read it twice.
   v_idle_probed BOOLEAN := FALSE;
+  -- 1120 (#2958, C6): whether the guards count another holder's lapsed lease: always, but in map mode while the safety
+  -- sweep runs (wh_lapsed_lease_sweep_is_fresh, 1140), when the acquisitions leave those leases to it (1121).
+  v_peer_lapsed BOOLEAN := NOT (__SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh());
 BEGIN
   -- 157: this function runs under plan_cache_mode = force_custom_plan (see its closing clause), so
   -- the plans below and in the acquisition functions it calls are made for the tables as they are
@@ -478,21 +484,21 @@ BEGIN
   -- since its admission costs a probe of its own (read once: the body below reuses it).
   v_has_any_work := __SCHEMA__._wh_claim_holds_work(p_instance_id);
   IF NOT v_has_any_work THEN
-    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(0::SMALLINT, p_instance_id, NOW(), TRUE, TRUE, 1));
+    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(0::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1));
   END IF;
   IF NOT v_has_any_work AND p_acquire_inbox THEN
-    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), FALSE, TRUE, 1));
+    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), FALSE, v_peer_lapsed, 1));
   END IF;
   IF NOT v_has_any_work AND COALESCE(p_max_perspective_streams, p_max_streams) > 0 THEN
     -- The perspective acquisition has no idle-band filter (923): its idle events are candidates whatever the admission.
-    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, NOW(), TRUE, TRUE, 1));
+    v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1));
   END IF;
   IF NOT v_has_any_work AND p_acquire_inbox THEN
     v_idle_oldest := __SCHEMA__._wh_claim_idle_oldest(p_instance_id, NOW());
     v_idle_probed := TRUE;
     IF v_idle_oldest IS NOT NULL
        AND (p_idle_settled OR v_idle_oldest >= p_idle_force_after OR v_idle_oldest >= p_idle_trickle_after) THEN
-      v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), TRUE, TRUE, 1));
+      v_has_any_work := EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, NOW(), TRUE, v_peer_lapsed, 1));
     END IF;
   END IF;
   -- 462: no probe of the receptor-processing table. Nothing writes it, so the probe found nothing on every poll.
@@ -694,7 +700,7 @@ BEGIN
     -- scheduled ahead no longer opens it on every poll, and the acquisition then walked every such timer to take
     -- nothing), or under a lease that ran out (any holder's, as the acquisition's expired window takes them). One row of
     -- _wh_claimable_candidates, its plans kept.
-    IF EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(0::SMALLINT, p_instance_id, v_now, TRUE, TRUE, 1)) THEN
+    IF EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(0::SMALLINT, p_instance_id, v_now, TRUE, v_peer_lapsed, 1)) THEN
       -- Bounded for the same reason as the inbox call below: without a limit this acquires the whole
       -- eligible backlog in one statement, and the caller's claim limit never reaches the flood.
       -- 171: bounded by the OUTBOX row bound, not the stream window. The window is a stream count
@@ -725,7 +731,7 @@ BEGIN
     -- An idle-band COMMAND is a candidate whatever the admission: the command lane takes it (170). One row of
     -- _wh_claimable_candidates, its plans kept.
     IF p_acquire_inbox
-       AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, v_now, v_idle_admitted, TRUE, 1)) THEN
+       AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(1::SMALLINT, p_instance_id, v_now, v_idle_admitted, v_peer_lapsed, 1)) THEN
       -- p_max_streams bounds ACQUISITION here, not just the re-emission below. Omitting it let this
       -- call lease the entire eligible backlog in one statement, charging an attempt to every row ,
       -- while the caller's claim window and outstanding budget bounded only what came back out of
@@ -831,7 +837,7 @@ BEGIN
     -- under a lease that ran out. The acquisition has no idle-band filter (923), so neither does its guard (TRUE). And
     -- not at all when the caller asks for no perspective stream (145, #719): the acquisition takes none then.
     IF COALESCE(p_max_perspective_streams, p_max_streams) > 0
-       AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, v_now, TRUE, TRUE, 1)) THEN
+       AND EXISTS (SELECT 1 FROM __SCHEMA__._wh_claimable_candidates(2::SMALLINT, p_instance_id, v_now, TRUE, v_peer_lapsed, 1)) THEN
       -- 145 (#719): perspective ACQUISITION has its own bound. The caller passes 0 while its drain channel is
       -- above its cap, so a perspective backlog is drained before more is leased; re-emission of held work
       -- below stays on p_max_streams so the drain keeps moving.
@@ -1369,6 +1375,8 @@ $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan;
 
 COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, INTEGER, BOOLEAN, INTEGER, BOOLEAN, INTERVAL, INTEGER, INTERVAL, INTEGER, INTEGER, BIGINT, BIGINT, BOOLEAN, TEXT, BOOLEAN, SMALLINT) IS
   '1120 (#2958): NOTICE whizbang.inbox_acquired=N when the inbox acquisition leased N > 0 rows. '
+  '1120 (#2958, C6): in map mode, while the safety sweep runs, the short-circuit and the guards count only the caller''s own '
+  'lapsed leases, as the acquisitions then read. '
   '1120 (#2958): the short-circuit and the three acquisition guards open only for work the claim could take now '
   '(_wh_claim_holds_work, then one row of _wh_claimable_candidates): a row the caller holds, or a row an acquisition '
   'could lease ownership aside, due, outside the idle band unless admitted, unowned or under a lease that ran out. '

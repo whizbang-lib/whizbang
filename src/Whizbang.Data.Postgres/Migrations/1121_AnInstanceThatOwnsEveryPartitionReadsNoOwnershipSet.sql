@@ -3,7 +3,8 @@
 
 -- Migration: 1121_AnInstanceThatOwnsEveryPartitionReadsNoOwnershipSet.sql
 -- Date: 2026-12-08
--- Description: An instance that owns every partition does not read the ownership table to learn which ones (#2958).
+-- Description: An instance that owns every partition does not read the ownership table to learn which ones, and in map
+--              mode, while the safety sweep runs, a claim leaves another holder's lapsed lease to the sweep (#2958).
 --
 --              In map mode each acquisition reads the partitions its claimer owns through wh_partitions_i_own (566) into
 --              a materialized set and tests every window row against it by hash. On a service with one instance that set
@@ -26,13 +27,25 @@
 --                                       at plan time, so the set and its tests are planned away. A partition handing over
 --                                       makes the flag FALSE, and the claim reads the set as before.
 --
---              Cost: four index probes of a 10,000-row table per acquisition instead of reading all of it; no write
---              added. A peer that joins is seen on the next claim (the flag is read on every call).
+--              And (C6) in map mode, while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh, 1140), each acquisition's
+--              expired-lease window reads only the claimer's own lapsed leases: the outbox's expired lane, the inbox's two
+--              expired lanes and the perspective window's expired branch. Only a partition's owner may take its rows, so
+--              another holder's lapsed lease there is a release that failed or has not run yet, and the sweep releases it
+--              within two of its graces (attempts kept, the inbox stamped LeaseExpired, the owner rung). The claimer's own
+--              lapsed leases are still taken, charged and stamped as before (the sweep leaves a holder's lapsed lease on a
+--              partition it owns). Without a fresh sweep mark (an older maintainer, or none) and in the legacy mode every
+--              holder's lapsed lease is read per poll, as before. The flag is a constant at plan time, so the narrowed outbox
+--              lane reads the holder's own leases (idx_outbox_outstanding_by_instance).
+--
+--              Cost: four index probes of a 10,000-row table per acquisition instead of reading all of it, and two key reads
+--              of wh_settings for the sweep's mark; no write added. A peer that joins is seen on the next claim (the flag is
+--              read on every call).
 --
 -- Reversal: reversible (the down file restores 897's, 740's and 923's acquisitions verbatim, then drops the helper and
 --           the index)
 -- Dependencies: 565 (wh_partition_ownership), 566 (idx_partition_ownership_active_owner, wh_partitions_i_own), 571
---               (handing_over), 610 (the publish), 740, 897, 923 (the acquisitions' last words)
+--               (handing_over), 610 (the publish), 740, 897, 923 (the acquisitions' last words), 1140
+--               (wh_lapsed_lease_sweep_is_fresh, read at run time: a later number, resolved when the claim runs)
 -- Objects: idx_partition_ownership_not_active, _wh_i_own_every_partition, claim_orphaned_outbox, claim_orphaned_inbox,
 --          claim_orphaned_perspective_events
 
@@ -146,6 +159,11 @@ DECLARE
   -- probes. Then every window row is in its partitions (a partition handing over makes this FALSE), so the set of them
   -- is not read and the membership tests below are planned away, as v_map plans the legacy arm away.
   v_all_mine BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__._wh_i_own_every_partition(p_instance_id);
+  -- 1121 (#2958, C6): in map mode, while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh, 1140), the expired-lease
+  -- window reads only the claimer's own lapsed leases. Only a partition's owner may take its rows, so another holder's lapsed
+  -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
+  -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
+  v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
   v_run INTEGER := GREATEST(COALESCE(p_run_length, 1), 1);
   -- LEAST ignores a NULL, so a NULL head cap falls back to the row bound, and a NULL row bound (an
   -- untaught caller) stays unlimited exactly as before.
@@ -224,6 +242,9 @@ BEGIN
        AND o.coalesce_group IS NULL
        AND o.instance_id IS NOT NULL
        AND o.lease_expiry < p_now
+       -- 1121 (C6): the claimer's own lapsed leases only while the sweep runs; a constant at plan time, so the lane is then
+       -- a read of the holder's own leases (idx_outbox_outstanding_by_instance) and no other holder's entry is visited.
+       AND (NOT v_own_lapsed_only OR o.instance_id = p_instance_id)
        AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now)
      ORDER BY o.lease_expiry, o.created_at, o.message_id
      LIMIT v_window)
@@ -514,7 +535,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_outbox(UUID, INTEGER, INTEGER, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[]) IS
-  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set. '
+  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
+  'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
   'Acquires unowned/abandoned pending outbox rows for an instance (see 024 for the ownership rationale, 115 for the '
   'coalesce-aware selection, 148 for the stream lease). 171: the oldest claimable rows (at most p_max_heads) choose '
   'the streams that move, and each leases up to p_run_length of its next consecutive rows as a prefix, within '
@@ -610,6 +632,11 @@ DECLARE
   -- probes. Then every window row is in its partitions (a partition handing over makes this FALSE), so the set of them
   -- is not read and the membership tests below are planned away, as v_map plans the legacy arm away.
   v_all_mine BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__._wh_i_own_every_partition(p_instance_id);
+  -- 1121 (#2958, C6): in map mode, while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh, 1140), the expired-lease
+  -- window reads only the claimer's own lapsed leases. Only a partition's owner may take its rows, so another holder's lapsed
+  -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
+  -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
+  v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
 BEGIN
   RETURN QUERY
   -- Bound ACQUISITION, not just re-emission. Without a limit here this statement leases every
@@ -795,6 +822,7 @@ BEGIN
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
      WHERE i.processed_at IS NULL AND i.instance_id IS NOT NULL AND i.lease_expiry < p_now
+       AND (NOT v_own_lapsed_only OR i.instance_id = p_instance_id)  -- 1121 (C6): see v_own_lapsed_only
        AND i.priority <= 99
        AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
      ORDER BY i.lease_expiry, i.received_at, i.message_id
@@ -803,6 +831,7 @@ BEGIN
     (SELECT i.message_id, i.stream_id, i.received_at, i.is_event, i.priority, i.partition_number
      FROM __SCHEMA__.wh_inbox_state i
      WHERE i.processed_at IS NULL AND i.instance_id IS NOT NULL AND i.lease_expiry < p_now
+       AND (NOT v_own_lapsed_only OR i.instance_id = p_instance_id)  -- 1121 (C6): see v_own_lapsed_only
        AND i.priority > 99
        AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)
      ORDER BY i.lease_expiry, i.received_at, i.message_id
@@ -1383,7 +1412,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_inbox(UUID, INTEGER, INTEGER, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, TIMESTAMPTZ, INTEGER, BOOLEAN, INTEGER, BOOLEAN, SMALLINT[], SMALLINT) IS
-  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set. '
+  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
+  'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
   '411 (#2120): a picked stream''s earlier pending events that no live lease holds are taken ahead of its picked rows, '
   'whatever their priority, at most as many as the stream''s picked rows, so an event is not held back behind '
   'predecessors outside its band''s window. '
@@ -1455,6 +1485,11 @@ DECLARE
   -- probes. Then every window row is in its partitions (a partition handing over makes this FALSE), so the set of them
   -- is not read and the membership tests below are planned away, as v_map plans the legacy arm away.
   v_all_mine BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__._wh_i_own_every_partition(p_instance_id);
+  -- 1121 (#2958, C6): in map mode, while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh, 1140), the expired-lease
+  -- window reads only the claimer's own lapsed leases. Only a partition's owner may take its rows, so another holder's lapsed
+  -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
+  -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
+  v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
   -- 923 (#2800): whether the walk's and the probe's indexes are built and valid (see below). The two names are resolved
   -- on every call (a cached relation lookup each, well under a microsecond), so a dropped index is never trusted. Their
   -- validity is read from the catalog once per session and kept as the pair of index ids in a session setting: a valid
@@ -1513,7 +1548,8 @@ BEGIN
         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
         pe.stream_version
       FROM __SCHEMA__.wh_perspective_events pe
-      WHERE (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+      -- 1121 (C6): another holder's lapsed lease only without a fresh sweep (see v_own_lapsed_only).
+      WHERE (pe.instance_id IS NULL OR (pe.lease_expiry < p_now AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)))
         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
         AND pe.processed_at IS NULL
       ORDER BY pe.priority, pe.event_id
@@ -1810,7 +1846,8 @@ BEGIN
       pe.partition_number,
       pe.priority
     FROM __SCHEMA__.wh_perspective_events pe
-    WHERE (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+    -- 1121 (C6): another holder's lapsed lease only without a fresh sweep (see v_own_lapsed_only).
+    WHERE (pe.instance_id IS NULL OR (pe.lease_expiry < p_now AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)))
       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
       AND pe.processed_at IS NULL
     ORDER BY pe.priority, pe.event_id
@@ -2057,7 +2094,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_perspective_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[]) IS
-  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set. '
+  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
+  'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
   'Acquires unowned/abandoned pending perspective events for an instance, by stream (027 ownership, 140 per-stream gate, 148 stream leases). 150: the streams with the most urgent claimable event are selected first, oldest first within a priority. 160: bounded by ROWS as well as by streams -- it used to take a batch of streams and lease every pending event of each, so one call cost whatever a consumer''s streams happened to hold; a stream deeper than the bound is now captured from its head over consecutive polls. 202: the stream ledger is '
   'written in one stream_id pass (lock every existing row first, then refresh, take over, and insert new streams), and '
   'p_ledger_deferred leaves it to the caller (claim_work), each row carrying its partition number for that write. '
