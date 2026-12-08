@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
@@ -32,6 +33,8 @@ public sealed class PgPartitionAssignmentStore : IPartitionAssignmentStore {
   private readonly INotificationConnectionStringFallback? _connectionStringFallback;
   private readonly ICoordinationDataSource? _notificationDataSource;
 
+  private readonly ILogger? _logger;
+
   /// <summary>Creates the store.</summary>
   /// <param name="options">Where the connection comes from.</param>
   /// <param name="configuration">Configuration, for connection resolution.</param>
@@ -41,13 +44,29 @@ public sealed class PgPartitionAssignmentStore : IPartitionAssignmentStore {
       IOptions<WhizbangNotificationOptions> options,
       IConfiguration configuration,
       INotificationConnectionStringFallback? connectionStringFallback = null,
-      ICoordinationDataSource? notificationDataSource = null) {
+      ICoordinationDataSource? notificationDataSource = null)
+    : this(options, configuration, connectionStringFallback, notificationDataSource, logger: null) {
+  }
+
+  /// <summary>Creates the store, logging a doorbell it could not ring (#2958).</summary>
+  /// <param name="options">Where the connection comes from.</param>
+  /// <param name="configuration">Configuration, for connection resolution.</param>
+  /// <param name="connectionStringFallback">Optional connection-string fallback.</param>
+  /// <param name="notificationDataSource">Optional dedicated data source.</param>
+  /// <param name="logger">Logs a doorbell the deadline sweep queued and the ring could not send.</param>
+  public PgPartitionAssignmentStore(
+      IOptions<WhizbangNotificationOptions> options,
+      IConfiguration configuration,
+      INotificationConnectionStringFallback? connectionStringFallback,
+      ICoordinationDataSource? notificationDataSource,
+      ILogger<PgPartitionAssignmentStore>? logger) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(configuration);
     _options = options.Value;
     _configuration = configuration;
     _connectionStringFallback = connectionStringFallback;
     _notificationDataSource = notificationDataSource;
+    _logger = logger;
   }
 
   /// <inheritdoc />
@@ -156,19 +175,26 @@ public sealed class PgPartitionAssignmentStore : IPartitionAssignmentStore {
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionAssignmentSqlTests.cs:Store_CompleteExpiredHandovers_FlipsWhatIsPastItsDeadline_AndAnswersNullToADeposedAssignerAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HolderReleaseCoordinatorTests.cs:CompleteExpiredHandovers_ThroughTheAssignerStore_TheNewOwnerHearsItAsync</tests>
   public async Task<int?> CompleteExpiredHandoversAsync(Guid instanceId, long epoch, CancellationToken cancellationToken) {
     var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var connectionScope = connection.ConfigureAwait(false);
-    await using var cmd = connection.CreateWhizbangCommand();
-    cmd.CommandText = "SELECT wh_complete_expired_handovers(@role, @instance, @epoch)";
-    cmd.Parameters.AddWithValue("role", PartitionAssignerOptions.ROLE);
-    cmd.Parameters.AddWithValue(INSTANCE_PARAMETER, instanceId);
-    cmd.Parameters.AddWithValue(nameof(epoch), epoch);
-    try {
-      return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
-    } catch (PostgresException ex) when (ex.SqlState == FENCE_SQLSTATE) {
-      return null;
+    // #2958: the flip queues a doorbell for the new owner of each partition it flipped; rung after the call commits.
+    using var doorbells = DoorbellRinger.Watch(connection);
+    int flipped;
+    await using (var cmd = connection.CreateWhizbangCommand()) {
+      cmd.CommandText = "SELECT wh_complete_expired_handovers(@role, @instance, @epoch)";
+      cmd.Parameters.AddWithValue("role", PartitionAssignerOptions.ROLE);
+      cmd.Parameters.AddWithValue(INSTANCE_PARAMETER, instanceId);
+      cmd.Parameters.AddWithValue(nameof(epoch), epoch);
+      try {
+        flipped = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+      } catch (PostgresException ex) when (ex.SqlState == FENCE_SQLSTATE) {
+        return null;
+      }
     }
+    await doorbells.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken).ConfigureAwait(false);
+    return flipped;
   }
 
   private async ValueTask<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {

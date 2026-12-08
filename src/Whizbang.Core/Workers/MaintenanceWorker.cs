@@ -305,6 +305,9 @@ public sealed partial class MaintenanceWorker(
     // #1739: the policies for rows of archived streams, for the same reason: an archive can run at any time, and it reads
     // them inside the database.
     await _syncArchivedStreamRowPoliciesAsync(coordinator, sp, ct).ConfigureAwait(false);
+    // #2958: the safety sweep, for the same reason: a lease a release missed matters most while the service is busy,
+    // which is exactly when the gated sweep below waits.
+    await _releaseLapsedLeasesAsync(coordinator, ct).ConfigureAwait(false);
 
     if (_housekeeping is null) {
       await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
@@ -1628,6 +1631,36 @@ public sealed partial class MaintenanceWorker(
   /// </summary>
   /// <docs>fundamentals/events/archive-store#the-policy-per-stream-type</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerStreamTypePolicySyncTests.cs</tests>
+  /// <summary>
+  /// The safety sweep (#2958): releases the leases that ran out more than one maintenance interval ago on a partition
+  /// their holder does not own (what a reap, a deregistration or a handover missed) and records that it ran, so a claim
+  /// may leave other holders' lapsed leases to it. Best-effort: a failed sweep is logged and retried on the next tick,
+  /// and until a sweep runs again the claims reclaim lapsed leases themselves. Cancellation is shutdown and propagates.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerLapsedLeaseSweepTests.cs</tests>
+  private async Task _releaseLapsedLeasesAsync(IWorkCoordinator coordinator, CancellationToken ct) {
+    var grace = TimeSpan.FromMinutes(_options.IntervalMinutes);
+    try {
+      var released = await coordinator.ReleaseLapsedLeasesAsync(grace, ct).ConfigureAwait(false);
+      if (released > 0) {
+        LogLapsedLeasesReleased(_logger, released, grace);
+      }
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogLapsedLeaseSweepFailed(_logger, grace, ex);
+    }
+  }
+
+  [LoggerMessage(EventId = 83, Level = LogLevel.Information,
+    Message = "The safety sweep released {Released} work rows whose leases ran out more than {Grace} ago on partitions their holders no longer own; their owners were rung.")]
+  static partial void LogLapsedLeasesReleased(ILogger logger, int released, TimeSpan grace);
+
+  [LoggerMessage(EventId = 84, Level = LogLevel.Warning,
+    Message = "The safety sweep of lapsed leases (grace {Grace}) failed; it runs again on the next tick, and until it does the claims reclaim lapsed leases themselves.")]
+  static partial void LogLapsedLeaseSweepFailed(ILogger logger, TimeSpan grace, Exception ex);
+
   private async Task _syncStreamTypePoliciesAsync(IWorkCoordinator coordinator, IServiceProvider sp, CancellationToken ct) {
     var policies = (sp.GetService<IOptions<Whizbang.Core.Archival.StreamLifecycleOptions>>()?.Value
       ?? new Whizbang.Core.Archival.StreamLifecycleOptions()).AppendToArchivedPolicies();
