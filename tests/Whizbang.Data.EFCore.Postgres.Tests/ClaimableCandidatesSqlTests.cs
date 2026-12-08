@@ -50,7 +50,9 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
 
     var candidates = await _candidatesAsync(conn, OUTBOX, limit: 10);
 
-    await Assert.That(candidates).IsEquivalentTo([(77, (Guid?)stream)]);
+    await Assert.That(candidates.Count).IsEqualTo(1);
+    await Assert.That(candidates[0].Partition).IsEqualTo(77);
+    await Assert.That(candidates[0].Stream).IsEqualTo(stream);
   }
 
   [Test]
@@ -73,8 +75,8 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
     var own = await _candidatesAsync(conn, OUTBOX, limit: 10, peerLapsed: false);
     var any = await _candidatesAsync(conn, OUTBOX, limit: 10, peerLapsed: true);
 
-    await Assert.That(own.Select(c => c.Partition)).IsEquivalentTo([1]);
-    await Assert.That(any.Select(c => c.Partition)).IsEquivalentTo([1, 2]);
+    await Assert.That(_partitions(own)).IsEquivalentTo([1]);
+    await Assert.That(_partitions(any)).IsEquivalentTo([1, 2]);
   }
 
   // --- the inbox -------------------------------------------------------------------------------------
@@ -103,7 +105,7 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
 
     var candidates = await _candidatesAsync(conn, INBOX, limit: 1, idleAdmitted: false);
 
-    await Assert.That(candidates.Select(c => c.Partition)).IsEquivalentTo([42]);
+    await Assert.That(_partitions(candidates)).IsEquivalentTo([42]);
   }
 
   [Test]
@@ -116,7 +118,9 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
 
     var candidates = await _candidatesAsync(conn, INBOX, limit: 1, idleAdmitted: false);
 
-    await Assert.That(candidates).IsEquivalentTo([((int?)null, (Guid?)null)]);
+    await Assert.That(candidates.Count).IsEqualTo(1);
+    await Assert.That(candidates[0].Partition).IsNull();
+    await Assert.That(candidates[0].Stream).IsNull();
   }
 
   [Test]
@@ -131,7 +135,7 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
 
     var candidates = await _candidatesAsync(conn, INBOX, limit: 1, idleAdmitted: false);
 
-    await Assert.That(candidates.Select(c => c.Partition)).IsEquivalentTo([5]);
+    await Assert.That(_partitions(candidates)).IsEquivalentTo([5]);
   }
 
   [Test]
@@ -153,8 +157,8 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
     var own = await _candidatesAsync(conn, INBOX, limit: 10, peerLapsed: false);
     var any = await _candidatesAsync(conn, INBOX, limit: 10, peerLapsed: true);
 
-    await Assert.That(own.Select(c => c.Partition)).IsEquivalentTo([1]);
-    await Assert.That(any.Select(c => c.Partition)).IsEquivalentTo([1, 2])
+    await Assert.That(_partitions(own)).IsEquivalentTo([1]);
+    await Assert.That(_partitions(any)).IsEquivalentTo([1, 2])
       .Because("the expired lanes take a lapsed idle row whatever the band's admission (170)");
   }
 
@@ -168,7 +172,7 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
     await _perspectiveAsync(conn, partition: 3, priority: 150, scheduled: "NOW() + INTERVAL '1 hour'");
 
     await Assert.That(await _candidatesAsync(conn, PERSPECTIVE, limit: 10, idleAdmitted: false)).IsEmpty();
-    await Assert.That((await _candidatesAsync(conn, PERSPECTIVE, limit: 10, idleAdmitted: true)).Select(c => c.Partition))
+    await Assert.That(_partitions(await _candidatesAsync(conn, PERSPECTIVE, limit: 10, idleAdmitted: true)))
       .IsEquivalentTo([1]);
   }
 
@@ -181,8 +185,8 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
     var own = await _candidatesAsync(conn, PERSPECTIVE, limit: 10, peerLapsed: false);
     var any = await _candidatesAsync(conn, PERSPECTIVE, limit: 10, peerLapsed: true);
 
-    await Assert.That(own.Select(c => c.Partition)).IsEquivalentTo([1]);
-    await Assert.That(any.Select(c => c.Partition)).IsEquivalentTo([1, 2]);
+    await Assert.That(_partitions(own)).IsEquivalentTo([1]);
+    await Assert.That(_partitions(any)).IsEquivalentTo([1, 2]);
   }
 
   // --- the bound -------------------------------------------------------------------------------------
@@ -223,6 +227,9 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
 
   // --- helpers -----------------------------------------------------------------------------------------
 
+  /// <summary>The candidates' partitions, a row of no partition as -1.</summary>
+  private static List<int> _partitions(List<(int? Partition, Guid? Stream)> candidates) => candidates.ConvertAll(c => c.Partition ?? -1);
+
   private async Task<NpgsqlConnection> _openAsync() {
     var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
@@ -233,11 +240,11 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
       bool idleAdmitted = true, bool peerLapsed = true) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT partition_number, stream_id FROM _wh_claimable_candidates(@queue, @me, NOW(), @idle, @peer, @limit)";
-    cmd.Parameters.AddWithValue("queue", queue);
+    cmd.Parameters.AddWithValue(nameof(queue), queue);
     cmd.Parameters.AddWithValue("me", _me);
     cmd.Parameters.AddWithValue("idle", idleAdmitted);
     cmd.Parameters.AddWithValue("peer", peerLapsed);
-    cmd.Parameters.AddWithValue("limit", limit);
+    cmd.Parameters.AddWithValue(nameof(limit), limit);
     var rows = new List<(int?, Guid?)>();
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {
@@ -256,9 +263,9 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
         NOW() - {age}, @stream, @partition, @holder, {lease}, {scheduled},
         {(coalesce ? "'group'" : "NULL")}, {(processed ? "NOW()" : "NULL")})
       """;
-    cmd.Parameters.AddWithValue("stream", stream ?? Guid.CreateVersion7());
-    cmd.Parameters.AddWithValue("partition", partition);
-    cmd.Parameters.AddWithValue("holder", (object?)holder ?? DBNull.Value);
+    cmd.Parameters.AddWithValue(nameof(stream), stream ?? Guid.CreateVersion7());
+    cmd.Parameters.AddWithValue(nameof(partition), partition);
+    cmd.Parameters.AddWithValue(nameof(holder), (object?)holder ?? DBNull.Value);
     cmd.Parameters[2].NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid;
     await cmd.ExecuteNonQueryAsync();
   }

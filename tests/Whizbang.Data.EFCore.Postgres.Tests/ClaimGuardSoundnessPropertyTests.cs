@@ -57,7 +57,7 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
 
     for (var fixture = 0; fixture < FIXTURES; fixture++) {
       await _execAsync(conn, "DELETE FROM wh_outbox; DELETE FROM wh_inbox_state; DELETE FROM wh_inbox; DELETE FROM wh_perspective_events; DELETE FROM wh_active_streams");
-      var described = new StringBuilder(CultureInfo.InvariantCulture, $"fixture {fixture}:");
+      var described = new StringBuilder().Append(CultureInfo.InvariantCulture, $"fixture {fixture}:");
       var rows = random.Next(1, 6);
       for (var r = 0; r < rows; r++) {
         described.Append(' ').Append(await _seedAsync(conn, random));
@@ -93,7 +93,11 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
   private static async Task<string> _seedAsync(NpgsqlConnection conn, Random random) {
     var queue = random.Next(3);
     var holder = random.Next(3) switch { 0 => "NULL", 1 => $"'{_me}'", _ => $"'{_peer}'" };
-    var lease = holder == "NULL" ? "NULL" : random.Next(2) == 0 ? "NOW() + INTERVAL '5 minutes'" : "NOW() - INTERVAL '1 second'";
+    var lapsed = random.Next(2) == 0;
+    var lease = "NULL";
+    if (holder != "NULL") {
+      lease = lapsed ? "NOW() - INTERVAL '1 second'" : "NOW() + INTERVAL '5 minutes'";
+    }
     var scheduled = random.Next(3) switch { 0 => "NULL", 1 => "NOW() - INTERVAL '1 second'", _ => "NOW() + INTERVAL '1 day'" };
     var priority = _priorities[random.Next(_priorities.Length)];
     var isEvent = random.Next(2) == 0;
@@ -125,7 +129,8 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
         """,
     };
     await _execAsync(conn, sql);
-    return $"[{(queue == 0 ? "outbox" : queue == 1 ? "inbox" : "perspective")} holder={holder} lease={lease} scheduled={scheduled} "
+    var name = queue switch { 0 => "outbox", 1 => "inbox", _ => "perspective" };
+    return $"[{name} holder={holder} lease={lease} scheduled={scheduled} "
       + $"priority={priority} event={isEvent} partition={partition} age={age}]";
   }
 
@@ -247,8 +252,8 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
       cmd.CommandText = "SELECT wh_publish_partition_assignment(@role, @me, @epoch, @members, INTERVAL '1 hour')";
       cmd.Parameters.AddWithValue("role", PartitionAssignerOptions.ROLE);
       cmd.Parameters.AddWithValue("me", _me);
-      cmd.Parameters.AddWithValue("epoch", epoch);
-      cmd.Parameters.Add(new NpgsqlParameter("members", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = members });
+      cmd.Parameters.AddWithValue(nameof(epoch), epoch);
+      cmd.Parameters.Add(new NpgsqlParameter(nameof(members), NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = members });
       await cmd.ExecuteNonQueryAsync();
     }
     await _execAsync(conn, """
@@ -263,7 +268,7 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT record_heartbeat(@inst, 'test', 'test-host', 1, @metadata::jsonb, NULL, NULL, NULL, 'pooled')";
     cmd.Parameters.AddWithValue("inst", instance);
-    cmd.Parameters.AddWithValue("metadata", metadata);
+    cmd.Parameters.AddWithValue(nameof(metadata), metadata);
     await cmd.ExecuteNonQueryAsync();
   }
 
