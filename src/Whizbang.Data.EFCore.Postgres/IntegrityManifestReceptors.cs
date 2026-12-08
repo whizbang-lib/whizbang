@@ -452,9 +452,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <summary>#2927: the floors one chunk carries: all of them on a type-level answer, those of the chunk's streams on a
   /// stream-level page; null when none applies, as from an origin that predates the field.</summary>
   private static List<StreamCutFloor>? _floorsFor(IReadOnlyList<StreamCutFloor> floors, ManifestLevel level, List<StreamDigest> chunk) {
-    var applies = level == ManifestLevel.Types
-      ? floors.ToList()
-      : floors.Where(f => chunk.Exists(d => d.StreamId == f.StreamId)).ToList();
+    List<StreamCutFloor> applies = level == ManifestLevel.Types
+      ? [.. floors]
+      : [.. floors.Where(f => chunk.Exists(d => d.StreamId == f.StreamId))];
     return applies.Count == 0 ? null : applies;
   }
 
