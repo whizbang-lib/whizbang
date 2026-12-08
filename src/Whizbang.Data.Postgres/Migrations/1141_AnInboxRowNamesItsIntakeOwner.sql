@@ -12,8 +12,8 @@
 --              * store_inbox_messages: resolves the owner of each partition the delivery's new rows fall in once per
 --                call (one probe per distinct partition, map mode only; a read) and writes it in the insert the row
 --                already takes. No write is added. The ring to the owner of a stream that had no pending row rings
---                those same owners (notify_instance_owners_with_payload's new p_owner_ids), so nothing is resolved
---                twice.
+--                those same owners (_wh_notify_owners, the ring of notify_instance_owners_with_payload's map branch for
+--                owners already resolved), so nothing is resolved twice.
 --              * The flips (wh_acknowledge_handover, wh_complete_expired_handovers) rewrite the intake owner of every
 --                pending inbox row of the partitions they flip, leased or not (a leased row released later must land
 --                in the new owner's window), in the flip's transaction, and record the flip in wh_partition_flips.
@@ -28,7 +28,7 @@
 --              window that reads them; until then the rewrites read the lane indexes by arrival.
 --
 --              Rolling deploy: an older writer stores NULL, read by every claimer. An older claim ignores the column. The
---              new parameter of notify_instance_owners_with_payload is defaulted, so every older call resolves as before.
+--              notify functions keep their signatures.
 --
 --              Cost: one read per store call in map mode (the owners of its partitions); nothing written that was not
 --              written before. A flip writes the rows of the partitions it moves, which it already locks; the re-stamp
@@ -37,9 +37,9 @@
 -- Reversal: reversible (the down file restores each function's previous last word and drops the helper, the table and
 --           the column)
 -- Dependencies: 1140 (wh_acknowledge_handover, wh_complete_expired_handovers, wh_release_lapsed_leases), 994
---               (store_inbox_messages), 566 (notify_instance_owners_with_payload), 162 (recompute_partition_numbers),
+--               (store_inbox_messages), 566 (notify_instance_owners_with_payload's map branch), 162 (recompute_partition_numbers),
 --               565 (wh_partition_ownership)
--- Objects: intake_owner, wh_partition_flips, _wh_rewrite_intake_owner, notify_instance_owners_with_payload,
+-- Objects: intake_owner, wh_partition_flips, _wh_rewrite_intake_owner, _wh_notify_owners,
 --          store_inbox_messages, wh_acknowledge_handover, wh_complete_expired_handovers, wh_release_lapsed_leases,
 --          recompute_partition_numbers
 -- Constants: the double-underscore tokens in this file (for example __CATEGORY_INBOX__) are substituted from
@@ -153,144 +153,45 @@ COMMENT ON FUNCTION __SCHEMA__._wh_rewrite_intake_owner(UUID, INTEGER[], TIMESTA
   'and the maintainer''s re-stamp; never on a hot path.';
 
 -- ---------------------------------------------------------------------------------------------
--- notify_instance_owners_with_payload: copied from its last word (566), with the 1141 delta: the owners a caller resolved.
+-- _wh_notify_owners: ring owners a caller already resolved.
 -- ---------------------------------------------------------------------------------------------
-SELECT __SCHEMA__.drop_all_overloads('notify_instance_owners_with_payload');
+SELECT __SCHEMA__.drop_all_overloads('_wh_notify_owners');
 
--- <docs>fundamentals/workers/instance-liveness</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveDoorbellCostSqlTests.cs:NotifyOwners_ManyOwners_JudgesLivenessOnceNotPerOwnerAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveDoorbellCostSqlTests.cs:NotifyOwners_ALiveOwnerDraining_IsSuppressed_ButADeadOneIsRungAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/NotifyKindAndPayloadSqlTests.cs:NotifyInstanceOwners_KindAndPayloadAreIndependent_PayloadReachesTheWire_KindKeysTheStateAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LivenessRuleReadersSqlTests.cs:NotifyOwners_TargetsOnlyInstancesTheRuleCallsLiveAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveWorkQueueBacklogCostSqlTests.cs:CompletePerspective_ReadsWhatItsBatchHolds_NotTheBacklogAsync</tests>
--- <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapClaimSqlTests.cs:WakeUp_RingsThePartitionsOwner_NotTheStoredOwnerAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapClaimSqlTests.cs:WakeUp_ForAStreamTheLedgerNeverHeld_RingsTheOwnerOfItsComputedPartitionAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ClaimPathsDecideThroughTheOwnershipTableGuardTests.cs:TheWakeUp_RoutesByTheOwnershipTableInMapModeAsync</tests>
 -- <docs>fundamentals/work-coordinator/partition-assignment#the-intake-owner</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntakeOwnerCharacterizationSqlTests.cs:Store_InMapMode_RingsThePartitionsOwnerOnce_AndNoOtherAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.notify_instance_owners_with_payload(
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_notify_owners(
   p_kind TEXT,
   p_payload TEXT,
-  p_stream_ids UUID[],
-  -- 1141 (#2958): in map mode, the owners the caller already resolved for these streams (the inbox store resolves each
-  -- new row's partition owner for its intake owner); rung as given instead of resolved again. NULL resolves as before.
-  p_owner_ids UUID[] DEFAULT NULL
+  p_owner_ids UUID[]
 ) RETURNS VOID AS $$
 DECLARE
-  v_unclaimed_streams UUID[];
-  v_active_count INTEGER;
   v_debounce INTEGER;
-  -- 369: the live instances in instance id order, read once; element n + 1 is the instance of rank n.
   v_live UUID[];
-  -- 566 (#2554, #2555): the service's switch, read once: on, the partition ownership table alone decides.
-  v_map BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map();
 BEGIN
+  IF p_owner_ids IS NULL OR cardinality(p_owner_ids) = 0 THEN
+    RETURN;
+  END IF;
+  -- notify_instance_owners_with_payload's map branch (566) with the owners given instead of resolved: the same debounce
+  -- window, liveness read once for the call (369), each distinct owner rung once through _wh_notify_debounced_for.
   SELECT COALESCE(
-    (SELECT setting_value::INTEGER FROM __SCHEMA__.wh_settings
-     WHERE setting_key = 'notify_debounce_seconds'), 7)
+    (SELECT setting_value::INTEGER FROM __SCHEMA__.wh_settings WHERE setting_key = 'notify_debounce_seconds'), 7)
   INTO v_debounce;
-
-  -- 369: one read of the liveness rule (317) for the whole call. The rule reads pg_locks, whose cost grows with the
-  -- server's connection limit; judged per target, it was planned and run again for every owner rung.
   SELECT COALESCE(array_agg(l.instance_id ORDER BY l.instance_id), ARRAY[]::UUID[])
   INTO v_live
   FROM __SCHEMA__.wh_live_instance_ids() l;
 
-  -- 566 (#2554): in map mode the wake-up goes to the instance the published map names for each stream's partition,
-  -- the only instance that may claim it (wh_i_own): the ledger's number for a stream it holds, compute_partition for one
-  -- it has never held, as below. A partition handing over is owned by its old owner until the flip, so it is rung. Every
-  -- kind takes this path, signals included, and a partition with no owner (no map published yet) rings no one.
-  IF v_map AND p_owner_ids IS NOT NULL THEN
-    PERFORM __SCHEMA__._wh_notify_debounced_for(t.owner_instance_id, p_kind, p_payload, v_debounce,
-                                               t.owner_instance_id = ANY(v_live))
-    FROM (SELECT DISTINCT o.owner_instance_id FROM unnest(p_owner_ids) AS o(owner_instance_id)
-          WHERE o.owner_instance_id IS NOT NULL) t;
-    RETURN;
-  END IF;
-  IF v_map THEN
-    PERFORM __SCHEMA__._wh_notify_debounced_for(t.owner_instance_id, p_kind, p_payload, v_debounce,
-                                               t.owner_instance_id = ANY(v_live))
-    FROM (
-      SELECT DISTINCT o.owner_instance_id
-      FROM unnest(p_stream_ids) AS s
-      JOIN __SCHEMA__.wh_partition_ownership o
-        ON o.partition_number = COALESCE(
-             (SELECT ast.partition_number FROM __SCHEMA__.wh_active_streams ast WHERE ast.stream_id = s),
-             __SCHEMA__.compute_partition(s)) % 10000
-    ) t;
-    RETURN;
-  END IF;
-
-  -- Step 1 (unchanged targeting): per-owner notify for streams in wh_active_streams.
-  PERFORM __SCHEMA__._wh_notify_debounced_for(a.assigned_instance_id, p_kind, p_payload, v_debounce,
-                                             a.assigned_instance_id = ANY(v_live))
-  FROM (
-    SELECT DISTINCT assigned_instance_id
-    FROM __SCHEMA__.wh_active_streams
-    WHERE stream_id = ANY(p_stream_ids)
-      AND assigned_instance_id IS NOT NULL
-  ) a;
-
-  -- Step 2 (unchanged targeting): deterministic-target notify for unclaimed streams.
-  -- 536: one probe of each stream's ledger row (a NOT EXISTS here was planned as an anti join that hashed the whole
-  -- ledger for a large batch).
-  SELECT ARRAY_AGG(s) INTO v_unclaimed_streams
-  FROM unnest(p_stream_ids) AS s
-  LEFT JOIN LATERAL (
-    SELECT 1 AS owned
-    FROM __SCHEMA__.wh_active_streams a
-    WHERE a.stream_id = s
-      AND a.assigned_instance_id IS NOT NULL
-    LIMIT 1
-  ) c ON TRUE
-  WHERE c.owned IS NULL;
-
-  IF v_unclaimed_streams IS NULL OR cardinality(v_unclaimed_streams) = 0 THEN
-    RETURN;
-  END IF;
-
-  v_active_count := cardinality(v_live);
-
-  IF v_active_count = 0 THEN
-    RETURN;
-  END IF;
-
-  -- The partition number is COMPUTED, never read from a queue table (see 317 and its predecessors): the stream
-  -- ledger's number first, compute_partition only for a stream the ledger has never held, so the doorbell wakes the
-  -- instance the claim itself routes the stream to. A doorbell kind other than these three (schedule) and a signal's
-  -- wire name reach no branch, as before. Every target here is live by construction.
-  -- 566 (#2554, #2558): the target is the partition's owner in the published map (wh_partition_ownership, written from
-  -- the map with every publish), the instance the legacy claim's map-aware rank (wh_partition_in_share) routes the
-  -- stream to, when that owner is live. Only a partition with no live owner in the map (none published yet, or its
-  -- owner gone before the next publish) falls back to the live list's residue, the rank a claimer with no valid map
-  -- takes. One primary-key probe per unclaimed stream.
-  IF p_kind IN (__CATEGORY_OUTBOX__, __CATEGORY_INBOX__, __CATEGORY_PERSPECTIVE__) THEN
-    PERFORM __SCHEMA__._wh_notify_debounced_for(targets.target_instance_id, p_kind, p_payload, v_debounce, true)
-    FROM (
-      SELECT DISTINCT COALESCE(o.owner_instance_id, v_live[1 + (sp.partition_number % v_active_count)]) AS target_instance_id
-      FROM (
-        SELECT COALESCE(
-                 (SELECT ast.partition_number
-                  FROM __SCHEMA__.wh_active_streams ast
-                  WHERE ast.stream_id = s),
-                 __SCHEMA__.compute_partition(s)) AS partition_number
-        FROM unnest(v_unclaimed_streams) AS s
-      ) AS sp
-      LEFT JOIN __SCHEMA__.wh_partition_ownership o
-        ON o.partition_number = sp.partition_number % 10000
-       AND o.owner_instance_id = ANY(v_live)
-    ) AS targets
-    -- A number outside 0..count-1 (only a negative stored partition) matched no rank before and rings no one now.
-    WHERE targets.target_instance_id IS NOT NULL;
-  END IF;
+  PERFORM __SCHEMA__._wh_notify_debounced_for(t.owner_instance_id, p_kind, p_payload, v_debounce,
+                                             t.owner_instance_id = ANY(v_live))
+  FROM (SELECT DISTINCT o.owner_instance_id FROM unnest(p_owner_ids) AS o(owner_instance_id)
+        WHERE o.owner_instance_id IS NOT NULL) t;
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.notify_instance_owners_with_payload(TEXT, TEXT, UUID[], UUID[]) IS
-'Instance-routed NOTIFY emission with doorbell debounce (slice 27 + v0.685 + 130, kind split from payload in 141). 369: the live instances are read once per call, and each target''s liveness and the deterministic rank come from that read (the rule reads pg_locks, so judging it per target cost a plan and a pg_locks read per owner). Per-owner for pinned streams; rank-deterministic for unclaimed outbox/inbox/perspective streams, where the partition number is the stream ledger''s, else computed through compute_partition, never read out of a queue table. Every emission goes through _wh_notify_debounced_for(instance, p_kind, p_payload, window, live). Signals call this form with their wire name as both, and reach only the per-owner path. 536: an unclaimed stream is found by one probe of its ledger row, never by a pass over the ledger. 566 (#2554, #2555): with the service''s switch on (wh_partition_ownership_by_map), decided through wh_i_own alone. 1141 (#2958): '
-  'p_owner_ids, in map mode, are the owners the caller resolved (the inbox store''s intake owners), rung as given.';
-
+COMMENT ON FUNCTION __SCHEMA__._wh_notify_owners(TEXT, TEXT, UUID[]) IS
+  '1141 (#2958): rings each distinct owner in p_owner_ids once, as notify_instance_owners_with_payload''s map branch '
+  'rings a stream''s partition owner (debounced, liveness read once), for a caller that already resolved the owners: '
+  'the inbox store, which resolved them for its rows'' intake owner. A new name rather than a new parameter, so no '
+  'notify function gains a second arity.';
 
 -- ---------------------------------------------------------------------------------------------
 -- store_inbox_messages: copied from its last word (994), with the 1141 delta: each new row names its intake owner.
@@ -768,8 +669,7 @@ BEGIN
   IF cardinality(v_notify_inbox_streams) > 0 THEN
     IF v_map THEN
       -- 1141 (#2958): ring the intake owners resolved above, so the store resolves each owner once.
-      PERFORM __SCHEMA__.notify_instance_owners_with_payload(
-        __CATEGORY_INBOX__, __CATEGORY_INBOX__, v_notify_inbox_streams, v_notify_owners);
+      PERFORM __SCHEMA__._wh_notify_owners(__CATEGORY_INBOX__, __CATEGORY_INBOX__, v_notify_owners);
     ELSE
       PERFORM __SCHEMA__.notify_instance_owners(__CATEGORY_INBOX__, v_notify_inbox_streams);
     END IF;
@@ -1046,7 +946,15 @@ BEGIN
       WHERE f.flipped_at > clock_timestamp() - 2 * GREATEST(COALESCE(p_grace, INTERVAL '0'), INTERVAL '0')
       ORDER BY f.old_owner_instance_id
     LOOP
-      PERFORM __SCHEMA__._wh_rewrite_intake_owner(v_flip.old_owner_instance_id, NULL, v_flip.flipped_at - INTERVAL '10 minutes');
+      -- Never waits: a row a claim holds is re-stamped on a later tick inside the two graces. A wait here, after the
+      -- releases above took ledger rows, could close a cycle with a claim waiting on one of them; 100 ms is far below
+      -- deadlock_timeout, so the re-stamp gives way first, rolled back alone in its subtransaction.
+      BEGIN
+        PERFORM set_config('lock_timeout', '100ms', true);
+        PERFORM __SCHEMA__._wh_rewrite_intake_owner(v_flip.old_owner_instance_id, NULL, v_flip.flipped_at - INTERVAL '10 minutes');
+      EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+        RAISE NOTICE 'whizbang.intake_restamp_deferred=%', v_flip.old_owner_instance_id;
+      END;
     END LOOP;
     DELETE FROM __SCHEMA__.wh_partition_flips f WHERE f.flipped_at < clock_timestamp() - INTERVAL '1 day';
   END IF;
