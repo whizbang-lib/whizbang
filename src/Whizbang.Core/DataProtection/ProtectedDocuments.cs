@@ -105,6 +105,45 @@ public static class ProtectedDocuments {
   }
 
   /// <summary>
+  /// Resolves, with this flow's keys, the keys the sealed values of a stored <paramref name="documentType"/> name, and leaves
+  /// them cached: what a reader of a stored perspective document or snapshot does before it deserializes it, so the
+  /// synchronous document converter never waits for the key store.
+  /// </summary>
+  /// <param name="documentType">The stored document's model type; only a protected perspective model is read for keys.</param>
+  /// <param name="stored">The stored document's JSON text.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys that exist are cached.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#reading-protected-projections</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedModelKeyPrefetchTests.cs</tests>
+  public static ValueTask PrefetchStoredKeysAsync(Type documentType, string stored, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(documentType);
+    ArgumentNullException.ThrowIfNull(stored);
+    return _leases.Value is null || !ProtectedTypes.IsDocument(documentType)
+      ? default
+      : PrefetchStoredKeysAsync(documentType, JsonElement.Parse(stored), cancellationToken);
+  }
+
+  /// <summary>
+  /// Resolves, with this flow's keys, the keys the sealed values of a stored <paramref name="documentType"/> name, and leaves
+  /// them cached, before the document is deserialized.
+  /// </summary>
+  /// <param name="documentType">The stored document's model type; only a protected perspective model is read for keys.</param>
+  /// <param name="stored">The stored document.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys that exist are cached.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#reading-protected-projections</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedModelKeyPrefetchTests.cs</tests>
+  public static ValueTask PrefetchStoredKeysAsync(Type documentType, JsonElement stored, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(documentType);
+    if (_leases.Value is not { } leases || !ProtectedTypes.IsDocument(documentType)) {
+      return default;
+    }
+    var refs = new HashSet<SubjectKeyRef>();
+    CollectKeyReferences(stored, refs);
+    return leases.PrefetchStoredKeysAsync(refs, cancellationToken);
+  }
+
+  /// <summary>
   /// Adds the key every sealed document value inside <paramref name="stored"/> names to <paramref name="refs"/>: what an
   /// asynchronous lens query resolves before it materializes the rows it read.
   /// </summary>

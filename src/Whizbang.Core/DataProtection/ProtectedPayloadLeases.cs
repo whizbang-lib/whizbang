@@ -252,6 +252,47 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   }
 
   /// <summary>
+  /// Resolves, creating where needed, the keys <paramref name="model"/>'s sealed members are written under (each member's
+  /// own subject, for the members whose storage resolves to ciphertext), in one call, and leaves them cached: what a
+  /// perspective runner does with every model it folds before anything serializes it, so no save, snapshot or held row of
+  /// it waits for the key store. Completes at once when the keys are cached already.
+  /// </summary>
+  /// <remarks>
+  /// A member whose subject is not set is skipped: writing it reports that. A model that is not a protected perspective
+  /// model, or leases with no key store, resolve nothing.
+  /// </remarks>
+  /// <param name="model">A folded model, or <see langword="null"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys are cached.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#reading-protected-projections</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedModelKeyPrefetchTests.cs</tests>
+  public ValueTask PrefetchModelKeysAsync(object? model, CancellationToken cancellationToken = default) {
+    if (_cache is null || model is null || ProtectedTypes.SubjectSlotsOf(model) is not { } subjects) {
+      return default;
+    }
+    var refs = new HashSet<SubjectKeyRef>();
+    foreach (var member in ProtectedTypes.MembersOf(model.GetType())) {
+      if (member.StorageUnder(DefaultProjectionStorage) == Attributes.ProtectedStorage.Ciphertext
+          && ProtectedTypes.SubjectAt(subjects, member.SubjectIndex) is { } subject) {
+        refs.Add(new SubjectKeyRef(subject, member.DataClass, member.Purpose));
+      }
+    }
+    if (refs.Count == 0) {
+      return default;
+    }
+    // A cache hit completes at once: the common case, once a stream's first event has been folded.
+    var pending = _cache.AcquireOrCreateAsync(refs, cancellationToken);
+    if (pending.IsCompletedSuccessfully) {
+      pending.Result.Dispose();
+      return default;
+    }
+    return _releasedAsync(pending);
+  }
+
+  private static async ValueTask _releasedAsync(ValueTask<IKeyLease> pending) =>
+    (await pending.ConfigureAwait(false)).Dispose();
+
+  /// <summary>
   /// Resolves the keys <paramref name="refs"/> name and leaves them cached: what an asynchronous lens query does with the key
   /// references of the rows it read, before it materializes them.
   /// </summary>

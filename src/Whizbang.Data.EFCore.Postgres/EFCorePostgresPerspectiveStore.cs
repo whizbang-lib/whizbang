@@ -87,7 +87,10 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       return (null, null);
     }
     var options = Perspectives.PerspectiveDocumentSerialization.Options;
-    var model = (TModel?)System.Text.Json.JsonSerializer.Deserialize(reader.GetString(0), options.GetTypeInfo(typeof(TModel)));
+    var stored = reader.GetString(0);
+    // #2918: the keys a protected model's sealed members name are cached before the synchronous converter reads them.
+    await Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), stored, cancellationToken);
+    var model = (TModel?)System.Text.Json.JsonSerializer.Deserialize(stored, options.GetTypeInfo(typeof(TModel)));
     var metadata = (PerspectiveMetadata?)System.Text.Json.JsonSerializer.Deserialize(
       reader.GetString(1 + columns.Count), options.GetTypeInfo(typeof(PerspectiveMetadata)));
     if (model is not null && split is not null) {

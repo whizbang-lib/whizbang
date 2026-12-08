@@ -185,6 +185,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   protected virtual TModel StripPhysicalFields(TModel model) => model;
 
   private readonly IServiceProvider _serviceProvider;
+  private readonly global::Whizbang.Core.DataProtection.ProtectedPayloadLeases _protectedPayloads;
   // The clock the PERF line measures a write with: the host's, else the system's (a stopwatch, as before #2469).
   private readonly TimeProvider _timeProvider;
   private readonly ILogger _logger;
@@ -262,8 +263,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     _serviceProvider = dependencies.ServiceProvider;
     // #2918: the flow that resolves a runner applies, snapshots and saves its models; their protected members are sealed
     // and opened with the service's keys, whoever drives the runner (the drain, a rebuild, a rewind, maintenance).
-    global::Whizbang.Core.DataProtection.ProtectedDocuments.Use(
-      global::Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(_serviceProvider));
+    _protectedPayloads = global::Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(_serviceProvider);
+    global::Whizbang.Core.DataProtection.ProtectedDocuments.Use(_protectedPayloads);
     _timeProvider = _serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
     ArgumentNullException.ThrowIfNull(dependencies.Logger);
     _logger = dependencies.Logger;
@@ -458,7 +459,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (latest?.IsLive != true) {
       return null;
     }
-    var snapshotModel = _fromSnapshotJson(latest.SnapshotData);
+    var snapshotModel = await _fromSnapshotJsonAsync(latest.SnapshotData, cancellationToken);
     if (snapshotModel is null) {
       return null;
     }
@@ -1585,6 +1586,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       cancellationToken.ThrowIfCancellationRequested();
 
       var envelope = foldEvents[i];
+      // #2918: the model this event folds onto, which a collective's snapshot may serialize, has its keys cached.
+      await _keysOfAsync(state.UpdatedModel, cancellationToken);
       _foldEvent(state, envelope, enableEventSpans, appliedEventTypes);
       if (envelope.Payload is not global::Whizbang.Core.Messaging.ICollectiveEvent) {
         ownLeft--;
@@ -1593,6 +1596,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         }
       }
     }
+    // #2918: the folded model's keys are cached before the row write, its snapshot or its held row serializes it.
+    await _keysOfAsync(state.UpdatedModel, cancellationToken);
     return foldEvents;
   }
 
@@ -2839,7 +2844,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (!floor.HasValue) {
       return (EvictedRowFloor.None, Guid.Empty);
     }
-    var state = _fromSnapshotJson(floor.Value.SnapshotData) is null ? EvictedRowFloor.Stale : EvictedRowFloor.Readable;
+    var state = await _fromSnapshotJsonAsync(floor.Value.SnapshotData, cancellationToken) is null ? EvictedRowFloor.Stale : EvictedRowFloor.Readable;
     return (state, floor.Value.SnapshotEventId);
   }
 
@@ -3052,7 +3057,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       return (null, null, () => _logNoSnapshotPlaced(perspectiveName, streamId, triggeringEventId, triggeringCommitSequence));
     }
 
-    var snapshotModel = _fromSnapshotJson(snapshot.SnapshotData);
+    var snapshotModel = await _fromSnapshotJsonAsync(snapshot.SnapshotData, cancellationToken);
     if (snapshotModel is null) {
       return (snapshot, null, () => _logger.LogWarning(
           "Snapshot for {PerspectiveName} stream {StreamId} has a stale serialization version; performing full replay due to late event {TriggeringEventId}",
@@ -3188,7 +3193,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       attempt++;
       // A replay that is refused restarts from the same snapshot, read again from its stored form so nothing the
       // refused replay folded carries into the next one.
-      var initialModel = attempt == 1 || snapshotData is null ? snapshotModel : _fromSnapshotJson(snapshotData);
+      var initialModel = attempt == 1 || snapshotData is null ? snapshotModel : await _fromSnapshotJsonAsync(snapshotData, cancellationToken);
       try {
         return await _runFromModelAsync(streamId, perspectiveName, initialModel, from, cancellationToken);
       } catch (global::Whizbang.Core.Perspectives.PerspectiveRowConflictException conflict)
@@ -3486,7 +3491,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private async Task _foldReplayPassAsync(ReplayRun run, List<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken) {
     for (var i = _skipReplayToUnconditionalPurge(run, events); i < events.Count; i++) {
       var envelope = events[i];
-      if (_foldReplayEvent(run, envelope) is { } snapshotAt) {
+      // #2918: the model this event folds onto, which a collective's snapshot may serialize, has its keys cached.
+      await _keysOfAsync(run.Outcome.UpdatedModel, cancellationToken);
+      var snapshotDue = _foldReplayEvent(run, envelope);
+      // ... and so has the model it folds to, which an intermediate snapshot serializes.
+      await _keysOfAsync(run.Outcome.UpdatedModel, cancellationToken);
+      if (snapshotDue is { } snapshotAt) {
         await _takeIntermediateSnapshotAsync(run, snapshotAt, cancellationToken);
       }
       // #2621: a key the event gave the row brings its stream's fan-outs committed after the event into the rest of the pass.
@@ -3730,6 +3740,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// perspective's last-event apply, so the two write a row the same way.
   /// </summary>
   private async Task<PerspectiveCursorCompletion> _finishReplayAsync(ReplayOutcome outcome, CancellationToken cancellationToken) {
+    // #2918: every replay's model, an overwrite-only stream's last apply included, has its keys cached before it is saved.
+    await _keysOfAsync(outcome.UpdatedModel, cancellationToken);
     var streamId = outcome.StreamId;
     var perspectiveName = outcome.PerspectiveName;
     var eventsProcessed = outcome.EventsProcessed;
@@ -4399,7 +4411,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       global::Whizbang.Core.Perspectives.PerspectiveSnapshotFloor? floor,
       CancellationToken cancellationToken) {
     if (floor is not null) {
-      var model = _fromSnapshotJson(floor.SnapshotData);
+      var model = await _fromSnapshotJsonAsync(floor.SnapshotData, cancellationToken);
       if (model is null) {
         _logger.LogWarning(
             "Bootstrap snapshot of {PerspectiveName} stream {StreamId} through event {BoundaryEventId} not taken: the snapshot below it at {FloorEventId} cannot be read, and the history it covers may be reaped",
@@ -4569,7 +4581,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   // Read: if the stored serialization version matches, deserialize the model; otherwise apply the
   // configured SnapshotUpgradePolicy. Returns null to signal "rebuild from events" (the caller
   // then falls back to a full replay, exactly as if no snapshot existed).
-  private TModel? _fromSnapshotJson(JsonDocument doc) {
+  // #2918: the keys the snapshot's sealed values name are cached before the synchronous converter reads them.
+  private async ValueTask<TModel?> _fromSnapshotJsonAsync(JsonDocument doc, CancellationToken cancellationToken) {
     var policy = _snapshotOptions?.Value.UpgradePolicy
         ?? global::Whizbang.Core.Perspectives.SnapshotUpgradePolicy.RebuildFromEvents;
     var result = global::Whizbang.Core.Perspectives.SnapshotEnvelope.Read(
@@ -4577,7 +4590,17 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (result.Action != global::Whizbang.Core.Perspectives.SnapshotReadAction.UseModel) {
       return null;
     }
+    await global::Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), result.Model, cancellationToken);
     return JsonSerializer.Deserialize(result.Model.GetRawText(), _snapshotTypeInfo)!;
   }
+
+  /// <summary>
+  /// The one key seam of the runner's writes (#2918): resolves, in one asynchronous call, the keys a folded model's sealed
+  /// members are written under, so nothing that later serializes the model (its row write, a snapshot, a held row, a save
+  /// site added later) waits for the key store on a thread. Each fold calls it as it produces a model, so every model the
+  /// runner holds has passed through it; a cache hit, every event after a stream's first, completes at once.
+  /// </summary>
+  private ValueTask _keysOfAsync(TModel? model, CancellationToken cancellationToken) =>
+    _protectedPayloads.PrefetchModelKeysAsync(model, cancellationToken);
   #endregion
 }

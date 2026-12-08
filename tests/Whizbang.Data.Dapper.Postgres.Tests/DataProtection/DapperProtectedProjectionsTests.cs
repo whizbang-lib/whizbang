@@ -96,6 +96,24 @@ public class DapperProtectedProjectionsTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AReadOfASealedRow_ByAnInstanceThatCachedNothing_ResolvesItsKeysFirst_AndNeverWaitsAsync() {
+    var (writer, store, _) = await _leasesAsync(ProtectedStorage.Ciphertext);
+    var chart = _chart();
+    await _inThePipelineAsync(writer, async perspectives => {
+      await perspectives.UpsertAsync(chart.PatientId, chart);
+      return chart;
+    });
+    var reader = new ProtectedPayloadLeases(
+      new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()), new AesGcmFieldCipher());
+
+    var read = await _inThePipelineAsync(reader, perspectives => perspectives.GetByStreamIdAsync(chart.PatientId));
+
+    await Assert.That(read).IsEqualTo(chart);
+    await Assert.That(reader.BlockingFetches).IsEqualTo(0)
+      .Because("the store resolves the keys the row's sealed values name before the converter reads them (#2918)");
+  }
+
+  [Test]
   public async Task AfterAClassIsDestroyed_TheStoreReadsItRedacted_AndTheRestIntactAsync() {
     var (leases, store, cache) = await _leasesAsync(ProtectedStorage.Ciphertext);
     var chart = _chart();
