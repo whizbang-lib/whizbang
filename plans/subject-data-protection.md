@@ -174,12 +174,16 @@ are loaded by the startup step. The EF Core query compiler runs the guard and re
 `member == value`, `!=` and `Contains` on an indexed member become `jsonb_extract_path_text(data, 'Member', 'h') = @hash`
 with the hash a client-side parameter, served by a generated expression index; every other filter, sort, group or join
 over a sealed member is refused (`ProtectedDataException`, WHIZ152 at build time, WHIZ153 for unstorable members). The
-drain prefetches each batch's document keys, for the subjects its protected events name, before applying; an asynchronous
-lens query buffers its rows and prefetches their keys before materializing; a synchronous query waits, bounded by
-`Whizbang:DataProtection:KeyFetchTimeout` (documented limitation), and so does the first save of a model whose subject no
-protected event names, once per key (documented limitation, locked by the live drain test; closing it means a prefetch
-ahead of every model serialization in the runner, a follow-up). Protected messages that unscoped hosts read stay out of
-shared test assemblies: the live drain test's event is therefore unprotected. A destroyed date or time reads as its own default (an optional one reads as its type's default
+drain never waits for a key: it prefetches each batch's document keys for the subjects its protected events name, and the
+runner's one key seam (`_keysOfAsync`, called by each fold as it produces a model, and at the end of every replay)
+resolves every folded model's keys before anything serializes it, so a save site added later is covered without a
+change; snapshot reads and the drivers' raw row reads prefetch the keys their documents name before deserializing. No
+existing seam gathered the dirty models before serialization (each stream's write is serialized as it is prepared), so
+the seam sits where models are made rather than where they are written. Locked by the live drain tests and the guard over
+every runner entry point that saves, in `Whizbang.Data.Postgres.DataProtection.Integration.Tests`, the project of their
+own that protected events read by a perspective need (as #2900). An asynchronous lens query buffers its rows and
+prefetches their keys before materializing; a synchronous query waits, bounded by `Whizbang:DataProtection:KeyFetchTimeout`
+(documented limitation). A destroyed date or time reads as its own default (an optional one reads as its type's default
 through Entity Framework, documented and locked).
 
 Per-field projection storage (plaintext or ciphertext, service default), ciphertext through the Persistence
