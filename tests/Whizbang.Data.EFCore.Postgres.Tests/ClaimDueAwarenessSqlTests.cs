@@ -79,23 +79,27 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AnEmptyClaimOverFutureTimers_ReadsAFewBuffers_NotTheTimersAsync() {
+  [NotInParallel("claim-plan-cache")] // reads the server's table counters, which other cases' claims would add to
+  public async Task AnEmptyClaimOverFutureTimers_VisitsNoTimerAsync() {
     // The owner adopted the due index (2026-12-08): without it the guard's candidate read walks every unowned timer to find
-    // none due (the walk only moved from the acquisition to the guard); with it the read starts at the first due entry.
+    // none due (the walk only moved from the acquisition to the guard); with it the read starts at the first due entry and
+    // visits nothing. Measured in rows visited, which does not depend on the machine or on the size of the claim's plans.
     await using var conn = await _openAsync();
     var instance = Guid.CreateVersion7();
     await _registerAsync(conn, instance);
     await _futureTimersAsync(conn, TIMERS);
     await _execAsync(conn, "VACUUM (ANALYZE) wh_outbox");
     for (var i = 0; i < 6; i++) {
-      _ = await _claimBuffersAsync(conn, instance);
+      _ = await _claimAsync(conn, instance);
     }
+    var before = await _outboxTuplesReadAsync(conn);
 
-    var buffers = await _claimBuffersAsync(conn, instance);
+    _ = await _claimAsync(conn, instance);
 
-    await Assert.That(buffers).IsLessThanOrEqualTo(40L)
-      .Because($"a claim that can take nothing read {buffers} buffers over {TIMERS} timers not yet due; the unowned outbox "
-        + "rows' due index answers whether one is due from its first entry");
+    var visited = await _outboxTuplesReadAsync(conn) - before;
+    await Assert.That(visited).IsLessThanOrEqualTo(10L)
+      .Because($"a claim that can take nothing visited {visited} outbox rows over {TIMERS} timers not yet due; the unowned "
+        + "outbox rows' due index answers whether one is due from its first entry");
   }
 
   // --- the idle band while it is withheld ---------------------------------------------------------------
@@ -280,19 +284,16 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
     return new ClaimRun(statements, offered);
   }
 
-  /// <summary>Shared buffers one claim read, its own planning included (EXPLAIN ANALYZE of the call; rolled back).</summary>
-  private static async Task<long> _claimBuffersAsync(NpgsqlConnection conn, Guid instance) {
-    await _execAsync(conn, "BEGIN");
-    try {
-      await using var cmd = conn.CreateCommand();
-      cmd.CommandText = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + _claimSql(instance, acquireInbox: true, idleSettled: false);
-      var json = (string)(await cmd.ExecuteScalarAsync())!;
-      using var document = JsonDocument.Parse(json);
-      var plan = document.RootElement[0].GetProperty("Plan");
-      return plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64();
-    } finally {
-      await _execAsync(conn, "ROLLBACK");
-    }
+  /// <summary>Rows of wh_outbox read so far (sequential and index), with this session's counters flushed.</summary>
+  private async Task<long> _outboxTuplesReadAsync(NpgsqlConnection conn) {
+    await _execAsync(conn, "SELECT pg_stat_force_next_flush()");
+    await using var observer = await _openAsync();
+    await using var cmd = observer.CreateCommand();
+    cmd.CommandText = """
+      SELECT (SELECT coalesce(seq_tup_read, 0) FROM pg_stat_user_tables WHERE relname = 'wh_outbox')
+           + (SELECT coalesce(sum(idx_tup_read), 0) FROM pg_stat_user_indexes WHERE relname = 'wh_outbox')::bigint
+      """;
+    return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
   /// <summary>Framework saga timers written unowned by the batch strategy, scheduled a day to a week ahead (attempts 0).</summary>
