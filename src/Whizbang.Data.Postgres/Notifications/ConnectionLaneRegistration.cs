@@ -17,18 +17,22 @@ using Whizbang.Core.Observability;
 namespace Whizbang.Data.Postgres.Notifications;
 
 /// <summary>
-/// The instance's direct connection lanes (#2910): the reserved signal lane (<see cref="INotificationDataSource"/>), the
-/// coordination lane (<see cref="ICoordinationDataSource"/>) and the probe lane (<see cref="IProbeDataSource"/>), each
-/// its own small data source sized by <see cref="ConnectionLaneOptions"/> and named per lane. They replace the single
-/// notification pool of eight that every notification component shared.
+/// The instance's connection lanes (#2910): the reserved signal lane (<see cref="INotificationDataSource"/>), the
+/// coordination lane (<see cref="ICoordinationDataSource"/>), the probe lane (<see cref="IProbeDataSource"/>) and the
+/// stamper lane (<see cref="IStamperDataSource"/>), each its own small data source sized by
+/// <see cref="ConnectionLaneOptions"/> and named per lane. They replace the single notification pool of eight that every
+/// notification component shared.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Each lane resolves its connection string through the one resolver with its own role (#2917): the signal lane reads
-/// <c>&lt;key&gt;-signal</c> first, and every lane then reads <c>&lt;key&gt;-direct</c> and <c>&lt;key&gt;</c>. A
+/// Each lane resolves its connection string through the one resolver with its own role (#2917). The direct lanes read
+/// <c>&lt;key&gt;-direct</c> before <c>&lt;key&gt;</c> (the signal lane reads <c>&lt;key&gt;-signal</c> first), and a
 /// string given to <see cref="PostgresNotificationsServiceCollectionExtensions.AddWhizbangNotificationDataSource"/>
-/// wins over all of them. With no credential-bearing string, a lane takes the first credential-bearing
-/// <c>ConnectionStrings</c> entry, and with none it borrows the application's own data source, as the single pool did.
+/// wins over configuration for them. The coordination and probe lanes keep no session, so they take the pooled
+/// <c>&lt;key&gt;</c>, a transaction-mode pooler's entry, and the given string only when no <c>&lt;key&gt;</c> is
+/// configured; an entry marked <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c> skips the session reset on close
+/// (#2347). With no credential-bearing string, a lane takes the first credential-bearing <c>ConnectionStrings</c>
+/// entry, and with none it borrows the application's own data source, as the single pool did.
 /// </para>
 /// <para>
 /// The signal lane is never borrowed, evicted, recycled or queued by anything else: only the LISTEN connection, its
@@ -38,7 +42,7 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneRegistrationTests.cs</tests>
 internal static class ConnectionLaneRegistration {
-  /// <summary>Registers the lane options and the three lanes. Idempotent; a host's own lane is left in place.</summary>
+  /// <summary>Registers the lane options and the four lanes. Idempotent; a host's own lane is left in place.</summary>
   /// <param name="services">The service collection.</param>
   internal static void AddConnectionLanes(IServiceCollection services) {
     AddLaneOptions(services);
@@ -54,7 +58,18 @@ internal static class ConnectionLaneRegistration {
       var (dataSource, owns) = Build(sp, ConnectionRole.Probe);
       return new ConnectionLaneDataSource(dataSource, owns);
     });
+    services.TryAddSingleton<IStamperDataSource>(sp => {
+      var (dataSource, owns) = Build(sp, ConnectionRole.Stamper);
+      return new ConnectionLaneDataSource(dataSource, owns);
+    });
   }
+
+  /// <summary>
+  /// Whether a lane goes through the pooled <c>&lt;key&gt;</c>: the coordination and probe lanes, which keep no session.
+  /// </summary>
+  /// <param name="role">The lane's role.</param>
+  /// <returns>True for a lane a transaction-mode pooler serves.</returns>
+  internal static bool IsPooledLane(ConnectionRole role) => role is ConnectionRole.Coordination or ConnectionRole.Probe;
 
   /// <summary>Registers <see cref="ConnectionLaneOptions"/>, bound from <c>Whizbang:ConnectionLanes</c> and validated.</summary>
   /// <param name="services">The service collection.</param>
@@ -66,7 +81,10 @@ internal static class ConnectionLaneRegistration {
 
   /// <summary>Builds one lane's data source, or borrows the application's, or finds none.</summary>
   /// <param name="sp">The service provider.</param>
-  /// <param name="role">The lane's role: <see cref="ConnectionRole.Signal"/>, <see cref="ConnectionRole.Coordination"/> or <see cref="ConnectionRole.Probe"/>.</param>
+  /// <param name="role">
+  /// The lane's role: <see cref="ConnectionRole.Signal"/>, <see cref="ConnectionRole.Coordination"/>,
+  /// <see cref="ConnectionRole.Probe"/> or <see cref="ConnectionRole.Stamper"/>.
+  /// </param>
   /// <returns>The data source and whether the lane owns it.</returns>
   internal static (NpgsqlDataSource? DataSource, bool Owns) Build(IServiceProvider sp, ConnectionRole role) {
     // A host that only called AddWhizbangNotificationDataSource may register no configuration.
@@ -75,10 +93,7 @@ internal static class ConnectionLaneRegistration {
     var lanes = sp.GetRequiredService<IOptions<ConnectionLaneOptions>>().Value;
     var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.Notifications") ?? NullLogger.Instance;
 
-    var explicitString = sp.GetService<ExplicitNotificationConnectionString>()?.Value;
-    var resolution = explicitString is null
-      ? NotificationConnectionStringResolver.Resolve(options, configuration, fallback: null, role, logger)
-      : new NotificationConnectionStringResolver.Resolution(explicitString, NotificationConnectionStringResolver.ResolutionSource.ExplicitOption);
+    var resolution = _resolve(sp, configuration, options, role, logger);
     var connectionString = resolution.ConnectionString ?? _firstCredentialBearing(configuration);
     if (connectionString is null) {
       // No credential in configuration. Under UseNpgsql(NpgsqlDataSource) the string path cannot work either (Npgsql
@@ -96,15 +111,38 @@ internal static class ConnectionLaneRegistration {
     // Timeout written in the string.
     if (resolution.ConnectionName is { } timeoutConnection) {
       PostgresCommandTimeouts.Apply(configuration, timeoutConnection, builder.ConnectionStringBuilder);
+      // #2347: an entry behind a transaction-mode pooler skips the session reset on close, as the pooled path does.
+      PostgresTransactionPooler.Apply(configuration, timeoutConnection, builder.ConnectionStringBuilder);
     }
     // Multi-schema deployments: the lanes issue unqualified table and function SQL that lives in the SERVICE schema.
     _applySearchPath(builder, options, sp);
     var instanceId = sp.GetRequiredService<IServiceInstanceProvider>().InstanceId;
     builder.ConnectionStringBuilder.MaxPoolSize = SizeOf(lanes, role);
     builder.ConnectionStringBuilder.ApplicationName = ApplicationNameOf(instanceId, role);
+    // The stamper's one connection lives for its tenure: unpooled, so an instance that lost the role holds nothing.
+    if (role == ConnectionRole.Stamper) {
+      builder.ConnectionStringBuilder.Pooling = false;
+    }
     // TCP keepalive so the kernel detects a silently dead connection within minutes, not the OS default of hours.
     PostgresNotificationsServiceCollectionExtensions.ApplyTcpKeepAlive(builder.ConnectionStringBuilder, options);
     return (builder.Build(), true);
+  }
+
+  // A pooled lane reads the pooled <key> before the string given in code, which is the direct (notification) one; a
+  // direct lane takes the given string first. Either way the one resolver decides the rest.
+  private static NotificationConnectionStringResolver.Resolution _resolve(
+      IServiceProvider sp, IConfiguration configuration, WhizbangNotificationOptions options, ConnectionRole role, ILogger logger) {
+    var key = string.IsNullOrWhiteSpace(options.ConnectionStringKey) ? null : options.ConnectionStringKey;
+    if (IsPooledLane(role)
+        && WhizbangConnectionStrings.Resolve(configuration, new ConnectionStringRequest(role, key), logger) is { ConnectionString: { } pooled } pooledResolution) {
+      return new NotificationConnectionStringResolver.Resolution(pooled, NotificationConnectionStringResolver.ResolutionSource.PooledKeyFallback) {
+        ConnectionName = pooledResolution.Name,
+      };
+    }
+    var explicitString = sp.GetService<ExplicitNotificationConnectionString>()?.Value;
+    return explicitString is null
+      ? NotificationConnectionStringResolver.Resolve(options, configuration, fallback: null, role, logger)
+      : new NotificationConnectionStringResolver.Resolution(explicitString, NotificationConnectionStringResolver.ResolutionSource.ExplicitOption);
   }
 
   /// <summary>
@@ -150,18 +188,19 @@ internal static class ConnectionLaneRegistration {
 
   /// <summary>A lane's size from the options.</summary>
   /// <param name="lanes">The lane options.</param>
-  /// <param name="role">The lane's role; anything but signal, coordination or maintenance is the probe lane.</param>
+  /// <param name="role">The lane's role; anything but signal, coordination, maintenance or stamper is the probe lane.</param>
   /// <returns>The lane's maximum connection count.</returns>
   internal static int SizeOf(ConnectionLaneOptions lanes, ConnectionRole role) => role switch {
     ConnectionRole.Signal => lanes.SignalSize,
     ConnectionRole.Coordination => lanes.CoordinationSize,
     ConnectionRole.Maintenance => lanes.MaintenanceSize,
+    ConnectionRole.Stamper => ConnectionLaneOptions.STAMPER_SIZE,
     _ => lanes.ProbeSize,
   };
 
   /// <summary>A lane's application name.</summary>
   /// <param name="instanceId">The instance.</param>
-  /// <param name="role">The lane's role; anything but signal, coordination or maintenance is the probe lane.</param>
+  /// <param name="role">The lane's role; anything but signal, coordination, maintenance or stamper is the probe lane.</param>
   /// <returns>
   /// The application name its connections carry; for the maintenance lane, the name each slot suffixes with its number.
   /// </returns>
@@ -169,6 +208,7 @@ internal static class ConnectionLaneRegistration {
     ConnectionRole.Signal => ConnectionLaneNames.Signal(instanceId),
     ConnectionRole.Coordination => ConnectionLaneNames.Coordination(instanceId),
     ConnectionRole.Maintenance => ConnectionLaneNames.Maintenance(instanceId),
+    ConnectionRole.Stamper => ConnectionLaneNames.Stamper(instanceId),
     _ => ConnectionLaneNames.Probe(instanceId),
   };
 

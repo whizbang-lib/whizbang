@@ -256,6 +256,33 @@ public class OperatingStateSqlTests : EFCoreTestBase {
     await Assert.That(database).IsEqualTo("app");
   }
 
+  /// <summary>
+  /// #2910: the database's place is read on the direct lane, so a pooler's host or alias never becomes it; with no
+  /// direct lane, or one with nothing to open, it is read on the coordination connection.
+  /// </summary>
+  [Test]
+  public async Task ThePlace_IsReadOnTheDirectLane_AndOnTheCoordinationConnectionWithoutOneAsync(CancellationToken cancellationToken) {
+    var options = Options.Create(new WhizbangNotificationOptions { DirectConnectionString = ConnectionString });
+    var expected = new NpgsqlConnectionStringBuilder(ConnectionString).Database;
+    await using var direct = new ConnectionLaneDataSource(NpgsqlDataSource.Create(ConnectionString), ownsDataSource: true);
+    // The coordination string names a database that does not exist: only the direct lane can answer.
+    var unreachable = Options.Create(new WhizbangNotificationOptions {
+      DirectConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "no_such_database" }.ConnectionString,
+    });
+
+    var onTheLane = await new PgOperatingStateStore(unreachable, new ConfigurationBuilder().Build()) { DirectPlace = () => direct }
+      .CurrentDatabaseAsync(cancellationToken);
+    var noLane = await new PgOperatingStateStore(options, new ConfigurationBuilder().Build()) { DirectPlace = () => null }
+      .CurrentDatabaseAsync(cancellationToken);
+    var emptyLane = await new PgOperatingStateStore(options, new ConfigurationBuilder().Build()) {
+      DirectPlace = () => new ConnectionLaneDataSource(null, ownsDataSource: false),
+    }.CurrentDatabaseAsync(cancellationToken);
+
+    await Assert.That(onTheLane.Database).IsEqualTo(expected);
+    await Assert.That(noLane.Database).IsEqualTo(expected);
+    await Assert.That(emptyLane.Database).IsEqualTo(expected);
+  }
+
   [Test]
   public async Task Store_WithoutAConnection_RefusesAsync(CancellationToken cancellationToken) {
     var store = new PgOperatingStateStore(Options.Create(new WhizbangNotificationOptions()), new ConfigurationBuilder().Build());

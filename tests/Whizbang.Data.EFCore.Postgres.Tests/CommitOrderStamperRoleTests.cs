@@ -77,7 +77,7 @@ public class CommitOrderStamperRoleTests : EFCoreTestBase {
 
   private PgCommitOrderStamperWorker _workerFor(
       IDutyElector elector, ISignalBus? bus = null, ILogger<PgCommitOrderStamperWorker>? logger = null,
-      TimeSpan? polling = null, TimeSpan? retry = null, ICoordinationDataSource? dataSource = null) => new(
+      TimeSpan? polling = null, TimeSpan? retry = null, IStamperDataSource? dataSource = null) => new(
     Options.Create(_notification()),
     Options.Create(new CommitOrderStamperOptions {
       PollingInterval = polling ?? TimeSpan.FromMilliseconds(100),
@@ -88,7 +88,7 @@ public class CommitOrderStamperRoleTests : EFCoreTestBase {
     bus ?? NullSignalBus.Instance,
     logger ?? NullLogger<PgCommitOrderStamperWorker>.Instance,
     elector,
-    notificationDataSource: dataSource);
+    stamperDataSource: dataSource);
 
   private async Task<Pod> _joinAsync(CancellationToken ct) {
     var pod = new Pod();

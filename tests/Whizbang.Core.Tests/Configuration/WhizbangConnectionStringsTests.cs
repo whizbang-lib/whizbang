@@ -37,8 +37,9 @@ public class WhizbangConnectionStringsTests {
   [Test]
   [Arguments(ConnectionRole.Pooled, null, false, false)]
   [Arguments(ConnectionRole.Signal, "-signal", true, true)]
-  [Arguments(ConnectionRole.Coordination, null, true, true)]
-  [Arguments(ConnectionRole.Probe, null, true, false)]
+  [Arguments(ConnectionRole.Coordination, null, false, false)]
+  [Arguments(ConnectionRole.Probe, null, false, false)]
+  [Arguments(ConnectionRole.Stamper, null, true, false)]
   [Arguments(ConnectionRole.Maintenance, "-maintenance", true, true)]
   [Arguments(ConnectionRole.Init, "-init", false, true)]
   [Arguments(ConnectionRole.Pinned, null, true, true)]
@@ -71,6 +72,7 @@ public class WhizbangConnectionStringsTests {
   [Arguments(ConnectionRole.Init)]
   [Arguments(ConnectionRole.Pinned)]
   [Arguments(ConnectionRole.ReadOnly)]
+  [Arguments(ConnectionRole.Stamper)]
   public async Task EachRole_ResolvesAtEachStepOfTheOrderAsync(ConnectionRole role) {
     var configured = _everyKey.ToList();
 
@@ -176,7 +178,7 @@ public class WhizbangConnectionStringsTests {
 
   [Test]
   public async Task TheLegacyKey_IsReadWhileNothingIsConfiguredUnderTheKeyAsync() {
-    var request = new ConnectionStringRequest(ConnectionRole.Coordination, "db") { LegacyKey = "orders-db" };
+    var request = new ConnectionStringRequest(ConnectionRole.Stamper, "db") { LegacyKey = "orders-db" };
 
     var legacyOnly = WhizbangConnectionStrings.Resolve(_config(["orders-db", "orders-db-direct"]), request);
     await Assert.That(legacyOnly.Source).IsEqualTo(ConnectionStringSource.DirectKey);
@@ -227,7 +229,6 @@ public class WhizbangConnectionStringsTests {
   /// </summary>
   [Test]
   [Arguments(ConnectionRole.Signal)]
-  [Arguments(ConnectionRole.Coordination)]
   [Arguments(ConnectionRole.Maintenance)]
   [Arguments(ConnectionRole.Init)]
   [Arguments(ConnectionRole.Pinned)]
@@ -267,8 +268,10 @@ public class WhizbangConnectionStringsTests {
 
   [Test]
   [Arguments(ConnectionRole.Pooled)]
+  [Arguments(ConnectionRole.Coordination)]
   [Arguments(ConnectionRole.Probe)]
   [Arguments(ConnectionRole.ReadOnly)]
+  [Arguments(ConnectionRole.Stamper)]
   public async Task ARoleThatNeedsNoSession_DoesNotWarnBehindAPoolerAsync(ConnectionRole role) {
     var logged = new List<(LogLevel Level, string Message)>();
     var config = _config(["db"], ("Whizbang:Postgres:db:TransactionPooler", "true"));

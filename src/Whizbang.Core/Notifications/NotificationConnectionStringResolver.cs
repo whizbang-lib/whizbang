@@ -54,13 +54,14 @@ public static class NotificationConnectionStringResolver {
   }
 
   /// <summary>
-  /// Resolves the connection string per the documented precedence:
+  /// Resolves the <see cref="ConnectionRole.Coordination"/> role's connection string (#2910):
   /// <list type="number">
   ///   <item><description><see cref="WhizbangNotificationOptions.DirectConnectionString"/> if non-empty</description></item>
-  ///   <item><description><c>ConnectionStrings:{ConnectionStringKey}-direct</c> from <paramref name="config"/></description></item>
   ///   <item><description><c>ConnectionStrings:{ConnectionStringKey}</c> (pooled) from <paramref name="config"/></description></item>
   ///   <item><description>Otherwise <c>null</c></description></item>
   /// </list>
+  /// The coordination stores keep no session, so they never read <c>{ConnectionStringKey}-direct</c>; the signal
+  /// connection resolves with <see cref="ConnectionRole.Signal"/>, which does.
   /// </summary>
   public static Resolution Resolve(WhizbangNotificationOptions options, IConfiguration config)
     => Resolve(options, config, fallback: null);
@@ -81,9 +82,9 @@ public static class NotificationConnectionStringResolver {
   /// Resolves the connection string for one notification-layer <paramref name="role"/> through the shared resolver
   /// (<see cref="WhizbangConnectionStrings.Resolve"/>, #2917): <see cref="WhizbangNotificationOptions.DirectConnectionString"/>,
   /// the role's own suffix (<c>{ConnectionStringKey}-signal</c> for <see cref="ConnectionRole.Signal"/>),
-  /// <c>{ConnectionStringKey}-direct</c>, <c>{ConnectionStringKey}</c>, then <paramref name="fallback"/>. The overloads
-  /// without a role resolve the <see cref="ConnectionRole.Coordination"/> role, which is the order every notification
-  /// connection used before roles existed.
+  /// <c>{ConnectionStringKey}-direct</c> for a role that reads it, <c>{ConnectionStringKey}</c>, then
+  /// <paramref name="fallback"/>. The overloads without a role resolve the <see cref="ConnectionRole.Coordination"/>
+  /// role, which reads the pooled <c>{ConnectionStringKey}</c> and not <c>-direct</c> (#2910).
   /// </summary>
   /// <param name="options">The notification options.</param>
   /// <param name="config">The host configuration.</param>

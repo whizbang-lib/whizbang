@@ -10,9 +10,10 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// <summary>
 /// The coordination lane (#2910): the small data source the coordination stores (role election, schedules, partition
 /// assignment, pending duty work, operating state, the consumer directory, multi-stream commands, the durable-signal
-/// tail and retention, the instance lifecycle monitor) and the commit-order stamper's held connection open their
-/// connections on. Its connections are named <c>whizbang-&lt;instance&gt;-coordination</c>. It is never the signal
-/// lane: a coordination store that saturates it cannot delay a LISTEN reconnect or a signal send.
+/// tail and retention, the instance lifecycle monitor) open their connections on, through the pooled
+/// <c>&lt;key&gt;</c>: they keep no session, so a transaction-mode pooler serves them. Its connections are named
+/// <c>whizbang-&lt;instance&gt;-coordination</c>. It is never the signal lane: a coordination store that saturates it
+/// cannot delay a LISTEN reconnect or a signal send.
 /// </summary>
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneRegistrationTests.cs</tests>
@@ -23,11 +24,22 @@ public interface ICoordinationDataSource {
 
 /// <summary>
 /// The probe lane (#2910): the one-connection data source the database wake probes (#2909) open their connections on,
-/// named <c>whizbang-&lt;instance&gt;-probe</c>. Never the signal lane.
+/// through the pooled <c>&lt;key&gt;</c>, named <c>whizbang-&lt;instance&gt;-probe</c>. Never the signal lane.
 /// </summary>
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneRegistrationTests.cs</tests>
 public interface IProbeDataSource {
+  /// <summary>The lane's data source, or <see langword="null"/> when nothing usable was found.</summary>
+  NpgsqlDataSource? DataSource { get; }
+}
+
+/// <summary>
+/// The stamper lane (#2910): the commit-order stamper's one direct, unpooled connection, named
+/// <c>whizbang-&lt;instance&gt;-stamper</c> and opened only while this instance holds the stamper's role.
+/// </summary>
+/// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneRegistrationTests.cs</tests>
+public interface IStamperDataSource {
   /// <summary>The lane's data source, or <see langword="null"/> when nothing usable was found.</summary>
   NpgsqlDataSource? DataSource { get; }
 }
@@ -38,7 +50,7 @@ public interface IProbeDataSource {
 /// </summary>
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneRegistrationTests.cs</tests>
-public sealed class ConnectionLaneDataSource : ICoordinationDataSource, IProbeDataSource, IAsyncDisposable {
+public sealed class ConnectionLaneDataSource : ICoordinationDataSource, IProbeDataSource, IStamperDataSource, IAsyncDisposable {
   private readonly bool _ownsDataSource;
 
   /// <summary>Wraps a data source the caller owns and disposes.</summary>
@@ -80,6 +92,11 @@ public static class ConnectionLaneNames {
   /// <param name="instanceId">The instance.</param>
   /// <returns>The application name.</returns>
   public static string Probe(Guid instanceId) => Signal(instanceId) + "-probe";
+
+  /// <summary>The stamper lane's name, <c>whizbang-&lt;instance&gt;-stamper</c>.</summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <returns>The application name.</returns>
+  public static string Stamper(Guid instanceId) => Signal(instanceId) + "-stamper";
 
   /// <summary>
   /// The maintenance lane's name, <c>whizbang-&lt;instance&gt;-maintenance</c>: each slot appends its number to it (see

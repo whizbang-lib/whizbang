@@ -12,8 +12,10 @@ using Whizbang.Core.Notifications;
 namespace Whizbang.Core.Tests.Notifications;
 
 /// <summary>
-/// Tests the resolution precedence for the LISTEN/NOTIFY connection string:
-/// <c>DirectConnectionString</c> → <c>{key}-direct</c> → <c>{key}</c> → null.
+/// Tests the resolution precedence for the notification layer's connection strings: for the LISTEN/NOTIFY (signal)
+/// connection, <c>DirectConnectionString</c> → <c>{key}-signal</c> → <c>{key}-direct</c> → <c>{key}</c> → null; for the
+/// coordination stores (the overloads without a role, #2910), <c>DirectConnectionString</c> → <c>{key}</c> → null, since
+/// they run through a transaction-mode pooler.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/notifications-and-pgbouncer</docs>
 public class NotificationConnectionStringResolverTests {
@@ -40,14 +42,14 @@ public class NotificationConnectionStringResolverTests {
   }
 
   [Test]
-  public async Task Resolve_DirectKeyExists_PrefersDirectOverPooledAsync() {
+  public async Task Resolve_TheSignalRole_WhenTheDirectKeyExists_PrefersDirectOverPooledAsync() {
     var opts = new WhizbangNotificationOptions { ConnectionStringKey = "gatewayservice-db" };
     var config = _config(new() {
       ["ConnectionStrings:gatewayservice-db-direct"] = "Host=direct.pg",
       ["ConnectionStrings:gatewayservice-db"] = "Host=pgbouncer.local"
     });
 
-    var result = NotificationConnectionStringResolver.Resolve(opts, config);
+    var result = NotificationConnectionStringResolver.Resolve(opts, config, fallback: null, ConnectionRole.Signal);
 
     await Assert.That(result.ConnectionString).IsEqualTo("Host=direct.pg");
     await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.DirectKey);
@@ -161,12 +163,12 @@ public class NotificationConnectionStringResolverTests {
   }
 
   [Test]
-  public async Task Resolve_DirectKeyResolves_FallbackIgnoredAsync() {
+  public async Task Resolve_TheSignalRolesDirectKeyResolves_FallbackIgnoredAsync() {
     var opts = new WhizbangNotificationOptions { ConnectionStringKey = "gateway-db" };
     var config = _config(new() { ["ConnectionStrings:gateway-db-direct"] = "Host=direct.pg" });
     var fallback = new FixedFallback("Host=should-not-be-used");
 
-    var result = NotificationConnectionStringResolver.Resolve(opts, config, fallback);
+    var result = NotificationConnectionStringResolver.Resolve(opts, config, fallback, ConnectionRole.Signal);
 
     await Assert.That(result.ConnectionString).IsEqualTo("Host=direct.pg");
     await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.DirectKey);
@@ -208,10 +210,11 @@ public class NotificationConnectionStringResolverTests {
     await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.None);
   }
   // #2917: the notification resolver is the shared resolver with a role. The coordination role (the overloads without
-  // a role) keeps today's order exactly; the signal role adds its own <key>-signal ahead of <key>-direct.
+  // a role) reads the pooled <key> and never <key>-direct (#2910: the coordination stores hold no session, so they run
+  // through a transaction-mode pooler); the signal role adds its own <key>-signal ahead of <key>-direct.
 
   [Test]
-  public async Task Resolve_WithoutARole_IsTheCoordinationRole_AndNeverReadsTheSignalSuffixAsync() {
+  public async Task Resolve_WithoutARole_IsTheCoordinationRole_ReadingThePooledKeyNotTheDirectOrSignalOneAsync() {
     var opts = new WhizbangNotificationOptions { ConnectionStringKey = "db" };
     var config = _config(new() {
       ["ConnectionStrings:db-signal"] = "Host=signal",
@@ -221,9 +224,9 @@ public class NotificationConnectionStringResolverTests {
 
     var result = NotificationConnectionStringResolver.Resolve(opts, config, fallback: null);
 
-    await Assert.That(result.ConnectionString).IsEqualTo("Host=direct");
-    await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.DirectKey);
-    await Assert.That(result.ConnectionName).IsEqualTo("db-direct");
+    await Assert.That(result.ConnectionString).IsEqualTo("Host=pooled");
+    await Assert.That(result.Source).IsEqualTo(NotificationConnectionStringResolver.ResolutionSource.PooledKeyFallback);
+    await Assert.That(result.ConnectionName).IsEqualTo("db");
   }
 
   [Test]

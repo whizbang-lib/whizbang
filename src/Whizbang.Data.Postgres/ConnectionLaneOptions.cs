@@ -9,27 +9,36 @@ using Whizbang.Core.Workers;
 namespace Whizbang.Data.Postgres;
 
 /// <summary>
-/// The sizes of the instance's direct (non-pooled) connection lanes (#2910), bound from <c>Whizbang:ConnectionLanes</c>.
-/// Each lane is its own small data source with its own application name, so no lane can take another's connections:
+/// The sizes of the instance's connection lanes (#2910), bound from <c>Whizbang:ConnectionLanes</c>. Each lane is its
+/// own small data source with its own application name, so no lane can take another's connections:
 /// <list type="bullet">
 ///   <item><description>
-///     <b>Signal</b> (<c>whizbang-&lt;instance&gt;</c>): the LISTEN connection, its self-test and the signal NOTIFY
-///     sends. Reserved: nothing else draws from it.
+///     <b>Signal</b> (<c>whizbang-&lt;instance&gt;</c>), direct: the LISTEN connection, its self-test and the signal
+///     NOTIFY sends. Reserved: nothing else draws from it.
 ///   </description></item>
 ///   <item><description>
-///     <b>Coordination</b> (<c>whizbang-&lt;instance&gt;-coordination</c>): the coordination stores and the commit-order
-///     stamper's held connection.
+///     <b>Coordination</b> (<c>whizbang-&lt;instance&gt;-coordination</c>), through the pooled <c>&lt;key&gt;</c>: the
+///     coordination stores, which keep no session (transaction-scoped advisory locks and transaction-local settings
+///     only), so a transaction-mode pooler serves them.
 ///   </description></item>
-///   <item><description><b>Probe</b> (<c>whizbang-&lt;instance&gt;-probe</c>): the database wake probes.</description></item>
 ///   <item><description>
-///     <b>Maintenance</b> (<c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>), on the maintainer-role holder only:
-///     the role-gated workers and every maintenance step, on unpooled slots recycled after heavy work, slot 1
+///     <b>Probe</b> (<c>whizbang-&lt;instance&gt;-probe</c>), through the pooled <c>&lt;key&gt;</c>: the database wake
+///     probes.
+///   </description></item>
+///   <item><description>
+///     <b>Stamper</b> (<c>whizbang-&lt;instance&gt;-stamper</c>), direct, one unpooled connection, on the stamper role
+///     holder only: the commit-order stamper, kept off the pooler so no queue delays the ordering of commits.
+///   </description></item>
+///   <item><description>
+///     <b>Maintenance</b> (<c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>), direct, on the maintainer-role holder
+///     only: the role-gated workers and every maintenance step, on unpooled slots recycled after heavy work, slot 1
 ///     reserved for the light loops.
 ///   </description></item>
 /// </list>
-/// At the defaults an instance holds at most <c>SignalSize + CoordinationSize + ProbeSize</c> = 3 + 3 + 1 = 7 direct
-/// connections, and the maintainer-role holder at most 7 + <c>MaintenanceSize</c> = 9, plus the pinned pool's when it is
-/// enabled; at rest an instance holds the LISTEN connection and, while it stamps, the stamper's.
+/// At the defaults every instance holds one direct connection at rest (the LISTEN connection) and at most
+/// <c>SignalSize</c> = 3 at its peak (a self-test's LISTEN and NOTIFY beside it); the stamper role holder adds one, and
+/// the maintainer-role holder up to <c>MaintenanceSize</c> = 2, plus the pinned pool's when it is enabled. The
+/// coordination and probe lanes hold up to <c>CoordinationSize + ProbeSize</c> = 3 client connections to the pooler.
 /// </summary>
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneOptionsTests.cs</tests>
@@ -40,8 +49,8 @@ public sealed class ConnectionLaneOptions {
   /// <summary>The fewest signal connections: the held LISTEN connection and one for a send or the self-test.</summary>
   public const int MIN_SIGNAL_SIZE = 2;
 
-  /// <summary>The fewest coordination connections: the stamper's held connection and one for every other store.</summary>
-  public const int MIN_COORDINATION_SIZE = 2;
+  /// <summary>The fewest coordination connections: one, which every store takes in turn.</summary>
+  public const int MIN_COORDINATION_SIZE = 1;
 
   /// <summary>The most connections any one lane may hold; a larger lane is a pool, which is what the lanes replace.</summary>
   public const int MAX_LANE_SIZE = 16;
@@ -53,16 +62,31 @@ public sealed class ConnectionLaneOptions {
   public int SignalSize { get; set; } = 3;
 
   /// <summary>
-  /// The coordination lane's size. Default 3: the commit-order stamper's held connection while it stamps, plus two for
-  /// the stores, each of which holds a connection for one short statement or transaction. Range 2 to 16.
+  /// The coordination lane's size, in client connections to the pooled <c>&lt;key&gt;</c>. Default 2: each store holds a
+  /// connection for one short statement or transaction, so two let one store's transaction run beside another's
+  /// statement. Range 1 to 16.
   /// </summary>
-  public int CoordinationSize { get; set; } = 3;
+  public int CoordinationSize { get; set; } = 2;
 
-  /// <summary>The probe lane's size. Default 1: the wake probes run one tick at a time (#2909). Range 1 to 16.</summary>
+  /// <summary>
+  /// The probe lane's size, in client connections to the pooled <c>&lt;key&gt;</c>. Default 1: the wake probes run one
+  /// tick at a time (#2909). Range 1 to 16.
+  /// </summary>
   public int ProbeSize { get; set; } = 1;
 
-  /// <summary>The most direct connections the lanes can hold: the sum of the three sizes.</summary>
-  public int MaxDirectConnections => SignalSize + CoordinationSize + ProbeSize;
+  /// <summary>The stamper lane's size: the one connection the stamper holds for its tenure. Not configurable.</summary>
+  public const int STAMPER_SIZE = 1;
+
+  /// <summary>
+  /// The most direct connections every instance holds: the signal lane. At rest it holds only the LISTEN connection.
+  /// </summary>
+  public int MaxDirectConnections => SignalSize;
+
+  /// <summary>The most client connections the coordination and probe lanes hold to the pooled entry.</summary>
+  public int MaxPooledConnections => CoordinationSize + ProbeSize;
+
+  /// <summary>The most direct connections the stamper role holder holds: <see cref="MaxDirectConnections"/> plus its own.</summary>
+  public int MaxDirectConnectionsOnStamper => MaxDirectConnections + STAMPER_SIZE;
 
   /// <summary>The most slots the maintenance lane may hold.</summary>
   public const int MAX_MAINTENANCE_SIZE = 8;
@@ -89,7 +113,8 @@ public sealed class ConnectionLaneOptions {
 
   /// <summary>
   /// The most direct connections the maintainer-role holder can hold: <see cref="MaxDirectConnections"/> plus the
-  /// maintenance lane. Every other instance holds no maintenance connection.
+  /// maintenance lane's slots. Every other instance holds no maintenance connection. A step that runs beside work on its
+  /// slot opens a clone of the slot's connection for as long as it runs, named for the slot.
   /// </summary>
   public int MaxDirectConnectionsOnMaintainer => MaxDirectConnections + MaintenanceSize;
 

@@ -144,10 +144,26 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   }
 
   /// <inheritdoc />
+  /// <remarks>
+  /// The place is read on the direct connection the stamper lane resolves (#2910): <c>&lt;key&gt;-direct</c>, then
+  /// <c>&lt;key&gt;</c>, in the order the coordination stores used before they moved to the pooled <c>&lt;key&gt;</c>.
+  /// A pooler's host and database alias are not the database's place, and a binding recorded before the move would
+  /// otherwise read as a restored copy and refuse the start.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/CoordinationThroughPoolerTests.cs:TheCoordinationStoresAndProbes_WorkThroughATransactionModePoolerAsync</tests>
   public async Task<(string Host, string Database)> CurrentDatabaseAsync(CancellationToken cancellationToken) {
-    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var conn = DirectPlace?.Invoke()?.DataSource is { } direct
+      ? await direct.OpenConnectionAsync(cancellationToken).ConfigureAwait(false)
+      : await _openAsync(cancellationToken).ConfigureAwait(false);
     return PlaceOf(conn);
   }
+
+  /// <summary>
+  /// The direct lane the database's place is read on (#2910), resolved when it is first needed. Without one (a store
+  /// built without the driver's registration, or a driver that registers no lanes) the place is read on the
+  /// coordination connection.
+  /// </summary>
+  internal Func<IStamperDataSource?>? DirectPlace { get; init; }
 
   /// <summary>
   /// The host (lower-cased) and database a connection names. Npgsql reports no host for a connection without a live

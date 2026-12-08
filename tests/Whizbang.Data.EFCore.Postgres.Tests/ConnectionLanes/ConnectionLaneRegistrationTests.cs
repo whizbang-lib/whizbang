@@ -25,6 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 [Category("Shard1")]
 public class ConnectionLaneRegistrationTests {
   private const string DIRECT = "Host=direct-host;Username=tenant-user;Password=secret-value";
+  private const string POOLED = "Host=pooled-host;Username=tenant-user;Password=secret-value";
   private const string SIGNAL = "Host=signal-host;Username=tenant-user;Password=secret-value";
   // Nothing listens on port 1, so an open fails at once with a connection error, never a disposal.
   private const string REFUSING = "Host=127.0.0.1;Port=1;Username=tenant-user;Password=secret-value;Timeout=2";
@@ -43,6 +44,7 @@ public class ConnectionLaneRegistrationTests {
     var settings = new Dictionary<string, string?> {
       ["Whizbang:Database:ConnectionStringKey"] = "db",
       ["ConnectionStrings:db-direct"] = DIRECT,
+      ["ConnectionStrings:db"] = POOLED,
     };
     foreach (var (key, value) in extra) {
       settings[key] = value;
@@ -52,28 +54,51 @@ public class ConnectionLaneRegistrationTests {
 
   private static NpgsqlConnectionStringBuilder _settingsOf(NpgsqlDataSource? dataSource) => new(dataSource!.ConnectionString);
 
+  /// <summary>
+  /// #2910: the signal and stamper lanes are direct (<c>&lt;key&gt;-direct</c>); the coordination and probe lanes keep no
+  /// session, so they go through the pooled <c>&lt;key&gt;</c> (a transaction-mode pooler in front of the server). The
+  /// stamper's lane is one unpooled connection, held only while this instance holds the stamper's role.
+  /// </summary>
   [Test]
-  public async Task TheThreeLanes_AreSeparateDataSources_SizedAndNamedPerLaneAsync() {
+  public async Task TheLanes_AreSeparateDataSources_SizedNamedAndRoutedPerLaneAsync() {
     await using var provider = _host(_keyed()).BuildServiceProvider();
     var instance = provider.GetRequiredService<IServiceInstanceProvider>().InstanceId;
 
     var signal = provider.GetRequiredService<INotificationDataSource>().DataSource;
     var coordination = provider.GetRequiredService<ICoordinationDataSource>().DataSource;
     var probe = provider.GetRequiredService<IProbeDataSource>().DataSource;
+    var stamper = provider.GetRequiredService<IStamperDataSource>().DataSource;
 
-    await Assert.That(signal).IsNotSameReferenceAs(coordination);
-    await Assert.That(signal).IsNotSameReferenceAs(probe);
-    await Assert.That(coordination).IsNotSameReferenceAs(probe);
+    await Assert.That(new object?[] { signal, coordination, probe, stamper }.Distinct()).Count().IsEqualTo(4);
 
     await Assert.That(_settingsOf(signal).ApplicationName).IsEqualTo($"whizbang-{instance:D}")
       .Because("claim_work and wh_live_instances match the LISTEN connection's name by equality");
     await Assert.That(_settingsOf(coordination).ApplicationName).IsEqualTo($"whizbang-{instance:D}-coordination");
     await Assert.That(_settingsOf(probe).ApplicationName).IsEqualTo($"whizbang-{instance:D}-probe");
+    await Assert.That(_settingsOf(stamper).ApplicationName).IsEqualTo($"whizbang-{instance:D}-stamper");
 
     await Assert.That(_settingsOf(signal).MaxPoolSize).IsEqualTo(3);
-    await Assert.That(_settingsOf(coordination).MaxPoolSize).IsEqualTo(3);
+    await Assert.That(_settingsOf(coordination).MaxPoolSize).IsEqualTo(2);
     await Assert.That(_settingsOf(probe).MaxPoolSize).IsEqualTo(1);
-    await Assert.That(_settingsOf(coordination).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(stamper).Pooling).IsFalse()
+      .Because("the stamper's one connection lives for its tenure, and an idle pooled one would outlive the role");
+
+    await Assert.That(_settingsOf(signal).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(stamper).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(coordination).Host).IsEqualTo("pooled-host");
+    await Assert.That(_settingsOf(probe).Host).IsEqualTo("pooled-host");
+  }
+
+  /// <summary>With only <c>&lt;key&gt;-direct</c> configured (no pooler), every lane runs on it.</summary>
+  [Test]
+  public async Task WithOnlyADirectEntry_ThePooledLanesRunOnItAsync() {
+    await using var provider = _host(new Dictionary<string, string?> {
+      ["Whizbang:Database:ConnectionStringKey"] = "db",
+      ["ConnectionStrings:db-direct"] = DIRECT,
+    }).BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("direct-host");
   }
 
   [Test]
@@ -88,14 +113,15 @@ public class ConnectionLaneRegistrationTests {
     await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).MaxPoolSize).IsEqualTo(2);
   }
 
-  /// <summary>Only the signal lane reads <c>&lt;key&gt;-signal</c>; the others stay on <c>&lt;key&gt;-direct</c>.</summary>
+  /// <summary>Only the signal lane reads <c>&lt;key&gt;-signal</c>; the stamper stays on <c>&lt;key&gt;-direct</c>.</summary>
   [Test]
   public async Task OnlyTheSignalLane_ReadsTheSignalSuffixAsync() {
     await using var provider = _host(_keyed(("ConnectionStrings:db-signal", SIGNAL))).BuildServiceProvider();
 
     await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).Host).IsEqualTo("signal-host");
-    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("direct-host");
-    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<IStamperDataSource>().DataSource).Host).IsEqualTo("direct-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("pooled-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("pooled-host");
   }
 
   /// <summary>A lane takes the command timeout key of the entry its string came from.</summary>
@@ -104,23 +130,35 @@ public class ConnectionLaneRegistrationTests {
     await using var provider = _host(_keyed(
       ("ConnectionStrings:db-signal", SIGNAL),
       ("Whizbang:Postgres:db-signal:CommandTimeoutSeconds", "41"),
-      ("Whizbang:Postgres:db-direct:CommandTimeoutSeconds", "42"))).BuildServiceProvider();
+      ("Whizbang:Postgres:db-direct:CommandTimeoutSeconds", "42"),
+      ("Whizbang:Postgres:db:CommandTimeoutSeconds", "43"))).BuildServiceProvider();
 
     await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).CommandTimeout).IsEqualTo(41);
-    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).CommandTimeout).IsEqualTo(42);
+    await Assert.That(_settingsOf(provider.GetRequiredService<IStamperDataSource>().DataSource).CommandTimeout).IsEqualTo(42);
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).CommandTimeout).IsEqualTo(43);
   }
 
-  /// <summary>A string given in code wins over configuration, for every lane.</summary>
+  /// <summary>
+  /// The notification data source's string, given in code, wins over configuration for the direct lanes; the pooled
+  /// lanes keep the pooled <c>&lt;key&gt;</c> when one is configured, and take the string otherwise.
+  /// </summary>
   [Test]
-  public async Task AnExplicitNotificationDataSourceString_BuildsEveryLaneAsync() {
+  public async Task AnExplicitNotificationDataSourceString_BuildsTheDirectLanes_AndThePooledOnesWithoutAPooledKeyAsync() {
     var services = _host(_keyed());
     services.AddWhizbangNotificationDataSource("Host=explicit-host;Username=tenant-user;Password=secret-value");
     await using var provider = services.BuildServiceProvider();
 
     await Assert.That(_settingsOf(provider.GetRequiredService<INotificationDataSource>().DataSource).Host).IsEqualTo("explicit-host");
-    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("explicit-host");
-    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("explicit-host");
-    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).MaxPoolSize).IsEqualTo(3);
+    await Assert.That(_settingsOf(provider.GetRequiredService<IStamperDataSource>().DataSource).Host).IsEqualTo("explicit-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("pooled-host");
+    await Assert.That(_settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource).Host).IsEqualTo("pooled-host");
+
+    var withoutPooledKey = new ServiceCollection();
+    withoutPooledKey.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(new ConfigurationBuilder().Build()));
+    withoutPooledKey.AddWhizbangNotificationDataSource("Host=explicit-host;Username=tenant-user;Password=secret-value");
+    await using var bare = withoutPooledKey.BuildServiceProvider();
+    await Assert.That(_settingsOf(bare.GetRequiredService<ICoordinationDataSource>().DataSource).Host).IsEqualTo("explicit-host");
+    await Assert.That(_settingsOf(bare.GetRequiredService<ICoordinationDataSource>().DataSource).MaxPoolSize).IsEqualTo(2);
   }
 
   /// <summary>Registered alone, with no configuration in the host, the explicit string still builds the lanes.</summary>
@@ -144,6 +182,7 @@ public class ConnectionLaneRegistrationTests {
 
     await Assert.That(provider.GetRequiredService<ICoordinationDataSource>().DataSource).IsSameReferenceAs(application);
     await Assert.That(provider.GetRequiredService<IProbeDataSource>().DataSource).IsSameReferenceAs(application);
+    await Assert.That(provider.GetRequiredService<IStamperDataSource>().DataSource).IsSameReferenceAs(application);
     await provider.DisposeAsync();
 
     await Assert.That(await _openFailureAsync(application)).IsNotTypeOf<ObjectDisposedException>()
@@ -157,25 +196,43 @@ public class ConnectionLaneRegistrationTests {
 
     await Assert.That(provider.GetRequiredService<ICoordinationDataSource>().DataSource).IsNull();
     await Assert.That(provider.GetRequiredService<IProbeDataSource>().DataSource).IsNull();
+    await Assert.That(provider.GetRequiredService<IStamperDataSource>().DataSource).IsNull();
   }
 
-  /// <summary>A coordination lane landing on an entry marked as behind a transaction pooler warns once.</summary>
+  /// <summary>
+  /// The coordination and probe lanes on an entry marked as behind a transaction pooler need no session, so they do not
+  /// warn, and they skip the session reset on close (#2347) as the pooled path does; the signal lane on it warns once.
+  /// </summary>
   [Test]
-  public async Task ACoordinationLaneOnAPoolerEntry_WarnsOnceAsync() {
+  public async Task ThePooledLanesOnAPoolerEntry_DoNotWarn_AndSkipTheSessionReset_WhileTheSignalLaneWarnsAsync() {
     var logged = new List<string>();
     var services = _host(new Dictionary<string, string?> {
       ["Whizbang:Database:ConnectionStringKey"] = "db",
-      ["ConnectionStrings:db"] = DIRECT,
+      ["ConnectionStrings:db"] = POOLED,
       ["Whizbang:Postgres:db:TransactionPooler"] = "true",
     });
     services.AddLogging(b => b.AddProvider(new ListLoggerProvider(logged)));
     await using var provider = services.BuildServiceProvider();
 
-    _ = provider.GetRequiredService<ICoordinationDataSource>();
-    _ = provider.GetRequiredService<IProbeDataSource>();
+    var coordination = provider.GetRequiredService<ICoordinationDataSource>().DataSource;
+    var probe = provider.GetRequiredService<IProbeDataSource>().DataSource;
+    var quiet = logged.Count(m => m.Contains("TransactionPooler", StringComparison.Ordinal));
+    var signal = provider.GetRequiredService<INotificationDataSource>().DataSource;
 
+    await Assert.That(quiet).IsEqualTo(0).Because("the coordination stores and the probes keep no session");
+    await Assert.That(_settingsOf(coordination).NoResetOnClose).IsTrue();
+    await Assert.That(_settingsOf(probe).NoResetOnClose).IsTrue();
+    await Assert.That(_settingsOf(signal).NoResetOnClose).IsTrue();
     await Assert.That(logged.Count(m => m.Contains("TransactionPooler", StringComparison.Ordinal))).IsEqualTo(1)
-      .Because("the coordination lane holds session advisory locks; the probe lane needs no session");
+      .Because("LISTEN needs a session, which a transaction-mode pooler does not keep");
+  }
+
+  /// <summary>A lane on an entry not marked as behind a pooler keeps Npgsql's session reset.</summary>
+  [Test]
+  public async Task ALaneOnAnUnmarkedEntry_KeepsTheSessionResetAsync() {
+    await using var provider = _host(_keyed()).BuildServiceProvider();
+
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).NoResetOnClose).IsFalse();
   }
 
   /// <summary>
@@ -211,6 +268,7 @@ public class ConnectionLaneRegistrationTests {
   [Arguments(ConnectionRole.Coordination, "-coordination")]
   [Arguments(ConnectionRole.Probe, "-probe")]
   [Arguments(ConnectionRole.Maintenance, "-maintenance")]
+  [Arguments(ConnectionRole.Stamper, "-stamper")]
   public async Task EachLane_HasItsApplicationNameAsync(ConnectionRole role, string suffix) {
     var instance = Guid.Parse("0193d4a4-0000-7000-8000-000000000001");
 
@@ -242,6 +300,7 @@ public class ConnectionLaneRegistrationTests {
   [Arguments(ConnectionRole.Coordination, 5)]
   [Arguments(ConnectionRole.Probe, 6)]
   [Arguments(ConnectionRole.Maintenance, 7)]
+  [Arguments(ConnectionRole.Stamper, 1)]
   public async Task EachLane_IsSizedByItsOwnOptionAsync(ConnectionRole role, int expected) {
     var lanes = new ConnectionLaneOptions { SignalSize = 4, CoordinationSize = 5, ProbeSize = 6, MaintenanceSize = 7 };
 

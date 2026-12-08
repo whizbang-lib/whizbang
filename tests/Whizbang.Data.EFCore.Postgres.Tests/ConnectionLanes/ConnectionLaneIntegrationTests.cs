@@ -61,6 +61,7 @@ public class ConnectionLaneIntegrationTests : EFCoreTestBase {
     await using var signal = await provider.GetRequiredService<INotificationDataSource>().DataSource!.OpenConnectionAsync(cancellationToken);
     await using var coordination = await provider.GetRequiredService<ICoordinationDataSource>().DataSource!.OpenConnectionAsync(cancellationToken);
     await using var probe = await provider.GetRequiredService<IProbeDataSource>().DataSource!.OpenConnectionAsync(cancellationToken);
+    await using var stamper = await provider.GetRequiredService<IStamperDataSource>().DataSource!.OpenConnectionAsync(cancellationToken);
 
     var names = await _applicationNamesAsync(instanceId, cancellationToken);
 
@@ -68,6 +69,7 @@ public class ConnectionLaneIntegrationTests : EFCoreTestBase {
       $"whizbang-{instanceId:D}",
       $"whizbang-{instanceId:D}-coordination",
       $"whizbang-{instanceId:D}-probe",
+      $"whizbang-{instanceId:D}-stamper",
     ];
     await Assert.That(names).IsEquivalentTo(expected);
   }

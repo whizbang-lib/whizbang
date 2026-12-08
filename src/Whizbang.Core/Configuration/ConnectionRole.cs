@@ -20,12 +20,17 @@ public enum ConnectionRole {
   Signal = 1,
 
   /// <summary>
-  /// The coordination stores (role election, schedules, partition assignment, operating state and the like) and the
-  /// commit-order stamper's held connection. Needs a session: they hold session advisory locks.
+  /// The coordination stores (role election, schedules, partition assignment, operating state and the like). Each holds
+  /// a connection for one statement or one transaction and keeps no session state (only transaction-scoped advisory
+  /// locks and transaction-local settings), so it runs through a transaction-mode pooler: it resolves the pooled
+  /// <c>&lt;key&gt;</c>, never <c>&lt;key&gt;-direct</c> (#2910).
   /// </summary>
   Coordination = 2,
 
-  /// <summary>The database wake probe: a short query that says whether the database answers.</summary>
+  /// <summary>
+  /// The database wake probe: a short query that says whether the database answers. Needs no session, so it resolves
+  /// the pooled <c>&lt;key&gt;</c>, never <c>&lt;key&gt;-direct</c> (#2910).
+  /// </summary>
   Probe = 3,
 
   /// <summary>Table maintenance (vacuum, repack, reindex, statistics). Needs a session.</summary>
@@ -39,4 +44,11 @@ public enum ConnectionRole {
 
   /// <summary>Read-only queries that may go to a replica.</summary>
   ReadOnly = 7,
+
+  /// <summary>
+  /// The commit-order stamper's held connection, on the stamper role holder only. Each stamp is one transaction, so it
+  /// needs no session, but it reads <c>&lt;key&gt;-direct</c> first: the stamp is on the ordering hot path, and a
+  /// pooler's queue in front of it would delay every commit's visibility (#2910).
+  /// </summary>
+  Stamper = 8,
 }

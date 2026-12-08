@@ -13,9 +13,10 @@ using Whizbang.Data.Postgres.Notifications;
 namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 
 /// <summary>
-/// #2910: the lane sizes bind from <c>Whizbang:ConnectionLanes</c> with turn-key defaults (signal 3, coordination 3,
-/// probe 1: at most seven direct connections; maintenance 2 on the maintainer only, recycled after heavy work and at
-/// 600 seconds), and a value outside its range is refused naming its key.
+/// #2910: the lane sizes bind from <c>Whizbang:ConnectionLanes</c> with turn-key defaults (signal 3: at most three direct
+/// connections an instance; coordination 2 and probe 1 through the pooled entry; the stamper's one direct connection on
+/// the stamper role holder only; maintenance 2 on the maintainer only, recycled after heavy work and at 600 seconds), and
+/// a value outside its range is refused naming its key.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/ConnectionLaneOptions.cs</code-under-test>
 [Category("Shard1")]
@@ -34,13 +35,16 @@ public class ConnectionLaneOptionsTests {
     var options = _bound();
 
     await Assert.That(options.SignalSize).IsEqualTo(3);
-    await Assert.That(options.CoordinationSize).IsEqualTo(3);
+    await Assert.That(options.CoordinationSize).IsEqualTo(2);
     await Assert.That(options.ProbeSize).IsEqualTo(1);
-    await Assert.That(options.MaxDirectConnections).IsEqualTo(7);
+    await Assert.That(options.MaxDirectConnections).IsEqualTo(3)
+      .Because("only the signal lane is direct on every instance; coordination and probes go through the pooler");
+    await Assert.That(options.MaxPooledConnections).IsEqualTo(3);
     await Assert.That(options.MaintenanceSize).IsEqualTo(2);
     await Assert.That(options.RecycleAfterHeavyCycle).IsTrue();
     await Assert.That(options.MaxLifetimeSeconds).IsEqualTo(600);
-    await Assert.That(options.MaxDirectConnectionsOnMaintainer).IsEqualTo(9);
+    await Assert.That(options.MaxDirectConnectionsOnMaintainer).IsEqualTo(5);
+    await Assert.That(options.MaxDirectConnectionsOnStamper).IsEqualTo(4);
     await Assert.That(options.RecycleSettings).IsEqualTo(Whizbang.Core.Workers.LaneConnectionRecycleSettings.Default);
   }
 
@@ -54,7 +58,7 @@ public class ConnectionLaneOptionsTests {
     await Assert.That(options.MaintenanceSize).IsEqualTo(4);
     await Assert.That(options.RecycleAfterHeavyCycle).IsFalse();
     await Assert.That(options.MaxLifetimeSeconds).IsEqualTo(0);
-    await Assert.That(options.MaxDirectConnectionsOnMaintainer).IsEqualTo(11);
+    await Assert.That(options.MaxDirectConnectionsOnMaintainer).IsEqualTo(7);
     await Assert.That(options.RecycleSettings).IsEqualTo(new Whizbang.Core.Workers.LaneConnectionRecycleSettings(false, TimeSpan.Zero));
   }
 
@@ -87,7 +91,8 @@ public class ConnectionLaneOptionsTests {
     await Assert.That(options.SignalSize).IsEqualTo(2);
     await Assert.That(options.CoordinationSize).IsEqualTo(5);
     await Assert.That(options.ProbeSize).IsEqualTo(2);
-    await Assert.That(options.MaxDirectConnections).IsEqualTo(9);
+    await Assert.That(options.MaxDirectConnections).IsEqualTo(2);
+    await Assert.That(options.MaxPooledConnections).IsEqualTo(7);
   }
 
   [Test]
@@ -97,14 +102,15 @@ public class ConnectionLaneOptionsTests {
       ("Whizbang:ConnectionLanes:CoordinationSize", ""),
       ("Whizbang:ConnectionLanes:ProbeSize", "1.5"));
 
-    await Assert.That(options.MaxDirectConnections).IsEqualTo(7);
+    await Assert.That(options.MaxDirectConnections).IsEqualTo(3);
+    await Assert.That(options.MaxPooledConnections).IsEqualTo(3);
   }
 
   [Test]
   [Arguments("SignalSize", "1", "between 2 and 16")]
   [Arguments("SignalSize", "17", "between 2 and 16")]
-  [Arguments("CoordinationSize", "1", "between 2 and 16")]
-  [Arguments("CoordinationSize", "17", "between 2 and 16")]
+  [Arguments("CoordinationSize", "0", "between 1 and 16")]
+  [Arguments("CoordinationSize", "17", "between 1 and 16")]
   [Arguments("ProbeSize", "0", "between 1 and 16")]
   [Arguments("ProbeSize", "17", "between 1 and 16")]
   [Arguments("MaintenanceSize", "0", "between 1 and 8")]
@@ -116,7 +122,7 @@ public class ConnectionLaneOptionsTests {
   }
 
   [Test]
-  [Arguments(2, 2, 1, 1)]
+  [Arguments(2, 1, 1, 1)]
   [Arguments(16, 16, 16, 8)]
   public async Task TheEdgesOfEachRange_AreAcceptedAsync(int signal, int coordination, int probe, int maintenance) {
     var result = new ConnectionLaneOptionsValidator().Validate(null,

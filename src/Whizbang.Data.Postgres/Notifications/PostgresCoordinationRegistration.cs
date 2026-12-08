@@ -42,7 +42,10 @@ internal static class PostgresCoordinationRegistration {
       sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WhizbangNotificationOptions>>(),
       sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>() ?? new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
       () => sp.GetService<INotificationConnectionStringFallback>(),
-      () => sp.GetService<ICoordinationDataSource>()));
+      () => sp.GetService<ICoordinationDataSource>()) {
+      // #2910: the database's place is the direct connection's, not the pooler's the coordination lane goes through.
+      DirectPlace = () => sp.GetService<IStamperDataSource>(),
+    });
     services.TryAddSingleton<Whizbang.Core.OperatingMode.IOperatingStateStore>(
       static sp => sp.GetRequiredService<Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore>());
     services.TryAddSingleton<Whizbang.Core.OperatingMode.IEnvironmentBindingStore>(

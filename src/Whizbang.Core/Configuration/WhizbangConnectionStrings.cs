@@ -23,23 +23,23 @@ public static class ConnectionRoles {
 
   /// <summary>True when the role reads <c>&lt;key&gt;-direct</c> before <c>&lt;key&gt;</c>.</summary>
   /// <param name="role">The role.</param>
-  /// <returns>True for a role that must bypass a transaction pooler.</returns>
+  /// <returns>True for a role that must bypass a transaction pooler, or that stays direct for its latency.</returns>
   /// <remarks>
   /// Schema initialization needs a session but does not read <c>-direct</c>: it has always fallen back from
   /// <c>-init</c> to the application's own connection, and reading <c>-direct</c> would move deployments that
-  /// configure one. It warns instead when that connection is marked as behind a transaction pooler.
+  /// configure one. It warns instead when that connection is marked as behind a transaction pooler. The coordination
+  /// stores and the wake probes keep no session, so they take the pooled <c>&lt;key&gt;</c> (#2910); the stamper keeps
+  /// no session either, but stays direct so no pooler queue delays the ordering of commits.
   /// </remarks>
   public static bool ReadsDirectKey(ConnectionRole role) => role is ConnectionRole.Signal
-    or ConnectionRole.Coordination
-    or ConnectionRole.Probe
     or ConnectionRole.Maintenance
-    or ConnectionRole.Pinned;
+    or ConnectionRole.Pinned
+    or ConnectionRole.Stamper;
 
   /// <summary>True when the role needs a server session that a transaction-mode pooler does not keep.</summary>
   /// <param name="role">The role.</param>
-  /// <returns>True for LISTEN, held connections, advisory locks and schema changes.</returns>
+  /// <returns>True for LISTEN, held connections, session advisory locks and schema changes.</returns>
   public static bool NeedsSession(ConnectionRole role) => role is ConnectionRole.Signal
-    or ConnectionRole.Coordination
     or ConnectionRole.Maintenance
     or ConnectionRole.Init
     or ConnectionRole.Pinned;

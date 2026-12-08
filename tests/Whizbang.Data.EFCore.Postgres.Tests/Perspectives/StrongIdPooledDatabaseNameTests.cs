@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text;
-using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Npgsql;
 using TUnit.Assertions;
@@ -10,6 +8,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Tests.Pooler;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
@@ -28,24 +27,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard2")]
 public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
-  /// <summary>
-  /// The pooler image by tag and digest, as <c>.github/ci-images.txt</c> pins it, so the test pulls the image CI approved
-  /// and no other (round 10).
-  /// </summary>
-  private const string PGBOUNCER_IMAGE =
-    "edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624";
-
-  private const int PGBOUNCER_PORT = 6432;
-
-  /// <summary>
-  /// How long the pooler's port may take to listen once its container runs. Testcontainers' default wait retries for an
-  /// hour, each check a Docker exec with no timeout of its own (round 9).
-  /// </summary>
-  private static readonly TimeSpan _portWait = TimeSpan.FromMinutes(2);
-
-  /// <summary>How long starting the pooler may take in all, the image pull included.</summary>
-  private static readonly TimeSpan _startDeadline = TimeSpan.FromMinutes(3);
-
   /// <summary>
   /// Bounded so a pooler that never starts, or a statement that never returns through it, fails the test in minutes,
   /// naming what it waited for, rather than holding the run (round 9).
@@ -92,8 +73,8 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
     var pinned = await File.ReadAllLinesAsync(Path.GetFullPath(Path.Combine(
       AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".github", "ci-images.txt")));
 
-    await Assert.That(PGBOUNCER_IMAGE).Contains("@sha256:");
-    await Assert.That(pinned.Select(l => l.Trim())).Contains(PGBOUNCER_IMAGE);
+    await Assert.That(PgBouncerPooler.IMAGE).Contains("@sha256:");
+    await Assert.That(pinned.Select(l => l.Trim())).Contains(PgBouncerPooler.IMAGE);
   }
 
   /// <summary>A pooler that misses its deadline fails at once, saying what it was waiting for, rather than hanging.</summary>
@@ -103,66 +84,15 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
     var missed = await Assert.ThrowsAsync<TimeoutException>(
       async () => await _startPoolerAsync("orders_alias", cancellationToken, startDeadline: TimeSpan.FromMilliseconds(1)));
 
-    await Assert.That(missed!.Message).Contains(PGBOUNCER_IMAGE).And.Contains("pulling the image")
-      .And.Contains(PGBOUNCER_PORT.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    await Assert.That(missed!.Message).Contains(PgBouncerPooler.IMAGE).And.Contains("pulling the image")
+      .And.Contains(PgBouncerPooler.PORT.ToString(System.Globalization.CultureInfo.InvariantCulture));
   }
 
-  /// <summary>
-  /// Starts pgbouncer with one database, <paramref name="alias"/>, that reaches this test's database on the shared
-  /// PostgreSQL server under its own name, pooling in transaction mode, as production does: each transaction may reach a
-  /// different server connection. Its port wait and its start, the image pull included, each have a deadline, and missing
-  /// one fails with a <see cref="TimeoutException"/> that says which.
-  /// </summary>
-  private async Task<IContainer> _startPoolerAsync(string alias, CancellationToken cancellationToken, TimeSpan? startDeadline = null) {
-    var server = new NpgsqlConnectionStringBuilder(ConnectionString);
-    var ini = $"""
-      [databases]
-      {alias} = host=host.docker.internal port={server.Port} dbname={server.Database}
+  private Task<IContainer> _startPoolerAsync(string alias, CancellationToken cancellationToken, TimeSpan? startDeadline = null) =>
+    PgBouncerPooler.StartAsync(ConnectionString, alias, cancellationToken, startDeadline);
 
-      [pgbouncer]
-      listen_addr = 0.0.0.0
-      listen_port = {PGBOUNCER_PORT}
-      auth_type = plain
-      auth_file = /etc/pgbouncer/userlist.txt
-      pool_mode = transaction
-      ignore_startup_parameters = extra_float_digits,search_path
-      """;
-    var users = $"\"{server.Username}\" \"{server.Password}\"\n";
-    var container = new ContainerBuilder(PGBOUNCER_IMAGE)
-      .WithExtraHost("host.docker.internal", "host-gateway")
-      .WithResourceMapping(Encoding.UTF8.GetBytes(ini), "/etc/pgbouncer/pgbouncer.ini")
-      .WithResourceMapping(Encoding.UTF8.GetBytes(users), "/etc/pgbouncer/userlist.txt")
-      .WithPortBinding(PGBOUNCER_PORT, assignRandomHostPort: true)
-      .WithWaitStrategy(Wait.ForUnixContainer()
-        .UntilInternalTcpPortIsAvailable(PGBOUNCER_PORT, wait => wait.WithTimeout(_portWait)))
-      .Build();
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    var allowed = startDeadline ?? _startDeadline;
-    deadline.CancelAfter(allowed);
-    try {
-      await container.StartAsync(deadline.Token);
-    } catch (Exception e) when (e is OperationCanceledException or TimeoutException) {
-      await container.DisposeAsync();
-      throw new TimeoutException(
-        $"pgbouncer ({PGBOUNCER_IMAGE}) did not start within {allowed}, or its port "
-        + $"{PGBOUNCER_PORT} did not listen within {_portWait}: pulling the image, starting the container "
-        + "or waiting for the port.", e);
-    }
-    return container;
-  }
-
-  /// <summary>
-  /// A pooled Npgsql client of the alias, set up for a transaction-mode pooler as production is: no session reset on
-  /// return to the pool, since the server connection behind it is not the client's to reset.
-  /// </summary>
   private string _aliasedConnectionString(IContainer pooler, string alias) =>
-    new NpgsqlConnectionStringBuilder(ConnectionString) {
-      Host = pooler.Hostname,
-      Port = pooler.GetMappedPublicPort(PGBOUNCER_PORT),
-      Database = alias,
-      Pooling = true,
-      NoResetOnClose = true,
-    }.ConnectionString;
+    PgBouncerPooler.AliasedConnectionString(ConnectionString, pooler, alias);
 
   /// <summary>A live instance of this build, which reads the UUID string.</summary>
   private static async Task _beatAsync(NpgsqlConnection conn, string metadata) {

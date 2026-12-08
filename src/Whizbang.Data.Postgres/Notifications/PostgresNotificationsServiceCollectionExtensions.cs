@@ -339,6 +339,7 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     services.RemoveAll<INotificationDataSource>();
     services.RemoveAll<ICoordinationDataSource>();
     services.RemoveAll<IProbeDataSource>();
+    services.RemoveAll<IStamperDataSource>();
     ConnectionLaneRegistration.AddConnectionLanes(services);
 
     return services;
