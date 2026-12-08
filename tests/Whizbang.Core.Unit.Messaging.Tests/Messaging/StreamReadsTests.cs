@@ -147,6 +147,32 @@ public class StreamReadsTests {
   }
 
   [Test]
+  public async Task Observe_InAUnitNestedInAReleasedOne_NamesTheOpenUnitsEventNotTheReleasedOneAsync(CancellationToken cancellationToken) {
+    // #2944: the released unit's event was already written; only what the open work still holds can name the read
+    var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var nestedOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_event(_stream));
+    DispatchOutboxCollector? nestedCollector = null;
+    var detached = Task.Run(async () => {
+      using var reads = StreamReads.Begin();
+      using var nested = DispatchOutboxCollector.BeginCollecting();
+      nestedCollector = nested.Collector;
+      nested.Collector.Add(_event(_stream));
+      nestedOpen.SetResult();
+      await released.Task;
+      StreamReads.Current!.Observe(_stream, 4);
+    }, CancellationToken.None);
+    await nestedOpen.Task.WaitAsync(cancellationToken);
+    outer.Dispose();
+    released.SetResult();
+    await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(outer.Collector.Collected[0].ExpectedStreamVersion).IsNull();
+    await Assert.That(nestedCollector!.Collected[0].ExpectedStreamVersion).IsEqualTo(4L);
+  }
+
+  [Test]
   public async Task Observe_AnEventHeldByAnOuterUnit_IsTheOneThatNamesItAsync() {
     using var reads = StreamReads.Begin();
     using var outer = DispatchOutboxCollector.BeginCollecting();
