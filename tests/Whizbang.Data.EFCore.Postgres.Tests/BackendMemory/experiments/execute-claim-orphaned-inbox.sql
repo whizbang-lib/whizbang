@@ -1,3 +1,5 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
 -- Experiment: claim_orphaned_inbox's one statement run through EXECUTE (no cached plan source), to price what a backend
 -- saves against what each call pays to parse and analyze the statement again.
 CREATE OR REPLACE FUNCTION public.wh_exp_execute_last_return_query(p_fn regprocedure, p_vars text[], p_exprs text[])

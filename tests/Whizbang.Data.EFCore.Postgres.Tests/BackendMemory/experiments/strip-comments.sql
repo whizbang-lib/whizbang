@@ -1,3 +1,5 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
 -- Experiment: every public PL/pgSQL function redefined with its line comments removed, to price what comments cost a
 -- backend (the source in the catalog cache, the statement text in the compiled function and in each cached plan).
 DO $X$

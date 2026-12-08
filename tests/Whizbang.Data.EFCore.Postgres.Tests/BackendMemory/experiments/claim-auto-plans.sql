@@ -1,3 +1,5 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
 -- Experiment: claim_work without its forced custom plans (157), so the poll and what it calls use the plan cache's own
 -- choice (custom for the first five calls, then the generic plan when it costs no more).
 DO $X$
