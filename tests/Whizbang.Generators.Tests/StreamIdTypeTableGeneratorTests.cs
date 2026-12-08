@@ -72,8 +72,13 @@ public class StreamIdTypeTableGeneratorTests {
       namespace App;
       {types}
       """), EXTRACTORS);
-    var start = code.IndexOf("TypeEntries() => [", StringComparison.Ordinal);
-    return start < 0 ? "" : code[start..code.IndexOf("];", start, StringComparison.Ordinal)];
+    // Every slice of the table: the entries live in the nested extractor classes (#2859).
+    var table = new System.Text.StringBuilder();
+    for (var start = code.IndexOf("TypeEntries() => [", StringComparison.Ordinal); start >= 0;
+         start = code.IndexOf("TypeEntries() => [", start + 1, StringComparison.Ordinal)) {
+      table.Append(code[start..code.IndexOf("];", start, StringComparison.Ordinal)]);
+    }
+    return table.ToString();
   }
 
   // ========================================

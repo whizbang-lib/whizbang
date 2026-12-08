@@ -210,6 +210,23 @@ public static class JsonIndexSql {
     $"(CASE WHEN {extraction} LIKE '{{%' THEN jsonb_extract_path_text({extraction}::jsonb, 'Value') ELSE {extraction} END)";
 
   /// <summary>
+  /// Whether an index answers a collective filter on its field: an ordered index over the plain extraction cast to the
+  /// field's store type, which is the expression the collective predicate compiler compares for an equality, a
+  /// <c>Contains</c>, an ordering and a null test alike (#2823).
+  /// </summary>
+  /// <param name="index">The field's index declaration.</param>
+  /// <returns><c>true</c> when a collective filter on the field can use the index.</returns>
+  /// <remarks>
+  /// A case-insensitive index is over the folded extraction and a substring or search index answers a different
+  /// operator, so neither counts. The collective index analyzer (WHIZ309) asks this, and
+  /// <c>CollectiveJsonIndexUsageTests</c> fails when an index it counts is over an expression the compiler does not
+  /// compare, and plans every member type's filters against the index.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/CollectiveJsonIndexUsageTests.cs</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/CollectivePredicateIndexAnalyzerTests.cs</tests>
+  public static bool AnswersCollectiveFilter(JsonIndexInfo index) => index.Ordered && !index.CaseInsensitive;
+
+  /// <summary>
   /// The index statements a declared field needs, one per kind, idempotent so the schema pass can run
   /// on every start.
   /// </summary>

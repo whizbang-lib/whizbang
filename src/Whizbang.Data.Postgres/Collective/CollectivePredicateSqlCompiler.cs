@@ -16,8 +16,9 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <summary>
 /// A jsonb column path a compiled predicate filters a VALUE against (equality, <c>&lt;&gt;</c>, <c>IN</c>, or an
 /// ordering comparison) — e.g. <c>(wh_per_draft_job, "scope-&gt;&gt;'t'")</c>,
-/// <c>(wh_per_status, "data-&gt;&gt;'Status'")</c> or, for an ordering, the numeric read it compares,
-/// <c>(wh_per_job, "(data-&gt;&gt;'Ordinal')::numeric")</c>. Each is a candidate for a btree expression index
+/// <c>(wh_per_status, "data-&gt;&gt;'Status'")</c> or, for a member with a store type, the typed read it compares,
+/// <c>(wh_per_job, "((data -&gt;&gt; 'Ordinal')::bigint)")</c>, the expression an <c>[Indexed]</c> member's index is
+/// built over (#2823). Each is a candidate for a btree expression index
 /// <c>CREATE INDEX … ON &lt;Table&gt; ((&lt;ColumnExpression&gt;))</c>; a plain <c>gin(data)</c>/<c>gin(scope)</c>
 /// index cannot serve <c>-&gt;&gt;</c> equality, so without these every apply seq-scans. <c>ColumnExpression</c>
 /// is UNqualified (no table/alias prefix) so it drops straight into the index DDL. The top-level <c>id</c>
@@ -57,8 +58,16 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// <see cref="ICollectiveSiblingTableSource"/> read off the <c>q.Of&lt;TOther&gt;()</c> node).
 /// </para>
 /// <para>
-/// <strong>Ordering.</strong> A jsonb member is compared as <c>(data-&gt;&gt;'X')::numeric</c>, because <c>-&gt;&gt;</c> is
-/// text and text orders <c>'10'</c> before <c>'9'</c>. A temporal member is stored as its microsecond count
+/// <strong>Store types.</strong> A jsonb member whose type an index can be built for is read through the cast its
+/// <c>[Indexed]</c> index is built over, for an equality, a <c>Contains</c>, an ordering and a null test alike, so the
+/// index answers each (#2823): <c>((data -&gt;&gt; 'X')::integer)</c> for an int, <c>::uuid</c> for a Guid,
+/// <c>::boolean</c> for a bool, <c>::bigint</c> for a temporal, and so on; the value binds as the scalar the document
+/// stores. A string, and a type no index is built for, is compared as text.
+/// </para>
+/// <para>
+/// <strong>Ordering.</strong> A jsonb member is compared as a number, because <c>-&gt;&gt;</c> is text and text orders
+/// <c>'10'</c> before <c>'9'</c>: through its store type, or as <c>(data-&gt;&gt;'X')::numeric</c> for a number with
+/// none (an unsigned long). A temporal member is stored as its microsecond count
 /// (<see cref="CanonicalTemporalFormat"/>), so the value is bound as the same count and the comparison is exact to the
 /// microsecond; a key still holding a rendering makes Postgres refuse the statement rather than answer it wrongly. A
 /// member that declares a default reads a missing key as that default, so the comparison answers what the in-memory
@@ -66,7 +75,7 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// null — the comparison is false, as a lifted comparison with a null operand is in C# — and under <c>!</c> it is made
 /// false before the negation (<c>NOT (COALESCE(a &lt; b, FALSE))</c>) so that <c>!(null &lt; 5)</c> is true in SQL
 /// exactly as in the replay. To have a nullable member's missing key count as a value, coalesce it explicitly:
-/// <c>(r.Data.X ?? 0) &lt; e.Y</c> becomes <c>COALESCE((data-&gt;&gt;'X')::numeric, @p) &lt; @q</c>. The row id cannot be
+/// <c>(r.Data.X ?? 0) &lt; e.Y</c> becomes <c>COALESCE(((data -&gt;&gt; 'X')::integer), @p) &lt; @q</c>. The row id cannot be
 /// ordered: Postgres orders a uuid by its bytes and .NET orders a Guid by its fields, so the two paths would disagree.
 /// </para>
 /// <para>
@@ -189,9 +198,10 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var right = _tryColumn(cmp.Right, ctx, refs);
 
     if (left is { } correlatedLeft && right is { } correlatedRight) {
-      // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). No parameter.
-      sql.Append(_comparableWith(correlatedLeft, correlatedRight)).Append(' ').Append(op).Append(' ')
-        .Append(_comparableWith(correlatedRight, correlatedLeft));
+      // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). No parameter. Each side compares as it reads: a
+      // strong id, a Guid member and the row id all read as uuids (#2823), so a Guid member, which converts implicitly
+      // from an id, meets a strong id or the row id as a uuid, and Postgres never sees `uuid = text` (42883).
+      sql.Append(correlatedLeft.Sql).Append(' ').Append(op).Append(' ').Append(correlatedRight.Sql);
       return;
     }
     if (left is { } leftColumn) {
@@ -225,12 +235,6 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     parameters[paramName] = _bind(value, column);
     sql.Append(columnSql).Append(' ').Append(op).Append(" @").Append(paramName);
   }
-
-  // A column's SQL as compared with another column. A strong id reads as a uuid, and Postgres refuses `uuid = text`
-  // (42883), so a text extraction compared with one (a Guid member, which converts implicitly from the id) is read as a
-  // uuid too. Every other pair compares as it reads.
-  private static string _comparableWith(in ResolvedColumn column, in ResolvedColumn other) =>
-    column.Kind == ColumnKind.JsonText && other.Kind == ColumnKind.StrongId ? $"({column.Sql})::uuid" : column.Sql;
 
   // An ordering comparison: each side is an ordered column (optionally coalesced) or a value; at least one is a
   // column. The operands keep their order, so `5 < r.Data.X` stays `@p < (data->>'X')::numeric`.
@@ -338,7 +342,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   /// </summary>
   private static OrderedColumn _withOrderedDeclaredDefault(
       OrderedColumn ordered, string prefix, Dictionary<string, object?> parameters) {
-    if (ordered.Column.Kind != ColumnKind.JsonText || ordered.Column.Physical is not null
+    if (ordered.Column.Kind is not (ColumnKind.JsonText or ColumnKind.JsonTyped)
         || !PerspectiveMemberDefaultRegistry.TryResolve(typeof(TModel), ordered.Column.PropName, out var declared)) {
       return ordered;
     }
@@ -427,6 +431,12 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     /// <summary>A jsonb <c>-&gt;&gt;</c> extraction. Text, so the value is compared as text.</summary>
     JsonText,
 
+    /// <summary>
+    /// A jsonb <c>-&gt;&gt;</c> extraction cast to its member's store type, the expression an <c>[Indexed]</c> member's
+    /// index is built over, so the value binds as the scalar the document stores (#2823).
+    /// </summary>
+    JsonTyped,
+
     /// <summary>The row's <c>id</c>, a real uuid column.</summary>
     Uuid,
 
@@ -458,7 +468,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       in ResolvedColumn column, string prefix, Dictionary<string, object?> parameters) {
     // A document read only: a physical column (the only kind that carries its declaration) and the row id are left
     // alone by their kind.
-    if (column.Kind is not (ColumnKind.JsonText or ColumnKind.StrongId)
+    if (column.Kind is not (ColumnKind.JsonText or ColumnKind.JsonTyped or ColumnKind.StrongId)
         || !PerspectiveMemberDefaultRegistry.TryResolve(typeof(TModel), column.PropName, out var declared)) {
       return column.Sql;
     }
@@ -480,7 +490,16 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     },
     // An id binds as its Guid; a Guid compared with an id (which converts to one implicitly) binds as itself.
     { Kind: ColumnKind.StrongId } => value is IWhizbangId id ? id.ToGuid() : value,
+    { Kind: ColumnKind.JsonTyped } => _toStoredScalar(value),
     _ => _toJsonbText(value),
+  };
+
+  // The scalar a typed read compares with: a bool and a Guid as themselves, a strong id compared with a Guid member as its
+  // Guid, and a number or a temporal as the number the document stores.
+  private static object? _toStoredScalar(object? value) => value switch {
+    bool or Guid => value,
+    IWhizbangId id => id.ToGuid(),
+    _ => _toStoredNumber(value),
   };
 
   // The text a jsonb `->>` extraction yields for <paramref name="value"/>, so the bound parameter compares
@@ -644,7 +663,18 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       return _strongIdColumn(jprop, jp, jq, col, jsonKey, ctx, refs);
     }
 
-    // An ordering comparison reads the key as a number, and it is that expression an index would have to carry.
+    // A member with a store type is read through the cast an [Indexed] member's index is built over
+    // (JsonIndexSql.Expression), for an equality and an ordering alike, so the index answers both (#2823).
+    if (_storeTypeOf(jprop.PropertyType) is { } storeType) {
+      if (_tableOf(jp, ctx) is { } typedTable) {
+        refs.Add(new ReferencedJsonPath(typedTable, _typedRead(col, jsonKey, storeType)));
+      }
+      return new ResolvedColumn(
+        _typedRead(jq + col, jsonKey, storeType), jprop.Name, ColumnKind.JsonTyped, MemberType: jprop.PropertyType);
+    }
+
+    // Any other member is text. An ordering comparison reads it as a number, and it is that expression an index would
+    // have to carry; no [Indexed] member is read this way, since every type an index can be built for has a store type.
     var unqualified = numeric ? $"({col}->>'{jsonKey}')::numeric" : $"{col}->>'{jsonKey}'";
     var columnSql = numeric ? $"({jq}{col}->>'{jsonKey}')::numeric" : $"{jq}{unqualified}";
     // Attribute the path to its table (outer vs. EXISTS-inner) so the index lands on the right relation.
@@ -653,6 +683,41 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       refs.Add(new ReferencedJsonPath(table, unqualified));
     }
     return new ResolvedColumn(columnSql, jprop.Name, ColumnKind.JsonText, MemberType: jprop.PropertyType);
+  }
+
+  // A key of a jsonb column cast to its member's store type, in the form an [Indexed] member's index is built over:
+  // ((c ->> 'k')::integer).
+  private static string _typedRead(string column, string jsonKey, string storeType) =>
+    $"(({column} ->> '{jsonKey}')::{storeType})";
+
+  /// <summary>
+  /// The PostgreSQL type a member's stored value is compared as, or null for a member compared as text: the cast an
+  /// <c>[Indexed]</c> member's index is built over, type for type (<c>JsonIndexDiscovery.CastFor</c>). A number is read
+  /// as the integer or floating type of its width, an enumeration as its underlying number's, a Guid as a uuid, a bool
+  /// as a boolean, and a temporal as the bigint microsecond count it is stored as. A string, and a type no index can be
+  /// built for (an unsigned long, say), stays text. <c>CollectiveJsonIndexUsageTests</c> fails when the two drift.
+  /// </summary>
+  private static string? _storeTypeOf(Type memberType) {
+    var type = Nullable.GetUnderlyingType(memberType) ?? memberType;
+    if (type.IsEnum) {
+      type = Enum.GetUnderlyingType(type);
+    }
+    if (type == typeof(Guid)) {
+      return "uuid";
+    }
+    if (_isTemporal(type)) {
+      return "bigint";
+    }
+    return Type.GetTypeCode(type) switch {
+      TypeCode.Boolean => "boolean",
+      TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 => "smallint",
+      TypeCode.Int32 or TypeCode.UInt16 => "integer",
+      TypeCode.Int64 or TypeCode.UInt32 => "bigint",
+      TypeCode.Decimal => "numeric",
+      TypeCode.Single => "real",
+      TypeCode.Double => "double precision",
+      _ => null,
+    };
   }
 
   // Whether a member's type is a strong id, nullable or not.

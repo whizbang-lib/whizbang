@@ -122,25 +122,26 @@ public class CollectivePredicateSqlCompilerTests {
   }
 
   [Test]
-  public async Task Compile_IntEquality_BindsNumberAsTextAsync() {
-    // Numeric scalars round-trip through ToString() so the bound text matches data->>'ViewCount'.
+  public async Task Compile_IntEquality_ReadsTheMemberAsItsStoreTypeAndBindsTheNumberAsync() {
+    // A number is compared as its store type, the expression an [Indexed] member's index is built over (#2823).
     Expression<Func<PerspectiveRow<JobModel>, bool>> filter = row => row.Data.ViewCount == 42;
     var result = CollectivePredicateSqlCompiler<JobModel>.Compile(filter);
-    await Assert.That(result.SqlFragment).IsEqualTo("data->>'ViewCount' = @where_viewcount");
-    await Assert.That(result.Parameters["where_viewcount"]).IsEqualTo("42");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'ViewCount')::integer) = @where_viewcount");
+    await Assert.That(result.Parameters["where_viewcount"]).IsEqualTo(42L);
   }
 
   [Test]
   public async Task Compile_CapturedEnumEquality_BindsUnderlyingNumberAsync() {
     // Enum equality inserts Convert nodes on both sides — the compiler must strip them, and the bound
-    // value must be the UNDERLYING NUMBER ("1"), not the name, to match EF's jsonb enum storage.
+    // value must be the UNDERLYING NUMBER (1), not the name, to match EF's jsonb enum storage; the member is read as
+    // its underlying number's store type, the expression its index is built over (#2823).
     const PredicateStatus target = PredicateStatus.Approved;
     Expression<Func<PerspectiveRow<EnumModel>, bool>> filter = row => row.Data.Status == target;
 
     var result = CollectivePredicateSqlCompiler<EnumModel>.Compile(filter);
 
-    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Status' = @where_status");
-    await Assert.That(result.Parameters["where_status"]).IsEqualTo("1");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Status')::integer) = @where_status");
+    await Assert.That(result.Parameters["where_status"]).IsEqualTo(1L);
   }
 
   // ── Captured-value resolution shapes ────────────────────────────────────

@@ -87,10 +87,10 @@ public class CollectivePredicateContainsShapeTests {
       .WithMessageContaining("Method=Holder.Contains, Object=null, Args=1 [Int32, -]");
   }
 
-  // Each IN value is bound as the text a jsonb ->> extraction yields: a null stays null, an enum is its
-  // number (how the document stores it), and anything else is its own text.
+  // Each IN value is bound as what the member's read compares: a text member's value as its text (a null stays null),
+  // and an enum, read through its store type (#2823), as its number (how the document stores it).
   [Test]
-  public async Task InListValues_AreBoundAsTheirStoredTextAsync() {
+  public async Task InListValues_AreBoundAsTheMembersStoredValueAsync() {
     string?[] names = [null, "north"];
     JobKind[] kinds = [JobKind.Urgent];
     Expression<Func<PerspectiveRow<JobModel>, bool>> byName = row => names.Contains(row.Data.Name);
@@ -101,7 +101,7 @@ public class CollectivePredicateContainsShapeTests {
 
     await Assert.That(nameClause.Parameters["where_name_0"]).IsNull();
     await Assert.That(nameClause.Parameters["where_name_1"]).IsEqualTo("north");
-    await Assert.That(kindClause.Parameters["where_kind_0"]).IsEqualTo("1")
+    await Assert.That(kindClause.Parameters["where_kind_0"]).IsEqualTo(1L)
       .Because("a plain enum is stored as its underlying number, so its name would never match");
   }
 
