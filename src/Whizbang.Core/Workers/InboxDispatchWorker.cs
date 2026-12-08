@@ -1307,7 +1307,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PostInboxInline,
         baseContext with { CurrentStage = LifecycleStage.PostInboxInline }, ct);
     }
-    var collected = collecting.Collector.Collected;
+    // A snapshot, and the collector is released with it: work a receptor started that outlives the hook is not part of
+    // this commit, so a write it makes later goes through the outbox (#2944)
+    var collected = collecting.Release();
     return new PreFanoutResult(
       collected.Count == 0 ? null : collected,
       controlling.Control.Directive);

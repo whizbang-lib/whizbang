@@ -132,7 +132,7 @@ namespace Whizbang.Core.Tests.Dispatcher {
       await Assert.That(logged).Count().IsEqualTo(1).Because("one line per released handling, however many writes follow");
       await Assert.That(logged[0].Level).IsEqualTo(LogLevel.Debug);
       await Assert.That(logged[0].Message).Contains(nameof(NotifyImporter)).And.Contains("outbox");
-      await Assert.That(harness.WritesAfterRelease.GetMeasurementSnapshot().Sum(m => m.Value)).IsEqualTo(2L);
+      await Assert.That(harness.LateWrites()[0].Value).IsEqualTo(2L).Because("the counter is passive: it reports the running total");
     }
 
     [Test]
@@ -150,7 +150,7 @@ namespace Whizbang.Core.Tests.Dispatcher {
       var logged = harness.Logged();
       await Assert.That(logged).Count().IsEqualTo(1);
       await Assert.That(logged[0].Message).Contains("import-trigger").And.Contains(nameof(StartImport));
-      await Assert.That(harness.WritesAfterRelease.GetMeasurementSnapshot()[0].Tags["holder"]?.ToString()).Contains("import-trigger");
+      await Assert.That(harness.LateWrites()[0].Tags["holder"]?.ToString()).Contains("import-trigger");
     }
 
     [Test]
@@ -172,7 +172,6 @@ namespace Whizbang.Core.Tests.Dispatcher {
       // The detached stages a send starts outlive it, so they are never part of the unit of work around the send.
       var stageRan = new TaskCompletionSource<DispatchOutboxCollector?>(TaskCreationOptions.RunContinuationsAsynchronously);
       var harness = new Harness(detachedStage: new RecordingInvoker(stageRan));
-      harness.Handler = _ => ValueTask.FromResult<object?>(null);
       using var unit = DispatchOutboxCollector.BeginCollecting();
 
       await harness.Dispatcher.SendAsync(new StartImport("b1"));
@@ -240,6 +239,12 @@ namespace Whizbang.Core.Tests.Dispatcher {
       public async Task RunLateWorkAsync(CancellationToken cancellationToken) {
         _handlerReturned.SetResult();
         await _lateWork.WaitAsync(cancellationToken);
+      }
+
+      /// <summary>The counter's observed totals per holder; it is passive, so it is observed on demand.</summary>
+      public IReadOnlyList<CollectedMeasurement<long>> LateWrites() {
+        WritesAfterRelease.RecordObservableInstruments();
+        return [.. WritesAfterRelease.GetMeasurementSnapshot().Where(m => m.Tags.ContainsKey("holder"))];
       }
 
       public IReadOnlyList<FakeLogRecord> Logged() =>

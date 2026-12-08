@@ -420,7 +420,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // A dispatch step commits the refusal with its own completion (the inbox's PreInbox stage)
     using var collecting = DispatchOutboxCollector.BeginCollecting();
     await _eventCascader.CascadeFromResultAsync(refusal, sourceEnvelope: ctx.Envelope, receptorDefault: receptor.DefaultRouting, cancellationToken).ConfigureAwait(false);
-    capture.AddRange(collecting.Collector.Collected);
+    capture.AddRange(collecting.Release());
   }
 
   /// <summary>
@@ -1064,7 +1064,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     return await CommandRefusal.HoldingWritesAsync(
       (Invoker: this, Receptor: receptor, Ctx: ctx, Token: cancellationToken),
       static s => s.Receptor.InvokeAsync(s.Invoker._scopedProvider, s.Ctx.Message, s.Ctx.Envelope, s.Ctx.CallerInfo, s.Token),
-      static (s, held) => CommandRefusal.QueueAndFlushAsync(s.Invoker._outboxStrategy()!, held, s.Token)).ConfigureAwait(false);
+      static (s, held) => CommandRefusal.QueueAndFlushAsync(s.Invoker._outboxStrategy()!, held, s.Token),
+      receptor.ReceptorId, ctx.Message.GetType()).ConfigureAwait(false);
   }
 
   /// <summary>The outbox strategy of this invoker's scope, resolved once; null in a host without an outbox.</summary>

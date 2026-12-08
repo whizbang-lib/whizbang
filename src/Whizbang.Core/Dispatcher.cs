@@ -5073,8 +5073,9 @@ public abstract partial class Dispatcher(
     // Composite pre-fanout hook (plans/composite-events-turnkey.md, Phase B): when a dispatch step has
     // opened an ambient outbox collector, divert this message into it instead of the work-coordinator so
     // it can be committed atomically with that step's other effects. AsyncLocal-gated — null off the path.
-    if (DispatchOutboxCollector.Current is { } collector) {
-      collector.Add(newOutboxMessage);
+    // A write from work a receptor started that outlived it is written through, never into its released collector (#2944)
+    var stamped = StreamReads.Stamped(newOutboxMessage);
+    if (_holdInOpenWork(stamped)) {
       return;
     }
 
@@ -5083,7 +5084,7 @@ public abstract partial class Dispatcher(
     // Guard against ObjectDisposedException — the singleton IntervalWorkCoordinatorStrategy
     // may be disposed during host shutdown while in-flight receptors are still publishing.
     try {
-      await strategy.QueueOutboxMessageAsync(StreamReads.Stamped(newOutboxMessage), cancellationToken).ConfigureAwait(false);
+      await strategy.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
     } catch (ObjectDisposedException ex) {
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
       if (CascadeLogger.IsEnabled(LogLevel.Warning)) {
@@ -5184,13 +5185,13 @@ public abstract partial class Dispatcher(
       // An effect is queued after its cause (#1410 follow-up)
       await _afterCauseCopyWriteAsync().ConfigureAwait(false);
       // Composite pre-fanout hook (Phase B): divert into the ambient collector when one is open.
-      if (DispatchOutboxCollector.Current is { } collector) {
-        collector.Add(newOutboxMessage);
+      var stamped = StreamReads.Stamped(newOutboxMessage);
+      if (_holdInOpenWork(stamped)) {
         return;
       }
       // The cascade's token reaches the queue and the flush (#1410 follow-up)
       var cancellationToken = _ambientCopyWriteToken();
-      await strategy.QueueOutboxMessageAsync(StreamReads.Stamped(newOutboxMessage), cancellationToken).ConfigureAwait(false);
+      await strategy.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
       await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, cancellationToken);
     } finally {
       if (scope is IAsyncDisposable asyncDisposable) {
@@ -5583,13 +5584,12 @@ public abstract partial class Dispatcher(
 
       // An effect is queued after its cause (#1410 follow-up)
       await _afterCauseCopyWriteAsync().ConfigureAwait(false);
-      if (collector is not null) {
-        collector.Add(newOutboxMessage);
-      } else {
+      var stamped = StreamReads.Stamped(newOutboxMessage);
+      if (!_holdInOpenWork(stamped)) {
         // Queue message for batched processing; the async path routes through the per-stream batcher. The
         // caller's cancellation, when it dispatched with options, reaches the queue and the flush.
         var cancellationToken = options?.CancellationToken ?? CancellationToken.None;
-        await strategy!.QueueOutboxMessageAsync(StreamReads.Stamped(newOutboxMessage), cancellationToken).ConfigureAwait(false);
+        await strategy!.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
 
         // Flush strategy to execute the batch (strategy determines when to actually flush)
         await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, cancellationToken);
@@ -5633,26 +5633,27 @@ public abstract partial class Dispatcher(
     try {
       // A dispatch step that opened an outbox collector commits these copies with its other effects
       var collector = DispatchOutboxCollector.Current;
-      var strategy = collector is not null ? null : scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>();
+      var strategy = scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>();
       if (collector is null && strategy is null) {
         return await _writeBatchWithNoOutboxAsync(messages, copyDecisions, heldEffects, scope).ConfigureAwait(false);
       }
 
       // Queue ALL messages to the strategy
+      var queued = false;
       for (var i = 0; i < messages.Count; i++) {
         var (copy, receipt) = _buildBatchCopy(messages[i], copyDecisions[i], options);
-        await _addOrQueueCopyAsync(collector, strategy, copy, options.CancellationToken).ConfigureAwait(false);
+        queued |= await _addOrQueueCopyAsync(strategy, copy, options.CancellationToken).ConfigureAwait(false);
         receipts.Add(receipt);
       }
 
       // What the batch's handlers emitted, after the batch's own copies (#1410 follow-up)
       foreach (var effect in heldEffects ?? []) {
-        await _addOrQueueCopyAsync(collector, strategy, effect, options.CancellationToken).ConfigureAwait(false);
+        queued |= await _addOrQueueCopyAsync(strategy, effect, options.CancellationToken).ConfigureAwait(false);
       }
 
-      // Flush ONCE for all messages (a collector's step commits them instead)
-      if (strategy is not null) {
-        await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, options.CancellationToken);
+      // Flush ONCE for all messages (a collector's step commits what it holds instead)
+      if (queued) {
+        await strategy!.FlushAsync(WorkBatchOptions.SkipInboxClaiming, options.CancellationToken);
       }
 
     } finally {
@@ -5708,14 +5709,36 @@ public abstract partial class Dispatcher(
     return (copy, receipt);
   }
 
-  /// <summary>Hands a built copy to the open unit of work, or queues it on the strategy.</summary>
-  private static async ValueTask _addOrQueueCopyAsync(DispatchOutboxCollector? collector, IWorkCoordinatorStrategy? strategy,
-      OutboxMessage copy, CancellationToken cancellationToken) {
-    if (collector is not null) {
-      collector.Add(copy);
-    } else {
-      await strategy!.QueueOutboxMessageAsync(StreamReads.Stamped(copy), cancellationToken).ConfigureAwait(false);
+  /// <summary>Hands a built copy to the open unit of work, or queues it on the strategy; true when it was queued.</summary>
+  private async ValueTask<bool> _addOrQueueCopyAsync(IWorkCoordinatorStrategy? strategy, OutboxMessage copy, CancellationToken cancellationToken) {
+    var stamped = StreamReads.Stamped(copy);
+    if (_holdInOpenWork(stamped)) {
+      return false;
     }
+    await strategy!.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
+    return true;
+  }
+
+  /// <summary>
+  /// Holds a built outbox write in the open unit of work on this flow, if any (#2944). A write made under a collector
+  /// whose handling already ended (work a receptor started that outlived it) is written through instead: to the nearest
+  /// unit still open, or, with none, back to the caller for the outbox. Every such write is counted, and the first from
+  /// each ended handling is logged at Debug, naming the handling.
+  /// </summary>
+  /// <param name="message">The stamped write.</param>
+  /// <returns>Whether an open unit holds it; when not, the caller writes it to the outbox.</returns>
+  /// <docs>fundamentals/receptors/command-refusal#work-that-outlives-the-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherWriteAfterReleaseTests.cs</tests>
+  private bool _holdInOpenWork(OutboxMessage message) {
+    var (held, released) = DispatchOutboxCollector.Hold(message);
+    if (released is not null) {
+      var holder = released.DescribeHolder();
+      _dispatcherMetrics?.WritesAfterRelease.Add(1, new KeyValuePair<string, object?>("holder", holder));
+      if (released.FirstLateWrite()) {
+        Log.WriteAfterRelease(DispatcherLogger, message.MessageType, holder, held ? "the open unit of work around it" : "the outbox");
+      }
+    }
+    return held;
   }
 
   /// <summary>
@@ -7078,6 +7101,15 @@ public abstract partial class Dispatcher(
   /// Uses compile-time LoggerMessage source generator for zero-allocation, high-performance logging.
   /// </summary>
   private static partial class Log {
+    /// <summary>Logs, once per ended handling, that work it started wrote after its held writes were released (#2944).</summary>
+    [LoggerMessage(
+      EventId = 16,
+      Level = LogLevel.Debug,
+      Message = "A write of {MessageType} arrived after the handling of {Holder} had released its held writes, from work it " +
+                "started that outlived it; the write is not part of that handling and goes to {Target}. Logged once per " +
+                "handling; every such write is counted on whizbang.dispatcher.writes_after_release.")]
+    public static partial void WriteAfterRelease(ILogger logger, string messageType, string holder, string target);
+
     /// <summary>Logs a warning when security context propagates with an empty GUID UserId.</summary>
     [LoggerMessage(
       EventId = 1,
