@@ -154,6 +154,8 @@ public static class OperationalTableRegistry {
     _state("wh_integrity_reattribution", "one cursor per re-attribution walk"),
     _state("wh_integrity_seal_narrowing_pins", "origins: one pin each, replaced per origin and forgotten with an origin no longer audited (#2865)"),
     _state("wh_integrity_seals", "origins"),
+    _state("wh_integrity_uncarried_cuts",
+      "streams this service cut before cuts carried their digest: written once by 1033's backfill, never by a later cut (#2927)"),
     _state("wh_keep_set_members",
       "the service's own keep set: its payload types and namespaces; a member no live instance keeps is removed by the rebuild once the shrink dwell passed (#2847)"),
     _state("wh_keep_sets",

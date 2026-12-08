@@ -57,7 +57,7 @@ public partial class PerspectiveRewindLoopTests {
   /// order. Passes before and after the fix.
   /// </summary>
   [Test]
-  [NotInParallel("IntegrityManifestGates")]
+  [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
   [Arguments(false)]
   [Arguments(true)]
   public async Task AnEventBeforeTheCursorByOriginPosition_StoredWithALowerLocalSequence_IsRewoundAsync(bool queuedLater) {
