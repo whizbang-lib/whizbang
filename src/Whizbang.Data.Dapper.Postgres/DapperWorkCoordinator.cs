@@ -91,13 +91,17 @@ public partial class DapperWorkCoordinator(
   /// Calls complete_perspective_cursor_work SQL function directly without full work batch processing.
   /// </summary>
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHolderReleaseTests.cs:Deregister_ThroughTheCoordinator_TheOwnerOfWhatItReleasedHearsItAsync</tests>
   public async Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) {
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2958: the release queues a doorbell for each live owner of what it released; rung after the call commits.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     await connection.ExecuteAsync(
       new CommandDefinition(
         $"SELECT {prefix}deregister_instance(@instanceId)", new { instanceId }, commandTimeout: CoordinatorCommandTimeout.SECONDS, cancellationToken: cancellationToken));
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
   }
 
   /// <inheritdoc />
@@ -941,6 +945,17 @@ public partial class DapperWorkCoordinator(
   }
 
   /// <inheritdoc />
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHolderReleaseTests.cs:ReleaseLapsedLeases_ThroughTheCoordinator_ReleasesTheStray_AndTheOwnerHearsItAsync</tests>
+  public async Task<int> ReleaseLapsedLeasesAsync(TimeSpan grace, CancellationToken cancellationToken = default) {
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
+    var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    return await Whizbang.Data.Postgres.LapsedLeaseSweep.RunAsync(
+      __scope.Connection, prefix + Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME, prefix + DoorbellRinger.FUNCTION_NAME, grace,
+      _logger, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   /// <docs>fundamentals/events/archive-store#the-policy-per-stream-type</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveAppendPolicyTests.cs:SyncStreamTypePolicies_ThroughTheCoordinator_StoresTheConfiguredSetAsync</tests>
   public async Task SyncStreamTypePoliciesAsync(
@@ -1323,6 +1338,7 @@ public partial class DapperWorkCoordinator(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHolderReleaseTests.cs:AcknowledgeHandover_ThroughTheCoordinator_TheNewOwnerHearsItAsync</tests>
   public async Task<IReadOnlyList<int>> AcknowledgeHandoverAsync(
     Guid instanceId, IReadOnlyList<PartitionHandover> handovers, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(handovers);
@@ -1333,10 +1349,14 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
-    return [.. await connection.QueryAsync<int>(
+    // #2958: the flip queues a doorbell for the new owner of each partition it flipped; rung after the call commits.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+    IReadOnlyList<int> flipped = [.. await connection.QueryAsync<int>(
       $"SELECT partition_number FROM {prefix}wh_acknowledge_handover(@Id, @Partitions, @Epochs)",
       new { Id = instanceId, Partitions = handovers.Select(h => h.Partition).ToArray(), Epochs = handovers.Select(h => h.Epoch).ToArray() },
       commandTimeout: CoordinatorCommandTimeout.SECONDS)];
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    return flipped;
   }
 
   /// <inheritdoc />
