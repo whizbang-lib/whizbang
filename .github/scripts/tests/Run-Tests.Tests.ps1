@@ -983,3 +983,97 @@ Describe 'Write-TestProcessCrash' {
     $out | Should -Match '::error::TEST PROCESS CRASHED after 3 passing test\(s\); the rest of the suite never ran\. Cause: Stack overflow\.'
   }
 }
+
+# Several runs share one Docker on a build server, and the first to finish used to remove every whizbang-test-*
+# container (the shared postgres and rabbitmq among them) and every Testcontainers reaper, failing the runs still
+# in progress (#2952). A run now removes nothing by default; -FullCleanup and -CleanupOnly remove them only when
+# asked. The fake `docker` logs each call and lists the shared containers, another run's Service Bus emulator pair
+# and another run's reaper.
+Describe 'Run-Tests.ps1 removes no other run''s containers (#2952)' -Skip:$NoPosixShell {
+  BeforeAll {
+    function New-DockerFakeRepo([string]$TestType) {
+      $repo = New-FakeRepo -TestType $TestType
+      Set-Content -LiteralPath (Join-Path $repo '.fake' 'bin' 'docker') -Value @'
+#!/bin/sh
+echo "docker $*" >> "$FAKE_LOG"
+case "$1" in
+  ps)
+    case "$*" in
+      *name=whizbang-test-*)
+        case "$*" in
+          *Names*) printf 'id-pg whizbang-test-postgres\nid-rabbit whizbang-test-rabbitmq\nid-sb whizbang-test-servicebus-5672\nid-mssql whizbang-test-mssql-5672\n';;
+          *) printf 'id-pg\nid-rabbit\nid-sb\nid-mssql\n';;
+        esac;;
+      *testcontainers/ryuk*) printf 'id-ryuk-other\n';;
+    esac;;
+  inspect) echo running;;
+esac
+exit 0
+'@
+      Set-Built $repo 'Release'
+      $repo
+    }
+
+    $script:AllIds = 'id-pg', 'id-rabbit', 'id-sb', 'id-mssql', 'id-ryuk-other'
+    $script:CommonArgs = @('-Configuration', 'Release', '-NoBuild', '-NoFailFast')
+
+    # The containers the run stopped or removed, and whether it pruned anything.
+    function Get-Removed($Result) { @($Result.Calls | Where-Object { $_ -match '^docker (stop|rm) ' } | ForEach-Object { ($_ -split ' ')[2] } | Sort-Object -Unique) }
+    function Get-Pruned($Result) { @($Result.Calls | Where-Object { $_ -match '^docker (network|volume) prune' }) }
+  }
+
+  It 'a <Case> run removes no container and prunes nothing' -ForEach @(
+    @{ Case = 'default Unit'; TestType = 'Unit'; Mode = 'Unit'; Extra = @() }
+    @{ Case = 'default Integration'; TestType = 'Integration'; Mode = 'Integration'; Extra = @() }
+    @{ Case = '-Cleanup:$false Integration'; TestType = 'Integration'; Mode = 'Integration'; Extra = @('-Cleanup:$false') }
+  ) {
+    $repo = New-DockerFakeRepo $TestType
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', $Mode) + $CommonArgs + $Extra)
+    $r.Output | Should -Not -Match 'ScriptHalted'
+    $r.ExitCode | Should -Be 0
+    $r.Calls | Should -Contain ($r.Calls | Where-Object { $_ -like 'dotnet test*' } | Select-Object -First 1)
+    @($r.Calls | Where-Object { $_ -like 'dotnet test*' }).Count | Should -BeGreaterThan 0
+    Get-Removed $r | Should -BeNullOrEmpty
+    Get-Pruned $r | Should -BeNullOrEmpty
+  }
+
+  It 'an Integration run still starts the shared containers it needs' {
+    $repo = New-DockerFakeRepo 'Integration'
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', 'Integration') + $CommonArgs)
+    $r.Calls | Should -Contain 'docker inspect --format={{.State.Status}} whizbang-test-rabbitmq'
+    $r.Calls | Should -Contain 'docker inspect --format={{.State.Status}} whizbang-test-postgres'
+  }
+
+  It '-Cleanup:$true warns that it no longer removes containers and removes none' {
+    $repo = New-DockerFakeRepo 'Unit'
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', 'Unit', '-Cleanup:$true') + $CommonArgs)
+    $r.ExitCode | Should -Be 0
+    $r.Output | Should -Match '-FullCleanup'
+    Get-Removed $r | Should -BeNullOrEmpty
+    Get-Pruned $r | Should -BeNullOrEmpty
+  }
+
+  It '-FullCleanup removes every Whizbang test container and reaper after a <Mode> run and prunes' -ForEach @(
+    @{ Mode = 'Unit'; TestType = 'Unit' }
+    @{ Mode = 'Integration'; TestType = 'Integration' }
+  ) {
+    $repo = New-DockerFakeRepo $TestType
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', $Mode, '-FullCleanup') + $CommonArgs)
+    $r.ExitCode | Should -Be 0
+    Get-Removed $r | Should -Be ($AllIds | Sort-Object)
+    Get-Pruned $r | Should -Be @('docker network prune -f', 'docker volume prune -f')
+    # The removal comes after the tests, never before them.
+    $lastTest = [array]::FindLastIndex([string[]]$r.Calls, [Predicate[string]] { param($c) $c -like 'dotnet test*' })
+    $firstRemoval = [array]::FindIndex([string[]]$r.Calls, [Predicate[string]] { param($c) $c -match '^docker (stop|rm) ' })
+    $firstRemoval | Should -BeGreaterThan $lastTest
+  }
+
+  It '-CleanupOnly removes every Whizbang test container and reaper, prunes, and runs no tests' {
+    $repo = New-DockerFakeRepo 'Unit'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-CleanupOnly')
+    $r.ExitCode | Should -Be 0
+    Get-Removed $r | Should -Be ($AllIds | Sort-Object)
+    Get-Pruned $r | Should -Be @('docker network prune -f', 'docker volume prune -f')
+    $r.Calls | Where-Object { $_ -like 'dotnet test*' } | Should -BeNullOrEmpty
+  }
+}
