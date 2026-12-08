@@ -1208,27 +1208,24 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
-  public async Task ComputeStreamDigestsSettledAsync_WithoutProviderSupport_FoldsAgainstTheHostsCutoffAsync() {
+  public async Task ComputeStreamDigestsSettledAsync_WithoutProviderSupport_ReportsNoCutoffAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
-    var before = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(60);
 
     var settled = await coordinator.ComputeStreamDigestsSettledAsync(null, null, TimeSpan.FromMinutes(60));
 
-    await Assert.That(settled.SettledBefore).IsGreaterThanOrEqualTo(before)
-      .Because("the cutoff is the host's clock less the settle window, read at the fold");
+    await Assert.That(settled.SettledBefore.HasValue).IsFalse()
+      .Because("an engine that reads no cutoff reports none, and the asker compares as before");
     await Assert.That(settled.Digests).IsEquivalentTo(await coordinator.ComputeStreamDigestsAsync(null, null, TimeSpan.FromMinutes(60)));
   }
 
   [Test]
-  public async Task ComputeStreamDigestsForChunkSettledBeforeAsync_WithoutProviderSupport_FoldsTheChunkAsync() {
+  public async Task ComputeStreamDigestsForChunkSettledBeforeAsync_WithoutProviderSupport_IsUnsupportedAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
-    var past = await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(Guid.NewGuid(), [Guid.NewGuid()], DateTimeOffset.UtcNow.AddHours(-1));
-    var future = await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(Guid.NewGuid(), [Guid.NewGuid()], DateTimeOffset.UtcNow.AddHours(1));
+    var fold = await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(
+      Guid.NewGuid(), [Guid.NewGuid()], new DateTimeOffset(2026, 12, 8, 3, 3, 6, TimeSpan.Zero));
 
-    await Assert.That(past).IsEqualTo(await coordinator.ComputeStreamDigestsForChunkAsync(Guid.NewGuid(), [], null, null, TimeSpan.Zero))
-      .Because("an engine without the chunk fold answers as it always does");
-    await Assert.That(future).IsEqualTo(past).Because("a cutoff ahead of the host's clock settles everything, as a zero window does");
+    await Assert.That(fold).IsNull().Because("the asker falls back to its own settle window");
   }
 
   [Test]

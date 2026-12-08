@@ -995,13 +995,14 @@ public sealed partial class IntegrityManifestReceptor(
       // bounded fold; it is the memory-killer on large lanes.
       // #2946: the answer's settle cutoff, when it carries one: the origin left out what was created after it, by its clock at
       // the moment it folded, so measuring the settle window again now would count events the answer could not.
-      var chunk = message.SettledBefore is DateTimeOffset settledBefore
+      var atCutoff = message.SettledBefore is DateTimeOffset settledBefore
         ? await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(
             message.OriginServiceId, chunkStreams, settledBefore, cancellationToken).ConfigureAwait(false)
-        : await coordinator.ComputeStreamDigestsForChunkAsync(
-            message.OriginServiceId, chunkStreams, sinceSequence: null, untilSequence: null, settle,
-            cancellationToken).ConfigureAwait(false);
-      local = chunk
+        : null;
+      local = atCutoff
+        ?? await coordinator.ComputeStreamDigestsForChunkAsync(
+          message.OriginServiceId, chunkStreams, sinceSequence: null, untilSequence: null, settle,
+          cancellationToken).ConfigureAwait(false)
         ?? await coordinator.ComputeStreamDigestsAsync(message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     } else {
       // Table manifests keep table-to-table semantics (settle-skip rides UpdatedAt). Only the

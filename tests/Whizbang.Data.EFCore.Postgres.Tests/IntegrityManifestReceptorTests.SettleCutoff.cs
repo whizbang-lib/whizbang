@@ -23,18 +23,17 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public partial class IntegrityManifestReceptorTests {
   [Test]
   public async Task RequestReceptor_AWholeHistoryStreamRecompute_CarriesTheCutoffItFoldedAgainstAsync() {
-    var coordinator = new AuditCoordinator { OwnDigests = [_digest(TrackedGuid.New().Value, 11, 21, 2)] };
+    var cutoff = new DateTimeOffset(2026, 12, 8, 3, 0, 0, TimeSpan.Zero);
+    var coordinator = new AuditCoordinator { OwnDigests = [_digest(TrackedGuid.New().Value, 11, 21, 2)], SettledCutoff = cutoff };
     var transport = new CaptureTransport();
-    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { AuditSettleWindowMinutes = 60 });
-    var before = DateTimeOffset.UtcNow.AddMinutes(-60);
+    var sp = _provider(coordinator, transport);
 
     await new IntegrityManifestRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(),
       NullLogger<IntegrityManifestRequestReceptor>.Instance).HandleAsync(_recheckAsk(null, null) with { UseRecompute = true });
 
     var answer = transport.Published.ConvertAll(p => _answerOf(p.Envelope)).Single();
     await Assert.That(answer.Recomputed).IsTrue();
-    await Assert.That(answer.SettledBefore.HasValue).IsTrue().Because("the asker must leave out exactly what the origin left out");
-    await Assert.That(answer.SettledBefore!.Value).IsGreaterThanOrEqualTo(before).And.IsLessThanOrEqualTo(DateTimeOffset.UtcNow.AddMinutes(-60));
+    await Assert.That(answer.SettledBefore).IsEqualTo(cutoff).Because("the asker must leave out exactly what the origin left out");
   }
 
   [Test]
@@ -64,5 +63,16 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the answer's cutoff, not the settle window measured again now");
     await Assert.That(coordinator.ForChunkSettlesSeen.Count).IsEqualTo(1)
       .Because("an answer from an origin that predates the cutoff is folded with the settle window, as before");
+
+    coordinator.ForChunkCutoffUnsupported = true;
+    await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]) with {
+      Level = ManifestLevel.Streams,
+      ComputedThrough = null,
+      SinceSequence = null,
+      Recomputed = true,
+      SettledBefore = cutoff,
+    });
+    await Assert.That(coordinator.ForChunkSettlesSeen.Count).IsEqualTo(2)
+      .Because("an engine that cannot fold at the cutoff folds with its own settle window, as before");
   }
 }

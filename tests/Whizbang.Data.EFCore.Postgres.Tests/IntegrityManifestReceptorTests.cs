@@ -3640,10 +3640,21 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>The settle cutoff each whole-history chunk fold against an answer's cutoff was asked with, in order.</summary>
     public List<DateTimeOffset> ForChunkCutoffsSeen { get; } = [];
 
+    /// <summary>#2946: true to answer the fold at a cutoff as unsupported.</summary>
+    public bool ForChunkCutoffUnsupported { get; set; }
+
+    /// <summary>#2946: the cutoff the origin's whole-history fold reports; null reports none.</summary>
+    public DateTimeOffset? SettledCutoff { get; set; }
+
+    public async Task<SettledStreamDigests> ComputeStreamDigestsSettledAsync(
+      Guid? originServiceId, IReadOnlyList<string>? eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+      new(await ComputeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, cancellationToken), SettledCutoff);
+
     public Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
       Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) {
       ForChunkCutoffsSeen.Add(settledBefore);
-      return Task.FromResult<IReadOnlyList<StreamDigest>?>([.. ReceivedDigests.Where(d => streamIds.Contains(d.StreamId))]);
+      return Task.FromResult<IReadOnlyList<StreamDigest>?>(
+        ForChunkCutoffUnsupported ? null : [.. ReceivedDigests.Where(d => streamIds.Contains(d.StreamId))]);
     }
 
     public async Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkAsync(

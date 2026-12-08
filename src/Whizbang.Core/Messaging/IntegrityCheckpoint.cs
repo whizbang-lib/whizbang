@@ -265,9 +265,10 @@ public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? Be
 /// (<see cref="IntegrityManifest.SettledBefore"/>), so the asker's fold leaves out the same events.
 /// </summary>
 /// <param name="Digests">The per-stream digests.</param>
-/// <param name="SettledBefore">The cutoff, read from the folding store's clock at the moment of the fold.</param>
+/// <param name="SettledBefore">The cutoff, read from the folding store's clock at the moment of the fold; null from an
+/// engine that does not read one.</param>
 /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
-public sealed record SettledStreamDigests(IReadOnlyList<StreamDigest> Digests, DateTimeOffset SettledBefore);
+public sealed record SettledStreamDigests(IReadOnlyList<StreamDigest> Digests, DateTimeOffset? SettledBefore);
 
 /// <summary>
 /// #2943: one of an origin's own events in a digest bucket (tenant, type, stream): an event it wrote, whether stored or
