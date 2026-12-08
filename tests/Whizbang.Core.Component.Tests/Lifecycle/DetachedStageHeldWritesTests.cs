@@ -42,6 +42,22 @@ public class DetachedStageHeldWritesTests {
       .Because("the detached stage is not part of the unit of work open around the step that started it");
   }
 
+  [Test]
+  public async Task Tracking_ADetachedStageStartedInsideAHandlingsReads_RunsWithoutThemAsync(CancellationToken cancellationToken) {
+    var ran = new TaskCompletionSource<StreamReads?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    await using var provider = _provider(new ReadsRecordingInvoker(ran));
+    var coordinator = new LifecycleCoordinator(NullLogger<LifecycleCoordinator>.Instance);
+    Guid eventId = TrackedGuid.New();
+    var tracking = coordinator.BeginTracking(LifecycleTrackingPath.LocalDispatch, eventId, _envelope(eventId),
+      LifecycleStage.PostLifecycleDetached, MessageSource.Local);
+    using var reads = StreamReads.Begin();
+
+    await tracking.AdvanceToAsync(LifecycleStage.PostLifecycleDetached, provider, CancellationToken.None);
+
+    await Assert.That(await ran.Task.WaitAsync(cancellationToken)).IsNull()
+      .Because("the detached stage never joins the reads of the handling that started it");
+  }
+
   private static MessageEnvelope<HeldEvent> _envelope(Guid id) => new() {
     MessageId = MessageId.From(id),
     Payload = new HeldEvent(id),
@@ -56,6 +72,14 @@ public class DetachedStageHeldWritesTests {
     services.AddScoped(_ => invoker);
     services.AddScoped<IMessageContextAccessor, MessageContextAccessor>();
     return services.BuildServiceProvider();
+  }
+
+  /// <summary>The scoped invoker the detached stage resolves: records the reads the stage runs under.</summary>
+  private sealed class ReadsRecordingInvoker(TaskCompletionSource<StreamReads?> ran) : IReceptorInvoker {
+    public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
+      ran.TrySetResult(StreamReads.Current);
+      return ValueTask.CompletedTask;
+    }
   }
 
   /// <summary>The scoped invoker the detached stage resolves: records the collector the stage runs under.</summary>

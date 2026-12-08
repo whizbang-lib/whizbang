@@ -201,6 +201,18 @@ namespace Whizbang.Core.Tests.Dispatcher {
       await Assert.That(stored.ExpectedStreamVersion).IsNull();
     }
 
+    [Test]
+    public async Task DetachedStages_StartedInsideAHandlingsReads_RunWithoutThemAsync(CancellationToken cancellationToken) {
+      var stageRan = new TaskCompletionSource<StreamReads?>(TaskCreationOptions.RunContinuationsAsynchronously);
+      var harness = new Harness(detachedStage: new ReadsRecordingInvoker(stageRan));
+      using var reads = StreamReads.Begin();
+
+      await harness.Dispatcher.SendAsync(new StartImport("b1"));
+
+      await Assert.That(await stageRan.Task.WaitAsync(cancellationToken)).IsNull()
+        .Because("a detached stage never joins the reads of the handling that started it");
+    }
+
     // ========================================
     // Helpers
     // ========================================
@@ -313,6 +325,14 @@ namespace Whizbang.Core.Tests.Dispatcher {
     private sealed class RecordingInvoker(TaskCompletionSource<DispatchOutboxCollector?> ran) : IReceptorInvoker {
       public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
         ran.TrySetResult(DispatchOutboxCollector.Current);
+        return ValueTask.CompletedTask;
+      }
+    }
+
+    /// <summary>The scoped invoker a detached stage resolves: records the reads the stage runs under.</summary>
+    private sealed class ReadsRecordingInvoker(TaskCompletionSource<StreamReads?> ran) : IReceptorInvoker {
+      public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
+        ran.TrySetResult(StreamReads.Current);
         return ValueTask.CompletedTask;
       }
     }
