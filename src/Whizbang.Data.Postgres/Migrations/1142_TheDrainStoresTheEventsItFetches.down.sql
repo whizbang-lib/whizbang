@@ -4,11 +4,13 @@
 -- Down migration for 1142_TheDrainStoresTheEventsItFetches.sql (#2958): drops the drain's fetch and its store pass, and
 -- restores 1053's _emit_event_store_chain_for_inbox, which takes no stream list. A drain that fetches through
 -- fetch_inbox_batch_stored must not run against the reversed schema; the claim's own pass stores for every older drain.
--- Objects: _emit_event_store_chain_for_inbox, _wh_store_held_inbox_events, fetch_inbox_batch_stored
+-- Objects: _wh_emit_received_events, _emit_event_store_chain_for_inbox, _wh_store_held_inbox_events,
+--          fetch_inbox_batch_stored
 
 SELECT __SCHEMA__.drop_all_overloads('fetch_inbox_batch_stored');
 SELECT __SCHEMA__.drop_all_overloads('_wh_store_held_inbox_events');
 SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
+SELECT __SCHEMA__.drop_all_overloads('_wh_emit_received_events');
 
 -- ── _emit_event_store_chain_for_inbox: last word 992, copied whole; 1053: an applied event with neither position nor version counted ──
 -- <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>

@@ -439,8 +439,10 @@ public partial class WorkTablesAreLockedInOneOrderTests {
     // 310 (#1999) moved the maintenance tasks into wh_perform_maintenance; perform_maintenance() only calls it.
     await Assert.That(found.Keys).Contains("wh_perform_maintenance");
     await Assert.That(found.Keys).Contains("recompute_partition_numbers");
-    await Assert.That(found.Keys).Contains("deregister_instance");
-    await Assert.That(found.Keys).Contains("cleanup_stale_instances");
+    // 1140 (#2958): the reap and the deregistration release a holder's leases through the one release function, which
+    // takes every table they used to take themselves, in the same order.
+    await Assert.That(found.Keys).Contains("wh_release_holder_leases");
+    await Assert.That(found.Keys).Contains("_wh_rewrite_intake_owner");
     await Assert.That(found.Keys).Contains("renew_leases");
     await Assert.That(found.Keys).Contains("store_inbox_messages");
   }

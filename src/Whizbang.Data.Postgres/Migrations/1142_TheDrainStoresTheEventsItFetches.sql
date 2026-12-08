@@ -11,9 +11,10 @@
 --              each new perspective event's lease (202). The drain fetches only streams a claim has already leased and
 --              committed, ledger included, so a pass run when it fetches has both by construction.
 --
---              * _emit_event_store_chain_for_inbox: 1053's definition copied whole, with a defaulted p_stream_ids. NULL
---                stores every stream the instance holds, exactly as before, so the claim's call is unchanged; named,
---                only those streams.
+--              * _wh_emit_received_events: _emit_event_store_chain_for_inbox's definition (1053) copied whole under a
+--                new name, with p_stream_ids: NULL stores every stream the instance holds, as before; named, only those
+--                streams. _emit_event_store_chain_for_inbox keeps its signature and calls it with NULL, so the claim's
+--                call is unchanged and no function gains a second arity.
 --              * _wh_store_held_inbox_events(instance, streams, partition count): the drain's pass over its streams, with
 --                the lease the claim gave the rows. While the claim still stores too, a concurrent claim of the same
 --                instance can hold a row and wait for a stream lock this pass holds, so the pass runs in a
@@ -35,12 +36,14 @@
 -- Reversal: reversible (the down file restores 1053's definition and drops the two new functions)
 -- Dependencies: 1053 (_emit_event_store_chain_for_inbox), 740 (fetch_inbox_batch_with_derivation_scheme), 199 (the
 --               step-aside pattern)
--- Objects: _emit_event_store_chain_for_inbox, _wh_store_held_inbox_events, fetch_inbox_batch_stored
+-- Objects: _wh_emit_received_events, _emit_event_store_chain_for_inbox, _wh_store_held_inbox_events,
+--          fetch_inbox_batch_stored
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
--- ── _emit_event_store_chain_for_inbox: last word 1053, copied whole; 1142: the streams to store may be named ──
-SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
+-- ── _wh_emit_received_events: _emit_event_store_chain_for_inbox's last word (1053), copied whole under a new name;
+--    1142: the streams to store may be named ──
+SELECT __SCHEMA__.drop_all_overloads('_wh_emit_received_events');
 
 -- <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MixedOriginSlotSqlTests.cs:ANewCopyAfterACutCarriedItsKey_IsNotCountedAgain_AndLaterCutsOfItMoveNothingAsync</tests>
@@ -51,7 +54,7 @@ SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOriginVersionSqlTests.cs:APositionedVersionedEvent_ArrivingAfterUnpositionedUnversionedOnesWithHigherIds_DeclaresWhatTheReplayNeedsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOriginVersionSqlTests.cs:TheMarks_DeclareWhenTheReplayNeedsIt_WithVersionsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.cs:TheMarks_DeclareExactlyWhenTheReplayNeedsIt_AndAs898sWalkDoesAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._emit_event_store_chain_for_inbox(
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_emit_received_events(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
   p_now TIMESTAMPTZ,
@@ -1075,6 +1078,34 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+COMMENT ON FUNCTION __SCHEMA__._wh_emit_received_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, UUID[]) IS
+  '1142 (#2958): the store pass (the body of _emit_event_store_chain_for_inbox, 1053): copies the received events '
+  'p_instance_id holds, in receive order, into the event store and queues their perspective work; only p_stream_ids '
+  'when given. A new name, so _emit_event_store_chain_for_inbox keeps its one arity.';
+
+-- ---------------------------------------------------------------------------------------------
+-- _emit_event_store_chain_for_inbox: the claim's store pass, every held stream; its signature unchanged.
+-- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('_emit_event_store_chain_for_inbox');
+
+-- <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DrainStorePassCharacterizationSqlTests.cs:ClaimWork_InLegacyMode_StoresTheEventsItLeased_AndQueuesTheirPerspectiveWorkToTheClaimerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DrainStorePassCharacterizationSqlTests.cs:ClaimWork_InMapMode_StoresTheEventsItLeased_AndQueuesTheirPerspectiveWorkToTheOwnerAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._emit_event_store_chain_for_inbox(
+  p_instance_id UUID,
+  p_lease_expiry TIMESTAMPTZ,
+  p_now TIMESTAMPTZ,
+  p_partition_count INTEGER DEFAULT 10000
+) RETURNS INTEGER AS $$
+BEGIN
+  RETURN __SCHEMA__._wh_emit_received_events(p_instance_id, p_lease_expiry, p_now, p_partition_count, NULL);
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._emit_event_store_chain_for_inbox(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER) IS
+  'The claim''s store pass: every received event p_instance_id holds. 1142 (#2958): runs _wh_emit_received_events '
+  'over every held stream.';
+
 -- ---------------------------------------------------------------------------------------------
 -- _wh_store_held_inbox_events: the drain's store pass, stepping aside rather than waiting.
 -- ---------------------------------------------------------------------------------------------
@@ -1112,7 +1143,7 @@ BEGIN
   BEGIN
     -- Local to the subtransaction: its rollback restores the caller's value.
     PERFORM set_config('lock_timeout', '200ms', true);
-    RETURN __SCHEMA__._emit_event_store_chain_for_inbox(p_instance_id, v_lease_expiry, v_now, p_partition_count, p_stream_ids);
+    RETURN __SCHEMA__._wh_emit_received_events(p_instance_id, v_lease_expiry, v_now, p_partition_count, p_stream_ids);
   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
     -- A concurrent claim of this instance is storing the same streams; it, or the next fetch, stores them.
     RAISE NOTICE 'whizbang.inbox_store_stepped_aside=%', array_to_string(p_stream_ids, ',');
