@@ -55,15 +55,20 @@ public sealed record CollectiveReplayStart(string? TenantId, Guid? AfterEventId 
   /// <param name="localCommitSequence">Its local commit sequence; null while unstamped.</param>
   /// <returns>True when the replay folds it.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayReadsAfterStartTests.cs:AReplayStartingAfterNineOfTenCollectives_ReadsOnlyTheOneAfterItAsync</tests>
-  public bool Follows(Guid collectiveId, long? localCommitSequence) {
+  public bool Follows(Guid collectiveId, long? localCommitSequence) =>
+    _follows(new Collective(collectiveId, localCommitSequence));
+
+  private readonly record struct Collective(Guid EventId, long? LocalCommitSequence);
+
+  private bool _follows(Collective collective) {
     if (CollectivesThroughSequence is long through) {
-      return localCommitSequence is not long stamped || stamped > through;
+      return collective.LocalCommitSequence is not long stamped || stamped > through;
     }
     if (AfterEventId is not Guid after) {
       return true;
     }
-    return localCommitSequence is long sequence && AfterCommitSequence is long start
+    return collective.LocalCommitSequence is long sequence && AfterCommitSequence is long start
       ? sequence > start
-      : collectiveId.CompareTo(after) > 0;
+      : collective.EventId.CompareTo(after) > 0;
   }
 }
