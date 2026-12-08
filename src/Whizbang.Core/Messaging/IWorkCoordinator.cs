@@ -5421,6 +5421,14 @@ public record WorkBatch {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:FullOutboxAcquisition_ClaimsAgainWithoutSpacingAsync</tests>
   public bool OutboxAcquisitionFull { get; init; }
 
+  /// <summary>
+  /// How many inbox rows this claim's acquisition leased (#2958), as the store says it; null when it does not say (a
+  /// store, or a schema, that does not report it). A claim returns the streams it acquired and the streams it re-offers
+  /// in one set, so only this count says whether the claim took new rows at all.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#stealing</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerStealLogTests.cs</tests>
+  public int? InboxRowsAcquired { get; init; }
 
   /// <summary>
   /// True when the claim found the calling instance's registration row missing or stale. The claim
