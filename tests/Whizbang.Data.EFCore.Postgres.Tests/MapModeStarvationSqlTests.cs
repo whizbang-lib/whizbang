@@ -1,0 +1,166 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Globalization;
+using Npgsql;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests;
+
+/// <summary>
+/// In map mode only a partition's owner may take its unowned work, so a peer's backlog must never hide the claimer's own
+/// due rows from the claimer's acquisition (#2958, C7). The inbox acquisition reads each band through a window of its
+/// oldest unowned rows, whoever owns their partitions, and tests ownership after reading: a peer that stops acquiring
+/// (its working set at its byte budget, #1853) leaves a backlog of older unowned rows in its own partitions, and when that
+/// backlog is wider than the window the claimer's newer row never enters it. Nothing else takes the row: map mode never
+/// steals.
+/// </summary>
+/// <remarks>
+/// Instances <c>A</c> and <c>B</c> sort in that order, so in the map [A, B] even partitions are A's and odd ones B's. B's
+/// backlog is one row wider than the window a claim of <see cref="MAX_ROWS"/> rows reads (eight times its rows).
+/// </remarks>
+/// <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/740_ARetryKeepsTheIdsItsFirstRunDerived.sql</code-under-test>
+[Category("Shard5")]
+public class MapModeStarvationSqlTests : EFCoreTestBase {
+  private const string SUPPORTS_MAP = """{"partition_ownership_level":1}""";
+  private const int MAX_ROWS = 10;
+  private const int WINDOW = MAX_ROWS * 8;
+  private const int A_PARTITION = 2;
+  private const int B_PARTITION = 1;
+  private static readonly Guid _a = new("00000000-0000-0000-0000-00000000000a");
+  private static readonly Guid _b = new("00000000-0000-0000-0000-00000000000b");
+
+  [Test]
+  public async Task APeerBacklogOlderThanTheWindow_DoesNotHideTheClaimersDueRowAsync() {
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    await _inboxCommandsAsync(conn, B_PARTITION, WINDOW + 1, "INTERVAL '10 minutes'");
+    var mine = (Guid)TrackedGuid.New();
+    await _inboxCommandsAsync(conn, A_PARTITION, 1, "INTERVAL '1 minute'", mine);
+
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderAsync(conn, mine)).IsEqualTo(_a)
+      .Because($"A owns partition {A_PARTITION} and its row is due; B's {WINDOW + 1} older unowned rows are in B's partitions, "
+        + "and only B may take them, so they must not fill the window A's acquisition reads");
+  }
+
+  [Test]
+  public async Task APeerBacklogInsideTheWindow_LeavesTheClaimersDueRowToItAsync() {
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    await _inboxCommandsAsync(conn, B_PARTITION, WINDOW - 1, "INTERVAL '10 minutes'");
+    var mine = (Guid)TrackedGuid.New();
+    await _inboxCommandsAsync(conn, A_PARTITION, 1, "INTERVAL '1 minute'", mine);
+
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderAsync(conn, mine)).IsEqualTo(_a)
+      .Because("with the peer's backlog narrower than the window, A's row is inside it and A takes it");
+    await Assert.That(await _heldByAsync(conn, _a)).IsEqualTo(1L).Because("A takes nothing in B's partitions");
+  }
+
+  private async Task<NpgsqlConnection> _openAsync() {
+    var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    return connection;
+  }
+
+  /// <summary>Registers A and B live and supporting ownership by map, elects A, publishes [A], turns the switch on.</summary>
+  private static async Task<long> _mapModeAsync(NpgsqlConnection conn) {
+    await _heartbeatAsync(conn, _a);
+    await _heartbeatAsync(conn, _b);
+    var epoch = Convert.ToInt64(await _scalarAsync<object>(conn,
+      "SELECT epoch FROM wh_vote_role(@role, @a, INTERVAL '30 seconds', INTERVAL '5 seconds', NULL, ARRAY[1, 0], NULL) v WHERE v.outcome = 'granted'",
+      ("role", PartitionAssignerOptions.ROLE), ("a", _a)), CultureInfo.InvariantCulture);
+    await _publishAsync(conn, epoch, [_a]);
+    var answer = await _scalarAsync<string>(conn, "SELECT wh_open_partition_ownership_by_map(@role, @a, @epoch)",
+      ("role", PartitionAssignerOptions.ROLE), ("a", _a), ("epoch", epoch));
+    if (answer != "opened") {
+      throw new InvalidOperationException($"precondition: the switch did not turn on ({answer})");
+    }
+    return epoch;
+  }
+
+  private static Task _heartbeatAsync(NpgsqlConnection conn, Guid instance) =>
+    _execAsync(conn, "SELECT record_heartbeat(@inst, 'test', 'test-host', 1, @metadata::jsonb, NULL, NULL, NULL, 'pooled')",
+      ("inst", instance), ("metadata", SUPPORTS_MAP));
+
+  /// <summary>Publishes the map and completes every handover it started, as the protocol's flip writes it.</summary>
+  private static async Task _publishAsync(NpgsqlConnection conn, long epoch, Guid[] members) {
+    await using (var cmd = conn.CreateCommand()) {
+      cmd.CommandText = "SELECT wh_publish_partition_assignment(@role, @a, @epoch, @members, INTERVAL '90 seconds')";
+      cmd.Parameters.AddWithValue("role", PartitionAssignerOptions.ROLE);
+      cmd.Parameters.AddWithValue("a", _a);
+      cmd.Parameters.AddWithValue(nameof(epoch), epoch);
+      cmd.Parameters.Add(new NpgsqlParameter(nameof(members), NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = members });
+      await cmd.ExecuteNonQueryAsync();
+    }
+    await _execAsync(conn, """
+      UPDATE wh_partition_ownership
+      SET owner_instance_id = next_owner_instance_id, epoch = epoch + 1, state = 'active',
+          next_owner_instance_id = NULL, handover_deadline = NULL
+      WHERE state = 'handing_over'
+      """);
+  }
+
+  /// <summary>
+  /// <paramref name="count"/> pending, unowned standard commands, one stream each, in the partition, received
+  /// <paramref name="age"/> ago (oldest first by a microsecond each); the first one's message id is <paramref name="firstId"/>
+  /// when given.
+  /// </summary>
+  private static Task _inboxCommandsAsync(NpgsqlConnection conn, int partition, int count, string age, Guid? firstId = null) =>
+    _execAsync(conn, $$"""
+      WITH m AS (
+        INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
+        SELECT CASE WHEN g = 1 AND @first::uuid IS NOT NULL THEN @first::uuid ELSE gen_random_uuid() END,
+               'TestHandler', 'TestCommand', '{}', '{}', NOW() - {{age}} + g * INTERVAL '1 microsecond', gen_random_uuid(),
+               FALSE, 150
+        FROM generate_series(1, @count) g
+        RETURNING message_id, stream_id, received_at
+      )
+      INSERT INTO wh_inbox_state
+        (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number, instance_id, lease_expiry)
+      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 0, @partition, NULL, NULL
+      FROM m
+      """, ("partition", partition), ("count", count), ("first", (object?)firstId ?? DBNull.Value));
+
+  private static Task _claimAsync(NpgsqlConnection conn, Guid instance) =>
+    _execAsync(conn, """
+      SELECT count(*) FROM claim_work(
+        p_instance_id => @inst, p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1,
+        p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => @rows)
+      """, ("inst", instance), ("rows", MAX_ROWS));
+
+  private static async Task<Guid?> _holderAsync(NpgsqlConnection conn, Guid messageId) =>
+    await _scalarAsync<object>(conn, "SELECT instance_id FROM wh_inbox_state WHERE message_id = @id", ("id", messageId)) is Guid holder
+      ? holder : null;
+
+  private static Task<long> _heldByAsync(NpgsqlConnection conn, Guid instance) =>
+    _scalarAsync<long>(conn, "SELECT count(*) FROM wh_inbox_state WHERE instance_id = @inst", ("inst", instance));
+
+  private static async Task<T> _scalarAsync<T>(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    return (T)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task _execAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    await cmd.ExecuteNonQueryAsync();
+  }
+}
