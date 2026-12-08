@@ -1734,7 +1734,8 @@ public partial class DapperWorkCoordinator(
           "c.source AS Source, c.work_id AS WorkId, c.work_stream_id AS StreamId",
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
-          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme)",
+          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
+          + "p_drain_stores => @DrainStores)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1760,6 +1761,8 @@ public partial class DapperWorkCoordinator(
           request.AcquireInbox,
           // 740 (#2633): this build's derivation scheme, stamped on an inbox row's first claim.
           DerivationScheme = Whizbang.Data.Postgres.InboxDerivationSchemeSql.CurrentScheme,
+          // 1120 (#2958, D5): whether the caller's drain stores what it fetches; the claim then runs no store pass.
+          request.DrainStores,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {
