@@ -209,4 +209,17 @@ public class PartitionAssignerTests {
 
     await Assert.That(options.Validate).Throws<InvalidOperationException>();
   }
+
+  [Test]
+  public async Task HandoverBackstop_DefaultsToOneMinuteAsync() {
+    await Assert.That(new PartitionAssignerOptions().HandoverBackstop).IsEqualTo(TimeSpan.FromMinutes(1))
+      .Because("#2925: an idle instance asks for its handovers at most about once a minute; a publish wakes it at once");
+  }
+
+  [Test]
+  public async Task Validate_ANonPositiveHandoverBackstop_IsRefusedAsync() {
+    var options = new PartitionAssignerOptions { HandoverBackstop = TimeSpan.Zero };
+
+    await Assert.That(options.Validate).Throws<InvalidOperationException>();
+  }
 }

@@ -48,15 +48,14 @@ internal static class EphemeralDestructionSql {
   internal static async Task<IReadOnlyList<EphemeralDestructionTarget>> CollectAboutToReapAsync(
       DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText =
+      // #2916: one keyset batch of ephemeral pointers at or above the scan floor (597, #2574), from this scan's cursor.
+      EphemeralReapScanBatchSql.With(prefix, EphemeralReapScanBatchSql.DESTRUCTION) +
       "SELECT es.event_id, es.stream_id, es.event_type " +
-      $"FROM {prefix}wh_event_body eb " +
-      $"JOIN {prefix}wh_event_store es ON es.event_id = eb.event_id " +
+      "FROM batch es " +
+      $"JOIN {prefix}wh_event_body eb ON eb.event_id = es.event_id " +
       $"LEFT JOIN {prefix}wh_ephemeral_type_grace g ON g.event_type = es.event_type " +
-      "WHERE (es.flags & 8) = 8 " +
-      // 597 (#2574): from the oldest ephemeral event that still has a body; no body lies below it for the reap to delete.
-      $"AND {EphemeralReapScanFloorSql.AtOrAboveFloor(prefix)} " +
       // E2-3: skip bodies a hook already held (Cancel/Defer); they are not re-offered until the hold lapses.
-      $"AND NOT EXISTS (SELECT 1 FROM {prefix}{HOLD_TABLE} h WHERE h.event_id = eb.event_id AND h.hold_until > NOW()) " +
+      $"WHERE NOT EXISTS (SELECT 1 FROM {prefix}{HOLD_TABLE} h WHERE h.event_id = eb.event_id AND h.hold_until > NOW()) " +
       "AND es.created_at < NOW() - (COALESCE(g.grace_seconds, " +
       $"    (SELECT setting_value::int FROM {prefix}wh_settings WHERE setting_key = 'ephemeral_rewind_grace_seconds'), 300) " +
       "  * INTERVAL '1 second') " +

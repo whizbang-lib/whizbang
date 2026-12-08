@@ -20,14 +20,14 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <docs>contributors/data-engines/writing-migrations#declaring-how-a-migration-is-reversed</docs>
 [Category("Unit")]
 public partial class MigrationReversalDeclarationGuardTests {
-  [GeneratedRegex(@"^(\d{3})_.+\.sql$")]
+  [GeneratedRegex(@"^(\d{3,})_.+\.sql$")]
   private static partial Regex _numbered();
 
   private static string _migrationsDirectory() => Path.GetFullPath(Path.Combine(
     AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Whizbang.Data.Postgres", "Migrations"));
 
   private static IEnumerable<string> _files(string pattern) =>
-    Directory.GetFiles(_migrationsDirectory(), pattern).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal);
+    Directory.GetFiles(_migrationsDirectory(), pattern).Select(f => Path.GetFileName(f)).Order(MigrationFileOrder.Instance);
 
   private static IEnumerable<string> _forward() => _files("*.sql").Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal));
 

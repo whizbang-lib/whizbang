@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Data;
-using Npgsql;
 using Whizbang.Core.Data;
 
 namespace Whizbang.Data.Dapper.Postgres;
@@ -25,12 +24,11 @@ public class PostgresConnectionFactory : IDbConnectionFactory {
   }
 
   /// <summary>
-  /// Creates and opens a new PostgreSQL database connection asynchronously.
+  /// Creates and opens a new PostgreSQL database connection asynchronously; in a maintenance-lane scope's flow, a clone
+  /// of the lane slot's connection (#2940), so maintenance work that opens through the factory stays on the lane.
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ChurnTableAutovacuumSqlTests.cs:ChurnTable_HasAggressiveAutovacuumSettingsAsync</tests>
-  public async Task<IDbConnection> CreateConnectionAsync(CancellationToken cancellationToken = default) {
-    var connection = new NpgsqlConnection(_connectionString);
-    await connection.OpenAsync(cancellationToken);
-    return connection;
-  }
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:InALaneScope_TheConnectionFactory_OpensOnTheLaneAsync</tests>
+  public async Task<IDbConnection> CreateConnectionAsync(CancellationToken cancellationToken = default) =>
+    await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
 }

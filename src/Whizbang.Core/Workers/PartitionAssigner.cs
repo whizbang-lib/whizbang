@@ -70,10 +70,26 @@ public sealed class PartitionAssignerOptions {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionAssignerRegistrationTests.cs:AddWhizbangPostgresNotifications_BindsEveryAssignerKeyFromConfigurationAsync</tests>
   public TimeSpan HandoverDeadline { get; set; } = TimeSpan.FromSeconds(30);
 
+  /// <summary>
+  /// How long an idle instance goes between asking which of its partitions are handing over, when nothing wakes it
+  /// (#2925). Each instance asks at once when the assigner publishes an assignment, which is the only thing that marks a
+  /// partition as handing over, so this is only the backstop for a publish it missed; each wait is jittered up to a
+  /// quarter longer. While a handover is in progress, or with no signal bus, an instance asks every second regardless.
+  /// Default 60 seconds; must be positive. Bound from <c>Whizbang:Database:PartitionAssigner:HandoverBackstop</c>.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
+  /// <tests>tests/Whizbang.Partitioning.Tests/PartitionAssignerTests.cs:HandoverBackstop_DefaultsToOneMinuteAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PartitionHandoverWorkerLoopTests.cs:AnIdleInstance_AsksForItsHandoversAtMostOncePerBackstopInterval_AndThenOnTheBackstopAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionAssignerRegistrationTests.cs:AddWhizbangPostgresNotifications_BindsEveryAssignerKeyFromConfigurationAsync</tests>
+  public TimeSpan HandoverBackstop { get; set; } = TimeSpan.FromSeconds(60);
+
   /// <summary>Throws when the options cannot work together.</summary>
   /// <exception cref="InvalidOperationException">The backstop is not positive, the lease is too short, the settle
-  /// window is negative, or the handover deadline is not positive.</exception>
+  /// window is negative, or the handover deadline or the handover backstop is not positive.</exception>
   public void Validate() {
+    if (HandoverBackstop <= TimeSpan.Zero) {
+      throw new InvalidOperationException("PartitionAssigner.HandoverBackstop must be positive.");
+    }
     if (HandoverDeadline <= TimeSpan.Zero) {
       throw new InvalidOperationException("PartitionAssigner.HandoverDeadline must be positive.");
     }

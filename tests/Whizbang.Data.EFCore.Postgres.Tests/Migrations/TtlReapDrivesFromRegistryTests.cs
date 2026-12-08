@@ -44,9 +44,7 @@ public class TtlReapDrivesFromRegistryTests {
     var sql = new Whizbang.Data.Postgres.PostgresMigrationProvider(
         typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly, "__SCHEMA__")
       .GetMigrations()
-      .Where(m => m.Sql.Contains(MAINTENANCE_FUNCTION, StringComparison.Ordinal))
-      .OrderBy(m => m.Name, StringComparer.Ordinal)
-      .Last().Sql;
+      .Last(m => m.Sql.Contains(MAINTENANCE_FUNCTION, StringComparison.Ordinal)).Sql;
 
     var start = sql.IndexOf(MAINTENANCE_FUNCTION, StringComparison.Ordinal);
     var end = sql.IndexOf("$$ LANGUAGE plpgsql", start, StringComparison.Ordinal);
@@ -87,8 +85,8 @@ public class TtlReapDrivesFromRegistryTests {
       .GetMigrations();
 
     foreach (var fn in new[] { "reap_enrolled_perspective_rows", "reap_perspective_row_caps" }) {
-      var sql = all.Where(m => m.Sql.Contains($"FUNCTION __SCHEMA__.{fn}", StringComparison.Ordinal))
-        .OrderBy(m => m.Name, StringComparer.Ordinal).Last().Sql;
+      // The provider's list is in run order (by number, then name), so the last match is the definition that runs.
+      var sql = all.Last(m => m.Sql.Contains($"FUNCTION __SCHEMA__.{fn}", StringComparison.Ordinal)).Sql;
       var at = sql.IndexOf($"FUNCTION __SCHEMA__.{fn}", StringComparison.Ordinal);
       var slice = sql[at..Math.Min(at + 2500, sql.Length)];
       await Assert.That(slice).Contains("wh_perspective_registry")

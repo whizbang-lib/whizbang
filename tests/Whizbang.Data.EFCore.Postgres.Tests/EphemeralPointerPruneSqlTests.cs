@@ -445,6 +445,58 @@ public class EphemeralPointerPruneSqlTests : EFCoreTestBase {
     await Assert.That(debug).IsNull();
   }
 
+  [Test]
+  public async Task Pending_ReadsAtMostTheCapPlusOnePointers_AndSaysAtLeastWhatItFoundAsync() {
+    // #2912: the count read every pointer past the horizon until it found cap + 1 that qualified, with a MAX(version)
+    // probe each: 87,037 entries read to report 10,001. It now reads at most cap + 1 pointers, in the index's order,
+    // and reports what those held as a lower bound.
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    for (var i = 0; i < 3; i++) {
+      // The oldest pointers are each the only event of their stream, so the prune keeps them all.
+      var only = await _ancientStreamAsync(connection, Guid.NewGuid(), 1);
+      await _agePointerAsync(connection, only[0], 300);
+    }
+    await _ancientStreamAsync(connection, Guid.NewGuid(), 3);
+    await _enableDeepMaintenanceAsync(connection, true);
+
+    var (pending, capped) = (await _pendingRowAsync(connection, cap: 2))!.Value;
+    var (all, allCapped) = (await _pendingRowAsync(connection, cap: 100))!.Value;
+
+    await Assert.That(pending).IsEqualTo(0L).Because("the three pointers read are kept; the two that qualify lie past them");
+    await Assert.That(capped).IsTrue().Because("the read stopped at cap + 1 pointers, so the count is a lower bound");
+    await Assert.That(all).IsEqualTo(2L);
+    await Assert.That(allCapped).IsFalse();
+  }
+
+  [Test]
+  public async Task Pending_IsReadOnlyWhileThePruneIsDueAsync() {
+    // #2912: a prune that is not due removes nothing now, and the count is not worth its read until it is; a prune that
+    // took a full batch leaves itself due, so a backlog is still counted.
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    await _ancientStreamAsync(connection, Guid.NewGuid(), 3);
+    await _enableDeepMaintenanceAsync(connection, true);
+
+    await _execAsync(connection,
+      "UPDATE wh_settings SET setting_value = NOW()::TEXT WHERE setting_key = 'ephemeral_pointer_prune_last_run'");
+    var notDue = await _pendingRowAsync(connection, cap: 100);
+    await _execAsync(connection,
+      "UPDATE wh_settings SET setting_value = (NOW() - INTERVAL '400 days')::TEXT WHERE setting_key = 'ephemeral_pointer_prune_last_run'");
+    var due = await _pendingRowAsync(connection, cap: 100);
+
+    await Assert.That(notDue).IsNull().Because("a prune that ran within its interval is not behind");
+    await Assert.That(due).IsEqualTo((2L, false));
+  }
+
+  private static async Task<(long Pending, bool Capped)?> _pendingRowAsync(NpgsqlConnection connection, int cap) {
+    await using var cmd = connection.CreateCommand();
+    cmd.CommandText = "SELECT pending, capped FROM wh_pending_reclamation(@cap) WHERE task_name = 'prune_ancient_ephemeral_pointers'";
+    cmd.Parameters.AddWithValue(nameof(cap), cap);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    return await reader.ReadAsync() ? (reader.GetInt64(0), reader.GetBoolean(1)) : null;
+  }
+
   private static async Task<long?> _pendingAsync(NpgsqlConnection connection) {
     await using var cmd = connection.CreateCommand();
     cmd.CommandText = "SELECT pending FROM wh_pending_reclamation(100) WHERE task_name = 'prune_ancient_ephemeral_pointers'";

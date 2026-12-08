@@ -426,10 +426,14 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
       string[]? ownedDomains = null,
       FakeTimeProvider? clock = null,
       IntegritySweepScheduleState? scheduleState = null,
-      Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler? rebuilds = null) {
+      Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler? rebuilds = null,
+      IHeavyWorkAdmission? admission = null) {
     var services = new ServiceCollection();
     if (rebuilds is not null) {
       services.AddSingleton(rebuilds);
+    }
+    if (admission is not null) {
+      services.AddSingleton(admission);
     }
     services.AddSingleton<TimeProvider>(clock ?? new FakeTimeProvider(_auditNow));
     if (scheduleState is not null) {
@@ -584,9 +588,13 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
       return Task.FromResult(EpochResult);
     }
 
+    public int GapWalks { get; private set; }
+
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
-      TimeSpan settleWindow, int maxGaps, CancellationToken cancellationToken = default) =>
-      Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([.. Gaps.Take(maxGaps)]);
+      TimeSpan settleWindow, int maxGaps, CancellationToken cancellationToken = default) {
+      GapWalks++;
+      return Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([.. Gaps.Take(maxGaps)]);
+    }
 
     public Task<DigestVerificationResult> VerifyDigestTableSliceAsync(
       FullHistoryCompareRequest request, CancellationToken cancellationToken = default) {

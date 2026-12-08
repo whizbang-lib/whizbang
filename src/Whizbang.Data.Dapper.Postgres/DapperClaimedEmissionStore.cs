@@ -104,9 +104,8 @@ public sealed class DapperClaimedEmissionStore(string connectionString) : IClaim
 
   /// <summary>An open connection and the claim table qualified with the schema it resolves to.</summary>
   private async Task<Lease> _openAsync(CancellationToken cancellationToken) {
-    var connection = new NpgsqlConnection(_connectionString);
+    var connection = await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
     try {
-      await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
       var schema = await DapperCoordinatorSchema.ResolveAsync(_connectionString, connection, cancellationToken).ConfigureAwait(false);
       return new Lease(connection, $"{PgIdentifier.Quote(schema)}.wh_unique_emission_claims");
     } catch {

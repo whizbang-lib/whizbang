@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Whizbang.Core;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Notifications.AppSignals;
 using Whizbang.Core.Observability;
@@ -129,7 +130,7 @@ public sealed partial class PostgresSignalTransport(
       return;
     }
 
-    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback, ConnectionRole.Signal).WithAppliedSearchPath();
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
@@ -372,7 +373,7 @@ public sealed partial class PostgresSignalTransport(
   }
 
   private async Task<bool> _publishNowAsync(string channel, string payload, CancellationToken cancellationToken) {
-    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback, ConnectionRole.Signal).WithAppliedSearchPath();
     var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       LogTopicPublishSkippedNoConnection(_logger, channel);

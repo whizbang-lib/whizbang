@@ -280,7 +280,7 @@ public class NormalizedMigrationHashTests {
     var applied = await _appliedAsync();
     await Assert.That(applied).Contains(CHANGED).Because("a file whose content really changed is applied");
     await Assert.That((await _rowAsync(CHANGED)).Status).IsEqualTo((short)2);
-    await Assert.That(applied.All(name => string.CompareOrdinal(name, CHANGED) >= 0)).IsTrue()
+    await Assert.That(applied.All(name => Whizbang.Data.Postgres.MigrationFileOrder.Instance.Compare(name, CHANGED) >= 0)).IsTrue()
       .Because("only the changed file and the later files redefining its objects run; every earlier file is recognized");
     await Assert.That(applied).DoesNotContain("087_StreamDigests");
   }

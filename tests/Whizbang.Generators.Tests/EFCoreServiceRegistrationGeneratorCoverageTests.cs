@@ -560,7 +560,13 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     var registrationText = registration!.SourceText.ToString();
     await Assert.That(registrationText).Contains("connectionStringNameOverride ?? \"db\"");
     await Assert.That(registrationText).Contains("ResolveConnectionStringName(config, \"db\",");
-    await Assert.That(registrationText).Contains("GetConnectionString(initConnectionStringKey + \"-init\")");
+    // #2917: both connections resolve through the one resolver, as the pooled and the schema-initialization roles.
+    await Assert.That(registrationText).Contains("SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger)");
+    await Assert.That(registrationText).Contains("WhizbangConnectionStrings.Resolve(");
+    await Assert.That(registrationText).Contains("ConnectionRole.Pooled, resolvedConnectionStringKey");
+    await Assert.That(turnkey!.SourceText.ToString()).Contains("ConnectionRole.Pooled, resolvedConnectionStringKey");
+    await Assert.That(registrationText).DoesNotContain("GetConnectionString(")
+      .Because("no generated connection reads configuration around the resolver");
     await Assert.That(registrationText).DoesNotContain("?? \"orderservice-db\"")
       .Because("the derived name is only a fallback, never the default");
   }

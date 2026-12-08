@@ -85,6 +85,8 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.Postgres/CoordinatorCatalogSql.cs"] = (1, Use.InProcess, "bookkeeping: whether a body exists"),
     ["src/Whizbang.Data.Postgres/EphemeralDestructionSql.cs"] = (2, Use.InProcess, "deletes reaped ephemeral bodies"),
     ["src/Whizbang.Data.Postgres/Observability/PostgresTableStatisticsProvider.cs"] = (1, Use.InProcess, "table sizes"),
+    ["src/Whizbang.Data.Postgres/Observability/EventTypeSampleShares.cs"] = (1, Use.InProcess,
+      "the catalog's row estimate, to size the event-type sample (#2912)"),
     ["src/Whizbang.Data.Postgres/OperationalTableRegistry.cs"] = (2, Use.InProcess, "names the two tables' roles"),
     ["src/Whizbang.Data.Postgres/OrphanedLifecycleEventsSql.cs"] = (1, Use.InProcess, "reads metadata to reconcile lifecycle events"),
     ["src/Whizbang.Data.Postgres/PostgresFanoutChildRefiler.cs"] = (1, Use.InProcess,
@@ -194,7 +196,7 @@ public partial class PackedVectorExportInventoryTests {
   private static IEnumerable<(string Name, string Sql)> _migrations() =>
     Directory.EnumerateFiles(Path.Combine(_repositoryRoot(), "src", "Whizbang.Data.Postgres", "Migrations"), "*.sql")
       .Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal))
-      .Order(StringComparer.Ordinal)
+      .Order(MigrationFileOrder.Instance)
       .Select(f => (Path.GetFileName(f), File.ReadAllText(f)));
 
   /// <summary>The repository root, found by walking up to the directory holding <c>src</c> and <c>tests</c>.</summary>

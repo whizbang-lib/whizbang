@@ -1,0 +1,2 @@
+claim_orphaned_inbox (as claim_work runs it)|SELECT count(*) FROM claim_orphaned_inbox('00000000-0000-7000-8000-000000000001'::uuid, 0, 1, now() + interval '5 minutes', now(), 10000, now() - interval '1 minute', 100)|SET plan_cache_mode = force_custom_plan
+claim_work (empty)|SELECT count(*) FROM claim_work('00000000-0000-7000-8000-000000000001'::uuid, 'memory-svc', 'memory-host', 1, 50, 10000, 300)|

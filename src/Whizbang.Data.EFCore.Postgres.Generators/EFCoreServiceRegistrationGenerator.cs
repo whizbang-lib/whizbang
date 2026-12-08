@@ -2436,10 +2436,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("      var resolvedConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(");
       sb.AppendLine("          config, connectionStringKey, legacyConnectionStringKey,");
       sb.AppendLine("          sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger(\"Whizbang.ConnectionStrings\"));");
-      sb.AppendLine("      // A key present with a blank value is no connection string (#1660).");
-      sb.AppendLine("      var connectionString = config.GetConnectionString(resolvedConnectionStringKey) is { } configured && !string.IsNullOrWhiteSpace(configured)");
-      sb.AppendLine("          ? configured");
-      sb.AppendLine("          : throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
+      sb.AppendLine("      // #2917: the pooled role of the one resolver; a key present with a blank value is no connection string (#1660).");
+      sb.AppendLine("      var connectionString = global::Whizbang.Core.Configuration.WhizbangConnectionStrings.Resolve(config, new global::Whizbang.Core.Configuration.ConnectionStringRequest(");
+      sb.AppendLine("          global::Whizbang.Core.Configuration.ConnectionRole.Pooled, resolvedConnectionStringKey)).ConnectionString");
+      sb.AppendLine("          ?? throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
       sb.AppendLine();
       sb.AppendLine("      // Apply connection pool settings from configuration (ConnectionPool section)");
       sb.AppendLine("      var connStringBuilder = new NpgsqlConnectionStringBuilder(connectionString);");
@@ -2578,10 +2578,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("        var resolvedConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(");
     sb.AppendLine("            config, connectionStringKey, legacyConnectionStringKey,");
     sb.AppendLine("            sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger(\"Whizbang.ConnectionStrings\"));");
-    sb.AppendLine("        // A key present with a blank value is no connection string (#1660).");
-    sb.AppendLine("        var connectionString = config.GetConnectionString(resolvedConnectionStringKey) is { } configured && !string.IsNullOrWhiteSpace(configured)");
-    sb.AppendLine("            ? configured");
-    sb.AppendLine("            : throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
+    sb.AppendLine("        // #2917: the pooled role of the one resolver; a key present with a blank value is no connection string (#1660).");
+    sb.AppendLine("        var connectionString = global::Whizbang.Core.Configuration.WhizbangConnectionStrings.Resolve(config, new global::Whizbang.Core.Configuration.ConnectionStringRequest(");
+    sb.AppendLine("            global::Whizbang.Core.Configuration.ConnectionRole.Pooled, resolvedConnectionStringKey)).ConnectionString");
+    sb.AppendLine("            ?? throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
     sb.AppendLine();
     sb.AppendLine("        // Apply connection pool settings from configuration (ConnectionPool section)");
     sb.AppendLine("        var connStringBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);");
@@ -2653,8 +2653,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("      // Convention: try \"{Name}-init\" connection string first (direct Postgres, bypasses PgBouncer)");
     sb.AppendLine("      var config = scope.ServiceProvider.GetService<Microsoft.Extensions.Configuration.IConfiguration>();");
     sb.AppendLine($"      var initConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(config, \"{defaultConnectionStringKey}\", {_legacyLiteral(dbContext)}, logger);");
-    sb.AppendLine("      // A blank -init key is no -init connection: SchemaInitConnection reads it as none (#1660).");
-    sb.AppendLine("      var initConnStr = new global::Whizbang.Data.EFCore.Postgres.SchemaInitConnection(config?.GetConnectionString(initConnectionStringKey + \"-init\")).ConnectionString;");
+    sb.AppendLine("      // #2917: the schema-initialization role of the one resolver; only its own -init key (never blank, #1660) is a connection of its own.");
+    sb.AppendLine("      var initConnStr = global::Whizbang.Data.EFCore.Postgres.SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger).ConnectionString;");
     sb.AppendLine("      // Schema initialization's own timeout key (Whizbang:Postgres:<name>-init:CommandTimeoutSeconds), with or without an -init string.");
     sb.AppendLine("      var initCommandTimeoutSeconds = global::Whizbang.Data.Postgres.PostgresCommandTimeouts.Configured(config, initConnectionStringKey + \"-init\");");
     sb.AppendLine();
@@ -2949,7 +2949,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     foreach (var resourceName in assembly.GetManifestResourceNames()
         .Where(name => name.StartsWith(resourcePrefix, StringComparison.Ordinal)
                     && name.EndsWith(".sql", StringComparison.Ordinal))
-        .OrderBy(name => name, StringComparer.Ordinal)) {
+        .OrderBy(name => name[resourcePrefix.Length..], MigrationResourceOrder.Instance)) {
       // Non-null by contract: the name came from GetManifestResourceNames on this same assembly,
       // so a guard here would be a branch no input can reach.
       using var stream = assembly.GetManifestResourceStream(resourceName)!;
@@ -2998,7 +2998,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     // Get all embedded SQL migration files
     var migrationResources = assembly.GetManifestResourceNames()
         .Where(name => name.StartsWith(resourcePrefix, StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.Ordinal))
-        .OrderBy(name => name, StringComparer.Ordinal)
+        .OrderBy(name => name[resourcePrefix.Length..], MigrationResourceOrder.Instance)
         .ToArray();
 
     // DIAGNOSTIC: Report what we found (informational level)

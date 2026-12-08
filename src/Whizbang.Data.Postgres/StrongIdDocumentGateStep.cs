@@ -58,7 +58,7 @@ public sealed partial class StrongIdDocumentGateStep : IMaintenanceStep {
   /// <returns>The gate's answer.</returns>
   public async Task<StrongIdDocumentGateAnswer> CheckAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     var answer = await StrongIdDocumentGate.CheckAsync(connection, database.Schema, _logger, cancellationToken).ConfigureAwait(false);
     LogStatus(_logger, database.Schema ?? "public", answer.Status);

@@ -27,11 +27,12 @@ public sealed class PgScheduleDuePollSource(
   IServiceInstanceProvider instanceProvider,
   ILogger<PgScheduleDuePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotifySignalingGate? signalingGate = null
+  INotifySignalingGate? signalingGate = null,
+  IProbeDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<ScheduleDueSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
-  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate) {
+  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
   protected override string DetectSql { get; } = @"
     SELECT EXISTS (

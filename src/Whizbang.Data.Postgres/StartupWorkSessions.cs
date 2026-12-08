@@ -43,7 +43,10 @@ public static class StartupWorkSessions {
     return new StartupWorkSession(
       connectionFactory is null ? null : new PgStartupWorkLedger(connectionFactory, schema), id, options, passApplied,
       services?.GetService<IStartupStageReporter>(), services?.GetService<TimeProvider>() ?? TimeProvider.System,
-      services?.GetService<ILogger<StartupWorkSession>>() ?? logger);
+      services?.GetService<ILogger<StartupWorkSession>>() ?? logger) {
+      // #2915: a transient ledger failure reports to, and waits out, the instance's shared database-unavailable state.
+      Availability = services?.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
+    };
   }
 
   /// <summary>Registers the cap's options, bound from <c>Whizbang:Database:StartupWork</c>, for every Postgres driver.</summary>

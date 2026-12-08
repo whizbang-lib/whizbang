@@ -86,6 +86,14 @@ Whizbang:CompositeBatches:MaxBufferedBytes
 Whizbang:CompositeBatches:MaxBufferedMessages
 Whizbang:CompositeBatches:MaxWait
 Whizbang:Configuration:UnknownKeys
+Whizbang:ConnectionLanes:CoordinationSize
+Whizbang:ConnectionLanes:MaintenanceSize
+Whizbang:ConnectionLanes:MaxLifetimeSeconds
+Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds
+Whizbang:ConnectionLanes:PooledMinPoolSize
+Whizbang:ConnectionLanes:ProbeSize
+Whizbang:ConnectionLanes:RecycleAfterHeavyCycle
+Whizbang:ConnectionLanes:SignalSize
 Whizbang:Core:DefaultQueryScope
 Whizbang:Core:EmptyStreamIdPolicy
 Whizbang:Core:EnableTagProcessing
@@ -109,6 +117,7 @@ Whizbang:Database:ListenReconnectBackoffMultiplier
 Whizbang:Database:ListenReconnectInitialDelay
 Whizbang:Database:ListenReconnectMaxDelay
 Whizbang:Database:PartitionAssigner:AssignmentLease
+Whizbang:Database:PartitionAssigner:HandoverBackstop
 Whizbang:Database:PartitionAssigner:HandoverDeadline
 Whizbang:Database:PartitionAssigner:OwnershipByMap
 Whizbang:Database:PartitionAssigner:RepublishInterval
@@ -135,6 +144,9 @@ Whizbang:Database:StartupWork:PermitPollInterval
 Whizbang:Database:StartupWork:PermitWaitLimit
 Whizbang:Database:TcpKeepAliveInterval
 Whizbang:Database:TcpKeepAliveTime
+Whizbang:DatabaseAvailability:InitialBackoff
+Whizbang:DatabaseAvailability:MaxBackoff
+Whizbang:DatabaseAvailability:RefusalFloor
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
 Whizbang:DataProtection:DefaultProjectionStorage
@@ -187,6 +199,7 @@ Whizbang:Ephemeral:BlockerReport:Enabled
 Whizbang:Ephemeral:PointerPrune:Enabled
 Whizbang:Ephemeral:PointerPrune:IntervalDays
 Whizbang:Ephemeral:PointerPrune:RetentionDays
+Whizbang:Ephemeral:ReapScanBatchSize
 Whizbang:Ephemeral:ReconcileHistoricalOnStartup
 Whizbang:Ephemeral:ReleaseBlockers:*:*
 Whizbang:Ephemeral:RewindGraceSeconds
@@ -206,6 +219,12 @@ Whizbang:GuidOrderingViolationSeverity
 Whizbang:Health:Components:*
 Whizbang:Health:Default
 Whizbang:Health:SourceTimeout
+Whizbang:HeavyWork:Enabled
+Whizbang:HeavyWork:MaxBackendShare
+Whizbang:HeavyWork:MaxConcurrent
+Whizbang:HeavyWork:MaxWait
+Whizbang:HeavyWork:RetryDelay
+Whizbang:HeavyWork:StartupDeferralPasses
 Whizbang:Housekeeping:MaxConsecutiveDeferrals
 Whizbang:Housekeeping:MaxDeferral
 Whizbang:Housekeeping:SettledCooldown
@@ -359,6 +378,7 @@ Whizbang:Schema:Reconcile:Mode
 Whizbang:Schema:Reconcile:Pins:*
 Whizbang:SchemaInitialization:DispatchMaxWait
 Whizbang:SchemaInitialization:InitRetryDelay
+Whizbang:SchemaInitialization:InitRetryMaxDelay
 Whizbang:SchemaInitialization:MigrationTimeout
 Whizbang:SchemaInitialization:NonBlockingSchemaInit
 Whizbang:Scope:CorrelationIdHeaderName
@@ -562,11 +582,13 @@ Whizbang:SystemEvents:ScopeContextEstablishedEnabled
 Whizbang:TableStatistics:CollectionInterval
 Whizbang:TableStatistics:CollectionJitter
 Whizbang:TableStatistics:EventTypeSampleInterval
+Whizbang:TableStatistics:EventTypeSampleMaxRows
 Whizbang:TableStatistics:EventTypeSamplePercent
 Whizbang:TableStatistics:MaxEventTypes
 Whizbang:TableStatistics:MaxTrackedTables
 Whizbang:TableStatistics:PendingReclamationCountCap
 Whizbang:TableStatistics:PendingReclamationSampleInterval
+Whizbang:TableStatistics:SampleJitter
 Whizbang:Tags
 Whizbang:Tags:Coalesce
 Whizbang:Tags:Coalesce:*:Atomicity
@@ -804,6 +826,7 @@ Whizbang:Workers:Maintenance:ConcludeExhaustedInboxRows
 Whizbang:Workers:Maintenance:DestructionRetryBackoffSeconds
 Whizbang:Workers:Maintenance:Enabled
 Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
+Whizbang:Workers:Maintenance:FirstPassJitter
 Whizbang:Workers:Maintenance:IntervalMinutes
 Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays
 Whizbang:Workers:Maintenance:MaintainOnReassignment

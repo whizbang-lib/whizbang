@@ -46,5 +46,6 @@
        never a file that holds tests, which would then run twice. -->
   <ItemGroup>
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/NoOpWorkCoordinator.cs" Link="Shared/Workers/NoOpWorkCoordinator.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeDbException.cs" Link="Shared/Workers/FakeDbException.cs" />
   </ItemGroup>
 </Project>

@@ -138,7 +138,7 @@ public sealed partial class EphemeralHistoryReclassifyStep : IMaintenanceStep {
       LogNothing(_logger, OFF);
       return new EphemeralHistoryReclassifyResult(0, 0, 0, 0, 0, OFF);
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var report = options.BlockerReport.Enabled;
     var catalog = services.GetService<IMessageTypeCatalog>();
     // #2255: the pairs allowed to share a stream, under every stored name: their Sourced types do not block the walk.

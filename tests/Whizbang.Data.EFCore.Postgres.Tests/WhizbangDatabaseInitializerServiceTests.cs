@@ -249,7 +249,10 @@ public class WhizbangDatabaseInitializerServiceTests {
       }),
       timeProvider ?? TimeProvider.System,
       logger ?? NullLogger<WhizbangDatabaseInitializerService>.Instance,
-      []);
+      []) {
+      // #2915: retry waits are drawn with jitter; the top of the window keeps each wait the full InitRetryDelay here.
+      RetryJitter = () => 1d,
+    };
   }
 
   /// <summary>Captures the exceptions the service logged instead of rethrowing.</summary>

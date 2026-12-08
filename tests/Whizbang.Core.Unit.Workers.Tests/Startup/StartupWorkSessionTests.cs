@@ -423,6 +423,11 @@ internal sealed class FakeStartupWorkLedger : IStartupWorkLedger {
   public Exception? AcquireThrows { get; init; }
   public Exception? ReleaseThrows { get; init; }
 
+  /// <summary>Thrown by the availability read, the claim and the permit request, in order, before they answer.</summary>
+  public Queue<Exception> AvailableFailures { get; } = new();
+  public Queue<Exception> ClaimFailures { get; } = new();
+  public Queue<Exception> AcquireFailures { get; } = new();
+
   /// <summary>The permit answers, in order; granted once they run out.</summary>
   public Queue<StartupPermitAnswer> Permits { get; } = new();
 
@@ -444,6 +449,9 @@ internal sealed class FakeStartupWorkLedger : IStartupWorkLedger {
 
   public Task<bool> IsAvailableAsync(CancellationToken cancellationToken) {
     Calls.Add("available");
+    if (AvailableFailures.TryDequeue(out var failure)) {
+      return Task.FromException<bool>(failure);
+    }
     return AvailableThrows is { } ex ? Task.FromException<bool>(ex) : Task.FromResult(Available);
   }
 
@@ -451,6 +459,9 @@ internal sealed class FakeStartupWorkLedger : IStartupWorkLedger {
     Calls.Add("claim");
     ClaimedFingerprint = fingerprint;
     Forced = force;
+    if (ClaimFailures.TryDequeue(out var failure)) {
+      return Task.FromException<StartupWorkClaim>(failure);
+    }
     return ClaimThrows is { } ex ? Task.FromException<StartupWorkClaim>(ex) : Task.FromResult(Claim);
   }
 
@@ -471,6 +482,9 @@ internal sealed class FakeStartupWorkLedger : IStartupWorkLedger {
     }
     if (AcquireThrows is { } ex) {
       return Task.FromException<StartupPermitAnswer>(ex);
+    }
+    if (AcquireFailures.TryDequeue(out var failure)) {
+      return Task.FromException<StartupPermitAnswer>(failure);
     }
     return Task.FromResult(Permits.Count > 0 ? Permits.Dequeue() : new StartupPermitAnswer(true, 1));
   }

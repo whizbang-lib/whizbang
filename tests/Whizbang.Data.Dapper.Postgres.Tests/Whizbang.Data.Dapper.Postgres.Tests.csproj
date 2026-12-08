@@ -50,6 +50,9 @@
   <ItemGroup>
     <!-- The ledger hashes published releases recorded (#2125), read at run time from the output directory. -->
     <None Include="Fixtures/LegacyMigrationLedgers/**/*.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Migrations embedded under the provider's resource prefix, so a provider over this assembly lists them in run
+         order: a four-digit number after 993, and the shared prefixes 040 and 042 kept in name order. -->
+    <EmbeddedResource Include="Fixtures/MigrationOrder/*.sql" LogicalName="Whizbang.Data.Dapper.Postgres.Tests.Migrations.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

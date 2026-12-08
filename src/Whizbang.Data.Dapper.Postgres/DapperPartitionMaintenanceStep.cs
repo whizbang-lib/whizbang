@@ -50,8 +50,7 @@ public sealed class DapperPartitionMaintenanceStep(
       return;
     }
 
-    await using var connection = new NpgsqlConnection(_connectionString);
-    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await using var connection = await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
     var schema = await DapperCoordinatorSchema.ResolveAsync(_connectionString, connection, cancellationToken).ConfigureAwait(false);
     await PartitionMaintenance.RunAsync(
       connection, PgIdentifier.Quote(schema), plan, _timeProvider.GetUtcNow(), _logger, cancellationToken).ConfigureAwait(false);

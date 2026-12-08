@@ -102,7 +102,7 @@ public sealed partial class UnregisteredPerspectiveCleanupStep : IMaintenanceSte
       return new UnregisteredPerspectiveCleanupResult(0, 0, 0, 0, [], "skipped (no perspective registry)");
     }
     string[] registered = [.. registry.GetRegisteredPerspectives().Select(p => p.ClrTypeName)];
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
 
     var (batches, cursors, rows, snapshots) = (0, 0, 0, 0);

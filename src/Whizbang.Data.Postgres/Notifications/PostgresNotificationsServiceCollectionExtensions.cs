@@ -158,30 +158,36 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     // TimeProvider is resolved from DI so tests can inject a FakeTimeProvider.
     services.TryAddSingleton<TimeProvider>(_ => TimeProvider.System);
     // #1636: each reads the schema-ready gate and sends nothing while it is closed, because the tables it reads may
-    // not exist yet. Constructed by a factory naming the constructor, so the gate is handed to it.
+    // not exist yet. Constructed by a factory naming the constructor, so the gate is handed to it. #2909: each reports
+    // to the instance's shared database-unavailable state, so a probe never storms a server that is down. #2910: a probe
+    // opens on the probe lane, never the signal lane that holds the LISTEN connection, so a probe can never make a
+    // LISTEN reconnect wait for a connection, and its connections are bounded and named whizbang-<instance>-probe.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgOutboxWorkAvailablePollSource>(sp =>
       new PgOutboxWorkAvailablePollSource(
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgOutboxWorkAvailablePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(), sp.GetService<IProbeDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgInboxWorkAvailablePollSource>(sp =>
       new PgInboxWorkAvailablePollSource(
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgInboxWorkAvailablePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(), sp.GetService<IProbeDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgPerspectiveWorkAvailablePollSource>(sp =>
       new PgPerspectiveWorkAvailablePollSource(
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgPerspectiveWorkAvailablePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(), sp.GetService<IProbeDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     // Temporal engine (F2): backstop pull source for due schedules.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgScheduleDuePollSource>(sp =>
@@ -189,8 +195,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgScheduleDuePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(), sp.GetService<IProbeDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
+        DatabaseAvailability = sp.GetService<Whizbang.Core.Workers.IDatabaseAvailability>(),
       }));
     // Temporal engine (F2): the authoritative claimer (wh_claim_due_schedules) + the firing worker.
     // ScheduleWorker wakes on the ScheduleDueSignal doorbell (poll source / arm-on-mutation NOTIFY)
@@ -253,81 +260,12 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     // #1358: multi-stream commands. Each instance claims the streams it owns, ranked from the assignment above.
     services.AddWhizbangMultiStreamCommands();
 
-    // Default-on auto-discovery: when no INotificationDataSource has been
-    // explicitly registered (the caller didn't call
-    // AddWhizbangNotificationDataSource), and no explicit
-    // WhizbangNotificationOptions.{DirectConnectionString,ConnectionStringKey}
-    // is set, walk IConfiguration:ConnectionStrings for the first
-    // credential-bearing entry and build a dedicated data source from it.
-    // This makes the SCRAM-SHA-256 / UseNpgsql(NpgsqlDataSource) failure
-    // mode fix work out of the box — consumers don't have to know about it.
-    services.TryAddSingleton<INotificationDataSource>(sp => {
-      var configuration = sp.GetRequiredService<IConfiguration>();
-      // AddOptions<WhizbangNotificationOptions>() above registers the options, so they always resolve.
-      var options = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
-
-      // If the explicit-options path will resolve a credential-bearing string,
-      // the workers can use it directly — no auto-discovery needed. Same
-      // precedence as NotificationConnectionStringResolver.
-      var resolution = NotificationConnectionStringResolver.Resolve(options, configuration, fallback: null);
-      var connectionString = resolution.ConnectionString;
-      if (string.IsNullOrEmpty(connectionString)) {
-        connectionString = _findFirstCredentialBearingConnectionString(configuration);
-      }
-      if (string.IsNullOrEmpty(connectionString)) {
-        // No credential in configuration. Under UseNpgsql(NpgsqlDataSource) the string path
-        // cannot work either — Npgsql redacts the password from every ConnectionString surface —
-        // but the application's own data source still holds the credentials. Borrow it: first the
-        // DbContext's actual data source (surfaced by the storage driver), then one registered in
-        // DI. Borrowed means never disposed here and used as-is. Reported once, so a later auth
-        // failure on a LISTEN connection can be read against which source was chosen.
-        var borrowed = sp.GetService<INotificationDataSourceFallback>()?.GetDataSource()
-          ?? sp.GetService<NpgsqlDataSource>();
-        if (borrowed is not null) {
-          if (sp.GetService<ILoggerFactory>() is { } loggerFactory) {
-            var logger = loggerFactory.CreateLogger("Whizbang.Data.Postgres.Notifications");
-            NotificationDataSourceDiscoveryLog.ReusingApplicationDataSource(logger);
-          }
-          return new NotificationDataSource(borrowed, ownsDataSource: false);
-        }
-        // Nothing usable found — return a wrapper with DataSource=null so the
-        // workers fall back to their string-based path AND surface the
-        // operator-actionable startup diagnostic.
-        return new NotificationDataSource(dataSource: null, ownsDataSource: false);
-      }
-      var builder = new NpgsqlDataSourceBuilder(connectionString);
-      // The connection's own timeout key (Whizbang:Postgres:<key>-direct, or <key> when the pooled
-      // string was used) wins over a Command Timeout written in the string.
-      if (_timeoutConnectionName(options, resolution.Source) is { } timeoutConnection) {
-        PostgresCommandTimeouts.Apply(configuration, timeoutConnection, builder.ConnectionStringBuilder);
-      }
-      // Multi-schema deployments: the shared LISTEN connection also issues table/function
-      // SQL (alive-lock claim, resync probes) that lives in the SERVICE schema. Apply the
-      // resolved search path unless the connection string already carries one.
-      _applySearchPath(builder, options, sp);
-      // Pool sizing for notification workers:
-      //   - PgSharedNotifyConnection holds one long-lived LISTEN connection
-      //   - PgCommitOrderStamperWorker holds one long-lived stamping connection while it leads
-      //   - Both also issue short-lived stamp + probe + LISTEN-resync commands
-      // 8 gives the long-held pair plus headroom for the burst connections under
-      // contention. A smaller pool (we tried 4) starved test runs that drove
-      // multiple parallel hosts.
-      builder.ConnectionStringBuilder.MaxPoolSize = 8;
-      // Slice 2 of zero-idle-polling — stamp application_name with the per-pod
-      // identity so pg_stat_activity rows are distinguishable per-pod. The
-      // wh_live_instances view (migration 052) joins on this exact format.
-      var instanceProvider = sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>();
-      builder.ConnectionStringBuilder.ApplicationName = PgSharedNotifyConnection.ComputeApplicationName(instanceProvider.InstanceId);
-      // Slice 3 of zero-idle-polling — TCP keepalive params so the kernel detects
-      // silent NAT/firewall connection death within ~150 s instead of the OS
-      // default (~2 hours on Linux). The gate's reprobe loop then flips
-      // IsAvailable to false and dependent workers engage their backstop poll.
-      ApplyTcpKeepAlive(builder.ConnectionStringBuilder, options);
-      // ownsDataSource: true means the wrapper's DI-driven disposal will dispose
-      // the data source. Critical for tests that spin many hosts in sequence —
-      // without this, every host leaks an Npgsql connection pool.
-      return new NotificationDataSource(builder.Build(), ownsDataSource: true);
-    });
+    // #2910: the instance's direct connection lanes, each a small data source of its own: the reserved signal lane
+    // (the LISTEN connection, its self-test and the signal sends), the coordination lane (the coordination stores and
+    // the stamper's held connection) and the probe lane (the wake probes). Each resolves its string through the one
+    // resolver with its own role (#2917); with no credential-bearing string in configuration, the first credential-
+    // bearing ConnectionStrings entry, then the application's own data source (the UseNpgsql(NpgsqlDataSource) case).
+    ConnectionLaneRegistration.AddConnectionLanes(services);
 
     return services;
   }
@@ -354,25 +292,6 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     builder.TcpKeepAlive = true;
     builder.TcpKeepAliveTime = options.TcpKeepAliveTime;
     builder.TcpKeepAliveInterval = options.TcpKeepAliveInterval;
-  }
-
-  /// <summary>
-  /// Walks <see cref="IConfiguration"/>'s <c>ConnectionStrings</c> section for
-  /// the first entry whose string carries a Postgres credential marker.
-  /// Returns null when none qualify.
-  /// </summary>
-  /// <summary>The connection whose timeout key applies to the notification connection, if it came from a named key.</summary>
-  private static string? _timeoutConnectionName(WhizbangNotificationOptions options, NotificationConnectionStringResolver.ResolutionSource source) =>
-    source switch {
-      NotificationConnectionStringResolver.ResolutionSource.DirectKey => options.ConnectionStringKey + "-direct",
-      NotificationConnectionStringResolver.ResolutionSource.PooledKeyFallback => options.ConnectionStringKey,
-      _ => null
-    };
-
-  private static string? _findFirstCredentialBearingConnectionString(IConfiguration configuration) {
-    return configuration.GetSection("ConnectionStrings").GetChildren()
-      .Select(child => child.Value)
-      .FirstOrDefault(value => !string.IsNullOrEmpty(value) && ConnectionStringCredentialMarkerSummary.Summarize(value).HasSecret);
   }
 
   /// <summary>
@@ -414,50 +333,16 @@ public static class PostgresNotificationsServiceCollectionExtensions {
       throw new ArgumentException("connectionString must be non-empty", nameof(connectionString));
     }
 
-    services.AddSingleton<INotificationDataSource>(sp => {
-      // Independent data source — its pool is NOT shared with EF Core.
-      // 4 connections is plenty: one for the LISTEN/NOTIFY shared connection,
-      // one for the commit-order stamper's stamping connection, plus headroom
-      // for the leader-election retry and probe paths.
-      var builder = new NpgsqlDataSourceBuilder(connectionString);
-      var explicitOptions = sp.GetService<Microsoft.Extensions.Options.IOptions<WhizbangNotificationOptions>>()?.Value
-        ?? new WhizbangNotificationOptions();
-      _applySearchPath(builder, explicitOptions, sp);
-      // Pool sizing for notification workers:
-      //   - PgSharedNotifyConnection holds one long-lived LISTEN connection
-      //   - PgCommitOrderStamperWorker holds one long-lived stamping connection while it leads
-      //   - Both also issue short-lived stamp + probe + LISTEN-resync commands
-      // 8 gives the long-held pair plus headroom for the burst connections under
-      // contention. A smaller pool (we tried 4) starved test runs that drove
-      // multiple parallel hosts.
-      builder.ConnectionStringBuilder.MaxPoolSize = 8;
-      // Slice 2 of zero-idle-polling — stamp application_name with the per-pod
-      // identity so pg_stat_activity rows are distinguishable per-pod. The
-      // wh_live_instances view (migration 052) joins on this exact format.
-      var instanceProvider = sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>();
-      builder.ConnectionStringBuilder.ApplicationName = PgSharedNotifyConnection.ComputeApplicationName(instanceProvider.InstanceId);
-      // Slice 3 of zero-idle-polling — TCP keepalive params (same defaults as
-      // the auto-discovery path).
-      var options = sp.GetService<IOptions<WhizbangNotificationOptions>>()?.Value
-        ?? new WhizbangNotificationOptions();
-      ApplyTcpKeepAlive(builder.ConnectionStringBuilder, options);
-      return new NotificationDataSource(builder.Build());
-    });
+    // #2910: every lane builds its own small data source from this string, ahead of configuration. Replaces lanes
+    // registered before, as the single notification data source this registered used to.
+    services.Replace(ServiceDescriptor.Singleton(new ExplicitNotificationConnectionString(connectionString)));
+    services.RemoveAll<INotificationDataSource>();
+    services.RemoveAll<ICoordinationDataSource>();
+    services.RemoveAll<IProbeDataSource>();
+    services.RemoveAll<IStamperDataSource>();
+    ConnectionLaneRegistration.AddConnectionLanes(services);
 
     return services;
-  }
-
-  /// <summary>
-  /// Applies the resolved search path (explicit <see cref="WhizbangNotificationOptions.SearchPath"/>,
-  /// else the registered <see cref="Whizbang.Core.Notifications.INotificationConnectionStringFallback"/>'s
-  /// schema) to the data source builder — unless the connection string already carries one.
-  /// </summary>
-  private static void _applySearchPath(NpgsqlDataSourceBuilder builder, WhizbangNotificationOptions options, IServiceProvider sp) {
-    var fallback = sp.GetService<Whizbang.Core.Notifications.INotificationConnectionStringFallback>();
-    var searchPath = !string.IsNullOrWhiteSpace(options.SearchPath) ? options.SearchPath : fallback?.GetSearchPath();
-    if (!string.IsNullOrWhiteSpace(searchPath) && string.IsNullOrWhiteSpace(builder.ConnectionStringBuilder.SearchPath)) {
-      builder.ConnectionStringBuilder.SearchPath = searchPath;
-    }
   }
 }
 
