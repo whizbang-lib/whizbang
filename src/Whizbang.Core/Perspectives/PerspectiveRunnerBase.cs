@@ -927,6 +927,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public bool SnapshotDue;
     public JsonDocument? SnapshotBeforeWrite;
     public long? CheckpointCommitSequence;
+    // #2933: the row's recorded commit sequence when the batch holds an event the drain found after it in the stream's
+    // order although stored below it; the checkpoint never records less, so the row still reads every event at or below
+    // it as applied. Null for any other batch.
+    public long? CommitSequenceFloor;
     public global::Whizbang.Core.Lenses.ScopeWrite ScopeWrite;
     // #2252: a rebuild's fold, taken before the write strips a Split class model's promoted fields; null for any other
     // apply. Taken for the per-pair write and a prepared one alike, since both strip the model the same way.
@@ -1135,6 +1139,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       Rebuilding = rebuilding,
       StoredModel = storedModel,
       ExistingMetadata = existingMetadata,
+      CommitSequenceFloor = events.Any(e => global::Whizbang.Core.Perspectives.FollowsCursorOrder.FollowsTheRow(
+          e, perspectiveName, existingMetadata?.CommitSequence))
+        ? existingMetadata!.CommitSequence
+        : null,
       LastSuccessfulEventId = request.LastProcessedEventId,
       LastSuccessfulEventType = existingMetadata?.EventType,
       UpdatedModel = currentModel,
@@ -1261,8 +1269,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var events = request.Events;
     var lastAppliedEventId = existingMetadata.EventId;
     var lastAppliedCommitSequence = existingMetadata.CommitSequence;
+    // #2933: an event the drain found after the row in the stream's order, although stored below it, is applied in order;
+    // it is no anchor.
     var rewindAnchor = global::Whizbang.Core.Perspectives.PerspectiveIdempotencyFilter.FindRewindAnchor(
-        lastAppliedEventId, lastAppliedCommitSequence, events.Select(e => (e.MessageId.Value, e.LocalCommitSequence)));
+        lastAppliedEventId, lastAppliedCommitSequence,
+        events
+          .Where(e => !global::Whizbang.Core.Perspectives.FollowsCursorOrder.FollowsTheRow(e, perspectiveName, lastAppliedCommitSequence))
+          .Select(e => (e.MessageId.Value, e.LocalCommitSequence)));
     if (rewindAnchor is not Guid anchorEventId) {
       return null;
     }
@@ -1296,7 +1309,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var lastAppliedCommitSequence = existingMetadata.CommitSequence;
     var filtered = new List<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>>(events.Count);
     foreach (var e in events) {
-      var isAlreadyApplied = global::Whizbang.Core.Perspectives.PerspectiveIdempotencyFilter.IsAlreadyApplied(
+      // #2933: an event the drain found after the row in the stream's order is not applied yet, whatever its commit sequence.
+      var isAlreadyApplied = !global::Whizbang.Core.Perspectives.FollowsCursorOrder.FollowsTheRow(
+          e, request.PerspectiveName, lastAppliedCommitSequence)
+        && global::Whizbang.Core.Perspectives.PerspectiveIdempotencyFilter.IsAlreadyApplied(
           lastAppliedEventId, lastAppliedCommitSequence, e.MessageId.Value, e.LocalCommitSequence);
       if (!isAlreadyApplied) {
         filtered.Add(e);
@@ -1954,7 +1970,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       state.CheckpointCommitSequence = _recordedCommitSequence(
           await _commitSequenceOfAsync(lastSuccessfulEventId!.Value, state.BatchState, cancellationToken),
           state.ProcessedEvents,
-          state.Rebuilding);
+          state.Rebuilding,
+          state.CommitSequenceFloor);
       // #1956: the row at its last event when collectives folded after it, so the snapshot holds none of them.
       // Issue #983: taken before the write, which strips a Split class model's promoted fields in place.
       var snapshotBeforeWrite = snapshotDue ? modelAtLastEvent ?? _snapshotBeforeWrite(updatedModel) : null;
@@ -2106,7 +2123,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       RowChanged = rowChanged,
       UnchangedReason = unchangedReason,
       ProcessedEventIds = [.. state.Events.Select(e => e.MessageId.Value)],
-      PurgedBy = state.PendingPurge && state.PurgeEventId.HasValue ? state.PurgeEventType : null
+      PurgedBy = state.PendingPurge && state.PurgeEventId.HasValue ? state.PurgeEventType : null,
+      // #2933: the commit sequence the row records when it is not the last event's own, so the worker's cursor holds it.
+      LastCommitSequence = state.CommitSequenceFloor is null ? null : state.CheckpointCommitSequence,
     };
   }
 
@@ -2368,7 +2387,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           var partialCheckpointCommitSequence = _recordedCommitSequence(
               await _eventStore.GetCommitSequenceAsync(successful, cancellationToken),
               processedEvents,
-              rebuilding);
+              rebuilding,
+              state.CommitSequenceFloor);
           var partialScopeWrite = _resolveScopeWrite(lastScope, applyRead, modelLoadedFromDb, scopeEventScope);
           var partialTarget = new RowWriteTarget(
               modelLoadedFromDb,
@@ -2570,9 +2590,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private static long? _recordedCommitSequence(
       long? lastEventsCommitSequence,
       List<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> folded,
-      bool rebuilding) {
+      bool rebuilding,
+      long? floor) {
     if (!rebuilding) {
-      return lastEventsCommitSequence;
+      // #2933: a batch that applied an event after the row in the stream's order, stored below it, records no less than
+      // the row did: every event at or below the row's commit sequence is still applied.
+      return floor > lastEventsCommitSequence ? floor : lastEventsCommitSequence;
     }
     var highest = lastEventsCommitSequence;
     foreach (var envelope in folded) {

@@ -310,7 +310,7 @@ public partial class PerspectiveWorker {
         // Phase H step 6 slice 4: cursor-inversion detector, now scoped to the fresh remainder
         // so cursor-flush-race events don't masquerade as real inversions.
         pair.InversionAnchor = _resolveInversionAnchor(
-          freshEvents, batchContext.RawByEventId, pair.LastProcessedEventId, pair.LastProcessedCommitSequence);
+          freshEvents, batchContext.RawByEventId, pair.LastProcessedEventId, pair.LastProcessedCommitSequence, perspectiveName);
       }
 
       // freshEvents is what we'll apply (or rewind around).
