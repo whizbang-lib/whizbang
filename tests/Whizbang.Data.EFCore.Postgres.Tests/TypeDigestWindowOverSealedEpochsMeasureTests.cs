@@ -12,12 +12,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <summary>
 /// What an origin's answer to a wide type-level window costs over a large sealed history: the time, the shared buffers
 /// and the event-store rows one call of <c>compute_type_digests_epoch_window</c> reads, for an aligned window over sealed
-/// epochs, the same window unaligned (an asker before the epoch-aligned ask) and a window over the open tail. A
+/// epochs, the same window unaligned (an asker before the epoch-aligned ask) and a window reaching the open head. A
 /// measurement, not a gate: <see cref="TypeDigestWindowOverSealedEpochsReadTests"/> is the gate.
 /// </summary>
 /// <remarks>
 /// The store is 3,000,000 events of this service's own lane (their pointer rows: bodies live in <c>wh_event_body</c>, which
-/// the fold never reads), sealed into epochs of 100,000 (the default width). Each window is folded under the generic plan a function's queries settle on, after one
+/// the fold never reads), each about 400 bytes wide with its scope, sealed into epochs of 100,000 (the default width). Each window is folded under the generic plan a function's queries settle on, after one
 /// warming call, in a transaction of its own. The report is <c>type-window-cost.txt</c> beside the test assembly.
 /// </remarks>
 [Category("Benchmark")]
@@ -47,7 +47,8 @@ public class TypeDigestWindowOverSealedEpochsMeasureTests : EFCoreTestBase {
           (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at,
            scope, origin_service_id, origin_commit_sequence)
         SELECT x.id, x.sid, x.sid, 'Probe', normalize_event_type('Contracts.Probe' || (g % 12) || ', Contracts'),
-               1, g, 0, NOW() - interval '1 day', jsonb_build_object('t', 'tenant-' || (g % 4)), NULL, NULL
+               1, g, 0, NOW() - interval '1 day',
+               jsonb_build_object('t', 'tenant-' || (g % 4), 'u', x.sid, 'r', repeat('r', 240)), NULL, NULL
         FROM generate_series(1, @rows) AS g,
              LATERAL (SELECT gen_random_uuid() AS id, gen_random_uuid() AS sid, g AS n) x;
         ANALYZE wh_event_store;
@@ -62,7 +63,7 @@ public class TypeDigestWindowOverSealedEpochsMeasureTests : EFCoreTestBase {
     await _measureAsync("aligned 500,000 over sealed epochs", 1_000_000, 1_500_000, cancellationToken);
     await _measureAsync("unaligned 500,000 over sealed epochs", 1_028_190, 1_528_190, cancellationToken);
     await _measureAsync("aligned 100,000 over one sealed epoch", 2_000_000, 2_100_000, cancellationToken);
-    await _measureAsync("the open tail above the frontier", 2_900_000, ROWS + 1, cancellationToken);
+    await _measureAsync("the last sealed epoch and the open head above it", 2_900_000, ROWS + 1, cancellationToken);
 
     var report = _report.ToString();
     Console.WriteLine(report);
