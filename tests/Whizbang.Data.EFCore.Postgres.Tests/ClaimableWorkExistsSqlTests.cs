@@ -58,6 +58,47 @@ public class ClaimableWorkExistsSqlTests : EFCoreTestBase {
         + "an extra wake the claim settles, never a missed one");
   }
 
+  /// <summary>
+  /// A candidate that names neither partition nor stream is claimable in either ownership mode: the row filter answers
+  /// such a row for work without a stream, and as its "undecided" row when it could not settle a question within its
+  /// bound. Work without a partition is anyone's (wh_i_own answers 0), and no instance holds a stream that is not named.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task ACandidateWithNeitherPartitionNorStream_IsWork_InEitherModeAsync(bool byMap) {
+    await using var conn = await _openAsync();
+    if (byMap) {
+      await _twoOwnerMapAsync(conn);
+    }
+    await _execAsync(conn, """
+      WITH m AS (
+        INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
+        VALUES (@id, 'TestHandler', 'TestMessage', '{}', '{}', NOW() - INTERVAL '1 minute', NULL, FALSE, 150)
+        RETURNING message_id, received_at
+      )
+      INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
+      SELECT m.message_id, NULL, m.received_at, 150, FALSE, 0, 0, NULL FROM m
+      """, ("id", (Guid)TrackedGuid.New()));
+
+    await Assert.That(await _existsAsync(conn, INBOX)).IsTrue()
+      .Because("a candidate with no partition and no stream must never be dropped by the ownership test: "
+        + "dropping it would answer no where the claim would take a row");
+  }
+
+  [Test]
+  [Arguments(OUTBOX)]
+  [Arguments(INBOX)]
+  [Arguments(PERSPECTIVE)]
+  public async Task ItsOwnLapsedLease_NotYetDue_IsNoWorkAsync(short queue) {
+    await using var conn = await _openAsync();
+    await _rowAsync(conn, queue, MINE, holder: _a, leaseSeconds: -1);
+    await _execAsync(conn, $"UPDATE {_table(queue)} SET scheduled_for = NOW() + INTERVAL '1 day'");
+
+    await Assert.That(await _existsAsync(conn, queue, peerLapsedLeases: true)).IsFalse()
+      .Because("the acquisitions' expired lanes take only rows that are due");
+  }
+
   [Test]
   [Arguments(OUTBOX)]
   [Arguments(INBOX)]
