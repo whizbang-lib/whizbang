@@ -72,6 +72,7 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_claimable_candidates');
 
 -- <docs>fundamentals/work-coordinator/claim-loop#the-claim-runs-only-what-can-find-work</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimableCandidatesSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDueAwarenessSqlTests.cs:AnEmptyClaimOverFutureTimers_VisitsNoTimerAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimGuardSoundnessPropertyTests.cs:AGuardThatStaysShut_NeverHidesWorkItsAcquisitionWouldTakeAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_claimable_candidates(
   p_queue SMALLINT,
@@ -102,6 +103,9 @@ BEGIN
       AND o.coalesce_group IS NULL
       AND o.instance_id IS NULL
       AND COALESCE(o.scheduled_for, '-infinity'::TIMESTAMPTZ) <= p_now
+    -- 1122 (#2958): in the order of idx_outbox_unowned_due, so the read starts at the earliest due entry and a timer
+    -- scheduled ahead is never visited; ordered, the plan is that index whatever the statistics say.
+    ORDER BY COALESCE(o.scheduled_for, '-infinity'::TIMESTAMPTZ)
     LIMIT v_left;
     GET DIAGNOSTICS v_rows = ROW_COUNT;
     v_left := v_left - v_rows;
