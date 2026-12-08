@@ -67,13 +67,17 @@
 --              claim's cadence, as the claim's own pass re-tried it on every poll. An older caller keeps the pass, because its
 --              drain's fetch does not store.
 --
+--              C7: _wh_claim_idle_oldest (1016's, copied) reads the inbox's idle band by intake owner (1141), the claimer's own
+--              range and the range of no recorded owner, each the head of idx_inbox_state_intake_idle, which replaces the idle
+--              arrival index: another owner's withheld band neither admits the claimer's nor is walked to answer.
+--
 --              Cost: no write added. Over 1,240 timers not yet due the claim now ends at its short-circuit. Rolling
 --              deploys: the signature of claim_work is unchanged; every caller gets the precise guards.
 --
 -- Reversal: reversible (the down file restores 1016's claim_work verbatim and drops the two helpers)
 -- Dependencies: 1142 (fetch_inbox_batch_stored, the drain-side store p_drain_stores relies on), 1140 (wh_lapsed_lease_sweep_is_fresh, read at run time), 1016 (claim_work, _wh_claim_idle_oldest), 740 (claim_orphaned_inbox's lanes), 897 (claim_orphaned_outbox's
 --               window), 923 (claim_orphaned_perspective_events' window), 115 (coalesce-pending rows)
--- Objects: _wh_claimable_candidates, _wh_claim_holds_work, claim_work
+-- Objects: _wh_claimable_candidates, _wh_claim_holds_work, _wh_claim_idle_oldest, claim_work
 
 -- ── _wh_claimable_candidates: the rows of one queue an instance could take now, ownership aside ──
 SELECT __SCHEMA__.drop_all_overloads('_wh_claimable_candidates');
@@ -295,6 +299,60 @@ COMMENT ON FUNCTION __SCHEMA__._wh_claim_holds_work(UUID) IS
   'whatever its lease: what claim_work re-offers, renews (462) or stores whatever its acquisitions find, so its '
   'short-circuit never ends a claim that holds work. Three holder-index probes, planned for each call: a plan kept for an '
   'average holder read a peer''s whole holdings where one instance holds most rows.';
+
+-- ── _wh_claim_idle_oldest: copied from its last word (1016), with the 1120 delta: the inbox half reads by intake owner ──
+SELECT __SCHEMA__.drop_all_overloads('_wh_claim_idle_oldest');
+
+-- <docs>fundamentals/work-coordinator/claim-loop#planning</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimPlanCacheTests.cs:ASteadyPoll_PlansItsProbesOnce_AndReadsNoBacklogAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimPlanCacheTests.cs:TheProbes_KeepTheirPlans_AndEverythingElsePlansPerCallAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimIntakeIndexSqlTests.cs</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_claim_idle_oldest(
+  p_instance_id UUID,
+  p_now TIMESTAMPTZ
+) RETURNS INTERVAL AS $$
+DECLARE
+  v_oldest INTERVAL;
+BEGIN
+  -- MIN of the timestamp rather than MAX of the age: the aggregate has to be over an indexed COLUMN for the planner to
+  -- answer it by walking to the first qualifying entry and stopping. LEAST ignores NULLs, so a band empty on one side
+  -- still reports the other, and empty on both leaves this NULL, which claim_work reads as nothing to admit.
+  -- 1120 (#2958, C7): the inbox half by intake owner, the claimer's own range and the range of no recorded owner, each the
+  -- head of idx_inbox_state_intake_idle (built after the migrations, replacing the idle arrival index), so another owner's
+  -- withheld band neither admits this one nor is walked to answer it. Legacy mode records no owner: one range, as before.
+  SELECT p_now - LEAST(
+    (SELECT MIN(i.received_at)
+     FROM __SCHEMA__.wh_inbox_state i
+     WHERE i.processed_at IS NULL
+       AND i.is_event = TRUE
+       AND i.priority > 399
+       AND i.intake_owner = p_instance_id
+       AND (i.instance_id = p_instance_id OR i.instance_id IS NULL OR i.lease_expiry < p_now)
+       AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)),
+    (SELECT MIN(i.received_at)
+     FROM __SCHEMA__.wh_inbox_state i
+     WHERE i.processed_at IS NULL
+       AND i.is_event = TRUE
+       AND i.priority > 399
+       AND i.intake_owner IS NULL
+       AND (i.instance_id = p_instance_id OR i.instance_id IS NULL OR i.lease_expiry < p_now)
+       AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)),
+    (SELECT MIN(pe.created_at)
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.processed_at IS NULL
+       AND pe.priority > 399
+       AND (pe.instance_id = p_instance_id OR pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now))
+  ) INTO v_oldest;
+  RETURN v_oldest;
+END;
+$$ LANGUAGE plpgsql SET plan_cache_mode = auto;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_claim_idle_oldest(UUID, TIMESTAMPTZ) IS
+  '1120 (#2958, C7): the inbox half reads the claimer''s own intake (intake_owner) and the rows of no recorded owner. '
+  'The age of the oldest idle-band row (priority above 399) the instance may take, inbox or perspective event, or NULL '
+  'when there is none: claim_work''s idle admission (167). 1016 (#2919): a helper of its own, under plan_cache_mode = '
+  'auto, so the probe keeps its plan between polls.';
 
 -- ---------------------------------------------------------------------------------------------
 -- claim_work: copied from its last word (1016), with the 1120 delta: the short-circuit and the acquisition guards ask

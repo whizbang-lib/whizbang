@@ -1068,3 +1068,45 @@ COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, IN
 
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_claimable_candidates(SMALLINT, UUID, TIMESTAMPTZ, BOOLEAN, BOOLEAN, INTEGER);
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_claim_holds_work(UUID);
+
+-- _wh_claim_idle_oldest: restored from its last word before 1120 (1016), verbatim.
+-- ── _wh_claim_idle_oldest: the age of the oldest idle-band row the instance may take (167) ──
+SELECT __SCHEMA__.drop_all_overloads('_wh_claim_idle_oldest');
+
+-- <docs>fundamentals/work-coordinator/claim-loop#planning</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimPlanCacheTests.cs:ASteadyPoll_PlansItsProbesOnce_AndReadsNoBacklogAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimPlanCacheTests.cs:TheProbes_KeepTheirPlans_AndEverythingElsePlansPerCallAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_claim_idle_oldest(
+  p_instance_id UUID,
+  p_now TIMESTAMPTZ
+) RETURNS INTERVAL AS $$
+DECLARE
+  v_oldest INTERVAL;
+BEGIN
+  -- MIN of the timestamp rather than MAX of the age: the aggregate has to be over an indexed COLUMN for the planner to
+  -- answer it by walking to the first qualifying entry and stopping. LEAST ignores NULLs, so a band empty on one side
+  -- still reports the other, and empty on both leaves this NULL, which claim_work reads as nothing to admit.
+  SELECT p_now - LEAST(
+    (SELECT MIN(i.received_at)
+     FROM __SCHEMA__.wh_inbox_state i
+     WHERE i.processed_at IS NULL
+       AND i.is_event = TRUE
+       AND i.priority > 399
+       AND (i.instance_id = p_instance_id OR i.instance_id IS NULL OR i.lease_expiry < p_now)
+       AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)),
+    (SELECT MIN(pe.created_at)
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.processed_at IS NULL
+       AND pe.priority > 399
+       AND (pe.instance_id = p_instance_id OR pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now))
+  ) INTO v_oldest;
+  RETURN v_oldest;
+END;
+$$ LANGUAGE plpgsql SET plan_cache_mode = auto;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_claim_idle_oldest(UUID, TIMESTAMPTZ) IS
+  'The age of the oldest idle-band row (priority above 399) the instance may take, inbox or perspective event, or NULL '
+  'when there is none: claim_work''s idle admission (167). 1016 (#2919): a helper of its own, under plan_cache_mode = '
+  'auto, so the probe keeps its plan between polls.';
+
