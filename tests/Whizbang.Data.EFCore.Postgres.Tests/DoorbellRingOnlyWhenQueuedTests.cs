@@ -7,6 +7,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
@@ -40,16 +41,7 @@ public class DoorbellRingOnlyWhenQueuedTests : EFCoreTestBase {
   public async Task HotPathCallsThatQueueNoDoorbell_RingNothingAsync() {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
-    await _executeAsync(conn, """
-      ALTER FUNCTION ring_doorbells(INTEGER) RENAME TO ring_doorbells_counted_inner;
-      CREATE TABLE test_ring_calls (called_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp());
-      CREATE FUNCTION ring_doorbells(p_max INTEGER DEFAULT 1000) RETURNS INTEGER LANGUAGE plpgsql AS $$
-      BEGIN
-        INSERT INTO test_ring_calls DEFAULT VALUES;
-        RETURN ring_doorbells_counted_inner(p_max);
-      END;
-      $$;
-      """);
+    await _countRingsAsync(conn);
     await using var ctx = CreateDbContext();
     var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
 
@@ -162,6 +154,69 @@ public class DoorbellRingOnlyWhenQueuedTests : EFCoreTestBase {
     await Assert.That(rungInsideWindow).IsEqualTo(1).Because("inside the window every call rings");
     await Assert.That(rungAfterWindow).IsEqualTo(0).Because("past the window nothing is owed, and this call queued nothing");
   }
+
+  /// <summary>
+  /// #2937: an inbox store queues no doorbell (the claim that copies its rows does), so it rings nothing, inside its
+  /// caller's own transaction (where nothing it queued would be committed yet) or outside one, and owes the next call
+  /// nothing.
+  /// </summary>
+  [Test]
+  public async Task AnInboxStore_InsideItsCallersTransactionOrNot_RingsNothingAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _countRingsAsync(conn);
+    await using var ctx = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+
+    long inside;
+    await using (var tx = await ctx.Database.BeginTransactionAsync()) {
+      await coordinator.StoreInboxMessagesAsync([_inboxMessage()], partitionCount: 100);
+      inside = await _ringsAsync(conn);
+      await tx.CommitAsync();
+    }
+    await coordinator.StoreInboxMessagesAsync([_inboxMessage()], partitionCount: 100);
+    var outside = await _ringsAsync(conn) - inside;
+
+    await _executeAsync(conn, "SELECT ring_doorbells()");
+    await Assert.That(await _ringsAsync(conn)).IsEqualTo(inside + outside + 1)
+      .Because("precondition: the wrapper counts every ring_doorbells call");
+    await Assert.That((inside, outside)).IsEqualTo((0L, 0L))
+      .Because("a store that queued no doorbell rings nothing, inside its caller's transaction or after it");
+  }
+
+  private static InboxMessage _inboxMessage() {
+    var messageId = (Guid)TrackedGuid.New();
+    return new() {
+      MessageId = messageId,
+      HandlerName = "DoorbellProbeHandler",
+      Envelope = new MessageEnvelope<System.Text.Json.JsonElement> {
+        MessageId = MessageId.From(messageId),
+        Payload = System.Text.Json.JsonElement.Parse("""{"probe":1}"""),
+        Hops = [],
+        DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox, Source = MessageSource.Outbox },
+      },
+      EnvelopeType = EnvelopeTypeNameHelper.Format(INBOX_TYPE),
+      StreamId = (Guid)TrackedGuid.New(),
+      IsEvent = true,
+      Flags = EventFlags.None,
+      Metadata = new EnvelopeMetadata { MessageId = MessageId.From(messageId), Hops = [] },
+      MessageType = INBOX_TYPE,
+    };
+  }
+
+  private const string INBOX_TYPE = "Upstream.Contracts.DoorbellProbed, Upstream.Contracts";
+
+  /// <summary>Wraps the database's ring_doorbells with one that records each call, then rings as before.</summary>
+  private static Task _countRingsAsync(NpgsqlConnection conn) => _executeAsync(conn, """
+    ALTER FUNCTION ring_doorbells(INTEGER) RENAME TO ring_doorbells_counted_inner;
+    CREATE TABLE test_ring_calls (called_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp());
+    CREATE FUNCTION ring_doorbells(p_max INTEGER DEFAULT 1000) RETURNS INTEGER LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO test_ring_calls DEFAULT VALUES;
+      RETURN ring_doorbells_counted_inner(p_max);
+    END;
+    $$;
+    """);
 
   [Test]
   public async Task TheWatch_RefusesANullConnectionFunctionOrClockAsync() {
