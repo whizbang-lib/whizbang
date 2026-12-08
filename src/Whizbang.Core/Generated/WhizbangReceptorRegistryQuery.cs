@@ -112,6 +112,21 @@ public static class WhizbangReceptorRegistryQuery {
   public static IReadOnlyList<string>? GetHandledCollectiveEventTypes() => _currentSnapshot().HandledCollective;
 
   /// <summary>
+  /// The message types the receptors of every loaded assembly write, in the wire form the event store holds:
+  /// deduplicated and in ordinal order (#2900). The list form of the author registry.
+  /// </summary>
+  /// <remarks>
+  /// <see langword="null"/> means unknown, never "none": no contribution is registered, or one an older generator
+  /// built carries no list, so an assembly may write types nobody can see.
+  /// </remarks>
+  /// <returns>The written message types, or <see langword="null"/> when they cannot be known.</returns>
+  /// <docs>extending/internals/receptor-registry-query#what-a-service-writes</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryWrittenMessagesTests.cs:TwoAssemblies_WrittenMessageTypes_AreTheUnion_DeduplicatedAndSortedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryWrittenMessagesTests.cs:AContributionThatPredatesTheList_MakesTheAnswerUnknownAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryWrittenMessagesTests.cs:NoContributionAtAll_IsUnknown_NotEmptyAsync</tests>
+  public static IReadOnlyList<string>? GetWrittenMessageTypes() => _currentSnapshot().Written;
+
+  /// <summary>
   /// Normalizes a CLR type name to match the C# display format used by the source generator.
   /// The generator uses <c>SymbolDisplayFormat.FullyQualifiedFormat</c> which produces dots for
   /// nested types (e.g., <c>"Ns.Outer.Inner"</c>), but at runtime <c>Type.AssemblyQualifiedName</c>
@@ -161,9 +176,11 @@ public static class WhizbangReceptorRegistryQuery {
     var handledByName = new Dictionary<string, HandledMessageInfo>(System.StringComparer.Ordinal);
     var consumedByName = new Dictionary<string, ConsumedMessageInfo>(System.StringComparer.Ordinal);
     var handledCollective = new SortedSet<string>(System.StringComparer.Ordinal);
+    var written = new SortedSet<string>(System.StringComparer.Ordinal);
     // Unknown until a contribution is counted (#2145); under a host's scope, one of the host's own (#2243).
     var counted = 0;
     var everyOneListed = true;
+    var everyOneListsWrites = true;
     foreach (var contribution in _included(include)) {
       counted++;
       any.UnionWith(contribution.AnyConsumerTypes);
@@ -178,6 +195,12 @@ public static class WhizbangReceptorRegistryQuery {
       } else {
         everyOneListed = false;
       }
+      // #2900: the same rule for the written set, so one older contribution makes it unknown rather than short.
+      if (contribution.WrittenMessageTypes is { } writes) {
+        written.UnionWith(writes);
+      } else {
+        everyOneListsWrites = false;
+      }
     }
     var handledList = new List<HandledMessageInfo>(handledByName.Values);
     handledList.Sort(static (a, b) => string.CompareOrdinal(a.MessageTypeName, b.MessageTypeName));
@@ -185,6 +208,7 @@ public static class WhizbangReceptorRegistryQuery {
     consumedList.Sort(static (a, b) => string.CompareOrdinal(a.TypeName, b.TypeName));
     return new Snapshot(contributionCount, any, inbox, stages, handledList, consumedList, consumedByName) {
       HandledCollective = counted > 0 && everyOneListed ? [.. handledCollective] : null,
+      Written = counted > 0 && everyOneListsWrites ? [.. written] : null,
     };
   }
 
@@ -265,6 +289,7 @@ public static class WhizbangReceptorRegistryQuery {
     public IReadOnlyList<ConsumedMessageInfo> ConsumedMessages { get; } = consumedMessages;
     public Dictionary<string, ConsumedMessageInfo> ConsumedByName { get; } = consumedByName;
     public IReadOnlyList<string>? HandledCollective { get; init; }
+    public IReadOnlyList<string>? Written { get; init; }
 
     public bool StageHas(LifecycleStage stage, string normalizedType) =>
       StageTypes.TryGetValue(stage, out var set) && set.Contains(normalizedType);
@@ -300,6 +325,8 @@ internal sealed class ScopedReceptorRegistryQuery(ServiceAssemblyScope scope) {
   public ConsumedMessageInfo? FindConsumedMessage(string messageType) => _current().FindConsumed(messageType);
 
   public IReadOnlyList<string>? GetHandledCollectiveEventTypes() => _current().HandledCollective;
+
+  public IReadOnlyList<string>? GetWrittenMessageTypes() => _current().Written;
 
   private WhizbangReceptorRegistryQuery.Snapshot _current() {
     var currentCount = AssemblyRegistry<ReceptorRegistryContribution>.Count;

@@ -73,6 +73,22 @@ public sealed class TransientDatabaseFailure {
   public Exception Cause { get; }
 
   /// <summary>
+  /// Whether the server refused the connection outright: too many connections (SQLSTATE 53300) or not accepting
+  /// connections yet (57P03, a server starting up or recovering). A retry sooner than a few seconds only adds to the load
+  /// that made it refuse, so these ask for a longer floor (<see cref="DatabaseAvailabilityOptions.RefusalFloor"/>).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DatabaseAvailabilityTests.cs:RefusesConnections_TooManyConnectionsAndNotYetAccepting_AreRefusalsAsync</tests>
+  public bool RefusesConnections => SqlState is "53300" or "57P03";
+
+  /// <summary>
+  /// Whether the failure says the database is unavailable to this instance (a lost or refused connection, a server out
+  /// of resources) rather than something about one statement (a deadlock, a timeout): the kind the instance's shared
+  /// <see cref="IDatabaseAvailability"/> backs off for.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DatabaseAvailabilityTests.cs:MeansDatabaseUnavailable_OnlyConnectionAndResourceFailuresAsync</tests>
+  public bool MeansDatabaseUnavailable => Reason is CONNECTION_LOST or INSUFFICIENT_RESOURCES;
+
+  /// <summary>
   /// Classifies an exception as a transient database failure when one is anywhere in it.
   /// </summary>
   /// <param name="exception">The exception a loop caught, possibly wrapped.</param>

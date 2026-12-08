@@ -14,6 +14,7 @@ using Whizbang.Core;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Generated;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Minting;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Validation;
 using Whizbang.Core.ValueObjects;
@@ -33,6 +34,7 @@ public class DapperInboxStreamIdReportTests : PostgresTestBase {
   private const string ENTRY_POINT = "DapperWorkCoordinator.InboxWrite";
   private static readonly string _strictName = TypeNameFormatter.Format(typeof(DapperStrictStreamInboxNoted));
   private static readonly string _anyVersionName = TypeNameFormatter.Format(typeof(DapperAnyVersionStreamInboxNoted));
+  private static readonly string _bundleName = TypeNameFormatter.Format(typeof(RedeliveryComposite));
 
   [Test]
   public async Task NonV7StreamId_ByDefault_IsStoredReportedOnceAndCountedAsync() {
@@ -79,6 +81,31 @@ public class DapperInboxStreamIdReportTests : PostgresTestBase {
       [_inbox((Guid)TrackedGuid.New(), stream, _anyVersionName)], partitionCount: 100);
 
     await Assert.That(await _countAsync("SELECT count(*) FROM wh_inbox WHERE stream_id = @id", stream)).IsEqualTo(1L);
+    await Assert.That(probe.StreamIdCount(ENTRY_POINT)).IsEqualTo(0L);
+    await Assert.That(probe.Warnings).IsEmpty();
+  }
+
+  /// <summary>
+  /// A repair answer's bundle rides the broker session its origin derives (<see cref="RedeliveryPump.AnswerSessionFor"/>),
+  /// a UUIDv5, and arrives as an inbox row on that stream. A composite is transport packaging, expanded into its children
+  /// before anything is stored, so its own stream id is never reported, at any severity (#2898): each child's stream is
+  /// reported when the fan-out writes it.
+  /// </summary>
+  [Test]
+  [Arguments(GuidOrderingSeverity.Error)]
+  [Arguments(GuidOrderingSeverity.Warning)]
+  public async Task ARepairAnswersBundle_OnTheSessionItsOriginDerives_IsStoredAndNeverReportedAsync(GuidOrderingSeverity severity) {
+    using var probe = new GuidOrderingProbe(severity);
+    var session = RedeliveryPump.AnswerSessionFor((Guid)TrackedGuid.New(), "inbox.repair", "receiver-svc", scope: null);
+    var bundle = _inbox((Guid)TrackedGuid.New(), session, _bundleName) with {
+      IsEvent = false,
+      Flags = EventFlagsDeriver.Derive(new RedeliveryComposite(), _bundleName, markerResolver: null, ephemeralModeResolver: null),
+    };
+
+    await _coordinator(probe.Validator).StoreInboxMessagesAsync([bundle], partitionCount: 100);
+
+    await Assert.That(session.Version).IsEqualTo(5).Because("the premise: the origin derives the session as a UUIDv5");
+    await Assert.That(await _countAsync("SELECT count(*) FROM wh_inbox WHERE stream_id = @id", session)).IsEqualTo(1L);
     await Assert.That(probe.StreamIdCount(ENTRY_POINT)).IsEqualTo(0L);
     await Assert.That(probe.Warnings).IsEmpty();
   }

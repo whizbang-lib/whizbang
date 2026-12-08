@@ -112,7 +112,7 @@ public sealed partial class SealPinReportStep : IMaintenanceStep {
   /// <returns>Every pinned origin, warned about now or before.</returns>
   public async Task<IReadOnlyList<SealPin>> ReportAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var maxAttempts = (services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions()).MaxRepairAttemptsPerBucket;
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var pins = new List<SealPin>();

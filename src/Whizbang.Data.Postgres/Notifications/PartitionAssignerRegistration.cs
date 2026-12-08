@@ -50,7 +50,7 @@ internal static class PartitionAssignerRegistration {
 
 /// <summary>
 /// Binds <see cref="PartitionAssignerOptions"/> from <c>Whizbang:Database:PartitionAssigner</c> (#2558):
-/// <c>AssignmentLease</c>, <c>RepublishInterval</c>, <c>SettleWindow</c>, <c>HandoverDeadline</c> and <c>OwnershipByMap</c> (#2557). <c>Enabled</c> is retired (#2559) and never
+/// <c>AssignmentLease</c>, <c>RepublishInterval</c>, <c>SettleWindow</c>, <c>HandoverDeadline</c>, <c>HandoverBackstop</c> (#2925) and <c>OwnershipByMap</c> (#2557). <c>Enabled</c> is retired (#2559) and never
 /// bound. A key that is absent or does not parse leaves the default. Parsed by hand, as the role assignment's options are, so the binding needs no reflection.
 /// </summary>
 /// <docs>operations/configuration/configuration-reference#partition-assigner</docs>
@@ -71,6 +71,9 @@ internal sealed class ConfigurePartitionAssignerOptionsFromConfiguration(IConfig
     }
     if (TimeSpan.TryParse(section[nameof(PartitionAssignerOptions.HandoverDeadline)], CultureInfo.InvariantCulture, out var deadline)) {
       options.HandoverDeadline = deadline;
+    }
+    if (TimeSpan.TryParse(section[nameof(PartitionAssignerOptions.HandoverBackstop)], CultureInfo.InvariantCulture, out var handoverBackstop)) {
+      options.HandoverBackstop = handoverBackstop;
     }
     if (bool.TryParse(section[nameof(PartitionAssignerOptions.OwnershipByMap)], out var byMap)) {
       options.OwnershipByMap = byMap;

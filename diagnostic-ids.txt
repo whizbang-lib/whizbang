@@ -151,11 +151,13 @@ WHIZ143 | active | Whizbang.Generators | Fan-out of a collective event
 WHIZ144 | active | Whizbang.Generators | Data subject id is protected
 WHIZ145 | active | Whizbang.Generators | Protected value used as an identifier or key
 WHIZ146 | active | Whizbang.Generators | Protected member's subject is ambiguous
-WHIZ147 | active | Whizbang.Generators | Protected member outside a command or event
+WHIZ147 | active | Whizbang.Generators | Protected member outside a command, event or perspective model
 WHIZ148 | active | Whizbang.Generators | Data subject id has an unsupported type
 WHIZ149 | active | Whizbang.Generators | Protected member has no data subject
 WHIZ150 | active | Whizbang.Generators | Minted composite constructed outside the mint
 WHIZ151 | active | Whizbang.Generators | Command type has more than one inbox receptor
+WHIZ152 | active | Whizbang.Generators | Query over a protected member the database cannot answer
+WHIZ153 | active | Whizbang.Generators | Protected model member cannot be stored sealed
 WHIZ160 | active | Whizbang.Generators | Type Name Composed By Hand
 WHIZ161 | active | Whizbang.Generators | Type Name Dissected By Hand
 WHIZ162 | active | Whizbang.Generators | Type Names Compared Without The Matching Helper
@@ -219,6 +221,7 @@ WHIZ708 | active | Whizbang.Core | Undeclared operating capability
 WHIZ709 | active | Whizbang.Core | Operating mode request refused: it would loosen past a source it does not own
 WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
 WHIZ711 | active | Whizbang.Data.EFCore.Postgres.Generators | DbContext overrides OnConfiguring
+WHIZ712 | active | Whizbang.Core | Restored copy not rebound automatically: it shares its source's broker
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

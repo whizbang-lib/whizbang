@@ -22,6 +22,10 @@ namespace Whizbang.Core.Startup;
 /// learning of it. Every maintenance worker and step asks this question, so the permit is obeyed here once for all.
 /// </para>
 /// <para>
+/// An answer of no also tells the maintenance lane (#2910), when one is registered, to close its connections: the lane
+/// exists only on the instance whose turn it is.
+/// </para>
+/// <para>
 /// One helper, so every caller asks the same question the same way. The rule used to be written out in each caller,
 /// and four copies of a three-clause condition are four chances for one to drift.
 /// </para>
@@ -40,13 +44,18 @@ public static class MaintainerDuty {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/MaintainerDutyTests.cs:WithoutRoleAssignment_EveryInstanceHasATurnAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/MaintainerDutyTests.cs:WithADutyLoopThatDoesNotManageTheMaintainerDuty_EveryInstanceHasATurnAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/MaintainerDutyTests.cs:WhileTheRunPermitIsClosed_NoInstanceHasATurnAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs:MaintainerDuty_TellsARegisteredLaneToLetGo_OnlyWhenTheAnswerIsNoAsync</tests>
   public static bool IsThisInstancesTurn(IServiceProvider services) {
     ArgumentNullException.ThrowIfNull(services);
-    if (services.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() is { IsRunning: false }) {
-      return false;
+    var turn = services.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() is not { IsRunning: false }
+      && (services.GetService<DutyHolderWorker>() is not { } holder
+        || !holder.Roles.Contains(StartupDuties.MAINTAINER, StringComparer.Ordinal)
+        || holder.Holds(StartupDuties.MAINTAINER));
+    if (!turn) {
+      // #2910: the maintenance lane is the holder's alone. Every role-gated worker asks this on every tick, so an
+      // instance that lost the role (or was paused) lets the lane's connections go within one tick of any of them.
+      services.GetService<Whizbang.Core.Workers.IMaintenanceLane>()?.ReleaseOnRoleLoss();
     }
-    return services.GetService<DutyHolderWorker>() is not { } holder
-      || !holder.Roles.Contains(StartupDuties.MAINTAINER, StringComparer.Ordinal)
-      || holder.Holds(StartupDuties.MAINTAINER);
+    return turn;
   }
 }

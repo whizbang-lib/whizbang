@@ -64,9 +64,11 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
   /// <summary>
   /// Acquires a connection for a Dapper-style coordinator. Returns the pinned
   /// connection from <see cref="PinnedConnectionContext.Current"/> when one is
-  /// in flight; otherwise constructs a fresh <see cref="NpgsqlConnection"/>
+  /// in flight; in a maintenance-lane scope's flow, the lane slot's connection
+  /// (#2940); otherwise constructs a fresh <see cref="NpgsqlConnection"/>
   /// against <paramref name="connectionString"/>.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:EveryMaintenanceStep_AndTheCoordinator_OpenNothingOutsideTheLaneAsync</tests>
   /// <param name="connectionString">The fall-back connection string used when no pinned connection is in scope.</param>
   /// <param name="cancellationToken">Caller cancellation; honoured during the open round-trip.</param>
   public static async ValueTask<CoordinatorConnectionScope> AcquireAsync(
@@ -79,6 +81,11 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
         await pinned.OpenAsync(cancellationToken).ConfigureAwait(false);
       }
       return new CoordinatorConnectionScope(pinned, ownsConnection: false);
+    }
+
+    // #2940: in a maintenance-lane scope's flow, the coordinator runs on the slot's connection, which the slot owns.
+    if (PostgresArchiveConnection.AmbientLaneConnection() is { } lane) {
+      return new CoordinatorConnectionScope(lane, ownsConnection: false);
     }
 
     var fresh = new NpgsqlConnection(connectionString);

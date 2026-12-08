@@ -22,11 +22,11 @@ public sealed class PgScheduleOccurrenceStore(
   IOptions<WhizbangNotificationOptions> options,
   IConfiguration configuration,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null) : IScheduleOccurrenceStore {
+  ICoordinationDataSource? notificationDataSource = null) : IScheduleOccurrenceStore {
   private readonly WhizbangNotificationOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
   private readonly IConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource = notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
 
   /// <inheritdoc />
   public async Task DeferAsync(Guid occurrenceId, DateTimeOffset until, CancellationToken cancellationToken = default) {
@@ -77,7 +77,7 @@ public sealed class PgScheduleOccurrenceStore(
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return null;
     }

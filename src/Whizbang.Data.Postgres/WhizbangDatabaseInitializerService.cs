@@ -32,6 +32,16 @@ namespace Whizbang.Data.Postgres;
 /// no workers) until they complete. A failure ends the process through the one exit path (#2126): a
 /// startup failure (exit code 4), or an incompatible schema (exit code 5) when the schema is newer than
 /// the binary, with the schema-ready gate still closed. A host without the exit path fails its start.
+/// The one exception is a database that is unavailable (#2915): a lost or refused connection, too many connections,
+/// a server starting up. The start then waits with full-jitter backoff and tries again, still holding the host, rather
+/// than exiting: every instance exiting into a restart loop while the server refuses connections multiplies the
+/// connection attempts that keep it down, and the instance still does exactly what was asked (it does not start
+/// without its schema). Every wait is logged at Warning with the reason, so a database that never returns is visible.
+/// </para>
+/// <para>
+/// Every retry, in either mode, waits a full-jitter draw under a bound that doubles from
+/// <see cref="SchemaInitializationOptions.InitRetryDelay"/> to <see cref="SchemaInitializationOptions.InitRetryMaxDelay"/>,
+/// at least the refusal floor for a refused connection, so a fleet that failed together does not retry together.
 /// </para>
 /// <para>
 /// <b>In the non-blocking default:</b> initialization runs in the background; <c>StartAsync</c> returns
@@ -80,6 +90,13 @@ internal sealed partial class WhizbangDatabaseInitializerService(
   // exception nothing awaits (it surfaced as an unobserved task exception).
   private readonly (CancellationTokenSource Source, CancellationToken Token) _stop = _newStop();
   private bool _disposed;
+  private FullJitterBackoff? _retryBackoff;
+
+  /// <summary>The random draw each retry wait is taken with, in [0, 1); null draws at random. A test fixes it.</summary>
+  internal Func<double>? RetryJitter { get; init; }
+
+  /// <summary>How a retry wait is spent; by default a delay on the service's clock. A test records it and returns at once.</summary>
+  internal Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
 
   private static (CancellationTokenSource Source, CancellationToken Token) _newStop() {
     var source = new CancellationTokenSource();
@@ -121,15 +138,48 @@ internal sealed partial class WhizbangDatabaseInitializerService(
   /// A host without the exit path fails its start as before.
   /// </summary>
   private async Task _runBlockingAsync(CancellationToken cancellationToken) {
-    try {
-      await _runInitializationAsync(cancellationToken);
-    } catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
-      if (_serviceProvider.GetService<Whizbang.Core.RunControl.IWhizbangInstanceExit>() is not { } exit) {
-        throw;
+    var attempt = 0;
+    while (true) {
+      try {
+        await _runInitializationAsync(cancellationToken);
+        return;
+      } catch (Exception ex) when (_isDatabaseUnavailable(ex) && !cancellationToken.IsCancellationRequested) {
+        // #2915: the database is not taking connections; exiting would only restart into the same refusal. Hold the start.
+        attempt++;
+        var wait = _nextRetryWait(ex);
+        LogBlockingInitializationWaiting(_logger, ex, attempt, wait.TotalSeconds);
+        await _delayAsync(wait, cancellationToken);
+      } catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+        if (_serviceProvider.GetService<Whizbang.Core.RunControl.IWhizbangInstanceExit>() is not { } exit) {
+          throw;
+        }
+        exit.RequestExit(StartupFailureOf(ex));
+        return;
       }
-      exit.RequestExit(StartupFailureOf(ex));
     }
   }
+
+  /// <summary>Whether the failure says the database is not taking connections (lost, refused, out of slots, starting up).</summary>
+  private static bool _isDatabaseUnavailable(Exception ex) =>
+    TransientDatabaseFailure.TryClassify(ex, out var failure) && failure.MeansDatabaseUnavailable;
+
+  /// <summary>
+  /// The next retry wait: a full-jitter draw under a bound that doubles from InitRetryDelay to InitRetryMaxDelay, at
+  /// least the refusal floor for a refused connection. A zero InitRetryDelay retries at once, as it always did.
+  /// </summary>
+  private TimeSpan _nextRetryWait(Exception failure) {
+    var options = _schemaInitOptions.Value;
+    var floor = DatabaseAvailabilityOptions.RefusalFloorFor(failure, DatabaseAvailabilityOptions.DefaultRefusalFloor);
+    if (options.InitRetryDelay <= TimeSpan.Zero) {
+      return floor;
+    }
+    var ceiling = options.InitRetryMaxDelay > options.InitRetryDelay ? options.InitRetryMaxDelay : options.InitRetryDelay;
+    _retryBackoff ??= new FullJitterBackoff(options.InitRetryDelay, ceiling, RetryJitter);
+    return _retryBackoff.Next(floor);
+  }
+
+  private Task _delayAsync(TimeSpan wait, CancellationToken cancellationToken) =>
+    Delay is { } delay ? delay(wait, cancellationToken) : Task.Delay(wait, _timeProvider, cancellationToken);
 
   /// <summary>The exit a blocking initialization failure takes: an incompatible schema, or a startup failure.</summary>
   /// <param name="failure">Why initialization failed.</param>
@@ -183,13 +233,13 @@ internal sealed partial class WhizbangDatabaseInitializerService(
         return;
       } catch (Exception ex) {
         attempt++;
-        var delay = _schemaInitOptions.Value.InitRetryDelay;
+        var delay = _nextRetryWait(ex);
         LogBackgroundInitializationRetrying(_logger, ex, attempt, delay.TotalSeconds);
         try {
           foreach (var observer in _observers) {
             await observer.OnAttemptFailedAsync(attempt, ex, _stop.Token).ConfigureAwait(false);
           }
-          await Task.Delay(delay, _timeProvider, _stop.Token).ConfigureAwait(false);
+          await _delayAsync(delay, _stop.Token).ConfigureAwait(false);
         } catch (OperationCanceledException) {
           return;   // host shutdown ends the loop; the gate stays closed.
         }
@@ -309,6 +359,10 @@ internal sealed partial class WhizbangDatabaseInitializerService(
   [LoggerMessage(EventId = 3, Level = LogLevel.Error,
     Message = "Background schema initialization attempt {Attempt} failed; the schema-ready gate stays closed and the next attempt runs in {DelaySeconds}s")]
   static partial void LogBackgroundInitializationRetrying(ILogger logger, Exception ex, int attempt, double delaySeconds);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
+    Message = "Schema initialization attempt {Attempt} found the database unavailable; with NonBlockingSchemaInit = false the host holds its start and tries again in {DelaySeconds}s")]
+  static partial void LogBlockingInitializationWaiting(ILogger logger, Exception ex, int attempt, double delaySeconds);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
     Message = "Standing down without an instance identity to register as: {Reason}. Nothing is applied and the schema-ready gate stays closed; the fleet cannot see this instance")]

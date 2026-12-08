@@ -8,9 +8,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Data;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Policies;
@@ -70,6 +72,56 @@ public static class ServiceCollectionExtensions {
     bool initializeSchema,
     KeyValuePair<string, string>[] perspectiveEntries) {
     return AddWhizbangPostgres(services, connectionString, jsonOptions, initializeSchema, perspectiveEntries, configureOptions: null);
+  }
+
+  /// <summary>
+  /// Registers all Whizbang PostgreSQL stores over a named <c>ConnectionStrings</c> entry (#2940), so the connection takes
+  /// that entry's keys as the EF Core driver's does: <c>Whizbang:Postgres:&lt;name&gt;:CommandTimeoutSeconds</c>;
+  /// <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c>, which keeps a connection behind a transaction-mode pooler
+  /// open long and warm (<c>Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds</c> and <c>PooledMinPoolSize</c>); the
+  /// maintenance lane's <c>&lt;name&gt;-maintenance</c> and <c>&lt;name&gt;-direct</c>; and the signal and coordination
+  /// lanes' variants of the same name, unless <c>Whizbang:Database:ConnectionStringKey</c> names another.
+  /// </summary>
+  /// <param name="services">The service collection to register services with.</param>
+  /// <param name="configuration">The host configuration the entry is read from.</param>
+  /// <param name="connectionStringName">The <c>ConnectionStrings</c> entry, such as <c>db</c>.</param>
+  /// <param name="jsonOptions">The JSON serializer options configured with the application's WhizbangJsonContext.</param>
+  /// <param name="initializeSchema">Whether to automatically initialize the Whizbang schema on startup.</param>
+  /// <param name="perspectiveEntries">Per-perspective SQL entries from <c>PerspectiveSchemas.Entries</c>.</param>
+  /// <param name="configureOptions">Optional configuration of the driver's options.</param>
+  /// <returns>The service collection for chaining.</returns>
+  /// <exception cref="InvalidOperationException">No connection string is configured under the name.</exception>
+  /// <docs>operations/configuration/configuration-reference#transaction-mode-poolers</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:ANamedConnection_MarkedBehindATransactionPooler_GetsTheKeepWarmDefaultsAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:ANamedConnection_TakesItsMaintenanceVariant_ForTheLaneAsync</tests>
+  public static IServiceCollection AddWhizbangPostgres(
+    this IServiceCollection services,
+    IConfiguration configuration,
+    string connectionStringName,
+    JsonSerializerOptions jsonOptions,
+    bool initializeSchema,
+    KeyValuePair<string, string>[] perspectiveEntries,
+    Action<PostgresOptions>? configureOptions = null) {
+    ArgumentNullException.ThrowIfNull(configuration);
+    ArgumentException.ThrowIfNullOrWhiteSpace(connectionStringName);
+    // Through the one resolver (#2917): the pooled role reads the entry itself.
+    var resolution = WhizbangConnectionStrings.Resolve(configuration, new ConnectionStringRequest(ConnectionRole.Pooled, connectionStringName));
+    if (resolution.ConnectionString is not { } configured) {
+      throw new InvalidOperationException(
+        $"No connection string is configured under ConnectionStrings:{connectionStringName}, which the Whizbang Dapper driver was registered with.");
+    }
+    var builder = new Npgsql.NpgsqlConnectionStringBuilder(configured);
+    PostgresCommandTimeouts.Apply(configuration, connectionStringName, builder);
+    PostgresTransactionPooler.Apply(configuration, connectionStringName, builder);
+    var connectionString = builder.ConnectionString;
+    // Registered first, so the registration below keeps the name the lane resolves its variants from.
+    services.TryAddSingleton(new DapperConnectionTarget(connectionString, connectionStringName));
+    services.AddOptions<WhizbangNotificationOptions>().PostConfigure(options => {
+      if (string.IsNullOrWhiteSpace(options.ConnectionStringKey)) {
+        options.ConnectionStringKey = connectionStringName;
+      }
+    });
+    return AddWhizbangPostgres(services, connectionString, jsonOptions, initializeSchema, perspectiveEntries, configureOptions);
   }
 
   /// <summary>
@@ -158,6 +210,7 @@ public static class ServiceCollectionExtensions {
     // Register database infrastructure
     services.AddSingleton<IDbConnectionFactory>(_ =>
       new PostgresConnectionFactory(connectionString));
+    _addMaintenanceLane(services, connectionString);
 
     // TURNKEY: which Postgres extensions this database can use, probed and reported at startup.
     _addExtensionProbe(services, connectionString);
@@ -340,6 +393,7 @@ public static class ServiceCollectionExtensions {
     // Register database infrastructure
     services.AddSingleton<IDbConnectionFactory>(_ =>
       new PostgresConnectionFactory(connectionString));
+    _addMaintenanceLane(services, connectionString);
 
     // TURNKEY: which Postgres extensions this database can use, probed and reported at startup.
     _addExtensionProbe(services, connectionString);
@@ -595,6 +649,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<IClosedRunReclaimer>(_ => new PostgresClosedRunReclaimer(ct => OpenConnectionAsync(connectionString, ct)));
     // The built-in archive store (WS-3 S7): the prefix truncate's archive path writes through it.
     services.TryAddSingleton(_ => new PostgresArchiveConnection(ct => OpenConnectionAsync(connectionString, ct), Schema: null));
+    // #2913: heavy maintenance and integrity work is admitted server-wide, through the same database.
+    PostgresHeavyWorkAdmission.Register(services);
     // What a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>
       new PostgresArchivedStreamExtents(sp.GetRequiredService<PostgresArchiveConnection>()));
@@ -724,6 +780,16 @@ public static class ServiceCollectionExtensions {
   internal static string ProbeDatabaseName(string connectionString) =>
     new Npgsql.NpgsqlConnectionStringBuilder(connectionString).Database
       ?? Whizbang.Core.Naming.WhizbangNamingConvention.DEFAULT_CONNECTION_STRING_NAME;
+
+  // #2940: the maintenance lane, as the EF Core driver registers it (#2910). On the maintainer-role holder the role-gated
+  // workers' scopes run on its slots: the coordinator on the slot's connection, and every store and step that opens its
+  // own connection on a clone of it (DapperConnections). The scoped holder lets the shared steps find the slot.
+  private static void _addMaintenanceLane(IServiceCollection services, string connectionString) {
+    ConnectionLaneRegistration.AddLaneOptions(services);
+    services.TryAddScoped<Whizbang.Core.Workers.MaintenanceLaneConnection>();
+    services.TryAddSingleton(new DapperConnectionTarget(connectionString, Name: null));
+    services.TryAddSingleton(DapperMaintenanceLane.Build);
+  }
 
   /// <summary>
   /// Registers this driver's database as a scope of the Postgres capability provider, which reports at

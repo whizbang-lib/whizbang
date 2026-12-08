@@ -78,7 +78,7 @@ public class DapperSchemaTemplateTests {
   public async Task TheSteps_AreTheSchemaThenTheBootstrapThenEveryMigrationInOrderAsync() {
     var steps = DapperSchemaTemplate.Steps;
     var files = Directory.GetFiles(DapperSchemaTemplate.MigrationsDirectory(), "*.sql")
-      .Select(Path.GetFileName).Cast<string>().Order(StringComparer.Ordinal).ToList();
+      .Select(Path.GetFileName).Cast<string>().Order(MigrationFileOrder.Instance).ToList();
 
     await Assert.That(files.Count).IsGreaterThan(100).Because("the scan must find the migrations, or an empty list proves nothing");
     await Assert.That(steps[0].Name).IsEqualTo(DapperSchemaTemplate.INFRASTRUCTURE_STEP);

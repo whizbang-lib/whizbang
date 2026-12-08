@@ -769,4 +769,56 @@ public class JsonIndexGenerationTests {
       .Because("the mapped form is what fails model validation for this shape, so it must not be "
         + "the one emitted");
   }
+
+  /// <summary>
+  /// A protected model member that asks for a hashed lookup is indexed over the hash it stores, the expression a lookup on
+  /// it is translated to; one declared plaintext, or not indexed, gets no hash index (#2918).
+  /// </summary>
+  [Test]
+  public async Task AHashedLookupMember_IsIndexedOverItsStoredHash_AndOnlyItAsync() {
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync("""
+      using System;
+      using System.Text.Json.Serialization;
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Core;
+      using Whizbang.Core.Attributes;
+      using Whizbang.Core.Perspectives;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      public record Opened : IEvent;
+
+      public record BaseMember {
+        [Protected(DataClass.PersonalData, Indexed = true)] public string? Phone { get; init; }
+      }
+
+      public record MemberModel(
+          [property: StreamId, DataSubjectId] Guid MemberId,
+          [property: Protected(DataClass.PersonalData, Indexed = true), JsonPropertyName("mail")] string? Email,
+          [property: Protected(DataClass.PersonalData, Indexed = true, Storage = ProtectedStorage.Plaintext)] string? Handle,
+          [property: Protected(DataClass.PersonalData)] string? Name,
+          [Protected(DataClass.PersonalData, Indexed = true)] string? Alias) : BaseMember;
+
+      public class MemberPerspective : IPerspectiveFor<MemberModel, Opened> {
+        public MemberModel Apply(MemberModel currentData, Opened eventData) => currentData;
+      }
+
+      [WhizbangDbContext]
+      public class MemberDbContext : DbContext {
+        public MemberDbContext(DbContextOptions<MemberDbContext> options) : base(options) { }
+      }
+      """);
+
+    var output = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
+
+    await Assert.That(output).Contains("CREATE INDEX IF NOT EXISTS idx_member_mail_h ON", StringComparison.Ordinal);
+    await Assert.That(output).Contains("((jsonb_extract_path_text(data, 'mail', 'h')))", StringComparison.Ordinal);
+    await Assert.That(output).Contains("((jsonb_extract_path_text(data, 'Phone', 'h')))", StringComparison.Ordinal)
+      .Because("an indexed member a base model declares is indexed too");
+    await Assert.That(output).Contains("((jsonb_extract_path_text(data, 'Alias', 'h')))", StringComparison.Ordinal)
+      .Because("an attribute on a positional record's parameter counts");
+    await Assert.That(output).DoesNotContain("'Handle', 'h'", StringComparison.Ordinal).Because("a plaintext member stores no hash");
+    await Assert.That(output).DoesNotContain("'Name', 'h'", StringComparison.Ordinal).Because("a member not indexed stores no hash");
+  }
 }

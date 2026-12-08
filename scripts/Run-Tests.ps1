@@ -104,12 +104,20 @@
     net11.0 reports reach the quality gate. Empty (the default), or without -Framework, coverage is collected as asked.
 
 .PARAMETER Cleanup
-    Clean up ALL test containers after tests complete, including shared containers
-    (postgres, rabbitmq, servicebus, mssql containers). Default: $true.
-    Use -Cleanup:$false to preserve shared containers for faster subsequent runs.
+    Accepted for existing callers and ignored: a run removes no test container (#2952). Several runs can share
+    one Docker, and no run owns a Whizbang test container: the shared postgres and rabbitmq and the Service Bus
+    emulator pairs are reused from run to run, and Testcontainers' reapers remove themselves when their test
+    process ends. -Cleanup:$false is accepted silently; -Cleanup:$true warns and points to -FullCleanup.
+
+.PARAMETER FullCleanup
+    After the run, remove every Whizbang test container (the shared ones included) and every Testcontainers
+    reaper on this machine, and prune unused Docker networks and volumes. This breaks any other test run using
+    the same Docker, so use it only on a machine no other run is using. The next run recreates the shared
+    containers.
 
 .PARAMETER CleanupOnly
-    Only clean up test containers without running any tests. Useful for freeing resources.
+    Only run the full cleanup (as -FullCleanup does after a run) without running any tests. Useful for freeing
+    resources on a machine no other test run is using.
 
 .PARAMETER ExcludeIntegration
     DEPRECATED: Use -Mode instead. Exclude integration tests from the run.
@@ -341,8 +349,9 @@ param(
     })]
     [string]$Tag = "",  # Filter by WhizbangTestTags (e.g., "AzureServiceBus", "Docker", "Messaging")
 
-    [bool]$Cleanup = $true,  # Clean up ALL containers after tests (default: true). Use -Cleanup:$false to preserve shared containers
-    [switch]$CleanupOnly,  # Only clean up containers, don't run tests
+    [bool]$Cleanup = $true,  # Ignored (#2952): accepted so existing callers keep working. See -FullCleanup
+    [switch]$FullCleanup,  # After the run, remove every Whizbang test container and reaper, and prune (#2952)
+    [switch]$CleanupOnly,  # Only run the full cleanup, don't run tests
     [switch]$CountTests,  # Count tests per project and summarize, then exit (no build, no run)
     [switch]$NoBuild,  # Skip building, use existing build artifacts (for CI when artifacts are pre-built)
     [bool]$Fast = $true,  # Disable analyzers, XML docs, and code style enforcement for faster builds. Use -Fast:$false for full analysis
@@ -511,43 +520,14 @@ $historyFile = Join-Path $PSScriptRoot ".." "logs" "test-runs.jsonl"
 $estimate = Get-RunEstimate -FilePath $historyFile -FilterKey "mode" -FilterValue $Mode
 $estimateStr = if ($estimate) { $estimate.Formatted } else { "" }
 
-# Handle -CleanupOnly: just clean up containers and exit
+# Container cleanup (#2952): a run removes no test container unless asked, since other runs on this machine may be
+# using them. -CleanupOnly runs the full cleanup and exits.
+Import-Module (Join-Path $PSScriptRoot 'lib' 'TestContainerCleanup.psm1') -Force
+$cleanupWarning = Get-CleanupParameterWarning -Bound $PSBoundParameters.ContainsKey('Cleanup') -Value $Cleanup
+if ($cleanupWarning) { Write-Warning $cleanupWarning }
 if ($CleanupOnly) {
     Write-Host "Cleaning up ALL test containers..." -ForegroundColor Yellow
-
-    # Stop and remove all test containers including shared ones
-    $allTestContainers = @(
-        "whizbang-test-postgres",
-        "whizbang-test-rabbitmq"
-    )
-
-    foreach ($name in $allTestContainers) {
-        $container = docker ps -a --filter "name=$name" --format "{{.ID}}" 2>$null
-        if ($container) {
-            Write-Host "  Stopping $name..." -ForegroundColor Gray
-            docker stop $container 2>&1 | Out-Null
-            docker rm $container 2>&1 | Out-Null
-        }
-    }
-
-    # Clean up all whizbang test containers (using name prefix for safety)
-    # This ensures we ONLY clean up containers created by Whizbang tests, not other projects
-    $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}}" 2>$null
-    if ($whizbangContainers) {
-        Write-Host "  Stopping Whizbang test containers..." -ForegroundColor Gray
-        $whizbangContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
-    # Clean up Testcontainers ryuk (safe - this is Testcontainers' own reaper)
-    $ryukContainers = docker ps -a --filter "ancestor=testcontainers/ryuk" --format "{{.ID}}" 2>$null
-    if ($ryukContainers) {
-        $ryukContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
-    # Prune unused networks and volumes
-    docker network prune -f 2>&1 | Out-Null
-    docker volume prune -f 2>&1 | Out-Null
-
+    Invoke-FullTestContainerCleanup
     Write-Host "Container cleanup complete." -ForegroundColor Green
     exit 0
 }
@@ -590,21 +570,10 @@ function Get-BuiltTestFrameworks {
     return $built
 }
 
-# Clean up any leftover test containers from previous runs
-# This ensures tests start with a clean slate even if previous runs were interrupted
+# Start the shared containers an integration run needs. Nothing is removed first (#2952): another run on this
+# machine may be using any Whizbang test container or reaper. A stopped Service Bus emulator pair is recreated by
+# its fixture, and an interrupted run's Testcontainers containers are removed by that run's reaper.
 if ($includeIntegrationTests -or $onlyIntegrationTests) {
-    if (-not $useAiOutput) {
-        Write-Host "Cleaning up any leftover test containers..." -ForegroundColor Yellow
-    }
-
-    # Stop and remove Whizbang test containers EXCEPT shared containers which are designed to persist
-    # We use name-based filtering with "whizbang-test-" prefix to avoid killing other projects' containers
-    # Shared containers are intentionally kept running for reuse (postgres, rabbitmq, servicebus, mssql)
-    $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}} {{.Names}}" | Where-Object { $_ -notmatch "whizbang-test-postgres" -and $_ -notmatch "whizbang-test-rabbitmq" -and $_ -notmatch "whizbang-test-servicebus" -and $_ -notmatch "whizbang-test-mssql" } | ForEach-Object { ($_ -split " ")[0] }
-    if ($whizbangContainers) {
-        $whizbangContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
     # Docker Hub images come from the CI mirror when TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX is set, and from
     # Docker Hub otherwise (local runs). Same rule as Testcontainers and the C# fixtures (CiImages.cs).
     Import-Module (Join-Path $PSScriptRoot 'lib' 'CiImages.psm1') -Force
@@ -705,18 +674,7 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
         }
     }
 
-    # Stop and remove Testcontainers ryuk (reaper) containers
-    $ryukContainers = docker ps -a --filter "ancestor=testcontainers/ryuk" --format "{{.ID}}"
-    if ($ryukContainers) {
-        $ryukContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
-    # Prune stale Docker networks and volumes (non-interactive)
-    docker network prune -f 2>&1 | Out-Null
-    docker volume prune -f 2>&1 | Out-Null
-
     if (-not $useAiOutput) {
-        Write-Host "Container cleanup complete." -ForegroundColor Green
         Write-Host ""
     }
 }
@@ -3193,52 +3151,14 @@ try {
     # The stall report settings the calling shell had before the run (#2733).
     Restore-StalledTestReportEnvironment -Saved $script:stalledTestReportEnvironment
 
-    # Clean up test containers after test run completes (especially important after fail-fast)
-    # This ensures containers don't hang around after abrupt test termination. Skipped where there is no
-    # docker at all (a runner that runs only the unit and component suites): nothing to clean, and calling
-    # it would fail a run whose tests all passed.
-    Import-Module (Join-Path $PSScriptRoot 'lib' 'CiImages.psm1') -Force
-    if (($includeIntegrationTests -or $onlyIntegrationTests -or $failFastTriggered -or $Cleanup) -and (Test-DockerAvailable)) {
+    # -FullCleanup removes every Whizbang test container and reaper after the run, and prunes (#2952). Without it the
+    # run removes none: other runs on this machine may be using them. Does nothing where there is no docker at all.
+    if ($FullCleanup) {
         if (-not $useAiOutput) {
             Write-Host ""
-            Write-Host "Cleaning up test containers..." -ForegroundColor Yellow
+            Write-Host "Cleaning up ALL test containers (-FullCleanup)..." -ForegroundColor Yellow
         }
-
-        # Clean up Whizbang test containers using name-based filtering ONLY
-        # This ensures we NEVER kill containers from other projects (postgres, rabbitmq, etc.)
-        # All Whizbang test containers use the "whizbang-test-" prefix
-        if ($Cleanup) {
-            # Full cleanup: remove ALL whizbang-test-* containers including shared ones
-            $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}}" 2>$null
-            if ($whizbangContainers) {
-                $whizbangContainers | ForEach-Object {
-                    docker stop $_ 2>&1 | Out-Null
-                    docker rm $_ 2>&1 | Out-Null
-                }
-            }
-
-            # Prune unused volumes (only when doing full cleanup)
-            docker volume prune -f 2>&1 | Out-Null
-        } else {
-            # Partial cleanup: preserve shared containers (postgres, rabbitmq, servicebus, mssql)
-            $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}} {{.Names}}" 2>$null | Where-Object { $_ -notmatch "whizbang-test-postgres" -and $_ -notmatch "whizbang-test-rabbitmq" -and $_ -notmatch "whizbang-test-servicebus" -and $_ -notmatch "whizbang-test-mssql" } | ForEach-Object { ($_ -split " ")[0] }
-            if ($whizbangContainers) {
-                $whizbangContainers | ForEach-Object {
-                    docker stop $_ 2>&1 | Out-Null
-                    docker rm $_ 2>&1 | Out-Null
-                }
-            }
-        }
-
-        # Clean up Testcontainers ryuk (safe - this is Testcontainers' own reaper)
-        $ryukContainers = docker ps -a --filter "ancestor=testcontainers/ryuk" --format "{{.ID}}" 2>$null
-        if ($ryukContainers) {
-            $ryukContainers | ForEach-Object {
-                docker stop $_ 2>&1 | Out-Null
-                docker rm $_ 2>&1 | Out-Null
-            }
-        }
-
+        Invoke-FullTestContainerCleanup
         if (-not $useAiOutput) {
             Write-Host "Container cleanup complete." -ForegroundColor Green
         }

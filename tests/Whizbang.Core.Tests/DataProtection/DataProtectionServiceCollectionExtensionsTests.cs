@@ -96,4 +96,23 @@ public class DataProtectionServiceCollectionExtensionsTests {
     await Assert.That(withTtl.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.Ttl).IsEqualTo(TimeSpan.FromSeconds(42));
     await Assert.That(withoutConfiguration.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.Ttl).IsEqualTo(TimeSpan.FromMinutes(5));
   }
+
+  [Test]
+  public async Task TheRegisteredStore_PassesIndexKeysThrough_AndTheLeasesLoadThemFromItAsync() {
+    var backing = new FakeSubjectKeyStore();
+    var services = new ServiceCollection();
+    services.AddWhizbang();
+    services.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var provider = services.BuildServiceProvider();
+    var slice = new ProtectedIndexSlice(DataClass.Other, "Pass");
+
+    var keys = await provider.GetRequiredService<ISubjectKeyStore>().GetOrCreateIndexKeysAsync([slice]);
+    var leases = provider.GetRequiredService<ProtectedPayloadLeases>();
+    await leases.LoadIndexKeysAsync([slice]);
+
+    await Assert.That(keys[slice]).IsNotNull();
+    await Assert.That(backing.IndexKeyCalls).IsEqualTo(2);
+    await Assert.That(leases.KeyFetchTimeout).IsEqualTo(TimeSpan.FromSeconds(10));
+    await Assert.That(provider.GetServices<IStartupStep>().OfType<SubjectKeyStoreStartupStep>().Single().Leases).IsSameReferenceAs(leases);
+  }
 }

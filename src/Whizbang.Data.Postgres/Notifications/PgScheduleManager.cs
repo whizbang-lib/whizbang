@@ -29,7 +29,7 @@ public sealed class PgScheduleManager(
   IOptions<TemporalOptions> temporalOptions,
   ILogger<PgScheduleManager> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null) : IScheduleManager {
+  ICoordinationDataSource? notificationDataSource = null) : IScheduleManager {
 #pragma warning restore S107
   private const short STATUS_ACTIVE = 0;
   private const short STATUS_PAUSED = 1;
@@ -38,7 +38,7 @@ public sealed class PgScheduleManager(
   private readonly WhizbangNotificationOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
   private readonly IConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource = notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly ILogger<PgScheduleManager> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private readonly IServiceInstanceProvider _instanceProvider = instanceProvider ?? throw new ArgumentNullException(nameof(instanceProvider));
   private readonly int _partitionCount = (claimWorkerOptions?.Value ?? new ClaimWorkerOptions()).PartitionCount;
@@ -249,7 +249,7 @@ public sealed class PgScheduleManager(
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return null;
     }

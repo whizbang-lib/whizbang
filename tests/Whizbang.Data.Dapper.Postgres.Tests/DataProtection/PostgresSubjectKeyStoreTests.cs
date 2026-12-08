@@ -87,6 +87,27 @@ public class PostgresSubjectKeyStoreTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task IndexKeys_AreOnePerClassAndPurpose_KeptWrappedApart_AndNoSubjectDestroyReachesThemAsync() {
+    await using var store = await _readyStoreAsync();
+    ProtectedIndexSlice[] slices = [new(DataClass.PersonalData, "Contact"), new(DataClass.PersonalData, null), new(DataClass.PersonalData, "Contact")];
+
+    var created = await store.GetOrCreateIndexKeysAsync(slices);
+    var again = await store.GetOrCreateIndexKeysAsync([slices[1]]);
+    await store.DestroyManyAsync(SubjectKeySelector.ForClass(Guid.CreateVersion7(), DataClass.PersonalData));
+    var afterDestroy = await store.GetOrCreateIndexKeysAsync([slices[0]]);
+
+    await Assert.That(created.Count).IsEqualTo(2);
+    await Assert.That(again[slices[1]].DekId).IsEqualTo(created[slices[1]].DekId);
+    await Assert.That(afterDestroy[slices[0]].Material.Span.SequenceEqual(created[slices[0]].Material.Span)).IsTrue();
+    await using var connection = new NpgsqlConnection(_keyConnectionString);
+    var stored = (await connection.QueryAsync<byte[]>("SELECT wrapped_key FROM wh_index_keys")).ToList();
+    await Assert.That(stored.Count).IsEqualTo(2);
+    await Assert.That(stored.Any(bytes => created.Values.Any(k => bytes.AsSpan().IndexOf(k.Material.Span) >= 0))).IsFalse()
+      .Because("an index key is stored wrapped, never as itself");
+    await Assert.That(await _rowsAsync()).IsEqualTo(0).Because("index keys are not subject keys");
+  }
+
+  [Test]
   public async Task GetMany_LeavesOutKeysThatDoNotExist_AndAnEmptyRequestTouchesNothingAsync() {
     await using var store = await _readyStoreAsync();
     var held = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);

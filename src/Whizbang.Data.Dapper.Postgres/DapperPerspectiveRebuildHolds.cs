@@ -42,8 +42,7 @@ public sealed class DapperPerspectiveRebuildHolds(string connectionString) : IPe
     }, cancellationToken);
 
   private async Task<T> _onConnectionAsync<T>(Func<PerspectiveRebuildHoldSql.HoldTarget, Task<T>> statement, CancellationToken cancellationToken) {
-    await using var connection = new NpgsqlConnection(_connectionString);
-    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await using var connection = await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
     var prefix = PgIdentifier.Quote(await DapperCoordinatorSchema.CurrentAsync(connection, cancellationToken).ConfigureAwait(false)) + ".";
     return await statement(new PerspectiveRebuildHoldSql.HoldTarget(connection, null, prefix)).ConfigureAwait(false);
   }

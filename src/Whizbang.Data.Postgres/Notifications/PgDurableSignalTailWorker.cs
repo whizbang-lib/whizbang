@@ -43,7 +43,7 @@ public sealed partial class PgDurableSignalTailWorker(
   ISignalSink sink,
   ILogger<PgDurableSignalTailWorker> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null,
+  ICoordinationDataSource? notificationDataSource = null,
   ProbeCadenceMetrics? probeMetrics = null,
   TimeProvider? timeProvider = null
 ) : BackgroundService {
@@ -53,7 +53,7 @@ public sealed partial class PgDurableSignalTailWorker(
   private readonly ISignalSink _sink = sink ?? throw new ArgumentNullException(nameof(sink));
   private readonly ILogger<PgDurableSignalTailWorker> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource = notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly ProbeCadenceMetrics? _probeMetrics = probeMetrics;
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   // Initializers run in declaration order, so the _options initializer above has already refused a null.
@@ -97,7 +97,7 @@ public sealed partial class PgDurableSignalTailWorker(
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       LogNoConnectionString(_logger);
       return;

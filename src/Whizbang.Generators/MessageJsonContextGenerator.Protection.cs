@@ -29,9 +29,18 @@ public partial class MessageJsonContextGenerator {
     if (member is null) {
       return null;
     }
-    return $"  properties[{index.ToString(CultureInfo.InvariantCulture)}].CustomConverter = "
-      + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
-      + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));";
+    var at = index.ToString(CultureInfo.InvariantCulture);
+    if (!message.Protection!.IsDocument) {
+      return $"  properties[{at}].CustomConverter = "
+        + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
+        + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));";
+    }
+    // #2918: a perspective model's member is stored by the document converter, and its getter names the model it is read
+    // from, so the converter seals the value under that model's subject.
+    return $"  properties[{at}].CustomConverter = "
+      + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedDocumentFieldConverter<{prop.Type}>({_protectedMemberLiteral(member)}, "
+      + $"{METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{prop.Type}>(options));\n"
+      + $"  properties[{at}].Get = {DATA_PROTECTION_NAMESPACE}.ProtectedDocuments.Owned(properties[{at}].Get!);";
   }
 
   /// <summary>Every protected command or event's registration, for the context's module initializer.</summary>
@@ -45,7 +54,9 @@ public partial class MessageJsonContextGenerator {
         $"{DATA_PROTECTION_NAMESPACE}.ProtectedTypes.SubjectIdOf((({message.FullyQualifiedName})p).{s.Name})"));
       var names = string.Join(", ", protection.Subjects.Select(static s => $"\"{_stringLiteralContent(s.JsonName)}\""));
       var members = string.Join(", ", protection.Members.Select(_protectedMemberLiteral));
-      sb.AppendLine($"    {DATA_PROTECTION_NAMESPACE}.ProtectedTypes.Register(typeof({message.FullyQualifiedName}), "
+      // #2918: a perspective model registers as a document, whose members keep their projection storage and hashes.
+      var register = protection.IsDocument ? "RegisterDocument" : "Register";
+      sb.AppendLine($"    {DATA_PROTECTION_NAMESPACE}.ProtectedTypes.{register}(typeof({message.FullyQualifiedName}), "
         + $"static p => new global::System.Guid?[] {{ {subjects} }}, "
         + $"new string[] {{ {names} }}, "
         + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember[] {{ {members} }});");
@@ -57,5 +68,18 @@ public partial class MessageJsonContextGenerator {
     $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember(\"{_stringLiteralContent(member.Name)}\", "
     + $"\"{_stringLiteralContent(member.DataClass)}\", "
     + (member.Purpose is null ? "null" : $"\"{_stringLiteralContent(member.Purpose)}\"")
-    + $", {member.SubjectIndex.ToString(CultureInfo.InvariantCulture)})";
+    + $", {member.SubjectIndex.ToString(CultureInfo.InvariantCulture)})"
+    + _initializer(member);
+
+  // The declared storage, as the enum's member, and a hashed lookup; nothing for the service default and no lookup.
+  private static string _initializer(ProtectedMemberInfo member) {
+    var storage = member.Storage switch {
+      1 => "Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Plaintext",
+      2 => "Storage = global::Whizbang.Core.Attributes.ProtectedStorage.Ciphertext",
+      _ => null,
+    };
+    var indexed = member.Indexed ? "Indexed = true" : null;
+    var parts = new[] { storage, indexed }.Where(static p => p is not null).ToArray();
+    return parts.Length == 0 ? string.Empty : $" {{ {string.Join(", ", parts)} }}";
+  }
 }

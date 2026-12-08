@@ -46,4 +46,16 @@ public sealed class ArchiveObjectStoreException : Exception {
 
   /// <summary>The location the request went to, when known.</summary>
   public ArchiveLocation? Location { get; }
+
+  /// <summary>
+  /// Whether the request failed because the object it named, or its container, does not exist (#2899). A provider sets it
+  /// on a <see cref="IArchiveObjectStore.GetAsync"/> of an object that is not there, and only then: a refused, unreachable
+  /// or timed-out request leaves it <see langword="false"/>, so it can never be mistaken for an empty container. The
+  /// coordinator reads it to tell a container that lost its owner marker (emptied or replaced, as by a restore) from one
+  /// it cannot reach.
+  /// </summary>
+  /// <docs>operations/deployment/restoring-an-environment-with-an-archive#one-database-per-container</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/ArchiveObjectStoreContractTests.cs:StoreException_SaysAnObjectIsMissing_OnlyWhenTheProviderSetsItAsync</tests>
+  /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreOwnerMarkerTests.cs:Write_ToAContainerEmptiedAfterArchiving_UnverifiesItsCopies_BeforeClaimingItAgainAsync</tests>
+  public bool NotFound { get; init; }
 }

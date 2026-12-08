@@ -120,7 +120,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     if (!_options.LedgerRecheckEnabled || !_options.AuditEnabled) {
       return;
     }
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the re-check runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return;   // another instance holds the maintainer duty and re-checks the ledger.
@@ -151,9 +152,11 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     // #2742: a claimed row repair gave up on is re-armed on a back-off (a fresh ladder, so the origin is asked again),
     // and a given-up row on a stream archived here whose stored digest equals the origin's is healed by the claim.
     var rearm = IntegrityGivenUpRearm.From(_options);
+    // #2903: an answered row whose last ask was not compared within the answer wait is asked again.
+    var answerWaitBefore = now - TimeSpan.FromMinutes(_options.LedgerRecheckAnswerWaitMinutes);
     var claimed = await coordinator.IntegrityClaimLedgerRecheckAsync(
-      [.. origins.Select(o => o.OriginServiceId)], threshold, now, _options.LedgerRecheckRowsPerTick, rearm, cancellationToken)
-      .ConfigureAwait(false);
+      [.. origins.Select(o => o.OriginServiceId)], threshold, answerWaitBefore, now, _options.LedgerRecheckRowsPerTick, rearm,
+      cancellationToken).ConfigureAwait(false);
     // #2723: and the type lanes repair gave up on, once per interval: their heal is a proof over the type's whole history.
     var typeLanes = await coordinator.IntegrityClaimTypeLaneRecheckAsync(
       [.. origins.Select(o => o.OriginServiceId)], threshold, rearm, now,

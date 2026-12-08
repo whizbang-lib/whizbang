@@ -79,10 +79,14 @@ public sealed partial class ManagedSchemaReconcileStep(
       return;
     }
 
+    // #2910: on the maintenance lane the reconcile runs on the lane's slot, not on a connection of its own from the pooled
+    // data source; the schema-initialization role, when one is configured, still gets its own connection.
+    var initConnectionString = SchemaInitConnection.For(services, _dbContextType);
+    var connections = initConnectionString is null && MaintenanceLaneConnection.IsOnLane(services)
+      ? null
+      : SchemaBoundaryConnections.Resolve(context, initConnectionString, services);
     await ManagedSchemaReconcile.RunAsync(
-      context, manifest, settings,
-      SchemaBoundaryConnections.Resolve(context, SchemaInitConnection.For(services, _dbContextType), services), services, _logger,
-      cancellationToken).ConfigureAwait(false);
+      context, manifest, settings, connections, services, _logger, cancellationToken).ConfigureAwait(false);
   }
 
   [LoggerMessage(Level = LogLevel.Debug,

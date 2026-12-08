@@ -713,6 +713,29 @@ public partial class ObjectArchiveReplicaTests : PostgresTestBase {
     public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => false;
   }
 
+  // The tests in this class run in parallel, each with its own recorder, and every one of them names its locations
+  // "primary" and "replica". A recorder that listened by meter name alone also read the meters of the tests running
+  // beside it: a test asserting that nothing reset "replica" read another test's reset of 3 copies.
+  [Test]
+  public async Task MeterRecorder_ReadsOnlyItsOwnMeter_NotOneOfATestRunningBesideItAsync() {
+    using var beside = new MeterRecorder();
+    using var meters = new MeterRecorder();
+    beside.Metrics.LocationCopiesReset.Add(3, new KeyValuePair<string, object?>("container", REPLICA));
+    beside.Metrics.ReplicaReadFallbacks.Add(1, new KeyValuePair<string, object?>("container", REPLICA));
+    meters.Metrics.LocationCopiesReset.Add(2, new KeyValuePair<string, object?>("container", PRIMARY));
+
+    meters.Collect();
+    beside.Collect();
+
+    await Assert.That(meters.Gauge(COPIES_RESET, REPLICA)).IsNull()
+      .Because("the reset was recorded on another recorder's meter");
+    await Assert.That(meters.Gauge(COPIES_RESET, PRIMARY)).IsEqualTo(2L);
+    await Assert.That(meters.Fallbacks).IsEqualTo(0L);
+    await Assert.That(beside.Gauge(COPIES_RESET, REPLICA)).IsEqualTo(3L);
+    await Assert.That(beside.Gauge(COPIES_RESET, PRIMARY)).IsNull();
+    await Assert.That(beside.Fallbacks).IsEqualTo(1L);
+  }
+
   // Records the archive meter's measurements: the fallback counter and the progress gauges, tagged by container.
   private sealed class MeterRecorder : IDisposable {
     private readonly ServiceProvider _services;
@@ -722,9 +745,12 @@ public partial class ObjectArchiveReplicaTests : PostgresTestBase {
 
     public MeterRecorder() {
       _services = new ServiceCollection().AddMetrics().BuildServiceProvider();
-      Metrics = new ArchiveSweepMetrics(new WhizbangMetrics(_services.GetRequiredService<IMeterFactory>()));
+      var factory = _services.GetRequiredService<IMeterFactory>();
+      Metrics = new ArchiveSweepMetrics(new WhizbangMetrics(factory));
+      // A MeterListener sees every meter in the process, and the tests running beside this one create the same meter
+      // and tag the same containers: only this recorder's factory's meter is read.
       _listener.InstrumentPublished = (instrument, listener) => {
-        if (instrument.Meter.Name == ArchiveSweepMetrics.METER_NAME) {
+        if (ReferenceEquals(instrument.Meter.Scope, factory) && instrument.Meter.Name == ArchiveSweepMetrics.METER_NAME) {
           listener.EnableMeasurementEvents(instrument);
         }
       };

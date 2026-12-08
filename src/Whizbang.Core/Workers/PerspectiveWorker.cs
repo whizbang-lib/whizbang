@@ -604,6 +604,12 @@ public partial class PerspectiveWorker(
   /// attached to a listener that outlives the worker; removing it in this method's own <c>finally</c> leaves none.
   /// </remarks>
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+    // #2918: every model this worker loads, applies, snapshots and saves seals and opens its protected members with the
+    // service's keys; named once here, so every flow the worker starts inherits them.
+    using (var keysScope = _scopeFactory.CreateScope()) {
+      Whizbang.Core.DataProtection.ProtectedDocuments.Use(
+        Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(keysScope.ServiceProvider));
+    }
     // Slice 7a: hook the perspective NOTIFY signal so we wake on every new
     // wh_perspective_events insert instead of polling at PollingIntervalMilliseconds.
     var listensForSignals = _perspectiveNotificationListener.IsConfigured;
@@ -2068,9 +2074,12 @@ public partial class PerspectiveWorker(
     var rowErrors = new Dictionary<Guid, Exception>();
     // #2850: the keys every protected row of the batch needs, resolved in one call and held for the read, so the store's own
     // per-row entry finds each one cached.
-    await using var keys = await Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(scope.ServiceProvider)
-      .PrefetchForStreamEventsAsync(rowsToParse, eventTypes, cancellationToken).ConfigureAwait(false);
+    var leases = Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(scope.ServiceProvider);
+    await using var keys = await leases.PrefetchForStreamEventsAsync(rowsToParse, eventTypes, cancellationToken).ConfigureAwait(false);
     var typedEvents = _deserializeDrainRows(eventStore, rowsToParse, eventTypes, rowErrors);
+    // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
+    // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
+    await leases.PrefetchDocumentKeysAsync(typedEvents.Select(static e => (object?)e.Payload), cancellationToken).ConfigureAwait(false);
     await _failUnreadableDrainRowsAsync(
       rowsToParse, typedEvents, eventTypes, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);

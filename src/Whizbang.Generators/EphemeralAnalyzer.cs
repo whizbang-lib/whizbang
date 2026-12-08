@@ -52,11 +52,8 @@ public class EphemeralAnalyzer : DiagnosticAnalyzer {
   private const string TYPE_NAME_FORMATTER = "Whizbang.Core.TypeNameFormatter";
   private const string FORMAT_CLR_TYPE_NAME = "FormatClrTypeName";
 
-  // WHIZ132: the receptors with a response, what a response unwraps to, and the opt-in.
-  private const string RECEPTOR = "Whizbang.Core.IReceptor<TMessage, TResponse>";
-  private const string SYNC_RECEPTOR = "Whizbang.Core.ISyncReceptor<TMessage, TResponse>";
+  // WHIZ132: what a response holds and the opt-in; the response walk itself is ReceptorResponseShape.
   private const string EVENT = "Whizbang.Core.IEvent";
-  private const string ROUTED = "Whizbang.Core.Dispatch.Routed<T>";
   private const string LAUNDERING_OPT_IN = "DangerouslyAllowSourcedEventsFromEphemeralInputAttribute";
 
   /// <summary>
@@ -266,7 +263,7 @@ public class EphemeralAnalyzer : DiagnosticAnalyzer {
   /// </summary>
   private static void _checkLaundering(SymbolAnalysisContext context, INamedTypeSymbol symbol) {
     foreach (var receptor in symbol.AllInterfaces) {
-      if (!_isResponseReceptor(receptor) || !EphemeralResolver.IsEphemeral(receptor.TypeArguments[0])) {
+      if (!ReceptorResponseShape.IsResponseReceptor(receptor) || !EphemeralResolver.IsEphemeral(receptor.TypeArguments[0])) {
         continue;
       }
       var sourced = new List<string>();
@@ -282,55 +279,20 @@ public class EphemeralAnalyzer : DiagnosticAnalyzer {
     }
   }
 
-  private static bool _isResponseReceptor(INamedTypeSymbol iface) =>
-    TypeNameUtilities.IsNamed(iface.OriginalDefinition, RECEPTOR)
-    || TypeNameUtilities.IsNamed(iface.OriginalDefinition, SYNC_RECEPTOR);
-
   /// <summary>
-  /// The Sourced events a response cascades, unwrapped the way the cascade unwraps them: tuple elements (nested
-  /// tuples too), array and collection elements, <c>Routed&lt;T&gt;</c> and nullable values. Only a concrete event
-  /// counts: an interface or an abstract base may stand for either mode, so it is not guessed at.
+  /// The Sourced events a response cascades, unwrapped the way the cascade unwraps them (<see cref="ReceptorResponseShape"/>).
+  /// Only a concrete event counts: an interface or an abstract base may stand for either mode, so it is not guessed at.
   /// </summary>
   private static void _collectSourcedEvents(ITypeSymbol type, List<string> sourced) {
-    switch (type) {
-      case INamedTypeSymbol { IsTupleType: true } tuple:
-        foreach (var element in tuple.TupleElements) {
-          _collectSourcedEvents(element.Type, sourced);
-        }
-        break;
-      case IArrayTypeSymbol array:
-        _collectSourcedEvents(array.ElementType, sourced);
-        break;
-      case INamedTypeSymbol named when _isEvent(named):
-        if (!named.IsAbstract && !EphemeralResolver.IsEphemeral(named)) {
-          sourced.Add(TypeNameUtilities.SimpleName(named));
-        }
-        break;
-      case INamedTypeSymbol wrapper:
-        var inner = _wrappedType(wrapper);
-        if (inner is not null) {
-          _collectSourcedEvents(inner, sourced);
-        }
-        break;
+    foreach (var named in ReceptorResponseShape.Messages(type, _isEvent)) {
+      if (!named.IsAbstract && !EphemeralResolver.IsEphemeral(named)) {
+        sourced.Add(TypeNameUtilities.SimpleName(named));
+      }
     }
   }
 
   private static bool _isEvent(INamedTypeSymbol type) =>
     type.AllInterfaces.Any(i => TypeNameUtilities.IsNamed(i, EVENT));
-
-  /// <summary>The value a <c>Nullable&lt;T&gt;</c> or <c>Routed&lt;T&gt;</c> holds, or an enumerable's element; else null.</summary>
-  private static ITypeSymbol? _wrappedType(INamedTypeSymbol type) {
-    var definition = type.OriginalDefinition;
-    if (definition.SpecialType == SpecialType.System_Nullable_T || TypeNameUtilities.IsNamed(definition, ROUTED)) {
-      return type.TypeArguments[0];
-    }
-    return _enumerableOf(type)?.TypeArguments[0];
-  }
-
-  private static INamedTypeSymbol? _enumerableOf(INamedTypeSymbol type) =>
-    type.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T
-      ? type
-      : type.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
 
   /// <summary>
   /// True when the receptor carries <c>[DangerouslyAllowSourcedEventsFromEphemeralInput]</c>, matched by simple name

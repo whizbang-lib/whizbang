@@ -14,7 +14,8 @@ Integration projects also run *sequentially* inside a job because they share con
 Core project's tests run in parallel under a limit sized to the container's connections (#2069,
 [efcore-test-parallelism.md](efcore-test-parallelism.md)); before that, one constraint key serialized every class.
 The Dapper project follows the same rules since #2725 ([dapper-test-parallelism.md](dapper-test-parallelism.md)) and
-runs unsharded on its own leg.
+runs unsharded on its own leg, as does `Whizbang.Data.Postgres.DataProtection.Integration.Tests` (#2918), named so
+neither the EF Core nor the Dapper leg's project filter selects it.
 Sharding across runners adds parallelism on top: each runner is its own process with its own containers, so a
 constraint key only serializes within a shard.
 

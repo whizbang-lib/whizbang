@@ -71,7 +71,7 @@ public sealed partial class IntegrityExclusionStep : IMaintenanceStep {
   /// <returns>What the cycle did.</returns>
   public async Task<IntegrityExclusionCycle> ApplyAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var options = (services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions()).Exclusions;
     var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
     var serviceName = services.GetService<IServiceInstanceProvider>()?.ServiceName;

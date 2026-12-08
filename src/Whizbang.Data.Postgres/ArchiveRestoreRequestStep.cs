@@ -130,7 +130,7 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
 
   private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var store = services.GetRequiredService<IArchiveStore>();
     // #2765: a write an archived stream refused while its type refused, and still held, restores once the type restores
     // (a saga run stream after an upgrade), so its request is queued before this cycle claims requests.

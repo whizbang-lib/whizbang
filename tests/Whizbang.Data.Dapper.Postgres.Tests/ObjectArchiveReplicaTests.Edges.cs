@@ -220,7 +220,12 @@ public partial class ObjectArchiveReplicaTests {
     primary.Faults = static (operation, _) => operation == "get" ? Fault.Unexpected : Fault.None;
 
     await Assert.That(() => _completedAsync(_readCountAsync(coordinator, stream))).Throws<InvalidOperationException>();
-    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync())).Throws<InvalidOperationException>();
+    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync())).Throws<InvalidOperationException>()
+      .Because("the run reads every location's owner marker first (#2899), and a provider bug there surfaces");
+    // Past the marker: the provider bug lands on reading an object from its source for the optional replica's copy.
+    primary.Faults = static (operation, path) => operation == "get" && path!.Contains('/', StringComparison.Ordinal) ? Fault.Unexpected : Fault.None;
+    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync())).Throws<InvalidOperationException>()
+      .Because("a provider bug reading a repair's source is not a failed copy: it surfaces");
     await Assert.That(_objectRequests(replica, "get")).IsEqualTo(0).Because("a provider bug is not a lost copy: nothing falls back and nothing is marked");
     await Assert.That(await _copiesAsync(stream, PRIMARY)).All(c => c.EndsWith("|true", StringComparison.Ordinal));
   }
@@ -260,8 +265,23 @@ public partial class ObjectArchiveReplicaTests {
       }
       return Fault.None;
     };
-    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync(repairShutdown.Token))).Throws<ArchiveObjectStoreException>();
+    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync(repairShutdown.Token))).Throws<ArchiveObjectStoreException>()
+      .Because("the run reads every location's owner marker first (#2899), and a marker read failing under shutdown stops it");
     await Assert.That(await _copiesAsync(stream, PRIMARY)).All(c => c.EndsWith("|true", StringComparison.Ordinal));
+
+    // Past the marker: the shutdown lands on reading an object from its source for the optional replica's copy.
+    using var downloadShutdown = new CancellationTokenSource();
+    primary.Faults = (operation, path) => {
+      if (operation == "get" && path!.Contains('/', StringComparison.Ordinal)) {
+        downloadShutdown.Cancel();
+        return Fault.Before;
+      }
+      return Fault.None;
+    };
+    await Assert.That(() => _completedAsync(coordinator.RepairReplicasAsync(downloadShutdown.Token))).Throws<ArchiveObjectStoreException>()
+      .Because("a source failing under shutdown is not a failed copy: the run stops");
+    await Assert.That(await _copiesAsync(stream, PRIMARY)).All(c => c.EndsWith("|true", StringComparison.Ordinal))
+      .Because("the source's copy is not marked failed");
 
     using var putShutdown = new CancellationTokenSource();
     primary.Faults = static (_, _) => Fault.None;

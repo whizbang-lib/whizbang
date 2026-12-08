@@ -178,7 +178,8 @@ public class PollSignalSourceTests {
     // — a dropped connection, a locked table — escaped the tick, the source would stop polling
     // for the rest of the process and the signal it reconciles would silently never fire again.
     var clock = new FakeTimeProvider();
-    var source = new FailingPollSource(clock, TimeSpan.FromSeconds(1));
+    // #2909: a failed tick backs off with jitter; the bottom of the window keeps the base interval here.
+    var source = new FailingPollSource(clock, TimeSpan.FromSeconds(1)) { FailureJitter = () => 0d };
     var sink = new CountingSink();
     await source.StartAsync(sink);
 
@@ -213,7 +214,11 @@ public class PollSignalSourceTests {
   [Test]
   public async Task Tick_TransientDatabaseFailure_IsHandedToOnTickErrorAndTheScheduleSurvivesAsync() {
     var clock = new FakeTimeProvider();
-    var source = new RecordingPollSource(clock, TimeSpan.FromSeconds(1)) { NextDetectException = Workers.FakeDbException.WithSqlState("40P01") };
+    // #2909: a failed tick backs off with jitter; the bottom of the window keeps the base interval here.
+    var source = new RecordingPollSource(clock, TimeSpan.FromSeconds(1)) {
+      NextDetectException = Workers.FakeDbException.WithSqlState("40P01"),
+      FailureJitter = () => 0d,
+    };
     var sink = new CountingSink();
     await source.StartAsync(sink);
 

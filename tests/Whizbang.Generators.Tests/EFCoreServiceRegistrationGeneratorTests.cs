@@ -645,6 +645,37 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   }
 
   /// <summary>
+  /// Every generated context gives each protected perspective model member the protected reader, last in OnModelCreating
+  /// so it sees each member's stored type after the temporal and id conventions (#2918).
+  /// </summary>
+  [Test]
+  public async Task Generator_WithDiscoveredDbContext_AppliesTheProtectedDocumentMembersLastInOnModelCreatingAsync() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    var ids = sourceText.IndexOf("WhizbangIdConvention.Apply(modelBuilder, this);", StringComparison.Ordinal);
+    var temporal = sourceText.IndexOf("CanonicalTemporalConvention.Apply(modelBuilder);", StringComparison.Ordinal);
+    var protectedMembers = sourceText.IndexOf("Perspectives.ProtectedDocumentMembers.Apply(modelBuilder);", StringComparison.Ordinal);
+    await Assert.That(temporal).IsGreaterThan(0);
+    await Assert.That(ids).IsGreaterThan(temporal);
+    await Assert.That(protectedMembers).IsGreaterThan(ids);
+  }
+
+  /// <summary>
   /// A context that overrides OnConfiguring itself gets WHIZ711 at its override, naming the hook, and no second override
   /// from the generator (#2518).
   /// </summary>
@@ -1175,9 +1206,10 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = registration!.SourceText.ToString();
 
-    // Should try the name-init connection string first, the convention-based PgBouncer bypass —
+    // Should try the name-init connection string first, the convention-based PgBouncer bypass, through the one
+    // resolver's schema-initialization role (#2917).
     await Assert.That(sourceText).Contains("-init");
-    await Assert.That(sourceText).Contains("GetConnectionString");
+    await Assert.That(sourceText).Contains("SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger)");
 
     // Should resolve IConfiguration from the service provider
     await Assert.That(sourceText).Contains("IConfiguration");

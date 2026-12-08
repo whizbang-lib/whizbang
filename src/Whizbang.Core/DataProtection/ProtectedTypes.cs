@@ -18,7 +18,34 @@ namespace Whizbang.Core.DataProtection;
 /// <param name="SubjectIndex">The index of its subject among the type's subject id members, in declaration order.</param>
 /// <docs>fundamentals/security/subject-data-protection#declaring-protected-data</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedTypesTests.cs</tests>
-public sealed record ProtectedMember(string Name, string DataClass, string? Purpose, int SubjectIndex);
+public sealed record ProtectedMember(string Name, string DataClass, string? Purpose, int SubjectIndex) {
+  /// <summary>
+  /// How the member is stored in a projection row, as declared (<see cref="Attributes.ProtectedAttribute.Storage"/>);
+  /// <see cref="Attributes.ProtectedStorage.ServiceDefault"/> when the declaration names none.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public Attributes.ProtectedStorage Storage { get; init; }
+
+  /// <summary>Whether the member also stores a keyed hash for equality lookups (<see cref="Attributes.ProtectedAttribute.Indexed"/>).</summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public bool Indexed { get; init; }
+
+  /// <summary>The (class, purpose) the member's index key belongs to.</summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public ProtectedIndexSlice Slice => new(DataClass, Purpose);
+
+  /// <summary>How the member is stored under a service whose default is <paramref name="serviceDefault"/>.</summary>
+  /// <param name="serviceDefault">The service's <c>Whizbang:DataProtection:DefaultProjectionStorage</c>.</param>
+  /// <returns><see cref="Attributes.ProtectedStorage.Plaintext"/> or <see cref="Attributes.ProtectedStorage.Ciphertext"/>.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public Attributes.ProtectedStorage StorageUnder(Attributes.ProtectedStorage serviceDefault) {
+    if (Storage != Attributes.ProtectedStorage.ServiceDefault) {
+      return Storage;
+    }
+    // A default that is itself unset is the shipped one.
+    return serviceDefault == Attributes.ProtectedStorage.Plaintext ? Attributes.ProtectedStorage.Plaintext : Attributes.ProtectedStorage.Ciphertext;
+  }
+}
 
 /// <summary>
 /// The message types with protected members, each with how to read its subject ids, registered by every assembly's
@@ -30,7 +57,9 @@ public sealed record ProtectedMember(string Name, string DataClass, string? Purp
 public static class ProtectedTypes {
   private sealed record Registration(
     Type Type, Func<object, Guid?[]> ReadSubjects, string[] SubjectJsonNames, ProtectedMember[] Members,
-    (string DataClass, string? Purpose)[] Slices);
+    (string DataClass, string? Purpose)[] Slices) {
+    public bool Document { get; init; }
+  }
 
   private static readonly ConcurrentDictionary<Type, Registration> _byType = new();
   private static readonly ConcurrentDictionary<string, Registration> _byName = new(StringComparer.Ordinal);
@@ -51,6 +80,58 @@ public static class ProtectedTypes {
     if (_byType.TryAdd(type, registration)) {
       _byName.TryAdd(TypeNameFormatter.FormatClrTypeName(type), registration);
     }
+  }
+
+  /// <summary>
+  /// Registers a perspective model with protected members (#2918): stored as a document, whose protected members are kept
+  /// in their projection storage. Called by generated code; the first registration of a type is kept.
+  /// </summary>
+  /// <param name="type">The model type.</param>
+  /// <param name="subjectIdsOf">Reads the model's subject ids, one per subject id member in declaration order.</param>
+  /// <param name="subjectJsonNames">The JSON names the subject id members are written under, in the same order.</param>
+  /// <param name="members">The protected members.</param>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void RegisterDocument(Type type, Func<object, Guid?[]> subjectIdsOf, string[] subjectJsonNames, ProtectedMember[] members) {
+    ArgumentNullException.ThrowIfNull(type);
+    ArgumentNullException.ThrowIfNull(subjectIdsOf);
+    ArgumentNullException.ThrowIfNull(subjectJsonNames);
+    ArgumentNullException.ThrowIfNull(members);
+    var slices = members.Select(static m => (m.DataClass, string.IsNullOrEmpty(m.Purpose) ? null : m.Purpose)).Distinct().ToArray();
+    var registration = new Registration(type, subjectIdsOf, subjectJsonNames, members, slices) { Document = true };
+    if (_byType.TryAdd(type, registration)) {
+      _byName.TryAdd(TypeNameFormatter.FormatClrTypeName(type), registration);
+    }
+  }
+
+  /// <summary>Whether <paramref name="type"/> is a perspective model with protected members.</summary>
+  /// <param name="type">The type.</param>
+  /// <returns>Whether it is registered as a protected document.</returns>
+  public static bool IsDocument(Type type) {
+    ArgumentNullException.ThrowIfNull(type);
+    return _byType.TryGetValue(type, out var registration) && registration.Document;
+  }
+
+  /// <summary>Every (class, purpose) a protected perspective model registered in this process seals a member under.</summary>
+  /// <returns>The distinct slices.</returns>
+  public static IReadOnlyList<ProtectedIndexSlice> DocumentSlices() =>
+    [.. _byType.Values.Where(static r => r.Document).SelectMany(static r => r.Slices)
+      .Select(static s => new ProtectedIndexSlice(s.DataClass, s.Purpose)).Distinct()];
+
+  /// <summary>Every (class, purpose) an indexed member of a protected perspective model needs an index key for.</summary>
+  /// <returns>The distinct slices.</returns>
+  public static IReadOnlyList<ProtectedIndexSlice> IndexedSlices() =>
+    [.. _byType.Values.Where(static r => r.Document).SelectMany(static r => r.Members)
+      .Where(static m => m.Indexed).Select(static m => m.Slice).Distinct()];
+
+  /// <summary>The protected member <paramref name="name"/> of <paramref name="type"/>, or <see langword="null"/>.</summary>
+  /// <param name="type">The type.</param>
+  /// <param name="name">The member's CLR name.</param>
+  /// <returns>The member, or <see langword="null"/>.</returns>
+  public static ProtectedMember? MemberOf(Type type, string name) {
+    ArgumentNullException.ThrowIfNull(type);
+    return _byType.TryGetValue(type, out var registration)
+      ? Array.Find(registration.Members, m => string.Equals(m.Name, name, StringComparison.Ordinal))
+      : null;
   }
 
   /// <summary>Whether any protected type is registered in this process.</summary>

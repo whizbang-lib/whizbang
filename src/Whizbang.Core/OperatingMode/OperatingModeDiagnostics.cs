@@ -37,6 +37,14 @@ public static class OperatingModeDiagnostics {
   public static readonly WhizbangRuntimeDiagnostic RebindLeftSet =
     new("WHIZ710", "RebindEnvironment is still set: remove it");
 
+  /// <summary>
+  /// A copy restored between two Whizbang:EnvironmentFence:AutoRebindFrom environments was not rebound, because it runs
+  /// on its source's broker or on a broker whose marker cannot be read.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/EnvironmentFenceAutoRebindTests.cs:CopyOnItsSourcesBroker_StaysIsolated_LeavesTheMarker_AndSaysWhyAsync</tests>
+  public static readonly WhizbangRuntimeDiagnostic AutoRebindSkipped =
+    new("WHIZ712", "Restored copy not rebound automatically: it shares its source's broker");
+
   /// <summary>The diagnostic for a fence verdict that isolates, or null for one that does not.</summary>
   /// <param name="verdict">The verdict.</param>
   /// <returns>The diagnostic, or null.</returns>

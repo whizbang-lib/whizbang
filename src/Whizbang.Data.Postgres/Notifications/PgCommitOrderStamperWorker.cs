@@ -45,8 +45,11 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// does not lead.
 /// </para>
 /// <para>
-/// The stamping connection is held for the tenure, but each stamp is one transaction, so a
-/// transaction-pooling front end serves it; no session state has to survive between statements.
+/// The stamping connection is held for the tenure on the stamper lane (#2910): one direct, unpooled connection named
+/// <c>whizbang-&lt;instance&gt;-stamper</c>, resolved for <see cref="Whizbang.Core.Configuration.ConnectionRole.Stamper"/>
+/// (<c>&lt;key&gt;-direct</c>, then <c>&lt;key&gt;</c>). Each stamp is one transaction and no session state survives
+/// between statements, so a transaction-pooling front end could serve it; it stays direct so no pooler queue delays the
+/// ordering of commits.
 /// </para>
 /// </summary>
 /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
@@ -60,7 +63,7 @@ public sealed partial class PgCommitOrderStamperWorker(
   ILogger<PgCommitOrderStamperWorker> logger,
   IDutyElector? dutyElector = null,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null,
+  IStamperDataSource? stamperDataSource = null,
   INotifySignalingGate? notifySignalingGate = null,
   TimeProvider? timeProvider = null
 ) : BackgroundService {
@@ -77,13 +80,11 @@ public sealed partial class PgCommitOrderStamperWorker(
   private readonly CommitOrderStampSizer _sizer = new(stamperOptions.Value.BatchSize, stamperOptions.Value.DrainBatchSize);
   // Measures each stamp call, which the next call's size answers to (#1327).
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
-  // Opt-in: register an INotificationDataSource via DI when the DbContext is
-  // configured via UseNpgsql(NpgsqlDataSource) — that's the only path that
-  // works because Npgsql strips credentials from both NpgsqlConnection.
-  // ConnectionString and NpgsqlDataSource.ConnectionString. Marker-interface
-  // wrap so we don't accidentally grab EF Core's own NpgsqlDataSource and
-  // exhaust its small connection pool.
-  private readonly NpgsqlDataSource? _dataSource = notificationDataSource?.DataSource;
+  // The stamper lane (#2910): one direct, unpooled connection named whizbang-<instance>-stamper, opened only for a
+  // tenure. Direct, not through a pooler, so no pooler queue delays the ordering of commits. It also works when the
+  // DbContext is configured via UseNpgsql(NpgsqlDataSource), where Npgsql strips the credentials from every
+  // connection string surface and only a data source can open an authenticated connection.
+  private readonly NpgsqlDataSource? _dataSource = stamperDataSource?.DataSource;
 
   private const string FENCE_SQLSTATE = "WHF01";
   private readonly IDutyElector? _elector = dutyElector;
@@ -153,7 +154,8 @@ public sealed partial class PgCommitOrderStamperWorker(
     // The leader loop calls stamp_pending_commit_sequences — a function the migration defines.
     // The host starts this worker at Accept commands (#1636), after the migration.
 
-    var resolution = NotificationConnectionStringResolver.Resolve(_notificationOptions, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+    var resolution = NotificationConnectionStringResolver.Resolve(
+      _notificationOptions, _configuration, _connectionStringFallback, Whizbang.Core.Configuration.ConnectionRole.Stamper).WithAppliedSearchPath();
     // Prefer a DI-registered NpgsqlDataSource: when the DbContext is configured
     // via UseNpgsql(NpgsqlDataSource), neither the connection string nor the
     // data source's public ConnectionString carry the password (Npgsql strips

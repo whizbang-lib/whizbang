@@ -107,7 +107,7 @@ public sealed partial class UnauditedSealReportStep : IMaintenanceStep {
     if (_retention <= TimeSpan.Zero) {
       return [];
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var forgotten = new List<ForgottenOrigin>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
@@ -133,7 +133,7 @@ public sealed partial class UnauditedSealReportStep : IMaintenanceStep {
   /// <returns>The seals nothing audits.</returns>
   public async Task<IReadOnlyList<UnauditedSeal>> ReportAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var seals = new List<UnauditedSeal>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {

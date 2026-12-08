@@ -53,8 +53,7 @@ public sealed class DapperManagedSchemaReconcileStep(
       return;
     }
 
-    await using var connection = new NpgsqlConnection(connectionString);
-    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await using var connection = await DapperConnections.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
     var schema = await DapperCoordinatorSchema.ResolveAsync(connectionString, connection, cancellationToken).ConfigureAwait(false);
 
     var key = ManagedSchemaHostPass.ClaimKey(schema, timeProvider.GetUtcNow());

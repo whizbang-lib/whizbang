@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 using Whizbang.Data.EFCore.Postgres.Observability;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
@@ -246,6 +247,16 @@ internal sealed class WhizbangOptionsExtension : IDbContextOptionsExtension {
     services.AddScoped<IMethodCallTranslatorPlugin, WhizbangMethodCallTranslatorPlugin>();
     services.AddScoped<IMethodCallTranslatorPlugin, DictionaryMemberTranslatorPlugin>();
 
+    // #2918: protected perspective documents. The stored hash of an indexed member is translated here; the query compiler
+    // guards and rewrites every query before its parameters are extracted, so the guard has no bypass and a lookup's hash
+    // is a client-side parameter; the read interceptor resolves the keys of the rows an asynchronous query read before
+    // they are materialized. Replace rather than add: the compiler is one service, whoever registered it first.
+    services.AddScoped<IMethodCallTranslatorPlugin, ProtectedIndexTranslatorPlugin>();
+#pragma warning disable EF1001 // the query compiler is internal EF Core API: the one point every query passes before its parameters are extracted
+    services.Replace(ServiceDescriptor.Scoped<Microsoft.EntityFrameworkCore.Query.Internal.IQueryCompiler, QueryTranslation.ProtectedQueryCompiler>());
+#pragma warning restore EF1001
+    services.AddSingleton<Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor>(Perspectives.ProtectedReadInterceptor.Instance);
+
     // The consumer's own, AFTER the framework's. Entity Framework returns the first translation any
     // plugin offers, so this is what decides who wins a method both claim, and the framework
     // winning is the safer way round: a consumer plugin that answered for a method the perspective
@@ -260,6 +271,8 @@ internal sealed class WhizbangOptionsExtension : IDbContextOptionsExtension {
     // Entity Framework converts is decided by the model it built and not by a generator's partial
     // discovery of it. Every generated perspective context carries this extension.
     services.AddSingleton<IConventionSetPlugin, CanonicalTemporalConventionSetPlugin>();
+    // #2918: after the temporal convention, which would otherwise put its own reader back on a protected date or time.
+    services.AddSingleton<IConventionSetPlugin, ProtectedDocumentMembersConventionSetPlugin>();
 
     // A dictionary inside a perspective document is a value stored as an array of key/value objects (#1911). Entity
     // Framework asks the type mapping source while it discovers a complex type's members, so the mapping has to be

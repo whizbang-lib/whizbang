@@ -130,7 +130,10 @@ public class WhizbangDatabaseInitializerServiceCoverageTests {
       Options.Create(new SchemaInitializationOptions { NonBlockingSchemaInit = nonBlocking, InitRetryDelay = TimeSpan.FromHours(1) }),
       TimeProvider.System,
       logger ?? NullLogger<WhizbangDatabaseInitializerService>.Instance,
-      []);
+      []) {
+      // #2915: retry waits are drawn with jitter; the top of the window keeps each wait the full InitRetryDelay here.
+      RetryJitter = () => 1d,
+    };
   }
 
   /// <summary>Runner that completes immediately; StartAsync/StopAsync are not under test here.</summary>
