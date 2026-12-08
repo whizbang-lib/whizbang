@@ -49,10 +49,13 @@ public class CollectivePredicateStoreTypeTests {
     public TimeSpan Span { get; init; }
     public Grade Level { get; init; }
     public Grade? MaybeLevel { get; init; }
+    public WideGrade WideLevel { get; init; }
     public int? Optional { get; init; }
   }
 
   private enum Grade : long { Low, High }
+
+  private enum WideGrade : ulong { Low, High }
 
   private static CollectivePredicateSqlCompiler<TypedModel>.CompiledWhereClause _compile(
       Expression<Func<PerspectiveRow<TypedModel>, bool>> filter) =>
@@ -118,7 +121,7 @@ public class CollectivePredicateStoreTypeTests {
 #pragma warning restore S1125
 
     await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Flag')::boolean) = @where_flag");
-    await Assert.That(result.Parameters["where_flag"]).IsEqualTo(true)
+    await Assert.That(result.Parameters["where_flag"] is true).IsTrue()
       .Because("a bool is stored as JSON true, so the text 'True' would never match it");
   }
 
@@ -151,6 +154,18 @@ public class CollectivePredicateStoreTypeTests {
 
     await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Huge')::numeric > @where_huge")
       .Because("an unsigned long has no store type an index is built over, and text orders '10' before '9'");
+  }
+
+  [Test]
+  public async Task Contains_OnAnEnumOverAnUnsignedLong_StaysTextAndBindsTheUnderlyingNumberAsync() {
+    var wanted = new List<WideGrade> { WideGrade.High };
+
+    var result = _compile(r => wanted.Contains(r.Data.WideLevel));
+
+    await Assert.That(result.SqlFragment).IsEqualTo("data->>'WideLevel' IN (@where_widelevel_0)")
+      .Because("no index is built over an unsigned long, so the member keeps its text read");
+    await Assert.That(result.Parameters["where_widelevel_0"]).IsEqualTo("1")
+      .Because("an enumeration is stored as its number, not its name");
   }
 
   [Test]
