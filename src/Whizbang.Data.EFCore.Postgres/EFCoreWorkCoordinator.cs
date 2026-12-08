@@ -6509,17 +6509,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <summary>
   /// The carried part of the stream digest buckets a recomputed fold adds to its live events (#2363): what cuts removed
   /// here, which the bucket's digest still counts. One row per bucket that carries anything, in the recomputed fold's
-  /// columns (tenant, type, stream, the four lanes as lo, hi, ilo, ihi, and the count as n). #2927: a bucket a cut carried
-  /// whose detail rolled off (NULL, carried_at kept) adds its digest without its live events: the bucket is then the only
-  /// record of what the cut removed, so its part is the bucket's digest XOR the fold of every live event it counts, and a
-  /// stream cut here still answers its whole history as it did before the cut, after the resting period as within it.
+  /// columns (tenant, type, stream, the four lanes as lo, hi, ilo, ihi, and the count as n).
   /// </summary>
+  /// <remarks>
+  /// The rule for a bucket whose carried detail rolled off (carried_count NULL, carried_at kept), accepted for #2927: it
+  /// adds its stored digest without its live events (the bucket's digest XOR the fold of every live event it counts), not
+  /// nothing. The reason: the bucket is the origin's exact record of what it cut, and after the roll-off it is the only one.
+  /// Adding nothing answered a cut stream's whole history as its survivors alone, so every consumer that held the cut events
+  /// read them as a surplus that no repair or re-check could heal. With the rule, a stream cut here answers its whole history
+  /// as it did before the cut, after the resting period as within it. The earlier rule (a rolled-off bucket adds nothing) is
+  /// replaced, and a test fails if it returns.
+  /// </remarks>
   /// <param name="schema">The validated schema name.</param>
   /// <param name="predicate">The buckets to read, as a condition on <c>d</c>.</param>
   /// <param name="byType">Whether to apply the <c>@p_types</c> filter, normalized as the live fold applies it.</param>
   /// <returns>The SELECT, ready to UNION ALL with the live fold.</returns>
   /// <docs>resilience/stream-integrity#cuts-carry-their-digest</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestCoordinatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestCoordinatorTests.cs:ARolledOffBucket_StillAddsWhatItsCutRemoved_SoAWholeHistoryComparisonFindsNoSurplusAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceCutHistoryRealShapeTests.cs:AWholeHistorySurplusRowAnEarlierAuditRecorded_IsHealedByTheRecheckAsync</tests>
 #pragma warning disable S2077, RCS1158 // Validated schema constant, every value bound; shared by every generic instantiation.
   internal static string CarriedDigestSql(string schema, string predicate, bool byType) {
     var types = byType
@@ -6530,7 +6538,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       "d.carried_id_lo, d.carried_id_hi " +
       $"FROM {schema}.wh_stream_digests d " +
       $"WHERE {predicate} AND d.carried_count <> 0" + types +
-      // #2927: the detail rolled off; the bucket without its live events is what the cut removed.
+      // #2927 (the accepted rule): the detail rolled off; the bucket without its live events is what the cut removed. Adding
+      // nothing here would leave the cut events as a surplus at every consumer that holds them, which nothing heals.
       " UNION ALL " +
       "SELECT d.scope_tenant, d.event_type, d.stream_id, d.digest_lo # COALESCE(lv.lo, 0), d.digest_hi # COALESCE(lv.hi, 0), " +
       "d.event_count - COALESCE(lv.n, 0), COALESCE(d.id_lo, 0) # COALESCE(lv.ilo, 0), COALESCE(d.id_hi, 0) # COALESCE(lv.ihi, 0) " +
