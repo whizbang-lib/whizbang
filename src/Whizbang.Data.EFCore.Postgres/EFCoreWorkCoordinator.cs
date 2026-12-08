@@ -3983,6 +3983,119 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>Folded by the rule <see cref="ComputeStreamDigestsForChunkAsync"/> folds by (digest eligibility, the
+  /// superseding slot, the settle window), so leaving the prefix out of that fold leaves exactly these events out. Null on
+  /// any failure (logged): nothing is left out, and the surplus stays visible.</remarks>
+  public async Task<IntegrityCutPrefix?> ComputeCutPrefixDigestsAsync(
+      Guid originServiceId, IReadOnlyList<StreamCutFloor> floors, long? sinceSequence, long? untilSequence,
+      TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(floors);
+    try {
+      return await _withCoordinatorCommandAsync<IntegrityCutPrefix?>(async (cmd, schema) => {
+        var query = new CutPrefixQuery(originServiceId, floors, sinceSequence, untilSequence, settleWindow);
+        var placed = await _readCutPrefixAsync(cmd, schema, query, placed: true, cancellationToken).ConfigureAwait(false);
+        var unplaced = await _readCutPrefixAsync(cmd, schema, query, placed: false, cancellationToken).ConfigureAwait(false);
+        return new IntegrityCutPrefix(placed, unplaced);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the comparison keeps the whole fold.
+      _log.LogWarning(ex,
+        "Integrity cut prefix fold failed for origin {OriginServiceId}; the comparison counts every event held here, and the cut history reads as a surplus.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <summary>#2927: what a cut prefix fold reads: the origin, its announced floors, the compared window and the settle.</summary>
+  private sealed record CutPrefixQuery(
+    Guid OriginServiceId, IReadOnlyList<StreamCutFloor> Floors, long? SinceSequence, long? UntilSequence, TimeSpan SettleWindow);
+
+  // #2927: one half of the cut prefix: placed (what the placed fold of the window counts; every event for the whole
+  // history) or held without the origin's sequence (only when a window is compared).
+  private static async Task<IReadOnlyList<StreamDigest>> _readCutPrefixAsync(
+      System.Data.Common.DbCommand cmd, string schema, CutPrefixQuery query, bool placed, CancellationToken cancellationToken) {
+    var (originServiceId, floors, sinceSequence, untilSequence, settleWindow) = query;
+    var digestId = DigestRuleSql.DigestIdEs(schema);
+    var windowed = sinceSequence is not null || untilSequence is not null;
+    string where;
+    if (placed) {
+      where = windowed
+        ? "es.origin_commit_sequence IS NOT NULL AND ((@p_since::bigint) IS NULL OR es.origin_commit_sequence >= @p_since) "
+          + "AND ((@p_until::bigint) IS NULL OR es.origin_commit_sequence < @p_until)"
+        : "true";
+    } else {
+      where = windowed ? "es.origin_commit_sequence IS NULL" : "false";
+    }
+#pragma warning disable S2077 // Built from the validated schema and constant rule fragments; every value is bound.
+    cmd.CommandText = $"""
+      SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
+      FROM (
+        SELECT COALESCE(es.scope->>'t', '') AS tenant, {DigestRuleSql.DIGEST_TYPE_ES} AS event_type, es.stream_id,
+               {schema}._wh_digest_lane({digestId}, 0) AS lo,
+               {schema}._wh_digest_lane({digestId}, 1) AS hi,
+               1 AS n,
+               {schema}._wh_digest_lane({digestId}, 2) AS ilo,
+               {schema}._wh_digest_lane({digestId}, 3) AS ihi
+        FROM unnest(@p_streams::uuid[], @p_floors::bigint[]) AS c(stream_id, through_version)
+        JOIN {schema}.wh_event_store es ON es.stream_id = c.stream_id
+        WHERE es.origin_service_id = @p_origin
+          AND COALESCE(es.origin_stream_version, es.version) <= c.through_version
+          AND {where}
+          AND {DigestRuleSql.EligibleEs}
+          AND {DigestRuleSql.SlotCountsEs(schema)}
+          AND es.created_at < NOW() - @p_settle::interval
+      ) f
+      GROUP BY 1, 2, 3
+      ORDER BY 1, 2, 3
+      """;
+#pragma warning restore S2077
+    cmd.Parameters.Clear();
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = floors.Select(f => f.StreamId).ToArray()
+    });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_floors", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      Value = floors.Select(f => f.ThroughVersion).ToArray()
+    });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)sinceSequence ?? DBNull.Value });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)untilSequence ?? DBNull.Value });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
+    return await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: false, cancellationToken, hasIdLanes: true)
+      .ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Empty on any failure (logged): the answer announces nothing, and its consumers see the surplus as before.</remarks>
+  public async Task<IReadOnlyList<StreamCutFloor>> IntegrityUncarriedCutFloorsAsync(
+      IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) {
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<StreamCutFloor>>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT stream_id, through_version FROM {BuildSchemaQualifiedName(schema, "wh_integrity_uncarried_cut_floors")}(@p_streams, @p_limit)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = (object?)streamIds?.ToArray() ?? DBNull.Value
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_limit", NpgsqlTypes.NpgsqlDbType.Integer) { Value = limit });
+        var floors = new List<StreamCutFloor>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          floors.Add(new StreamCutFloor(reader.GetGuid(0), reader.GetInt64(1)));
+        }
+        return floors;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the answer announces nothing.
+      _log.LogWarning(ex, "Integrity uncarried cut floors could not be read; this answer announces none, and its consumers see the cut history as a surplus.");
+#pragma warning restore CA1848
+      return [];
+    }
+  }
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<StreamDigest>> ComputeUnsequencedReceivedDigestsAsync(
     Guid originServiceId, IReadOnlyList<string> eventTypes, IReadOnlyList<Guid>? streamIds, TimeSpan settleWindow,
     CancellationToken cancellationToken = default) {

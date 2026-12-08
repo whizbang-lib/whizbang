@@ -95,7 +95,7 @@ public class TwoServiceSurplusAfterOriginCutTests : EFCoreTestBase {
       .Because($"a surplus the origin's own cut explains is resolved, not left open; ledger: {ledger}");
   }
 
-  private static async Task _cutOnTheOriginAsync(TwoServiceHarness h, Guid stream, OriginCut cut) {
+  private static async Task _cutOnTheOriginAsync(TwoServiceHarness h, Guid stream, OriginCut cut, bool announces = true) {
     // An origin closes digest epochs as it runs, so the removed part is recorded beside sealed epochs, as on a real origin.
     await TwoServiceHarness.ExecuteAsync(h.Origin, """
       INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', '10', 'integer', 'test')
@@ -125,9 +125,66 @@ public class TwoServiceSurplusAfterOriginCutTests : EFCoreTestBase {
           array_agg(COALESCE(e.scope ->> 't', '')), array_agg(e.event_type), array_agg(e.stream_id), array_agg(e.event_id), 'fold', NOW())
         FROM wh_event_store e WHERE e.stream_id = @s;
         DELETE FROM wh_digest_epochs;
+        -- With the epochs, their frontiers: the closure below then refolds every epoch from the survivors, as the cut's
+        -- refold left them. Kept, the frontiers marked the deleted epochs closed, and the origin's window answer left out
+        -- its own survivors, which no consumer (one holding only the survivors either) could ever match.
+        DELETE FROM wh_digest_epoch_frontiers;
         UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours';
         SELECT close_digest_epochs(NOW(), 0, 1000);
         """, ("s", stream));
+      if (announces) {
+        // The upgrade's one-time record of the cuts that carried nothing (1033) runs on an origin that already holds this
+        // history; here the history is made after the migrations ran, so the record runs after it.
+        await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT * FROM wh_integrity_record_uncarried_cuts()");
+      }
     }
+  }
+
+  [Test]
+  public async Task AGapAboveACutTheOriginCouldNotCarry_IsStillFoundAndRepairedAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE], repairDrainEnabled: true);
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await h.EmitAsync([.. Enumerable.Range(0, EVENTS).Select(_ => new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD))]);
+    var lostAboveTheFloor = ids[CUT_THROUGH + 5];
+    await h.DeliverAsync([.. ids.Where(id => id != lostAboveTheFloor)]);
+    await _cutOnTheOriginAsync(h, stream, OriginCut.TruncateBeforeCutsCarried);
+    await Assert.That(await h.ConsumerHoldsAsync(lostAboveTheFloor)).IsFalse().Because("precondition: one event above the cut never arrived");
+    await h.CheckpointAsync();
+    var last = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT MAX(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", ids));
+
+    for (var cycle = 0; cycle < 4; cycle++) {
+      await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+      await h.RunConsumerDrainAsync();
+    }
+
+    var ledger = await TwoServiceHarness.DescribeTableAsync(h.Consumer, "wh_integrity_ledger");
+    await Assert.That(await h.ConsumerHoldsAsync(lostAboveTheFloor)).IsTrue()
+      .Because($"the floor leaves out only what this service holds at or below the cut; an event above it missing here is a gap; ledger: {ledger}");
+    await Assert.That(await h.SealAsync()).IsGreaterThan(last).Because($"once repaired, both sides hold the same above the cut; ledger: {ledger}");
+  }
+
+  [Test]
+  public async Task AnOriginThatAnnouncesNoCut_LeavesTheSurplusVisible_AndTheSealHeldAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE], repairDrainEnabled: true);
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await h.EmitAsync([.. Enumerable.Range(0, EVENTS).Select(_ => new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD))]);
+    await h.DeliverAsync(ids);
+    // An origin on a release before 1033 (or one whose record found no floor for the cut) announces nothing.
+    await _cutOnTheOriginAsync(h, stream, OriginCut.TruncateBeforeCutsCarried, announces: false);
+    await h.CheckpointAsync();
+    var first = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT MIN(commit_sequence) FROM wh_event_store WHERE stream_id = @s", ("s", stream));
+
+    for (var cycle = 0; cycle < 4; cycle++) {
+      await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+      await h.RunConsumerDrainAsync();
+    }
+
+    await Assert.That(await h.SealAsync()).IsLessThan(first)
+      .Because("without the origin's word the consumer's extra history is never counted as matched; the seal holds before the stream");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT COUNT(*) FROM wh_integrity_ledger WHERE stream_id = @s AND deficit_events < 0", ("s", stream))).IsEqualTo(1L)
+      .Because("the surplus stays recorded, visible to an operator");
   }
 }

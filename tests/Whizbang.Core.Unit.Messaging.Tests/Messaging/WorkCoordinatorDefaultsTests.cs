@@ -1181,6 +1181,24 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ComputeCutPrefixDigestsAsync_WithoutProviderSupport_LeavesNothingOutAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var prefix = await coordinator.ComputeCutPrefixDigestsAsync(Guid.Empty, [new StreamCutFloor(Guid.Empty, 5)], 0, 10, TimeSpan.Zero);
+
+    await Assert.That(prefix).IsNull().Because("an engine that cannot fold the prefix leaves the surplus visible");
+  }
+
+  [Test]
+  public async Task IntegrityUncarriedCutFloorsAsync_WithoutProviderSupport_AnnouncesNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var floors = await coordinator.IntegrityUncarriedCutFloorsAsync(null, 10);
+
+    await Assert.That(floors).IsEmpty().Because("an engine that records no cut announces none");
+  }
+
+  [Test]
   public async Task IntegrityHealBucketsAbsentOnBothSidesAsync_WithoutProviderSupport_HealsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

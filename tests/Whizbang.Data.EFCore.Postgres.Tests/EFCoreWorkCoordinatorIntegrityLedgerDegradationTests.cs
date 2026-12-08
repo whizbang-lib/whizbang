@@ -335,6 +335,49 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task ComputeCutPrefixDigests_WithTheFoldUnavailable_LeavesNothingOutAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("_wh_digest_lane");
+
+    var prefix = await ((IWorkCoordinator)_build(ctx)).ComputeCutPrefixDigestsAsync(
+      _originId, [new StreamCutFloor(Guid.NewGuid(), 5)], 0, 100, TimeSpan.Zero);
+
+    await Assert.That(prefix).IsNull().Because("a fold that fails leaves nothing out, so the surplus stays visible");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task ComputeCutPrefixDigests_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).ComputeCutPrefixDigestsAsync(
+      _originId, [new StreamCutFloor(Guid.NewGuid(), 5)], 0, 100, TimeSpan.Zero, stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityUncarriedCutFloors_WithTheLedgerUnavailable_AnnouncesNoneAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_uncarried_cut_floors");
+
+    var floors = await ((IWorkCoordinator)_build(ctx)).IntegrityUncarriedCutFloorsAsync(null, 10);
+
+    await Assert.That(floors).IsEmpty().Because("an answer that cannot read its cuts announces none, as before 1033");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityUncarriedCutFloors_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityUncarriedCutFloorsAsync(null, 10, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityStoredDigestsMatch_WithTheLedgerUnavailable_ReturnsNullAsync() {
     await using var ctx = CreateDbContext();
     await _dropFunctionAsync("wh_integrity_stored_digests_match");

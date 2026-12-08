@@ -377,6 +377,17 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public IReadOnlyList<Guid>? RequestedStreamIds { get; init; }
 
   /// <summary>
+  /// #2927: the streams this origin cut before cuts carried their digest, each with the version the cut reached
+  /// (inclusive): the origin's answer describes only what it still holds of them, and nothing holds the digest of what it
+  /// removed. A consumer leaves its own events of such a stream from this origin at or below the version out of every
+  /// fold it compares with this answer, so both sides compare what both still hold; events above it are compared as
+  /// before, so a gap there is still found. Null from an origin that predates the field or has no such cut: a consumer
+  /// then compares everything it holds, and a surplus stays visible.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  public IReadOnlyList<StreamCutFloor>? CutFloors { get; init; }
+
+  /// <summary>
   /// #2813: true when the origin answered less than its window cap because the answer would not fit one chunk, or it
   /// folded only the width the ask hinted (<see cref="RequestIntegrityManifest.WindowWidthHint"/>). The next window of the
   /// walk then hints twice this one's width. False otherwise, and from an origin that predates the field.

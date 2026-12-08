@@ -3465,6 +3465,27 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(TypeLaneHealAges);
     }
 
+    /// <summary>#2927: the floors this origin announces, and each ask for them (the streams named, null for every one).</summary>
+    public IReadOnlyList<StreamCutFloor> CutFloors { get; set; } = [];
+    public List<IReadOnlyList<Guid>?> CutFloorAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamCutFloor>> IntegrityUncarriedCutFloorsAsync(
+        IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) {
+      CutFloorAsks.Add(streamIds);
+      return Task.FromResult(CutFloors);
+    }
+
+    /// <summary>#2927: the cut prefix this service folds, and each fold asked for (null: unsupported).</summary>
+    public IntegrityCutPrefix? CutPrefix { get; set; }
+    public List<(Guid Origin, IReadOnlyList<StreamCutFloor> Floors, long? Since, long? Until)> CutPrefixAsks { get; } = [];
+
+    public Task<IntegrityCutPrefix?> ComputeCutPrefixDigestsAsync(
+        Guid originServiceId, IReadOnlyList<StreamCutFloor> floors, long? sinceSequence, long? untilSequence,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      CutPrefixAsks.Add((originServiceId, floors, sinceSequence, untilSequence));
+      return Task.FromResult(CutPrefix);
+    }
+
     /// <summary>#2928: each heal of types neither side holds asked for, and the ages it answers.</summary>
     public List<(Guid Origin, IReadOnlyList<string> Types)> AbsentTypeHeals { get; } = [];
     public IReadOnlyList<double>? AbsentTypeHealAges { get; set; } = [];

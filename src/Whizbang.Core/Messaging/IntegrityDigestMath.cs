@@ -134,6 +134,33 @@ public static class IntegrityDigestMath {
     return id == Guid.Empty ? null : id;
   }
 
+  /// <summary>
+  /// #2927: a fold with part of its events left out: the digests XORed (a fold is its events' XOR, so XOR removes them),
+  /// the count less theirs, the id lanes XORed when both are known. Null when nothing is left: the part was the whole
+  /// fold. The part must be events the fold counted (the caller folds them by the same rule over the same range).
+  /// </summary>
+  /// <param name="fold">The fold, or null when it holds nothing.</param>
+  /// <param name="part">The events to leave out.</param>
+  /// <returns>The fold without them, or null when none is left.</returns>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWithoutOriginSequenceTests.cs</tests>
+  public static StreamDigest? Without(StreamDigest? fold, StreamDigest part) {
+    ArgumentNullException.ThrowIfNull(part);
+    if (fold is null) {
+      return null;
+    }
+    var count = fold.EventCount - part.EventCount;
+    return count <= 0
+      ? null
+      : fold with {
+        DigestLo = fold.DigestLo ^ part.DigestLo,
+        DigestHi = fold.DigestHi ^ part.DigestHi,
+        EventCount = count,
+        IdLo = fold.IdLo ^ part.IdLo,
+        IdHi = fold.IdHi ^ part.IdHi,
+      };
+  }
+
   /// <summary>XOR of two id lanes, null when either is unknown; a side that holds no events folds as zero.</summary>
   private static long? _xorLane(StreamDigest? placed, long? placedLane, long? sequencelessLane) =>
     (placed is null ? 0L : placedLane) ^ sequencelessLane;

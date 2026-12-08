@@ -3665,6 +3665,47 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>?>(null);
 
   /// <summary>
+  /// #2927: the digests of this service's own events from <paramref name="originServiceId"/> at or below the floors that
+  /// origin announced (each stream's events whose origin stream version, or stream version when the origin's is not
+  /// recorded, is at or below its floor), per (tenant, type, stream), folded by the rule every comparison fold uses and
+  /// split as the comparison counts them: what the placed fold of <c>[sinceSequence, untilSequence)</c> counts, and what
+  /// is held without the origin's sequence. Both null: the whole history, everything placed. A comparison with that
+  /// origin leaves these out of its own folds, so both sides compare what both still hold. Null when this engine cannot
+  /// fold them: nothing is left out, and the surplus stays visible.
+  /// </summary>
+  /// <param name="originServiceId">The origin that announced the floors.</param>
+  /// <param name="floors">The announced floors.</param>
+  /// <param name="sinceSequence">The compared window's inclusive start; null with <paramref name="untilSequence"/> for the whole history.</param>
+  /// <param name="untilSequence">The compared window's exclusive end.</param>
+  /// <param name="settleWindow">Only events older than this count, as in the folds compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The prefix to leave out, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityUncarriedCutSqlTests.cs:CutPrefix_FoldsOnlyThisServicesEventsAtOrBelowTheFloor_SplitAsTheComparisonCountsThemAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeCutPrefixDigestsAsync_WithoutProviderSupport_LeavesNothingOutAsync</tests>
+  Task<IntegrityCutPrefix?> ComputeCutPrefixDigestsAsync(
+    Guid originServiceId, IReadOnlyList<StreamCutFloor> floors, long? sinceSequence, long? untilSequence,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityCutPrefix?>(null);
+
+  /// <summary>
+  /// #2927: the streams this service cut before cuts carried their digest, with the version each cut reached, for an
+  /// integrity answer to announce: of <paramref name="streamIds"/> (null: every stream), at most <paramref name="limit"/>,
+  /// each only while the cut still stands. Recorded once, by the migration that introduced them. Empty when this engine
+  /// keeps none, or on failure: the answer then announces nothing, and its consumers see the surplus as before.
+  /// </summary>
+  /// <param name="streamIds">The streams an answer names, or null for a type-level answer.</param>
+  /// <param name="limit">The most floors one answer announces.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The floors to announce.</returns>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityUncarriedCutSqlTests.cs:Floors_AreAnnouncedOnlyWhileTheCutStands_ForTheStreamsAskedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityUncarriedCutFloorsAsync_WithoutProviderSupport_AnnouncesNoneAsync</tests>
+  Task<IReadOnlyList<StreamCutFloor>> IntegrityUncarriedCutFloorsAsync(
+    IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamCutFloor>>([]);
+
+  /// <summary>
   /// #2102: the digests of the events this store holds from <paramref name="originServiceId"/> WITHOUT the origin's
   /// commit sequence (re-attributed history, whose origin is recorded and whose sequence is not). A fold over an
   /// origin-sequence window leaves these events out, so a windowed comparison places them with

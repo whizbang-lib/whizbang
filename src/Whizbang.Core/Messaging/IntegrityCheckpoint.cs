@@ -248,6 +248,26 @@ public sealed record StreamDigest {
 }
 
 /// <summary>
+/// #2927: a stream an origin cut before cuts carried their digest, and the stream version the cut reached (inclusive).
+/// Announced in <see cref="IntegrityManifest.CutFloors"/>.
+/// </summary>
+/// <param name="StreamId">The stream.</param>
+/// <param name="ThroughVersion">The last stream version the cut removed.</param>
+/// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion);
+
+/// <summary>
+/// #2927: this service's own events, from one origin, at or below the floors that origin announced: the part of each
+/// bucket a comparison with that origin leaves out. <paramref name="Placed"/> is what the placed fold of the compared
+/// window counts (the events with the origin's sequence inside it; every event, for a fold over the whole history);
+/// <paramref name="Unplaced"/> is what the fold of events held without the origin's sequence counts.
+/// </summary>
+/// <param name="Placed">Per (tenant, type, stream): the prefix the placed fold counts.</param>
+/// <param name="Unplaced">Per (tenant, type, stream): the prefix held without the origin's sequence.</param>
+/// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+public sealed record IntegrityCutPrefix(IReadOnlyList<StreamDigest> Placed, IReadOnlyList<StreamDigest> Unplaced);
+
+/// <summary>
 /// Stream-integrity A1c: the outcome of one <see cref="IWorkCoordinator.VerifyDigestTableAsync"/>
 /// pass — the trust-but-verify reconcile of the incrementally-maintained digest table against a
 /// full recompute. Any non-zero drift means an unaccounted write path touched audited rows; the

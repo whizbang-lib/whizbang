@@ -332,6 +332,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
     // keeps chunk order.
     var destination = Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options);
     var chunks = 0;
+    // #2927: the cuts this origin made before cuts carried their digest, which its answer describes without.
+    var cutFloors = await _cutFloorsAsync(coordinator, message.Level, digests, cancellationToken).ConfigureAwait(false);
 
     // do-while: a WINDOWED quiet window (zero digests, watermark advanced) must still publish —
     // only an answer can carry the watermark, and silence would freeze the asker's seal forever
@@ -375,6 +377,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           AuditPositionsWalked = message.AuditPositionsWalked,
           // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
           NarrowingUntil = message.NarrowingUntil,
+          CutFloors = _floorsFor(cutFloors, message.Level, chunk),
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -399,6 +402,36 @@ public sealed partial class IntegrityManifestRequestReceptor(
       new KeyValuePair<string, object?>("windowed", answeredWindowed),
       new KeyValuePair<string, object?>("recompute", recomputed));
     LogManifestSent(logger, digests.Count, chunks, message.RequesterService);
+  }
+
+  /// <summary>The most uncarried cuts one answer announces (#2927). More are left out, and their history stays a surplus
+  /// at the consumer: an unannounced cut can only hold a seal, never mask a gap.</summary>
+  internal const int MAX_CUT_FLOORS_PER_ANSWER = 5_000;
+
+  /// <summary>
+  /// #2927: the uncarried cuts an answer announces: every one (up to the bound) for a type-level answer, whose roll-ups
+  /// fold every stream of their types; those of the streams it names for a stream-level one.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.CutFloors.cs</tests>
+  private static async Task<IReadOnlyList<StreamCutFloor>> _cutFloorsAsync(
+      IWorkCoordinator coordinator, ManifestLevel level, IReadOnlyList<StreamDigest> digests, CancellationToken cancellationToken) {
+    if (level == ManifestLevel.Types) {
+      return await coordinator.IntegrityUncarriedCutFloorsAsync(null, MAX_CUT_FLOORS_PER_ANSWER, cancellationToken).ConfigureAwait(false);
+    }
+    return digests.Count == 0
+      ? []
+      : await coordinator.IntegrityUncarriedCutFloorsAsync(
+          [.. digests.Select(d => d.StreamId).Distinct()], MAX_CUT_FLOORS_PER_ANSWER, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>#2927: the floors one chunk carries: all of them on a type-level answer, those of the chunk's streams on a
+  /// stream-level page; null when none applies, as from an origin that predates the field.</summary>
+  private static List<StreamCutFloor>? _floorsFor(IReadOnlyList<StreamCutFloor> floors, ManifestLevel level, List<StreamDigest> chunk) {
+    var applies = level == ManifestLevel.Types
+      ? floors.ToList()
+      : floors.Where(f => chunk.Exists(d => d.StreamId == f.StreamId)).ToList();
+    return applies.Count == 0 ? null : applies;
   }
 
   /// <summary>
@@ -895,12 +928,16 @@ public sealed partial class IntegrityManifestReceptor(
           ?? await coordinator.ComputeStreamDigestsAsync(message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     }
     var localByBucket = local.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+    // #2927: what this service holds of a stream at or below a cut the origin could not carry is compared by neither side.
+    var cutPrefix = await _cutPrefixAsync(coordinator, message, chunkStreams, settle, cancellationToken).ConfigureAwait(false);
+    _leaveOut(localByBucket, cutPrefix?.Placed, typeLevel: false);
     // #2102: a windowed fold counts an event by its origin sequence, and one held without it reads as missing. The
     // disagreeing streams' sequence-less events are folded (bounded by the chunk, and paid only when a bucket disagrees)
     // and placed by identity: they complete the window, bound it, or leave it undecided.
     var heldByBucket = message.ComputedThrough is null
       ? []
       : await _unsequencedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false);
+    _leaveOut(heldByBucket, cutPrefix?.Unplaced, typeLevel: false);
 
     // Convergence bounding: the ledger suppresses re-reports of unchanged divergence inside the
     // cooldown and backs off repair re-requests per bucket — a persistent divergence (origin
@@ -1696,10 +1733,14 @@ public sealed partial class IntegrityManifestReceptor(
         : await _typeDigestsWithFallbackAsync(coordinator, message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     }
     var localByBucket = local.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+    // #2927: what this service holds at or below a cut the origin could not carry is compared by neither side.
+    var cutPrefix = await _cutPrefixAsync(coordinator, message, null, settle, cancellationToken).ConfigureAwait(false);
+    _leaveOut(localByBucket, cutPrefix?.Placed, typeLevel: true);
     // #2102: a windowed type fold leaves out the events held without the origin's sequence; place them by identity.
     var heldByBucket = windowed
       ? await _unsequencedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
       : [];
+    _leaveOut(heldByBucket, cutPrefix?.Unplaced, typeLevel: true);
 
     var mismatched = new List<string>();
     var matched = new List<StreamDigest>();
@@ -2611,6 +2652,60 @@ public sealed partial class IntegrityManifestReceptor(
               "of their events without the origin's commit sequence, so the window cannot confirm a deficit. None is " +
               "recorded or repaired; the full-history comparison decides those streams.")]
   static partial void LogUnplacedBuckets(ILogger logger, int count, string originServiceName);
+
+  /// <summary>
+  /// #2927: this service's own events at or below the floors the answer announced (of <paramref name="streams"/>, or every
+  /// announced stream for a type-level answer), folded over the answer's window as the compared folds are; null when the
+  /// answer announced none that applies, or the engine cannot fold them (the surplus then stays visible).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.CutFloors.cs</tests>
+  private static async Task<IntegrityCutPrefix?> _cutPrefixAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message, List<Guid>? streams, TimeSpan settle,
+      CancellationToken cancellationToken) {
+    var floors = message.CutFloors?.Where(f => streams?.Contains(f.StreamId) != false).ToList();
+    if (floors is not { Count: > 0 }) {
+      return null;
+    }
+    var windowed = message.ComputedThrough is not null;
+    return await coordinator.ComputeCutPrefixDigestsAsync(
+      message.OriginServiceId, floors, windowed ? message.SinceSequence ?? 0 : null, message.ComputedThrough, settle,
+      cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// #2927: leaves the cut prefix out of the compared folds: each bucket's fold without the prefix's part of it (per
+  /// (tenant, type) for a type-level comparison), and a bucket the prefix was all of removed. A prefix part with no fold
+  /// is nothing the comparison counted.
+  /// </summary>
+  private static void _leaveOut(
+      Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest> folds, IReadOnlyList<StreamDigest>? prefix,
+      bool typeLevel) {
+    foreach (var part in typeLevel ? _byType(prefix ?? []) : prefix ?? []) {
+      var key = (part.TenantScope, part.EventType, part.StreamId);
+      if (!folds.TryGetValue(key, out var fold)) {
+        continue;
+      }
+      if (IntegrityDigestMath.Without(fold, part) is { } left) {
+        folds[key] = left;
+      } else {
+        folds.Remove(key);
+      }
+    }
+  }
+
+  /// <summary>#2927: per-stream prefix parts rolled up per (tenant, type), as a type-level fold rolls up its streams.</summary>
+  private static IEnumerable<StreamDigest> _byType(IReadOnlyList<StreamDigest> prefix) =>
+    prefix.GroupBy(p => (p.TenantScope, p.EventType)).Select(g => new StreamDigest {
+      TenantScope = g.Key.TenantScope,
+      EventType = g.Key.EventType,
+      StreamId = Guid.Empty,
+      DigestLo = g.Aggregate(0L, (x, p) => x ^ p.DigestLo),
+      DigestHi = g.Aggregate(0L, (x, p) => x ^ p.DigestHi),
+      EventCount = g.Sum(p => p.EventCount),
+      IdLo = g.Aggregate((long?)0L, (x, p) => x ^ p.IdLo),
+      IdHi = g.Aggregate((long?)0L, (x, p) => x ^ p.IdHi),
+    });
 
   /// <summary>
   /// #2102: the folds of the events this service holds from the manifest's origin without the origin's commit
