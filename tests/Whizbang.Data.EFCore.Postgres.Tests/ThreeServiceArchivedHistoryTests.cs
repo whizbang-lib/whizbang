@@ -106,6 +106,29 @@ public class ThreeServiceArchivedHistoryTests : EFCoreTestBase {
       .IsEqualTo(seal).Because("A announced nothing at or above the seal, so the empty answer is a full match, remembered");
   }
 
+  /// <summary>
+  /// The control with no checkpoint recorded at all: C has heard nothing of A's head, so an empty answer above its seal
+  /// is remembered as a full match, as before (#2349).
+  /// </summary>
+  [Test]
+  public async Task AnEmptyAnswerFromAnOriginWhoseHeadWasNeverRecorded_IsStillRememberedAsAFullMatchAsync() {
+    await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE]);
+    await h.WriteAndDeliverAsync(h.A, [h.C], _events((Guid)TrackedGuid.New(), 3));
+    await h.AuditAsync(h.C, h.A, TwoServiceAudit.TypesWindowed, TYPE);
+    var seal = await ThreeServiceHarness.SealAsync(h.C, h.A);
+    await Assert.That(seal).IsGreaterThan(0L).Because("precondition: the first audit matched and sealed the stream");
+    await Assert.That(await ThreeServiceHarness.CountAsync(h.C.Store,
+      "SELECT COUNT(*) FROM wh_integrity_known_origins WHERE origin_service_id = @o AND last_commit_sequence IS NOT NULL", ("o", h.A.Id)))
+      .IsEqualTo(0L).Because("precondition: no checkpoint of A's was recorded at C");
+
+    await h.AuditAsync(h.C, h.A, TwoServiceAudit.TypesWindowed, TYPE);
+
+    await Assert.That(h.A.PublishedOf<Whizbang.Core.Messaging.IntegrityManifest>()[^1].NothingSettledAbove).IsTrue();
+    await Assert.That(await ThreeServiceHarness.CountAsync(h.C.Store,
+      "SELECT COALESCE(MAX(match_sealed_through), -1) FROM wh_integrity_seals WHERE origin_service_id = @o", ("o", h.A.Id)))
+      .IsEqualTo(seal).Because("nothing A announced reaches the window, so the empty answer is a full match, remembered");
+  }
+
   private static ThreeServiceEmit[] _events(Guid stream, int count) =>
     [.. Enumerable.Range(0, count).Select(_ => new ThreeServiceEmit(stream, TYPE, PAYLOAD))];
 }

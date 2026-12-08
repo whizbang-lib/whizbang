@@ -1124,6 +1124,15 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task GetIntegrityAnnouncedHeadAsync_WithoutProviderSupport_KnowsNoHeadAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var result = await coordinator.GetIntegrityAnnouncedHeadAsync(Guid.Empty);
+
+    await Assert.That(result).IsNull().Because("a store that records no checkpoints knows of no announced history");
+  }
+
+  [Test]
   public async Task IntegrityLowestUnresolvedDiscrepancyAsync_WithoutProviderSupport_NamesNoGapAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
