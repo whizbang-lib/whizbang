@@ -97,8 +97,8 @@ public class DapperHolderReleaseTests : PostgresTestBase {
     return (result, heard);
   }
 
-  private static Task _heartbeatAsync(NpgsqlConnection conn, Guid instance) =>
-    conn.ExecuteAsync("SELECT record_heartbeat(@inst, 'test', 'test-host', 1, @metadata::jsonb, NULL, NULL, NULL, 'pooled')",
+  private static async Task _heartbeatAsync(NpgsqlConnection conn, Guid instance) =>
+    await conn.ExecuteAsync("SELECT record_heartbeat(@inst, 'test', 'test-host', 1, @metadata::jsonb, NULL, NULL, NULL, 'pooled')",
       new { inst = instance, metadata = SUPPORTS_MAP });
 
   private static async Task<long> _mapModeAsync(NpgsqlConnection conn) {
@@ -116,8 +116,8 @@ public class DapperHolderReleaseTests : PostgresTestBase {
     return epoch;
   }
 
-  private static Task _publishAsync(NpgsqlConnection conn, long epoch, Guid[] members) =>
-    conn.ExecuteAsync("SELECT wh_publish_partition_assignment(@role, @a, @epoch, @members, INTERVAL '90 seconds')",
+  private static async Task _publishAsync(NpgsqlConnection conn, long epoch, Guid[] members) =>
+    await conn.ExecuteAsync("SELECT wh_publish_partition_assignment(@role, @a, @epoch, @members, INTERVAL '90 seconds')",
       new { role = PartitionAssignerOptions.ROLE, a = _a, epoch, members });
 
   /// <summary>Map mode with the odd partitions flipped to B.</summary>
