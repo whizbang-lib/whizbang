@@ -108,6 +108,60 @@ public sealed class MaintenanceLaneConnection {
   }
 
   internal void Bind(DbConnection connection) => Connection = connection;
+
+  // The lane scopes open in this flow, innermost first. A scope enters its link before it is created and leaves it when
+  // it is disposed, both synchronously in the caller's flow, so the link is ambient to everything that flow runs next.
+  private static readonly AsyncLocal<Ambient?> _ambient = new();
+
+  /// <summary>
+  /// The slot's connection of the innermost live maintenance-lane scope opened in this asynchronous flow (#2910), or
+  /// <see langword="null"/> off the lane. A singleton that cannot see the scope (the heavy-work admission, a store a
+  /// maintenance step reaches through a singleton) finds the lane here. The slot owns the connection: never dispose it,
+  /// and open a clone of it to run beside work already on it.
+  /// </summary>
+  /// <docs>operations/configuration/configuration-reference#the-maintenance-lane</docs>
+  public static DbConnection? Current {
+    get {
+      for (var link = _ambient.Value; link is not null; link = link.Outer) {
+        if (link.Connection is { } connection) {
+          return connection;
+        }
+      }
+      return null;
+    }
+  }
+
+  /// <summary>Enters a new link in the caller's flow; call it from a method that is not <c>async</c>.</summary>
+  /// <returns>The link, which the scope binds and leaves.</returns>
+  internal static Ambient Enter() {
+    var link = new Ambient(_ambient.Value);
+    _ambient.Value = link;
+    return link;
+  }
+
+  /// <summary>One lane scope's place in the flow: its slot's connection while it is bound, and the scope outside it.</summary>
+  /// <param name="outer">The link that was ambient when this one was entered.</param>
+  internal sealed class Ambient(Ambient? outer) {
+    private volatile DbConnection? _connection;
+
+    internal Ambient? Outer { get; } = outer;
+
+    internal DbConnection? Connection => _connection;
+
+    internal void Bind(DbConnection connection) => _connection = connection;
+
+    /// <summary>
+    /// Leaves the flow: the connection is no longer ambient anywhere (a task that outlives the scope sees none), and
+    /// when this link is the innermost one the flow's ambient goes back to the scope outside it. Call it from a method
+    /// that is not <c>async</c>.
+    /// </summary>
+    internal void Leave() {
+      _connection = null;
+      if (ReferenceEquals(_ambient.Value, this)) {
+        _ambient.Value = Outer;
+      }
+    }
+  }
 }
 
 /// <summary>
@@ -125,6 +179,8 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   private readonly AsyncServiceScope _scope;
   private readonly IMaintenanceLaneLease? _lease;
   private readonly DbConnection? _connection;
+  // The scope's link in the flow that created it; a child shares its parent's flow and has none of its own.
+  private MaintenanceLaneConnection.Ambient? _ambient;
   private bool _cycleEnded;
 
   private MaintenanceLaneScope(AsyncServiceScope scope, MaintenanceLaneSlot slot, IMaintenanceLaneLease? lease, DbConnection? connection) {
@@ -154,9 +210,16 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   /// <param name="cancellationToken">Cancels waiting for a slot and opening its connection.</param>
   /// <returns>The scope.</returns>
   /// <exception cref="TimeoutException">No slot was free within the lane's bound.</exception>
-  public static async ValueTask<MaintenanceLaneScope> CreateAsync(
+  public static ValueTask<MaintenanceLaneScope> CreateAsync(
       IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(scopeFactory);
+    // Not async, so the link is entered in the caller's flow and stays ambient there after the await (an async method's
+    // changes to an AsyncLocal end with it).
+    return _createAsync(scopeFactory, slot, MaintenanceLaneConnection.Enter(), cancellationToken);
+  }
+
+  private static async ValueTask<MaintenanceLaneScope> _createAsync(
+      IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, MaintenanceLaneConnection.Ambient ambient, CancellationToken cancellationToken) {
     var scope = scopeFactory.CreateAsyncScope();
     IMaintenanceLaneLease? lease = null;
     try {
@@ -164,13 +227,15 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
       // The lane is the holder's alone: an instance without the turn runs (and skips) on the pooled path, and the
       // question itself tells a registered lane to let its connections go.
       if (services.GetService<IMaintenanceLane>() is not { IsAvailable: true } lane || !MaintainerDuty.IsThisInstancesTurn(services)) {
-        return new MaintenanceLaneScope(scope, slot, lease: null, connection: null);
+        return new MaintenanceLaneScope(scope, slot, lease: null, connection: null) { _ambient = ambient };
       }
       lease = await lane.AcquireAsync(slot, cancellationToken).ConfigureAwait(false);
       var connection = await lease.OpenAsync(cancellationToken).ConfigureAwait(false);
       _bind(services, connection);
-      return new MaintenanceLaneScope(scope, slot, lease, connection);
+      ambient.Bind(connection);
+      return new MaintenanceLaneScope(scope, slot, lease, connection) { _ambient = ambient };
     } catch {
+      ambient.Leave();
       // A slot borrowed before the failure goes back; the scope goes either way.
       if (lease is not null) {
         await lease.DisposeAsync().ConfigureAwait(false);
@@ -218,7 +283,13 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   /// the slot's cycle, as heavy for a heavy slot unless the worker ended it, and returns the slot.
   /// </summary>
   /// <returns>A task that completes when the slot is back.</returns>
-  public async ValueTask DisposeAsync() {
+  public ValueTask DisposeAsync() {
+    // Not async, so the flow that disposes the scope stops seeing its slot at once, before the slot can recycle.
+    _ambient?.Leave();
+    return _disposeAsync();
+  }
+
+  private async ValueTask _disposeAsync() {
     await _scope.DisposeAsync().ConfigureAwait(false);
     if (_lease is null) {
       return;

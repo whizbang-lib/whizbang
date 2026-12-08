@@ -209,15 +209,64 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
     await next.DisposeAsync();
   }
 
+  /// <summary>
+  /// #2910 with #2913: through the driver's own registration, a heavy step's admission lease in a heavy lane scope is the
+  /// heavy slot's connection, named <c>whizbang-heavy-&lt;kind&gt;</c> while the step holds it and given back the slot's
+  /// name on release, still open; no other connection is opened for it. Outside a lane scope the lease opens its own.
+  /// </summary>
+  [Test]
+  public async Task AHeavyStepsLease_RunsOnTheHeavySlotsConnection_AndReleasingItRestoresTheSlotsNameAsync(CancellationToken cancellationToken) {
+    var instanceId = Guid.CreateVersion7();
+    var kind = "lane-lease-" + instanceId.ToString("N")[..12];
+    await using var provider = _host(instanceId, heavyWorkUncapped: true);
+    var admission = provider.GetRequiredService<IHeavyWorkAdmission>();
+
+    string held;
+    string restored;
+    List<string> whileHeld;
+    System.Data.ConnectionState state;
+    await using (var heavy = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, cancellationToken)) {
+      var slot = (NpgsqlConnection)heavy.ServiceProvider.GetRequiredService<MaintenanceLaneConnection>().Connection!;
+      var lease = await admission.TryAdmitAsync(kind, cancellationToken);
+      held = await _sessionNameAsync(slot, cancellationToken);
+      whileHeld = await _backendNamesAsync(cancellationToken);
+      await lease!.DisposeAsync();
+      restored = await _sessionNameAsync(slot, cancellationToken);
+      state = slot.State;
+    }
+    var offLane = await admission.TryAdmitAsync(kind, cancellationToken);
+    var offLaneNames = await _backendNamesAsync(cancellationToken);
+    await offLane!.DisposeAsync();
+
+    await Assert.That(held).IsEqualTo(PostgresHeavyWorkAdmission.APPLICATION_NAME_PREFIX + kind);
+    await Assert.That(whileHeld.Where(n => n.EndsWith(kind, StringComparison.Ordinal))).Count().IsEqualTo(1)
+      .Because($"the slot's connection is the lease; backends seen: {string.Join(", ", whileHeld)}");
+    await Assert.That(whileHeld.Where(n => n == POOLED_NAME)).IsEmpty();
+    await Assert.That(restored).IsEqualTo(ConnectionLaneNames.MaintenanceSlot(instanceId, 2));
+    await Assert.That(state).IsEqualTo(System.Data.ConnectionState.Open).Because("the slot owns its connection");
+    await Assert.That(offLaneNames.Where(n => n.EndsWith(kind, StringComparison.Ordinal))).Count().IsEqualTo(1)
+      .Because("off the lane the lease opens a connection of its own");
+  }
+
+  private static async Task<string> _sessionNameAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    await using var cmd = new NpgsqlCommand("SELECT current_setting('application_name')", connection);
+    return (string)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+  }
+
   // ===== Helpers =====
 
-  private ServiceProvider _host(Guid instanceId, bool withInitString = false) {
+  private ServiceProvider _host(Guid instanceId, bool withInitString = false, bool heavyWorkUncapped = false) {
     var services = new ServiceCollection();
     services.AddLogging();
     var pooled = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = POOLED_NAME }.ConnectionString;
     var settings = new Dictionary<string, string?> { ["ConnectionStrings:db"] = pooled };
     if (withInitString) {
       settings["ConnectionStrings:db-init"] = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = INIT_NAME }.ConnectionString;
+    }
+    if (heavyWorkUncapped) {
+      // Other cases share the server: the admission must not defer this one for their heavy work.
+      settings["Whizbang:HeavyWork:MaxConcurrent"] = "1000";
+      settings["Whizbang:HeavyWork:MaxBackendShare"] = "1";
     }
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(instanceId, "lane-svc", "lane-host", Environment.ProcessId));

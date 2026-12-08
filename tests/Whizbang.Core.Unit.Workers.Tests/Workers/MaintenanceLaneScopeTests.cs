@@ -239,6 +239,87 @@ public class MaintenanceLaneScopeTests {
     await Assert.That(lane.ReleaseRequests).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// The slot's connection is ambient for the rest of the flow that opened a lane scope, so a singleton that cannot see
+  /// the scope (the heavy-work admission, a step built on a singleton store) still finds the lane; once the scope is
+  /// disposed it is gone, and a flow that never opened one has none.
+  /// </summary>
+  [Test]
+  public async Task InALaneScope_TheSlotsConnectionIsAmbientToTheFlow_UntilTheScopeIsDisposedAsync() {
+    var lane = new FakeLane();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder).BuildServiceProvider();
+    var before = MaintenanceLaneConnection.Current;
+
+    var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+    var inScope = MaintenanceLaneConnection.Current;
+    var inACallee = await _ambientInACalleeAsync();
+    await scope.DisposeAsync();
+
+    await Assert.That(before).IsNull();
+    await Assert.That(inScope).IsSameReferenceAs(lane.Leases.Single().Connection);
+    await Assert.That(inACallee).IsSameReferenceAs(lane.Leases.Single().Connection).Because("the ambient flows into what the scope's flow calls");
+    await Assert.That(MaintenanceLaneConnection.Current).IsNull().Because("a disposed scope's slot may be recycled, so it is no longer ambient");
+  }
+
+  /// <summary>
+  /// A plain scope (no lane registered, or no turn) inside a lane scope's flow leaves the outer slot ambient; a nested
+  /// lane scope is ambient while it lives and gives the outer slot back when it is disposed, in either order.
+  /// </summary>
+  [Test]
+  public async Task NestedScopes_TheInnermostLaneIsAmbient_AndDisposingItGivesTheOuterBackInEitherOrderAsync() {
+    var lane = new FakeLane();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder).BuildServiceProvider();
+    var factory = provider.GetRequiredService<IServiceScopeFactory>();
+    await using var plainProvider = _services(lane: null, holder: null).BuildServiceProvider();
+
+    var outer = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Heavy, CancellationToken.None);
+    var plain = await MaintenanceLaneScope.CreateAsync(plainProvider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+    var underPlain = MaintenanceLaneConnection.Current;
+    await plain.DisposeAsync();
+    var inner = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Light, CancellationToken.None);
+    var underInner = MaintenanceLaneConnection.Current;
+    await inner.DisposeAsync();
+    var afterInner = MaintenanceLaneConnection.Current;
+
+    var second = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Light, CancellationToken.None);
+    await outer.DisposeAsync();
+    var afterOuterFirst = MaintenanceLaneConnection.Current;
+    await second.DisposeAsync();
+
+    await Assert.That(underPlain).IsSameReferenceAs(lane.Leases[0].Connection);
+    await Assert.That(underInner).IsSameReferenceAs(lane.Leases[1].Connection);
+    await Assert.That(afterInner).IsSameReferenceAs(lane.Leases[0].Connection);
+    await Assert.That(afterOuterFirst).IsSameReferenceAs(lane.Leases[2].Connection)
+      .Because("disposing an outer scope first leaves the live inner one ambient");
+    await Assert.That(MaintenanceLaneConnection.Current).IsNull();
+  }
+
+  [Test]
+  public async Task AScopeThatFailsToOpen_LeavesNoAmbientConnectionAsync() {
+    var lane = new FakeLane { OpenThrows = true };
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder).BuildServiceProvider();
+
+    // Called in the test's own flow, not in a lambda, so whatever the call leaves ambient is visible here.
+    Exception? thrown = null;
+    try {
+      _ = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+    } catch (NpgsqlException ex) {
+      thrown = ex;
+    }
+
+    await Assert.That(thrown).IsNotNull();
+    await Assert.That(lane.Leases.Single().Connection).IsNotNull();
+    await Assert.That(MaintenanceLaneConnection.Current).IsNull();
+  }
+
+  private static async Task<DbConnection?> _ambientInACalleeAsync() {
+    await Task.Yield();
+    return MaintenanceLaneConnection.Current;
+  }
+
   // ===== Helpers =====
 
   private static ServiceCollection _services(FakeLane? lane, DutyHolderWorker? holder, IMaintenanceLaneBinder? binder = null) {

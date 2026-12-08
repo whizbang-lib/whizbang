@@ -43,6 +43,13 @@ public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask
   internal static NpgsqlConnection? LaneConnectionOf(IServiceProvider services) =>
     services.GetService<MaintenanceLaneConnection>()?.Connection as NpgsqlConnection;
 
+  /// <summary>
+  /// The maintenance-lane slot's connection ambient to the calling flow (<see cref="MaintenanceLaneConnection.Current"/>,
+  /// #2910), for a singleton that cannot see the scope, or null off the lane.
+  /// </summary>
+  /// <returns>The slot's open connection, owned by the slot: never dispose it.</returns>
+  internal static NpgsqlConnection? AmbientLaneConnection() => MaintenanceLaneConnection.Current as NpgsqlConnection;
+
   private static async ValueTask<NpgsqlConnection> _openCloneAsync(NpgsqlConnection lane, CancellationToken cancellationToken) {
     var clone = await lane.CloneWithAsync(lane.ConnectionString, cancellationToken).ConfigureAwait(false);
     await clone.OpenAsync(cancellationToken).ConfigureAwait(false);

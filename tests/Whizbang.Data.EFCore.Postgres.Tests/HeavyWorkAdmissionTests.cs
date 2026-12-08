@@ -172,6 +172,118 @@ public class HeavyWorkAdmissionTests : EFCoreTestBase {
     await Assert.That(() => new PostgresHeavyWorkAdmission(_dataSource.OpenConnectionAsync, null!)).Throws<ArgumentNullException>();
   }
 
+  /// <summary>
+  /// #2910: on the maintenance lane, the lease is the slot's own connection: named for the kind while it holds the slot,
+  /// then given back its slot name (the session's own) and left open, because the slot owns it. Nothing else is opened.
+  /// </summary>
+  [Test]
+  public async Task OnALane_TheLeaseRenamesTheSlotsConnection_AndReleasingItRestoresTheNameAndLeavesItOpenAsync() {
+    await using var slot = await _laneSlotAsync("lane-slot-a");
+    var opened = 0;
+    var admission = new PostgresHeavyWorkAdmission(ct => { opened++; return _dataSource.OpenConnectionAsync(ct); },
+      Options.Create(new HeavyWorkOptions()), laneConnection: () => slot) { Prefix = _prefix };
+
+    var lease = await admission.TryAdmitAsync("table-rewrite");
+    var held = await _sessionNameAsync(slot);
+    var named = await _namedAsync();
+    await lease!.DisposeAsync();
+    await lease.DisposeAsync();
+
+    await Assert.That(held).IsEqualTo(_prefix + "table-rewrite");
+    await Assert.That(named).IsEquivalentTo([_prefix + "table-rewrite"]).Because("the slot's connection is the one counted");
+    await Assert.That(opened).IsEqualTo(0).Because("a lane slot's lease opens no connection of its own");
+    await Assert.That(slot.State).IsEqualTo(System.Data.ConnectionState.Open).Because("the slot owns its connection");
+    await Assert.That(await _sessionNameAsync(slot)).IsEqualTo(_slotName("lane-slot-a"));
+  }
+
+  [Test]
+  public async Task OnALane_ARefusedRequest_RestoresTheSlotsName_AndLeavesItOpenAsync() {
+    await using var slot = await _laneSlotAsync("lane-slot-b");
+    var admission = new PostgresHeavyWorkAdmission(_dataSource.OpenConnectionAsync,
+      Options.Create(new HeavyWorkOptions { MaxBackendShare = 0.0001, MaxWait = TimeSpan.Zero }), laneConnection: () => slot) { Prefix = _prefix };
+
+    await Assert.That(await admission.TryAdmitAsync("table-rewrite")).IsNull();
+
+    await Assert.That(slot.State).IsEqualTo(System.Data.ConnectionState.Open);
+    await Assert.That(await _sessionNameAsync(slot)).IsEqualTo(_slotName("lane-slot-b"));
+  }
+
+  [Test]
+  public async Task OnALane_ALeaseReleasedAfterTheSlotClosedItsConnection_HasNothingToResetAsync() {
+    var log = new RecordingLogger();
+    var slot = await _laneSlotAsync("lane-slot-c");
+    var admission = new PostgresHeavyWorkAdmission(_dataSource.OpenConnectionAsync, Options.Create(new HeavyWorkOptions()),
+      log, laneConnection: () => slot) { Prefix = _prefix };
+    var lease = await admission.TryAdmitAsync("table-rewrite");
+
+    await slot.DisposeAsync();
+    await lease!.DisposeAsync();
+
+    await Assert.That(log.Warnings).IsEqualTo(0).Because("the slot recycled its connection, and the name went with its backend");
+  }
+
+  [Test]
+  public async Task OnALane_AResetThatFails_IsLogged_AndTheSlotsConnectionIsNotClosedHereAsync() {
+    var log = new RecordingLogger();
+    await using var slot = await _laneSlotAsync("lane-slot-d");
+    var admission = new PostgresHeavyWorkAdmission(_dataSource.OpenConnectionAsync, Options.Create(new HeavyWorkOptions()),
+      log, laneConnection: () => slot) { Prefix = _prefix };
+    var lease = await admission.TryAdmitAsync("table-rewrite");
+    // An open command reader makes the connection busy, so the reset fails without the connection closing.
+    await using var busy = new NpgsqlCommand("SELECT 1", slot);
+    await using var reader = await busy.ExecuteReaderAsync();
+
+    await lease!.DisposeAsync();
+
+    await Assert.That(log.Warnings).IsEqualTo(1);
+    await Assert.That(slot.State).IsNotEqualTo(System.Data.ConnectionState.Closed);
+  }
+
+  [Test]
+  public async Task WithALaneOpenerThatFindsNoLane_TheLeaseOpensAndClosesItsOwnConnectionAsync() {
+    var admission = new PostgresHeavyWorkAdmission(_dataSource.OpenConnectionAsync, Options.Create(new HeavyWorkOptions()),
+      laneConnection: () => null) { Prefix = _prefix };
+
+    var lease = await admission.TryAdmitAsync("table-rewrite");
+    var held = await _namedAsync();
+    await lease!.DisposeAsync();
+
+    await Assert.That(held).IsEquivalentTo([_prefix + "table-rewrite"]);
+    await Assert.That(await _namedAsync()).IsEmpty().Because("off the lane the lease's own connection is closed on release");
+  }
+
+  private string _slotName(string slot) => _prefix.Replace("whizbang-heavy-", "lane-", StringComparison.Ordinal) + slot;
+
+  // An unpooled connection named as a lane slot is: the session's own name, which RESET returns to.
+  private async Task<NpgsqlConnection> _laneSlotAsync(string slot) {
+    var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(ConnectionString) {
+      ApplicationName = _slotName(slot),
+      Pooling = false,
+    }.ConnectionString);
+    await connection.OpenAsync();
+    return connection;
+  }
+
+  private static async Task<string> _sessionNameAsync(NpgsqlConnection connection) {
+    await using var cmd = new NpgsqlCommand("SELECT current_setting('application_name')", connection);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private sealed class RecordingLogger : Microsoft.Extensions.Logging.ILogger<PostgresHeavyWorkAdmission> {
+    public int Warnings { get; private set; }
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning) {
+        Warnings++;
+      }
+    }
+  }
+
   [Test]
   public async Task TheOriginCorrection_IsAHeavyStepAsync() {
     IMaintenanceStep step = new MisattributedOriginCorrectionStep(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);

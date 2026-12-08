@@ -31,8 +31,10 @@ namespace Whizbang.Data.Postgres;
 /// <see cref="HeavyWorkOptions.MaxWait"/> would pass; then it is deferred.
 /// </para>
 /// <para>
-/// Where a host has a connection lane reserved for maintenance, the lease's connection is the one to take from it: the
-/// connection that holds the slot is then the one the work runs on.
+/// On the maintenance lane (#2910) the lease is the heavy slot's own connection, the one the work runs on: it is named
+/// for the kind while the work holds the slot, then <c>RESET</c> gives it back its slot name
+/// (<c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>) and it stays open, because the slot owns it. Off the lane the
+/// lease opens a connection of its own and closes it on release.
 /// </para>
 /// </remarks>
 /// <docs>operations/infrastructure/storage-maintenance#server-wide-admission-of-heavy-work</docs>
@@ -45,6 +47,7 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
   private const int MAX_APPLICATION_NAME = 63;
 
   private readonly Func<CancellationToken, ValueTask<NpgsqlConnection>> _open;
+  private readonly Func<NpgsqlConnection?>? _laneConnection;
   private readonly IOptions<HeavyWorkOptions> _options;
   private readonly ILogger _logger;
   private readonly TimeProvider _time;
@@ -55,10 +58,12 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
       IOptions<HeavyWorkOptions> options,
       ILogger<PostgresHeavyWorkAdmission>? logger = null,
       TimeProvider? timeProvider = null,
-      Random? random = null) {
+      Random? random = null,
+      Func<NpgsqlConnection?>? laneConnection = null) {
     ArgumentNullException.ThrowIfNull(open);
     ArgumentNullException.ThrowIfNull(options);
     _open = open;
+    _laneConnection = laneConnection;
     _options = options;
     _logger = (ILogger?)logger ?? NullLogger.Instance;
     _time = timeProvider ?? TimeProvider.System;
@@ -81,7 +86,8 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
       sp.GetRequiredService<PostgresArchiveConnection>().Open,
       sp.GetRequiredService<IOptions<HeavyWorkOptions>>(),
       sp.GetService<ILogger<PostgresHeavyWorkAdmission>>(),
-      sp.GetService<TimeProvider>()));
+      sp.GetService<TimeProvider>(),
+      laneConnection: PostgresArchiveConnection.AmbientLaneConnection));
 
   /// <inheritdoc />
   public async Task<IAsyncDisposable?> TryAdmitAsync(string kind, CancellationToken cancellationToken = default) {
@@ -106,12 +112,14 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
   }
 
   // Names a connection for the kind, then counts: the other heavy connections on the server, every backend, and the
-  // backends the share allows. Returns the lease when the work is admitted; otherwise closes the connection.
+  // backends the share allows. Returns the lease when the work is admitted; otherwise releases it here, which closes a
+  // connection the admission opened and gives a lane slot's back its name.
   private async Task<(Lease? Lease, int Heavy, int Backends, int Limit)> _askAsync(
       string kind, HeavyWorkOptions options, CancellationToken cancellationToken) {
-    // Owned until a lease takes it; whatever else happens (refused, or a statement failed), it is closed here.
-    NpgsqlConnection? owned = await _open(cancellationToken).ConfigureAwait(false);
-    var connection = owned;
+    var slot = _laneConnection?.Invoke();
+    var connection = slot ?? await _open(cancellationToken).ConfigureAwait(false);
+    var lease = new Lease(connection, ownsConnection: slot is null, kind, _logger);
+    var admitted = false;
     try {
       var name = Prefix + kind;
       await using (var named = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', @name, false)", connection)) {
@@ -135,39 +143,45 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
       var limit = (int)Math.Floor(maxConnections * options.MaxBackendShare);
       if (heavy < options.MaxConcurrent && backends < limit) {
         LogAdmitted(_logger, kind, heavy, options.MaxConcurrent);
-        owned = null;
-        return (new Lease(connection, kind, _logger), heavy, backends, limit);
+        admitted = true;
+        return (lease, heavy, backends, limit);
       }
       return (null, heavy, backends, limit);
     } finally {
-      if (owned is not null) {
-        await _closeAsync(owned, kind, _logger).ConfigureAwait(false);
+      if (!admitted) {
+        await lease.DisposeAsync().ConfigureAwait(false);
       }
     }
   }
 
-  // Resets the name before the connection goes back to the pool, so a pooled connection never carries a heavy name it
-  // is not using; a connection the reset fails on is closed all the same, and the failure is logged.
-  private static async Task _closeAsync(NpgsqlConnection connection, string kind, ILogger logger) {
+  // Resets the name (RESET returns it to the session's own: a pooled connection's, or a lane slot's), so a connection
+  // never carries a heavy name it is not using. A connection the admission opened is closed all the same; a lane slot's
+  // is left to its slot, and one the slot already closed has nothing to reset.
+  private static async Task _releaseAsync(NpgsqlConnection connection, bool ownsConnection, string kind, ILogger logger) {
     try {
-      await using var reset = new NpgsqlCommand("RESET application_name", connection);
-      await reset.ExecuteNonQueryAsync().ConfigureAwait(false);
+      if (ownsConnection || connection.State == System.Data.ConnectionState.Open) {
+        await using var reset = new NpgsqlCommand("RESET application_name", connection);
+        await reset.ExecuteNonQueryAsync().ConfigureAwait(false);
+      }
     } catch (Exception ex) {
-      // A lost or broken connection fails the reset (an NpgsqlException, or InvalidOperationException once it is
-      // closed); either way the connection is closed below, and the name goes with its backend.
+      // A lost, broken or busy connection fails the reset (an NpgsqlException, or InvalidOperationException once it is
+      // closed or while a command runs on it); the admission's own connection is closed below, and its name goes with
+      // its backend; a slot's keeps the name until the slot recycles it.
       LogResetFailed(logger, kind, ex);
     } finally {
-      await connection.DisposeAsync().ConfigureAwait(false);
+      if (ownsConnection) {
+        await connection.DisposeAsync().ConfigureAwait(false);
+      }
     }
   }
 
   /// <summary>An admitted piece of heavy work: its named connection, held until the work is done.</summary>
-  private sealed class Lease(NpgsqlConnection connection, string kind, ILogger logger) : IAsyncDisposable {
+  private sealed class Lease(NpgsqlConnection connection, bool ownsConnection, string kind, ILogger logger) : IAsyncDisposable {
     private int _released;
 
     public async ValueTask DisposeAsync() {
       if (Interlocked.Exchange(ref _released, 1) == 0) {
-        await _closeAsync(connection, kind, logger).ConfigureAwait(false);
+        await _releaseAsync(connection, ownsConnection, kind, logger).ConfigureAwait(false);
       }
     }
   }
@@ -189,6 +203,6 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
   private static partial void LogDeferred(ILogger logger, string kind, int heavy, int maxConcurrent, int backends, int limit);
 
   [LoggerMessage(Level = LogLevel.Warning,
-    Message = "Resetting the name of the connection that held heavy work {Kind} failed; the connection is closed")]
+    Message = "Resetting the name of the connection that held heavy work {Kind} failed; a connection the admission opened is closed, a maintenance lane slot's keeps the name until the slot recycles it")]
   private static partial void LogResetFailed(ILogger logger, string kind, Exception exception);
 }
