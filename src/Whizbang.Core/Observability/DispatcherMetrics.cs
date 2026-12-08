@@ -111,6 +111,14 @@ public sealed class DispatcherMetrics {
   /// </summary>
   public PassiveCounter<long> PublishOnceClaimsLost { get; }
 
+  /// <summary>
+  /// Outbox writes made after the handling that held them had released its writes (#2944): writes from work a receptor
+  /// started that outlived it (a <c>Task.Run</c>, a timer, a singleton built in the body). Each is written through, to
+  /// the unit of work still open around the handling or to the outbox; tagged by <c>holder</c>, the receptor and the
+  /// message it handled. A steady count names a receptor whose long work should be one handling per item.
+  /// </summary>
+  public PassiveCounter<long> WritesAfterRelease { get; }
+
   // Batch metrics
 
   /// <summary>Events extracted per cascade.</summary>
@@ -151,6 +159,10 @@ public sealed class DispatcherMetrics {
     ReEmissions = meter.CreatePassiveCounter<long>(
       "whizbang.dispatcher.re_emissions",
       description: "Events published that this service also consumes — the re-emission cascade signature (#587)");
+
+    WritesAfterRelease = meter.CreatePassiveCounter<long>(
+      "whizbang.dispatcher.writes_after_release",
+      description: "Outbox writes made after the receptor handling that held them had released its writes; written through (#2944)");
 
     CascadeEventCount = meter.CreateHistogram<int>("whizbang.dispatcher.cascade.event_count", description: "Events extracted per cascade");
     SendManyBatchSize = meter.CreateHistogram<int>("whizbang.dispatcher.send_many.batch_size", description: "Messages per SendMany call");

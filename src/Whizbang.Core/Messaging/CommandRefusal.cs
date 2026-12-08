@@ -113,15 +113,22 @@ internal static class CommandRefusal {
   /// <param name="releaseToOutbox">Queues and flushes held writes when no outer unit of work is open.</param>
   /// <param name="handling">
   /// The handling the body runs in, and the watch its hold is measured on (#2782): released writes are reported against it,
-  /// and the unit of work is named after its receptor, so whatever asks what the work holds can say whose it is.
+  /// and the unit of work is named after its receptor, so whatever asks what the work holds, or a write made after the
+  /// release (#2944), can say whose it is. Null when there is no handling to report against.
   /// </param>
   /// <returns>The body's result.</returns>
+  /// <remarks>
+  /// The body's collector is released when the body returns (#2944): work the body started that outlives it still
+  /// carries the collector, and a write it makes later goes to the nearest unit still open around it, or through the
+  /// outbox, never into the released list. What is released is a snapshot, so a racing write never changes it.
+  /// </remarks>
   /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesAfterReleaseTests.cs</tests>
   internal static async ValueTask<TResult> HoldingWritesAsync<TState, TResult>(
       TState state, Func<TState, ValueTask<TResult>> body, Func<TState, IReadOnlyList<OutboxMessage>, ValueTask> releaseToOutbox,
-      HeldHandling handling) {
+      HeldHandling? handling = null) {
     // #2659: the body's reads, joined with the handling's when one is open, so its writes name the versions it read
     using var reads = StreamReads.Begin();
     var outer = DispatchOutboxCollector.Current;
@@ -129,27 +136,27 @@ internal static class CommandRefusal {
     DispatchOutboxCollector collector;
     TResult result = default!;
     ExceptionDispatchInfo? failure = null;
-    var startedAt = handling.Watch.Start();
-    using (var holding = DispatchOutboxCollector.BeginCollecting()) {
+    var startedAt = handling?.Watch.Start() ?? 0L;
+    using (var holding = DispatchOutboxCollector.BeginCollecting(handling?.ReceptorId, handling?.MessageType)) {
       collector = holding.Collector;
-      collector.ReceptorId = handling.ReceptorId;
-      held = collector.Collected;
+      collector.ReceptorId = handling?.ReceptorId;
       try {
         result = await body(state).ConfigureAwait(false);
       } catch (Exception ex) when (Find(ex) is null) {
         // Any failure but a refusal sends what the body queued, as it did before the writes were held
         failure = ExceptionDispatchInfo.Capture(ex);
       }
+      held = holding.Release();
     }
     // #2782: measured once per handling, at release; a refusal dropped the writes and never reaches here
-    handling.Watch.Released(startedAt, held.Count, collector.ReceptorId, handling.MessageType, handling.MessageId);
+    if (handling is { } watched) {
+      watched.Watch.Released(startedAt, held.Count, collector.ReceptorId, watched.MessageType, watched.MessageId);
+    }
     if (held.Count > 0) {
-      if (outer is not null) {
-        foreach (var message in held) {
-          outer.Add(message);
-        }
-      } else {
-        await releaseToOutbox(state, held).ConfigureAwait(false);
+      // A unit around the body that ended while it ran (the body runs in work that outlived its starter) takes nothing
+      var unheld = outer is null ? held : outer.HoldAll(held);
+      if (unheld.Count > 0) {
+        await releaseToOutbox(state, unheld).ConfigureAwait(false);
       }
     }
     failure?.Throw();

@@ -423,7 +423,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // A dispatch step commits the refusal with its own completion (the inbox's PreInbox stage)
     using var collecting = DispatchOutboxCollector.BeginCollecting();
     await _eventCascader.CascadeFromResultAsync(refusal, sourceEnvelope: ctx.Envelope, receptorDefault: receptor.DefaultRouting, cancellationToken).ConfigureAwait(false);
-    capture.AddRange(collecting.Collector.Collected);
+    capture.AddRange(collecting.Release());
   }
 
   /// <summary>

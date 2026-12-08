@@ -100,6 +100,54 @@ public class StreamModelTests {
   }
 
   [Test]
+  public async Task GetAsync_FromWorkAReleasedUnitStarted_PassesNoneOfTheReleasedEventsAsync(CancellationToken cancellationToken) {
+    // #2944: the released unit's events were written, so they are no longer pending; the fold reads them from the store
+    var deserializer = new FakeDeserializer();
+    var fold = new FakeFold();
+    var streamModel = new StreamModel<RbModel>(fold, _servicesWith(deserializer));
+    var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var unit = DispatchOutboxCollector.BeginCollecting();
+    unit.Collector.Add(_event(new RbMarked { StreamId = _stream, Mark = "released" }, deserializer));
+    var detached = Task.Run(async () => {
+      await released.Task;
+      _ = await streamModel.GetAsync(_stream);
+    }, CancellationToken.None);
+    unit.Dispose();
+    released.SetResult();
+
+    await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(fold.Pending[0]).IsEmpty();
+  }
+
+  [Test]
+  public async Task GetAsync_InAUnitNestedInAReleasedOne_PassesOnlyTheOpenUnitsEventsAsync(CancellationToken cancellationToken) {
+    var deserializer = new FakeDeserializer();
+    var fold = new FakeFold();
+    var streamModel = new StreamModel<RbModel>(fold, _servicesWith(deserializer));
+    var openEvent = new RbMarked { StreamId = _stream, Mark = "open" };
+    var openMessage = _event(openEvent, deserializer);
+    var nestedOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var unit = DispatchOutboxCollector.BeginCollecting();
+    unit.Collector.Add(_event(new RbMarked { StreamId = _stream, Mark = "released" }, deserializer));
+    var detached = Task.Run(async () => {
+      using var nested = DispatchOutboxCollector.BeginCollecting();
+      nested.Collector.Add(openMessage);
+      nestedOpen.SetResult();
+      await released.Task;
+      _ = await streamModel.GetAsync(_stream);
+    }, CancellationToken.None);
+    await nestedOpen.Task.WaitAsync(cancellationToken);
+    unit.Dispose();
+    released.SetResult();
+
+    await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(fold.Pending[0]).IsEquivalentTo([new PendingStreamEvent(openMessage.MessageId, openEvent)]);
+  }
+
+  [Test]
   public async Task GetAsync_InANestedUnitOfWorkThatHoldsNothing_PassesTheOuterUnitsEventsAsync() {
     var outerEvent = new RbMarked { StreamId = _stream, Mark = "outer" };
     var deserializer = new FakeDeserializer();

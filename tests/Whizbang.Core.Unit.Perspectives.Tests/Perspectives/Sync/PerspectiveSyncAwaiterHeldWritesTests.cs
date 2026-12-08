@@ -170,6 +170,49 @@ public class PerspectiveSyncAwaiterHeldWritesTests {
   }
 
   [Test]
+  public async Task WaitForStreamAsync_FromWorkAReleasedStepStarted_DoesNotTreatItsReleasedWritesAsHeldAsync(CancellationToken cancellationToken) {
+    // #2944: work the step started outlives it and still carries its collector; once the step released its writes,
+    // nothing it held is held any more, so a wait for them is an ordinary wait.
+    var streamId = Guid.CreateVersion7();
+    var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox((Guid)TrackedGuid.New(), streamId));
+    var detached = Task.Run(async () => {
+      await released.Task;
+      return await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), streamId, null, _neverEnding);
+    }, CancellationToken.None);
+    holding.Dispose();
+    released.SetResult();
+
+    var result = await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents);
+  }
+
+  [Test]
+  public async Task WaitForStreamAsync_InAStepNestedInAReleasedOne_DoesNotTreatTheReleasedWritesAsHeldAsync(CancellationToken cancellationToken) {
+    var streamId = Guid.CreateVersion7();
+    var nestedOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox((Guid)TrackedGuid.New(), streamId));
+    var detached = Task.Run(async () => {
+      using var nested = DispatchOutboxCollector.BeginCollecting();
+      nestedOpen.SetResult();
+      await released.Task;
+      return await _awaiter().WaitForStreamAsync(typeof(HeldPerspective), streamId, null, _neverEnding);
+    }, CancellationToken.None);
+    await nestedOpen.Task.WaitAsync(cancellationToken);
+    holding.Dispose();
+    released.SetResult();
+
+    var result = await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents)
+      .Because("the step around the nested one already released what it held");
+  }
+
+  [Test]
   public async Task Receptor_PublishesThenAwaitsItInsideItsBody_TheStageFailsFastWithTheReasonAsync() {
     // End to end: a detached-stage receptor (the stage a receptor without [FireAt] runs at) queues an event, then waits
     // for it to be applied. Its writes are held until it returns, so the wait fails at once with the reason instead of
