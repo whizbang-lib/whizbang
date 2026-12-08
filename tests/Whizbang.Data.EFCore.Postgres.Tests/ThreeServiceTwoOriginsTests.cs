@@ -130,6 +130,41 @@ public class ThreeServiceTwoOriginsTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2961's consequence at the consumer: C's own cut of the stream it holds from A waits for C's seal for A (the cut gate,
+  /// on as a turnkey service runs it), so while the seal could not pass A's archived history C could never reclaim its
+  /// copy. Once the seal moves past it, C's cut of its copy's prefix goes through.
+  /// </summary>
+  [Test]
+  public async Task AConsumersOwnCutOfAnArchivedOriginsLane_IsReclaimedOnceTheSealMovesPastItAsync() {
+    await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE],
+      o => o.RepairDrainEnabled = true);
+    var streamA = (Guid)TrackedGuid.New();
+    await h.WriteAndDeliverAsync(h.A, [h.C], _events(streamA, A_EVENTS));
+    await h.CheckpointAsync(h.A, h.C);
+    await _cutOnAAsync(h, streamA, OriginCut.ArchiveWhole);
+    for (var cycle = 0; cycle < 2; cycle++) {
+      await h.CheckpointAsync(h.A, h.C);
+      await h.AuditAsync(h.C, h.A, TwoServiceAudit.TypesWindowed, TYPE);
+      await h.RunDrainAsync(h.C);
+    }
+    // C runs its own lifecycle: its epochs close as it runs, and its cuts wait for the seal.
+    await ThreeServiceHarness.ExecuteAsync(h.C.Store, """
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', '10', 'integer', 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_cut_waits_for_seal', 'true', 'boolean', 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+      UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours';
+      SELECT close_digest_epochs(NOW(), 0, 1000);
+      """);
+
+    await ThreeServiceHarness.ExecuteAsync(h.C.Store, "SELECT * FROM wh_archive_stream(@s, 50, 'test://consumer-archive')", ("s", streamA));
+
+    await Assert.That(await ThreeServiceHarness.CountAsync(h.C.Store, "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s",
+      ("s", streamA))).IsEqualTo((long)(A_EVENTS - CUT_THROUGH))
+      .Because($"C's seal for A ({await ThreeServiceHarness.SealAsync(h.C, h.A)}) passes the prefix, so C's cut of it goes through");
+  }
+
+  /// <summary>
   /// Both origins lose an event of the same type at the same moment, with a repair cap of one attempt per bucket. Each
   /// origin's bucket is its own: the attempt C spends on A's loss is not the attempt B's loss needed, so both heal.
   /// </summary>
