@@ -198,9 +198,10 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var right = _tryColumn(cmp.Right, ctx, refs);
 
     if (left is { } correlatedLeft && right is { } correlatedRight) {
-      // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). No parameter.
-      sql.Append(_comparableWith(correlatedLeft, correlatedRight)).Append(' ').Append(op).Append(' ')
-        .Append(_comparableWith(correlatedRight, correlatedLeft));
+      // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). No parameter. Each side compares as it reads: a
+      // strong id, a Guid member and the row id all read as uuids (#2823), so a Guid member, which converts implicitly
+      // from an id, meets a strong id or the row id as a uuid, and Postgres never sees `uuid = text` (42883).
+      sql.Append(correlatedLeft.Sql).Append(' ').Append(op).Append(' ').Append(correlatedRight.Sql);
       return;
     }
     if (left is { } leftColumn) {
@@ -234,12 +235,6 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     parameters[paramName] = _bind(value, column);
     sql.Append(columnSql).Append(' ').Append(op).Append(" @").Append(paramName);
   }
-
-  // A column's SQL as compared with another column. A strong id reads as a uuid, and Postgres refuses `uuid = text`
-  // (42883), so a text extraction compared with one (a Guid member, which converts implicitly from the id) is read as a
-  // uuid too. Every other pair compares as it reads.
-  private static string _comparableWith(in ResolvedColumn column, in ResolvedColumn other) =>
-    column.Kind == ColumnKind.JsonText && other.Kind == ColumnKind.StrongId ? $"({column.Sql})::uuid" : column.Sql;
 
   // An ordering comparison: each side is an ordered column (optionally coalesced) or a value; at least one is a
   // column. The operands keep their order, so `5 < r.Data.X` stays `@p < (data->>'X')::numeric`.
