@@ -26,7 +26,8 @@
 --
 --              Cost: one transaction-local setting read per queued doorbell, and one setting write and one notice per
 --              transaction that queues any. No statement, row or round trip is added; the ring round trip is removed
---              from every call that queued nothing.
+--              from every call that queued nothing. Measured on one database (3,000 calls, three rounds): a call that
+--              queues nothing saves the ring's round trip and transaction; one that queues pays the notice once.
 --
 -- Reversal: reversible (the down file restores 146's _queue_doorbell and 317's _notify_dead_letter_ready)
 -- Dependencies: 146 (wh_doorbell_queue, _queue_doorbell), 317 (_notify_dead_letter_ready, wh_live_instance_ids)
@@ -58,7 +59,12 @@ CREATE OR REPLACE FUNCTION __SCHEMA__._queue_doorbell(
 ) RETURNS VOID AS $$
 BEGIN
   INSERT INTO __SCHEMA__.wh_doorbell_queue (channel, payload) VALUES (p_channel, COALESCE(p_payload, ''));
-  PERFORM __SCHEMA__._wh_note_doorbell_queued();   -- 1050 (#2937)
+  -- 1050 (#2937): _wh_note_doorbell_queued's test, written out here: this runs for every doorbell, and a nested call
+  -- costs more than the setting read.
+  IF current_setting('whizbang.doorbell_queued', true) IS DISTINCT FROM 'true' THEN
+    PERFORM set_config('whizbang.doorbell_queued', 'true', true);
+    RAISE NOTICE 'whizbang.doorbell_queued=true';
+  END IF;
 END;
 $$ LANGUAGE plpgsql;
 

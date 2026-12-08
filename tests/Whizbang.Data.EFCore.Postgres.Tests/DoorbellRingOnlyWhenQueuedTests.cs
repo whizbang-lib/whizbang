@@ -122,6 +122,22 @@ public class DoorbellRingOnlyWhenQueuedTests : EFCoreTestBase {
     var time = new FakeTimeProvider();
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    await using (var quiet = await conn.BeginTransactionAsync()) {
+      using var nothingQueued = DoorbellRinger.Watch(conn);
+      await _executeAsync(conn, "SELECT 1", quiet);
+      await nothingQueued.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, insideCallersTransaction: true, logger: null, time, CancellationToken.None);
+      await quiet.CommitAsync();
+    }
+    // A doorbell queued outside any watch: only a ring takes it, so a ring here shows something was owed.
+    await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'unwatched')");
+    int rungAfterQuiet;
+    using (var afterQuiet = DoorbellRinger.Watch(conn)) {
+      rungAfterQuiet = await afterQuiet.RingIfQueuedAsync(
+        DoorbellRinger.FUNCTION_NAME, insideCallersTransaction: false, logger: null, time, CancellationToken.None);
+    }
+    await Assert.That(rungAfterQuiet).IsEqualTo(0)
+      .Because("a call inside its caller's transaction that queued nothing owes nothing, so the next call rings nothing");
+    await _executeAsync(conn, "SELECT ring_doorbells()");
     await using (var tx = await conn.BeginTransactionAsync()) {
       using var inside = DoorbellRinger.Watch(conn);
       await _executeAsync(conn, "SELECT _queue_doorbell('wh_watch_test', 'owed')", tx);

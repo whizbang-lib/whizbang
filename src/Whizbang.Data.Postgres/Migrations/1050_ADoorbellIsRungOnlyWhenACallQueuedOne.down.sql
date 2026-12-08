@@ -6,6 +6,8 @@
 -- must not run against the reversed schema: it would ring nothing, and only the claim poll would wake the work.
 -- Objects: _queue_doorbell, _notify_dead_letter_ready, _wh_note_doorbell_queued
 
+-- <docs>fundamentals/work-coordinator/notifications-and-pgbouncer#doorbells-ring-after-commit</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoorbellsRingAfterCommitSqlTests.cs:RingDoorbells_DeliversQueuedRingsAndCoalescesDuplicatesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._queue_doorbell(
   p_channel TEXT,
   p_payload TEXT
@@ -15,6 +17,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>fundamentals/workers/instance-liveness</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LivenessRuleReadersSqlTests.cs:DeadLetterReady_WakesOnlyInstancesTheRuleCallsLiveAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._notify_dead_letter_ready() RETURNS TRIGGER AS $$
 BEGIN
   -- 146: queued, rung after the inserting transaction commits (see ring_doorbells).
