@@ -75,6 +75,30 @@ public class HeldWriteReadTests {
   }
 
   [Test]
+  public async Task ThrowIfReadMissesAHeldWrite_InAUnitNestedInAReleasedOne_IgnoresWhatTheReleasedOneHeldAsync() {
+    // Work a handling started that outlives it (#2944): the handling's writes were released, so they are no longer held
+    var streamId = Guid.CreateVersion7();
+    using var released = DispatchOutboxCollector.BeginCollecting();
+    released.Collector.Add(_outbox(streamId));
+    using var open = DispatchOutboxCollector.BeginCollecting();
+    _ = released.Release();
+
+    DispatchOutboxCollector.ThrowIfReadMissesAHeldWrite(streamId, typeof(DraftView));
+
+    await Assert.That(DispatchOutboxCollector.Current).IsSameReferenceAs(open.Collector);
+  }
+
+  [Test]
+  public async Task ThrowIfReadMissesAHeldWrite_HandlingHoldsAWriteOnNoStream_ReturnsAsync() {
+    using var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox(null));
+
+    DispatchOutboxCollector.ThrowIfReadMissesAHeldWrite(Guid.CreateVersion7(), typeof(DraftView));
+
+    await Assert.That(holding.Collector.Collected).Count().IsEqualTo(1);
+  }
+
+  [Test]
   public async Task ThrowIfReadMissesAHeldWrite_OutsideAnyHandling_ReturnsAsync() {
     DispatchOutboxCollector.ThrowIfReadMissesAHeldWrite(Guid.CreateVersion7(), typeof(DraftView));
 
@@ -95,7 +119,7 @@ public class HeldWriteReadTests {
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
     };
 
-  private static OutboxMessage _outbox(Guid streamId) => new() {
+  private static OutboxMessage _outbox(Guid? streamId) => new() {
     MessageId = (Guid)TrackedGuid.New(),
     StreamId = streamId,
     Envelope = new MessageEnvelope<JsonElement> {
