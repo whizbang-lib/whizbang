@@ -6,8 +6,8 @@
 -- Description: A type the origin's whole-history re-check answer holds nothing of, and this service holds nothing of
 --              either, heals its type lanes and per-stream rows (#2928).
 --
---              A checkpoint counts ephemeral events (__INTEGRITY_COUNTED_V2__) and a digest leaves them out
---              (__DIGEST_ELIGIBLE_V2__), so a checkpoint gap on an ephemeral type opens a type lane that no digest
+--              A checkpoint counts ephemeral events (the counted rule of constants.txt) and a digest leaves them out
+--              (its digest-eligible rule), so a checkpoint gap on an ephemeral type opens a type lane that no digest
 --              comparison can reach: the re-check (997) asks the origin for the type's whole-history roll-up, the origin
 --              holds no digest of the type and stayed silent, and the heal (#2207) only ever reached the types an answer
 --              named. The lane was asked about again once per re-check interval for good.
