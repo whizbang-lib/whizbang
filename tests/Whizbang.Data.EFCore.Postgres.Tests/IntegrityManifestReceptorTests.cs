@@ -3274,7 +3274,12 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>#2943: the buckets this origin holds under a requester's lane, and the lane restores asked of it.</summary>
     public List<StreamDigest> RequesterLanes { get; } = [];
     public List<(Guid Requester, IReadOnlyList<string>? Types, IReadOnlyList<Guid> Streams)> LaneLookups { get; } = [];
-    public List<(Guid Origin, string Name, IReadOnlyList<StreamDigest> Buckets)> LaneRestores { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<Guid> Own, IReadOnlyList<StreamDigest> Buckets)> LaneRestores { get; } = [];
+    public List<IntegrityOwnEvent> OwnEvents { get; } = [];
+
+    public Task<IReadOnlyList<IntegrityOwnEvent>> IntegrityOwnEventIdsAsync(
+        IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+      Task.FromResult<IReadOnlyList<IntegrityOwnEvent>>([.. OwnEvents.Where(o => buckets.Any(b => b.StreamId == o.StreamId))]);
 
     public Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
         Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
@@ -3284,8 +3289,9 @@ public partial class IntegrityManifestReceptorTests {
     }
 
     public Task<int> IntegrityRestoreWrittenHereByLaneAsync(
-        Guid originServiceId, string serviceName, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
-      LaneRestores.Add((originServiceId, serviceName, buckets));
+        Guid originServiceId, IReadOnlyList<Guid> originOwn, IReadOnlyList<StreamDigest> buckets,
+        CancellationToken cancellationToken = default) {
+      LaneRestores.Add((originServiceId, originOwn, buckets));
       return Task.FromResult(buckets.Count);
     }
 

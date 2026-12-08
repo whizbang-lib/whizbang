@@ -383,6 +383,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           NothingSettledAbove = nothingSettledAbove,
           ReceivedFromRequester = receivedFromRequester.Received,
           RequesterLaneDigests = receivedFromRequester.Lanes,
+          OriginOwnEventIds = receivedFromRequester.Own,
           // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
           PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
             ? message.ResumeAfterStreamId ?? Guid.Empty
@@ -484,6 +485,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
         Recheck = message.Recheck,
         ReceivedFromRequester = proof.Received,
         RequesterLaneDigests = proof.Lanes,
+        OriginOwnEventIds = proof.Own,
         RuleFingerprint = rules,
         RequestId = message.RequestId,
         TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -545,7 +547,14 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>, the digest buckets it holds under the requester's lane
   /// (#2943). Each null when nothing was asked or nothing is held so.
   /// </summary>
-  private sealed record RequesterProof(IReadOnlyList<Guid>? Received, IReadOnlyList<StreamDigest>? Lanes);
+  private sealed record RequesterProof(IReadOnlyList<Guid>? Received, IReadOnlyList<StreamDigest>? Lanes, IReadOnlyList<Guid>? Own = null);
+
+  /// <summary>
+  /// #2943: the most of its own event ids an origin answers beside the buckets it holds under a requester's lane. Buckets
+  /// are answered whole or not at all, in order, until the next would pass the bound; the rest are answered on a later
+  /// re-check, once the rows of those answered are healed.
+  /// </summary>
+  internal const int MAX_ORIGIN_OWN_EVENT_IDS = 10_000;
 
   /// <summary>
   /// #2657: which of the request's <see cref="RequestIntegrityManifest.WrittenHereCandidates"/> this store holds as
@@ -567,13 +576,29 @@ public sealed partial class IntegrityManifestRequestReceptor(
         requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
       received = held.Count > 0 ? held : null;
     }
-    IReadOnlyList<StreamDigest>? lanes = null;
-    if (message.WrittenHereStreams is { Count: > 0 } streams) {
-      var buckets = await coordinator.IntegrityRequesterLaneDigestsAsync(
-        requester, eventTypes, [.. streams.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
-      lanes = buckets.Count > 0 ? buckets : null;
+    if (message.WrittenHereStreams is not { Count: > 0 } streams) {
+      return new RequesterProof(received, null);
     }
-    return new RequesterProof(received, lanes);
+    var buckets = await coordinator.IntegrityRequesterLaneDigestsAsync(
+      requester, eventTypes, [.. streams.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
+    if (buckets.Count == 0) {
+      return new RequesterProof(received, null);
+    }
+    // The origin's own events of those buckets, which the requester leaves out of what it proposes; buckets whole, in order,
+    // within the bound.
+    var own = await coordinator.IntegrityOwnEventIdsAsync(buckets, cancellationToken).ConfigureAwait(false);
+    var byBucket = own.ToLookup(o => (o.StreamId, o.TenantScope, o.EventType), o => o.EventId);
+    var lanes = new List<StreamDigest>();
+    var ownIds = new List<Guid>();
+    foreach (var bucket in buckets) {
+      var ids = byBucket[(bucket.StreamId, bucket.TenantScope ?? string.Empty, bucket.EventType)].ToList();
+      if (ownIds.Count + ids.Count > MAX_ORIGIN_OWN_EVENT_IDS) {
+        break;
+      }
+      lanes.Add(bucket);
+      ownIds.AddRange(ids);
+    }
+    return lanes.Count == 0 ? new RequesterProof(received, null) : new RequesterProof(received, lanes, ownIds);
   }
 
   /// <summary>
@@ -1732,28 +1757,23 @@ public sealed partial class IntegrityManifestReceptor(
   /// still stored under that origin; nothing else moves.
   /// </summary>
   /// <summary>
-  /// #2943: returns to the local lane the events this service holds under the origin that its own publish wrote, per
-  /// bucket the origin holds under this service's lane, when they fold to that bucket exactly. Without this service's
-  /// name (no instance provider) nothing can name it as a writer, and nothing moves.
+  /// #2943: returns to the local lane, per bucket the origin holds under this service's lane, the events this service holds
+  /// under the origin that are not the origin's own, when they fold to that bucket exactly.
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs</tests>
   private async Task _returnByRequesterLaneAsync(
       IntegrityManifest message, IReadOnlyList<StreamDigest> lanes, CancellationToken cancellationToken) {
     await using var scope = scopeFactory.CreateAsyncScope();
-    var name = scope.ServiceProvider.GetService<IServiceInstanceProvider>()?.ServiceName;
-    if (string.IsNullOrEmpty(name)) {
-      return;
-    }
     var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
-    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(message.OriginServiceId, name, lanes, cancellationToken)
-      .ConfigureAwait(false);
+    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(
+      message.OriginServiceId, message.OriginOwnEventIds ?? [], lanes, cancellationToken).ConfigureAwait(false);
     LogReturnedByRequesterLane(logger, moved, lanes.Count, message.OriginServiceName);
   }
 
   [LoggerMessage(EventId = 91, Level = LogLevel.Information,
-    Message = "Integrity vs origin '{OriginServiceName}': {Moved} event(s) this service wrote, held under the origin, folded " +
-              "to {Buckets} bucket(s) the origin holds under this service's lane and went back to the local lane (#2943)")]
+    Message = "Integrity vs origin '{OriginServiceName}': {Moved} event(s) held under the origin that are not its own folded " +
+              "to {Buckets} bucket(s) it holds under this service's lane and went back to the local lane (#2943)")]
   private static partial void LogReturnedByRequesterLane(ILogger logger, int moved, int buckets, string originServiceName);
 
   private async Task _returnProvenWrittenHereAsync(

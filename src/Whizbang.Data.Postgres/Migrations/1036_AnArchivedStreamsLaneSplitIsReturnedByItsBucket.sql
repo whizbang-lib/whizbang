@@ -23,13 +23,18 @@
 --                                store keeps no per-event record of a received event's lane (the position index holds
 --                                only events written there), so the bucket is the one exact record of what the origin
 --                                holds under that lane, whatever it archived. Reads the buckets by their key.
+--                the own set     wh_integrity_own_event_ids (new): per such bucket, the ids of the origin's OWN events
+--                                in it: stored with no origin, in its database archive with no origin, or recorded in the
+--                                object-store position index (which records only events written there). Reads each
+--                                source by its stream key.
 --                the return      wh_integrity_restore_written_here_by_lane (new), at the asker: per bucket the origin
---                                reported, the events the asker holds under that origin in the bucket whose first hop names
---                                the asker (its own publish recorded it as their writer), returned to its own lane through
---                                792's wh_restore_proven_written_here only when their fold is the origin's bucket exactly:
---                                both digest lanes, both id lanes and the count. A first hop only proposes the set; the
---                                origin's bucket decides it, so an event the origin never held under the asker's lane is
---                                never moved, whatever its hop says, and a set the hops do not reproduce moves nothing.
+--                                reported, the events the asker holds under that origin in the bucket that are NOT among
+--                                the origin's own, returned to its own lane through 792's wh_restore_proven_written_here
+--                                only when they fold to the bucket exactly: both digest lanes, both id lanes and the count.
+--                                The origin's own set only proposes the events; the origin's bucket decides them, so an
+--                                event the origin never held under the asker's lane is never moved (a real surplus folds
+--                                to something else), and a set the proposal does not reproduce moves nothing. An event's
+--                                first hop is not used: the held copies of the history found split name no service.
 --
 --              Rolling deploy: the request field that asks for the buckets and the answer field that carries them are new
 --              and optional. An origin on an earlier release answers no bucket, and an asker on one asks for none; both
@@ -38,8 +43,9 @@
 -- Reversal: reversible (the down file restores 792's proof and drops the two functions)
 -- Dependencies: 792 (wh_integrity_held_as_received_from, copied with the delta above; wh_restore_proven_written_here),
 --               085 (wh_event_archive), 087 (wh_stream_digests, id lanes), 461 (_wh_slot_id, _wh_is_slot_anchor),
---               662 (the eligibility rule), 072 (wh_event_body)
--- Objects: wh_integrity_held_as_received_from, wh_integrity_requester_lane_digests, wh_integrity_restore_written_here_by_lane
+--               662 (the eligibility rule), 800 (wh_archived_event_positions)
+-- Objects: wh_integrity_held_as_received_from, wh_integrity_requester_lane_digests, wh_integrity_own_event_ids,
+--          wh_integrity_restore_written_here_by_lane
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
@@ -113,15 +119,54 @@ COMMENT ON FUNCTION __SCHEMA__.wh_integrity_requester_lane_digests(UUID, TEXT[],
   'p_event_types; NULL every type), each holding something. Kept by every cut, so exact for an archived stream too.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- The asker: per bucket the origin holds under this service's lane, the events held here under that origin whose first
--- hop names this service, returned to the local lane only when they fold to exactly that bucket. Returns the rows moved.
+-- The origin: per bucket (tenant, type, stream), the ids of its own events in it, stored, in the database archive or in
+-- the object-store position index. Reads each source by its stream key.
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_own_event_ids');
+-- <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:OwnEventIds_AreTheOriginsOwnEventsOfTheBuckets_StoredOrArchivedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs:AStreamArchivedWholeAtTheOrigin_SplitAcrossItsLanes_ReturnsTheConsumersEventsAndHealsAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_own_event_ids(
+  p_tenant_scopes TEXT[],
+  p_event_types   TEXT[],
+  p_stream_ids    UUID[]
+) RETURNS TABLE(stream_id UUID, tenant TEXT, event_type TEXT, event_id UUID) AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN QUERY
+  SELECT DISTINCT b.sid, COALESCE(b.tenant, ''), b.etype, o.event_id
+  FROM unnest(p_tenant_scopes, p_event_types, p_stream_ids) AS b(tenant, etype, sid)
+  CROSS JOIN LATERAL (
+    SELECT es.event_id FROM __SCHEMA__.wh_event_store es
+    WHERE es.stream_id = b.sid AND es.origin_service_id IS NULL
+      AND es.event_type = b.etype AND COALESCE(es.scope ->> 't', '') = COALESCE(b.tenant, '')
+    UNION
+    SELECT a.event_id FROM __SCHEMA__.wh_event_archive a
+    WHERE a.stream_id = b.sid AND a.origin_service_id IS NULL
+      AND a.event_type = b.etype AND COALESCE(a.scope ->> 't', '') = COALESCE(b.tenant, '')
+    UNION
+    SELECT p.event_id FROM __SCHEMA__.wh_archived_event_positions p
+    WHERE p.stream_id = b.sid AND p.event_type = b.etype AND COALESCE(p.tenant_scope, '') = COALESCE(b.tenant, '')
+  ) o
+  ORDER BY 1, 2, 3, 4;
+END;
+$$ LANGUAGE plpgsql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_own_event_ids(TEXT[], TEXT[], UUID[]) IS
+  '1036 (#2943): per (tenant, type, stream) bucket, the ids of this service''s own events in it: stored with no origin, in '
+  'the database archive with no origin, or in the object-store position index (events written here). The set an asker '
+  'leaves out when it proposes which of its events the origin holds under its lane.';
+
+-- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- The asker: per bucket the origin holds under this service's lane, the events held here under that origin in the
+-- bucket that are not the origin's own, returned to the local lane only when they fold to exactly that bucket. Returns
+-- the rows moved.
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_restore_written_here_by_lane');
 -- <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:RestoreByLane_ReturnsTheEventsThatFoldToTheOriginsBucket_AndNoneWhenTheyDoNotAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs:ARealSurplus_EventsTheOriginNeverHeldUnderEitherLane_IsNotReattributedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_restore_written_here_by_lane(
   p_origin_service_id UUID,
-  p_service_name      TEXT,
+  p_origin_own        UUID[],
   p_tenant_scopes     TEXT[],
   p_event_types       TEXT[],
   p_stream_ids        UUID[],
@@ -134,10 +179,6 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_restore_written_here_by_lane(
 DECLARE
   v_ids UUID[];
 BEGIN
-  IF p_service_name IS NULL OR btrim(p_service_name) = '' THEN
-    RETURN 0;
-  END IF;
-
   SELECT array_agg(m.event_id) INTO v_ids
   FROM unnest(p_tenant_scopes, p_event_types, p_stream_ids, p_digest_los, p_digest_his, p_id_los, p_id_his, p_counts)
     AS b(tenant, etype, sid, lo, hi, ilo, ihi, n)
@@ -150,7 +191,6 @@ BEGIN
              CASE WHEN es.supersede_key IS NULL THEN es.event_id
                   ELSE __SCHEMA__._wh_slot_id(es.stream_id, COALESCE(es.supersede_group, es.event_type), es.supersede_key) END AS did
       FROM __SCHEMA__.wh_event_store es
-      JOIN __SCHEMA__.wh_event_body eb ON eb.event_id = es.event_id
       WHERE es.stream_id = b.sid
         AND es.origin_service_id = p_origin_service_id
         AND COALESCE(es.scope ->> 't', '') = COALESCE(b.tenant, '')
@@ -160,8 +200,7 @@ BEGIN
         AND (es.supersede_key IS NULL OR __SCHEMA__._wh_is_slot_anchor(es.event_id, es.stream_id,
                COALESCE(es.supersede_group, es.event_type), es.supersede_key, es.origin_service_id,
                es.origin_commit_sequence, es.version))
-        AND lower(btrim(COALESCE((eb.metadata -> 'Hops') -> 0 -> 'si' ->> 'sn',
-                                 (eb.metadata -> 'Hops') -> 0 -> 'ServiceInstance' ->> 'ServiceName'))) = lower(btrim(p_service_name))
+        AND es.event_id <> ALL(COALESCE(p_origin_own, ARRAY[]::uuid[]))
     ) c
   ) f
   CROSS JOIN LATERAL unnest(f.ids) AS m(event_id)
@@ -175,7 +214,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_integrity_restore_written_here_by_lane(UUID, TEXT, TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[], BIGINT[], BIGINT[], INTEGER[]) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_restore_written_here_by_lane(UUID, UUID[], TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[], BIGINT[], BIGINT[], INTEGER[]) IS
   '1036 (#2943): per bucket p_origin_service_id holds under this service''s lane, returns to the local lane the events held '
-  'here under that origin in the bucket whose first hop names p_service_name, only when they fold to the bucket exactly '
-  '(both digest lanes, both id lanes, the count), through wh_restore_proven_written_here. Returns the rows moved.';
+  'here under that origin in the bucket that are not among p_origin_own (the origin''s own events), only when they fold to '
+  'the bucket exactly (both digest lanes, both id lanes, the count), through wh_restore_proven_written_here. Returns the rows moved.';

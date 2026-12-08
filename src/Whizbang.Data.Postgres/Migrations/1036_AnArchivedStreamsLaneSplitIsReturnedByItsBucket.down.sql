@@ -2,9 +2,10 @@
 -- SPDX-License-Identifier: MIT
 
 -- Down migration for 1036_AnArchivedStreamsLaneSplitIsReturnedByItsBucket.sql (#2943): restores 792's
--- wh_integrity_held_as_received_from, which reads the live store only, copied verbatim, and drops the two functions 1036
+-- wh_integrity_held_as_received_from, which reads the live store only, copied verbatim, and drops the three functions 1036
 -- added. A release that calls them logs the failure and returns nothing to its own lane, as before.
--- Objects: wh_integrity_held_as_received_from, wh_integrity_requester_lane_digests, wh_integrity_restore_written_here_by_lane
+-- Objects: wh_integrity_held_as_received_from, wh_integrity_requester_lane_digests, wh_integrity_own_event_ids,
+--          wh_integrity_restore_written_here_by_lane
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
@@ -31,4 +32,5 @@ COMMENT ON FUNCTION __SCHEMA__.wh_integrity_held_as_received_from(UUID, UUID[]) 
   '792 (#2657): which of p_event_ids this store holds as received from p_requester_service_id (stored with that service '
   'as their origin). The proof an asker lacks that it wrote them: the answer it returns them to its local lane on.';
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_requester_lane_digests');
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_own_event_ids');
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_restore_written_here_by_lane');

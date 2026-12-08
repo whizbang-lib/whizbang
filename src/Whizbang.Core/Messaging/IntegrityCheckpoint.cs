@@ -260,6 +260,18 @@ public sealed record StreamDigest {
 public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? BelowSequence = null);
 
 /// <summary>
+/// #2943: one of an origin's own events in a digest bucket (tenant, type, stream): an event it wrote, whether stored or
+/// archived. An asker that holds the bucket's events under that origin leaves these out when it proposes which of them
+/// the origin holds under the asker's lane.
+/// </summary>
+/// <param name="StreamId">The bucket's stream.</param>
+/// <param name="TenantScope">The bucket's tenant ('' for none).</param>
+/// <param name="EventType">The bucket's stored event type.</param>
+/// <param name="EventId">The event.</param>
+/// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+public sealed record IntegrityOwnEvent(Guid StreamId, string TenantScope, string EventType, Guid EventId);
+
+/// <summary>
 /// #2927: this service's own events, from one origin, at or below the floors that origin announced: the part of each
 /// bucket a comparison with that origin leaves out. <paramref name="Placed"/> is what the placed fold of the compared
 /// window counts (the events with the origin's sequence inside it; every event, for a fold over the whole history);

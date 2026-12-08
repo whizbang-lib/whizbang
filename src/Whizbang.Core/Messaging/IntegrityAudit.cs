@@ -447,11 +447,20 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// <summary>
   /// #2943: the digest buckets the origin holds under the requester's lane for the ask's
   /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>. The requester returns to its own lane the events it holds
-  /// under the origin that its own publish wrote, when they fold to one of these buckets exactly. Null when the ask named
+  /// under the origin that are not the origin's own (<see cref="OriginOwnEventIds"/>), when they fold to one of these
+  /// buckets exactly. Null when the ask named
   /// no streams or the origin holds nothing under the requester's lane there, and from an origin that predates the field.
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   public IReadOnlyList<StreamDigest>? RequesterLaneDigests { get; init; }
+
+  /// <summary>
+  /// #2943: with <see cref="RequesterLaneDigests"/>, the origin's own events in those buckets (stored or archived). The
+  /// requester proposes as the events the origin holds under its lane those it holds under the origin that are not among
+  /// these, and returns them only when they fold to the bucket exactly. Null when no bucket was answered.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? OriginOwnEventIds { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

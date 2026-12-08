@@ -2537,28 +2537,46 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>Runs <c>wh_integrity_own_event_ids</c> (migration 1036). A failure propagates: the answer fails and is asked
+  /// again.</remarks>
+  public async Task<IReadOnlyList<IntegrityOwnEvent>> IntegrityOwnEventIdsAsync(
+      IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    if (buckets.Count == 0) {
+      return [];
+    }
+    return await _withCoordinatorCommandAsync<IReadOnlyList<IntegrityOwnEvent>>(async (cmd, schema) => {
+      cmd.CommandText = "SELECT stream_id, tenant, event_type, event_id " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_own_event_ids")}(@p_tenants, @p_types, @p_streams)";
+      _addBucketKeys(cmd, buckets);
+      var own = new List<IntegrityOwnEvent>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        own.Add(new IntegrityOwnEvent(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetGuid(3)));
+      }
+      return own;
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   /// <remarks>Runs <c>wh_integrity_restore_written_here_by_lane</c> (migration 1036) in its own statement. A failure
   /// propagates: the manifest answer fails and is retried.</remarks>
   public async Task<int> IntegrityRestoreWrittenHereByLaneAsync(
-      Guid originServiceId, string serviceName, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+      Guid originServiceId, IReadOnlyList<Guid> originOwn, IReadOnlyList<StreamDigest> buckets,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originOwn);
     ArgumentNullException.ThrowIfNull(buckets);
     if (buckets.Count == 0) {
       return 0;
     }
     return await _withCoordinatorCommandAsync(async (cmd, schema) => {
       cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_restore_written_here_by_lane")}" +
-        "(@p_origin, @p_name, @p_tenants, @p_types, @p_streams, @p_los, @p_his, @p_ilos, @p_ihis, @p_counts)";
+        "(@p_origin, @p_own, @p_tenants, @p_types, @p_streams, @p_los, @p_his, @p_ilos, @p_ihis, @p_counts)";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_name", NpgsqlTypes.NpgsqlDbType.Text) { Value = serviceName });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenants", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
-        Value = buckets.Select(b => b.TenantScope ?? string.Empty).ToArray()
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_own", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = originOwn.ToArray()
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
-        Value = buckets.Select(b => b.EventType).ToArray()
-      });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
-        Value = buckets.Select(b => b.StreamId).ToArray()
-      });
+      _addBucketKeys(cmd, buckets);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = buckets.Select(b => b.DigestLo).ToArray()
       });
@@ -2576,6 +2594,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
       });
       return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
     }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>#2943: the (tenant, type, stream) keys of digest buckets, as the bucket functions of 1036 take them.</summary>
+  private static void _addBucketKeys(System.Data.Common.DbCommand cmd, IReadOnlyList<StreamDigest> buckets) {
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenants", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+      Value = buckets.Select(b => b.TenantScope ?? string.Empty).ToArray()
+    });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+      Value = buckets.Select(b => b.EventType).ToArray()
+    });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = buckets.Select(b => b.StreamId).ToArray()
+    });
   }
 
   private static async Task<IReadOnlyList<Guid>> _readGuidsAsync(Npgsql.NpgsqlCommand cmd, CancellationToken cancellationToken) {

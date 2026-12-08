@@ -1208,10 +1208,19 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityOwnEventIdsAsync_WithoutProviderSupport_NamesNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var own = await coordinator.IntegrityOwnEventIdsAsync([]);
+
+    await Assert.That(own).IsEmpty();
+  }
+
+  [Test]
   public async Task IntegrityRestoreWrittenHereByLaneAsync_WithoutProviderSupport_MovesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
-    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(Guid.NewGuid(), "svc", []);
+    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(Guid.NewGuid(), [], []);
 
     await Assert.That(moved).IsEqualTo(0);
   }

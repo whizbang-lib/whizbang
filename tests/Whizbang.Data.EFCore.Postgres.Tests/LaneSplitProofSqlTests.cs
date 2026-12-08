@@ -13,15 +13,15 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// #2943, against the real functions (migration 1036): the origin proves what it holds as received from an asker from its
-/// database archive and from the digest bucket it keeps under the asker's lane; the asker returns to its own lane only
-/// the events its own publish wrote that fold to that bucket exactly.
+/// database archive and from the digest bucket it keeps under the asker's lane, and names its own events of that bucket;
+/// the asker returns to its own lane only the events it holds under the origin that are not the origin's own and fold to
+/// that bucket exactly.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1036_AnArchivedStreamsLaneSplitIsReturnedByItsBucket.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard5")]
 public class LaneSplitProofSqlTests : EFCoreTestBase {
   private const string MESSAGE_TYPE = "Upstream.Contracts.ChatMessagePosted, Upstream.Contracts";
-  private const string SERVICE = "consumer-svc";
   private readonly List<WorkCoordinationDbContext> _contexts = [];
   private readonly List<NpgsqlConnection> _connections = [];
 
@@ -65,27 +65,62 @@ public class LaneSplitProofSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task OwnEventIds_AreTheOriginsOwnEventsOfTheBuckets_StoredOrArchivedAsync() {
+    var (coordinator, conn, type) = await _arrangeAsync();
+    var stream = TrackedGuid.New().Value;
+    var stored = await _storeAsync(conn, stream, null, type, 1);
+    _ = await _storeAsync(conn, stream, TrackedGuid.New().Value, type, 2);   // received: not the origin's own
+    var archived = TrackedGuid.New().Value;
+    await _execAsync(conn, """
+      INSERT INTO wh_event_archive (event_id, stream_id, event_type, version, origin_service_id) VALUES ($1, $2, $3, 3, NULL)
+      """, archived, stream, type);
+    var indexed = TrackedGuid.New().Value;
+    await _execAsync(conn, """
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version, state)
+      VALUES ($1, 'Upstream', NOW(), NOW(), 9, 'Active')
+      ON CONFLICT (stream_id) DO NOTHING
+      """, stream);
+    await _execAsync(conn, """
+      INSERT INTO wh_archive_manifest (stream_id, first_version, last_version, event_count, locator, byte_length, sha256, origin_generation)
+      VALUES ($1, 4, 4, 1, 'test://object', 1, 'sha', 0)
+      """, stream);
+    await _execAsync(conn, """
+      INSERT INTO wh_archived_event_positions (event_id, stream_id, first_version, commit_sequence, tenant_scope, event_type)
+      VALUES ($1, $2, 4, 77, NULL, $3)
+      """, indexed, stream, type);
+    IWorkCoordinator work = coordinator;
+    var bucket = new StreamDigest { TenantScope = "", EventType = type, StreamId = stream, DigestLo = 0, DigestHi = 0, EventCount = 1 };
+
+    var own = await work.IntegrityOwnEventIdsAsync([bucket]);
+    var none = await work.IntegrityOwnEventIdsAsync([]);
+
+    await Assert.That(own.Select(o => o.EventId)).IsEquivalentTo([stored, archived, indexed])
+      .Because("stored with no origin, archived with no origin, or recorded in the object-store position index");
+    await Assert.That(own.All(o => o.StreamId == stream && o.TenantScope == "" && o.EventType == type)).IsTrue();
+    await Assert.That(none).IsEmpty();
+  }
+
+  [Test]
   public async Task RestoreByLane_ReturnsTheEventsThatFoldToTheOriginsBucket_AndNoneWhenTheyDoNotAsync() {
     var (coordinator, conn, type) = await _arrangeAsync();
     var origin = TrackedGuid.New().Value;
     var stream = TrackedGuid.New().Value;
     var mine = new List<Guid>();
     for (var v = 1; v <= 3; v++) {
-      mine.Add(await _storeAsync(conn, stream, origin, type, v, SERVICE));
+      mine.Add(await _storeAsync(conn, stream, origin, type, v));
     }
-    var theOrigins = await _storeAsync(conn, stream, origin, type, 4, "origin-svc");
+    var theOrigins = await _storeAsync(conn, stream, origin, type, 4);
     var bucket = await _foldAsync(conn, [.. mine], type, stream);
     IWorkCoordinator work = coordinator;
 
-    var wrongCount = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, SERVICE, [bucket with { EventCount = 4 }]);
-    var wrongDigest = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, SERVICE, [bucket with { DigestLo = bucket.DigestLo + 1 }]);
-    var otherName = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, "another-svc", [bucket]);
-    var noName = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, " ", [bucket]);
-    var nothing = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, SERVICE, []);
-    await Assert.That((wrongCount, wrongDigest, otherName, noName, nothing)).IsEqualTo((0, 0, 0, 0, 0))
-      .Because("nothing moves unless this service's own events fold to the origin's bucket exactly");
+    var wrongCount = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, [theOrigins], [bucket with { EventCount = 4 }]);
+    var wrongDigest = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, [theOrigins], [bucket with { DigestLo = bucket.DigestLo + 1 }]);
+    var ownNotLeftOut = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, [], [bucket]);
+    var nothing = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, [theOrigins], []);
+    await Assert.That((wrongCount, wrongDigest, ownNotLeftOut, nothing)).IsEqualTo((0, 0, 0, 0))
+      .Because("nothing moves unless what the origin does not claim as its own folds to its bucket exactly");
 
-    var moved = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, SERVICE, [bucket]);
+    var moved = await work.IntegrityRestoreWrittenHereByLaneAsync(origin, [theOrigins], [bucket]);
 
     await Assert.That(moved).IsEqualTo(3);
     await Assert.That(await _scalarAsync<long>(conn,
@@ -103,21 +138,21 @@ public class LaneSplitProofSqlTests : EFCoreTestBase {
       VALUES ($1, '', $2, $3, 7, 8, $4, 9, 10)
       """, lane, type, stream, count);
 
-  private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid stream, Guid origin, string type, int version, string writer) {
+  private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid stream, Guid? origin, string type, int version) {
     var id = TrackedGuid.New().Value;
     await _execAsync(conn, """
       INSERT INTO wh_event_store
         (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at,
          origin_service_id, origin_commit_sequence)
       VALUES ($1, $2, $2, 'Upstream', $3, $4, nextval('wh_commit_seq'), 0, NOW() - INTERVAL '1 minute', $5, NULL)
-      """, id, stream, type, version, origin);
+      """, id, stream, type, version, (object?)origin ?? DBNull.Value);
     await _execAsync(conn, """
-      INSERT INTO wh_event_body (event_id, event_data, metadata)
-      VALUES ($1, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', $2::text)))))
-      """, id, writer);
+      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, '{}'::jsonb, '{}'::jsonb)
+      """, id);
     await _execAsync(conn, """
-      SELECT _wh_fold_stream_digests(ARRAY[$2]::uuid[], ARRAY['']::text[], ARRAY[$3]::text[], ARRAY[$4]::uuid[], ARRAY[$1]::uuid[], 'fold', NOW())
-      """, id, origin, type, stream);
+      SELECT _wh_fold_stream_digests(ARRAY[COALESCE($2, '00000000-0000-0000-0000-000000000000'::uuid)]::uuid[], ARRAY['']::text[],
+        ARRAY[$3]::text[], ARRAY[$4]::uuid[], ARRAY[$1]::uuid[], 'fold', NOW())
+      """, id, (object?)origin ?? DBNull.Value, type, stream);
     return id;
   }
 

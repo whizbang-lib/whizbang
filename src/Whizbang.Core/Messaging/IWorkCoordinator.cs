@@ -2984,13 +2984,29 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
+  /// #2943: per bucket of <paramref name="buckets"/> (tenant, type, stream), the ids of this service's own events in it:
+  /// stored with no origin, in its database archive, or in its object-store position index (events written here). An
+  /// asker leaves these out when it proposes which of its events this service holds under its lane. Default: none.
+  /// </summary>
+  /// <param name="buckets">The buckets.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The own events, by bucket.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:OwnEventIds_AreTheOriginsOwnEventsOfTheBuckets_StoredOrArchivedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityOwnEventIdsAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<IntegrityOwnEvent>> IntegrityOwnEventIdsAsync(
+    IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityOwnEvent>>([]);
+
+  /// <summary>
   /// #2943: per bucket <paramref name="originServiceId"/> reports it holds under this service's lane, returns to the local
-  /// lane the events held here under that origin in the bucket whose first hop names <paramref name="serviceName"/>, only
-  /// when they fold to exactly that bucket (both digest lanes, both id lanes and the count), with the bookkeeping
-  /// <see cref="IntegrityRestoreProvenWrittenHereAsync"/> uses. Nothing moves otherwise. Default: nothing moves.
+  /// lane the events held here under that origin in the bucket that are not among <paramref name="originOwn"/> (the
+  /// origin's own events), only when they fold to exactly that bucket (both digest lanes, both id lanes and the count),
+  /// with the bookkeeping <see cref="IntegrityRestoreProvenWrittenHereAsync"/> uses. Nothing moves otherwise. Default:
+  /// nothing moves.
   /// </summary>
   /// <param name="originServiceId">The origin that reported the buckets.</param>
-  /// <param name="serviceName">This service's name, as its own publish records it in an event's first hop.</param>
+  /// <param name="originOwn">The origin's own events in those buckets, which the proposal leaves out.</param>
   /// <param name="buckets">The buckets the origin holds under this service's lane.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>The events moved.</returns>
@@ -2998,7 +3014,8 @@ public interface IWorkCoordinator {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:RestoreByLane_ReturnsTheEventsThatFoldToTheOriginsBucket_AndNoneWhenTheyDoNotAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRestoreWrittenHereByLaneAsync_WithoutProviderSupport_MovesNothingAsync</tests>
   Task<int> IntegrityRestoreWrittenHereByLaneAsync(
-    Guid originServiceId, string serviceName, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+    Guid originServiceId, IReadOnlyList<Guid> originOwn, IReadOnlyList<StreamDigest> buckets,
+    CancellationToken cancellationToken = default) =>
     Task.FromResult(0);
 
   /// <summary>
