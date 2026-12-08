@@ -7915,22 +7915,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return [];
     }
 
-    var schema = _resolveSchema(typeof(OutboxRecord));
-    // 576 (#2551): the fetch that ranks each stream in stream order and returns the rank; 740 (#2633): and the
-    // derivation scheme each row's first claim recorded.
-    var functionName = BuildSchemaQualifiedName(schema, storePartitionCount is null
-      ? Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION
-      : Whizbang.Data.Postgres.InboxDrainStoreSql.FETCH_FUNCTION);
-
     var streamArr = AsArray(streamIds);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var dbConnection = __scope.Connection;
     using var steppedAside = Whizbang.Data.Postgres.InboxDrainStoreSql.Watch(dbConnection, _logger);
     await using var cmd = dbConnection.CreateCoordinatorCommand();
-    cmd.CommandText = storePartitionCount is null
-      ? $"SELECT * FROM {functionName}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)"
-      : $"SELECT * FROM {functionName}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_partition_count)";
+    cmd.CommandText = _inboxFetchSql(_resolveSchema(typeof(OutboxRecord)), storePartitionCount);
     if (storePartitionCount is { } partitionCount) {
       cmd.Parameters.Add(new NpgsqlParameter("p_partition_count", partitionCount));
     }
@@ -7981,6 +7972,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
     TenureFill.RecordFetched(_tenures, results, r => r.MessageId, r => r.StreamId);
     return results;
   }
+
+  // 576 (#2551): the fetch that ranks each stream in stream order and returns the rank; 740 (#2633): and the derivation
+  // scheme each row's first claim recorded; 1142 (#2958): with a partition count, the drain's storing fetch.
+  private static string _inboxFetchSql(string schema, int? storePartitionCount) => storePartitionCount is null
+    ? $"SELECT * FROM {BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION)}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)"
+    : $"SELECT * FROM {BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.InboxDrainStoreSql.FETCH_FUNCTION)}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_partition_count)";
 
   /// <summary>
   /// The ordinal of <paramref name="name"/>, or -1 when the function this build talks to predates the column, so a
