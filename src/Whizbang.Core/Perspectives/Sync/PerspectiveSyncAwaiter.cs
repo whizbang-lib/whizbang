@@ -611,9 +611,10 @@ public sealed partial class PerspectiveSyncAwaiter(
   /// </summary>
   /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesComponentTests.cs</tests>
   private static void _throwIfAwaitingAHeldWrite(string awaited, Guid? eventId, Guid? streamId) {
     // A nested step's wait is for a write any step around it may hold, so the whole chain of holding collectors is asked
-    for (var held = DispatchOutboxCollector.Current; held is not null; held = held.Outer) {
+    for (var held = DispatchOutboxCollector.Current; held is not null; held = held.OpenOuter) {
       if ((eventId is { } awaitedEvent && held.HoldsMessage(awaitedEvent)) || (streamId is { } awaitedStream && held.HoldsStream(awaitedStream))) {
         throw new InvalidOperationException(
           $"This receptor is waiting for {awaited} to be applied, but what it published is still held: a receptor's " +

@@ -21,6 +21,7 @@ namespace Whizbang.Core.Messaging;
 /// </remarks>
 /// <docs>fundamentals/event-store/optimistic-concurrency#how-the-version-travels</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamReadsTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Messaging/StreamReadsComponentTests.cs</tests>
 internal sealed class StreamReads {
   private static readonly AsyncLocal<StreamReads?> _current = new();
   private readonly Lock _gate = new();
@@ -31,12 +32,22 @@ internal sealed class StreamReads {
   /// <summary>The streams whose first event in the work names a version: the work's later events follow it.</summary>
   private HashSet<Guid>? _checked;
 
-  /// <summary>The reads of the open handling, or null outside one.</summary>
-  internal static StreamReads? Current => _current.Value;
+  /// <summary>Whether the handling these reads belong to has ended (#2944).</summary>
+  private volatile bool _ended;
 
-  /// <summary>Opens the reads of a handling, or joins the open one, until the returned scope is disposed.</summary>
+  /// <summary>
+  /// The reads of the open handling, or null outside one. Work a receptor started that outlives it still carries the
+  /// handling's reads once the handling ended (#2944); they are no longer open, so that work sees none, and an event it
+  /// writes later names no version the handling read.
+  /// </summary>
+  internal static StreamReads? Current => _current.Value is { _ended: false } open ? open : null;
+
+  /// <summary>
+  /// Opens the reads of a handling, or joins the open one, until the returned scope is disposed. Reads that ended are
+  /// never joined: a handling in work that outlived the one that read opens its own.
+  /// </summary>
   internal static Scope Begin() {
-    if (_current.Value is not null) {
+    if (Current is not null) {
       return default;
     }
     var opened = new StreamReads();
@@ -45,7 +56,13 @@ internal sealed class StreamReads {
   }
 
   /// <summary><paramref name="message"/> as the open handling's reads stamp it, or as it is outside a handling.</summary>
-  internal static OutboxMessage Stamped(OutboxMessage message) => _current.Value?.Stamp(message) ?? message;
+  internal static OutboxMessage Stamped(OutboxMessage message) => Current?.Stamp(message) ?? message;
+
+  /// <summary>
+  /// Starts detached work, on the flow it runs on, with no reads (#2944): a detached stage outlives the handling that
+  /// starts it and never joins its reads. Called by <see cref="DispatchOutboxCollector.ClearForDetachedWork"/>.
+  /// </summary>
+  internal static void ClearForDetachedWork() => _current.Value = null;
 
   /// <summary>
   /// Records that the open work read <paramref name="streamId"/> at <paramref name="version"/>: the work's first event on
@@ -99,6 +116,7 @@ internal sealed class StreamReads {
     /// <inheritdoc />
     public void Dispose() {
       if (_opened is not null) {
+        _opened._ended = true;
         _current.Value = null;
       }
     }

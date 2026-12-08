@@ -49,6 +49,7 @@ public class DispatcherMetricsTests {
     await Assert.That(metrics.SendManyBatchSize).IsNotNull();
     await Assert.That(metrics.PublishOnceClaimsWon).IsNotNull();
     await Assert.That(metrics.PublishOnceClaimsLost).IsNotNull();
+    await Assert.That(metrics.WritesAfterRelease).IsNotNull();
   }
 
   [Test]
