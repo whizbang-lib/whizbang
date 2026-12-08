@@ -15,7 +15,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// under the answering origin's id), and the stream is archived WHOLE at the origin. The consumer holds all 40 under the
 /// origin. The origin's answers fold its own lane (15), so the consumer reads 25 too many, a surplus nothing repairs; and
 /// the written-here proof that returns such events to the consumer's own lane read only the origin's live store, where an
-/// archived stream holds nothing.
+/// archived stream holds nothing. The events' first hop names no service, as on the live rows, and the archive is an
+/// object store, which records the position of the origin's own events and nothing of the events it had received.
 /// </summary>
 /// <remarks>
 /// Passes only when the consumer's re-check returns exactly the 25 events to its own lane and the surplus row heals. The
@@ -43,8 +44,6 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
       await h.RecordAsReceivedOnTheOriginAsync(id, h.ConsumerId);
     }
     await h.DeliverAsync(ids);
-    await _writtenByTheConsumerAsync(h.Origin, written);
-    await _writtenByTheConsumerAsync(h.Consumer, written);
     await _archiveWholeAsync(h, stream);
     await Assert.That(await TwoServiceHarness.CountAsync(h.Origin,
       "SELECT event_count FROM wh_stream_digests WHERE stream_id = @s AND origin_service_id = @c", ("s", stream), ("c", h.ConsumerId)))
@@ -61,6 +60,41 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
       "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s AND origin_service_id = @o", ("s", stream), ("o", h.OriginId)))
       .IsEqualTo((long)OWN).Because("the origin's own 15 stay under the origin");
     await Assert.That(await _rowsAsync(h, stream)).IsEqualTo(0L).Because($"both sides now hold the same 15 under the origin; ledger: {ledger}");
+  }
+
+  /// <summary>
+  /// The second real shape (nine streams of another origin): the stream is live at the origin, its prefix cut into an
+  /// object; the events the origin holds under the consumer's lane sit in that prefix, and the consumer holds them under
+  /// the origin WITHOUT the origin's position (they came back under the answering origin, which had none for them).
+  /// </summary>
+  [Test]
+  public async Task AStreamWhosePrefixTheOriginCut_WithItsSplitEventsHeldWithoutAPosition_ReturnsThemAndHealsAsync() {
+    await using var h = await _harnessAsync();
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await h.EmitAsync([.. Enumerable.Range(0, 12).Select(_ => new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD))]);
+    Guid[] written = [ids[0], ids[1]];
+    foreach (var id in written) {
+      await h.RecordAsReceivedOnTheOriginAsync(id, h.ConsumerId);
+    }
+    await h.DeliverAsync(written, withSequence: false);
+    await h.DeliverAsync([.. ids.Skip(2)]);
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_cut_waits_for_seal', 'false', 'boolean', 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+      """);
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT * FROM wh_archive_stream(@s, 8, 'test://archive')", ("s", stream));
+    await _movedToAnObjectStoreAsync(h, stream);
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Origin, "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s",
+      ("s", stream))).IsEqualTo(4L).Because("precondition: the origin cut the prefix through version 8");
+    await _surplusRowAsync(h, stream, -2);
+
+    await h.RunConsumerRecheckAsync();
+    await h.RunConsumerRecheckAsync();
+
+    var ledger = await TwoServiceHarness.DescribeTableAsync(h.Consumer, "wh_integrity_ledger");
+    await Assert.That(await _heldAsOwnAsync(h, written)).IsEqualTo(2L)
+      .Because($"the origin holds exactly these two under the consumer's lane; ledger: {ledger}");
+    await Assert.That(await _rowsAsync(h, stream)).IsEqualTo(0L).Because($"both sides now hold the same ten under the origin; ledger: {ledger}");
   }
 
   [Test]
@@ -84,7 +118,6 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
         array_agg(COALESCE(e.scope ->> 't', '')), array_agg(e.event_type), array_agg(e.stream_id), array_agg(e.event_id), 'fold', NOW())
       FROM wh_event_store e WHERE e.stream_id = @s;
       """, ("o", h.OriginId), ("ids", extra), ("s", stream));
-    await _writtenByTheConsumerAsync(h.Consumer, extra);
     await _archiveWholeAsync(h, stream);
     await _surplusRowAsync(h, stream, -5);
 
@@ -102,14 +135,6 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
   private Task<TwoServiceHarness> _harnessAsync() =>
     TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE], repairDrainEnabled: true);
 
-  /// <summary>The events' first hop names the consumer, as the consumer's own publish recorded it.</summary>
-  private static Task _writtenByTheConsumerAsync(TwoServiceStore store, Guid[] ids) =>
-    TwoServiceHarness.ExecuteAsync(store, """
-      UPDATE wh_event_body SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{Hops}',
-        jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @name::text))))
-      WHERE event_id = ANY(@ids)
-      """, ("name", TwoServiceHarness.CONSUMER_NAME), ("ids", ids));
-
   /// <summary>The origin archives the stream whole; the carried detail then rolls off, as on the live rows.</summary>
   private static async Task _archiveWholeAsync(TwoServiceHarness h, Guid stream) {
     await TwoServiceHarness.ExecuteAsync(h.Origin, """
@@ -118,9 +143,27 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
       """);
     // A NULL version archives the stream whole (the lifecycle records it Archived).
     await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT * FROM wh_archive_stream(@s, NULL, 'test://archive')", ("s", stream));
-    await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT wh_roll_off_carried_detail(INTERVAL '0 seconds', 1000)");
+    await _movedToAnObjectStoreAsync(h, stream);
     await Assert.That(await TwoServiceHarness.CountAsync(h.Origin, "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s",
       ("s", stream))).IsEqualTo(0L).Because("precondition: the origin archived the stream whole");
+  }
+
+  /// <summary>
+  /// The archive's events move into an object, as on the live rows: the database archive no longer holds them, the
+  /// position index records the origin's own events (those written there, with a position) and nothing records the lane
+  /// of the events it had received. The carried detail then rolls off.
+  /// </summary>
+  private static async Task _movedToAnObjectStoreAsync(TwoServiceHarness h, Guid stream) {
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      INSERT INTO wh_archive_manifest (stream_id, first_version, last_version, event_count, locator, byte_length, sha256, origin_generation)
+      SELECT @s, MIN(version), MAX(version), COUNT(*), 'test://object', 1, 'sha', 0 FROM wh_event_archive WHERE stream_id = @s;
+      INSERT INTO wh_archived_event_positions (event_id, stream_id, first_version, commit_sequence, tenant_scope, event_type)
+      SELECT a.event_id, a.stream_id, (SELECT MIN(version) FROM wh_event_archive WHERE stream_id = @s), a.commit_sequence,
+             a.scope ->> 't', a.event_type
+      FROM wh_event_archive a WHERE a.stream_id = @s AND a.origin_service_id IS NULL AND a.commit_sequence IS NOT NULL;
+      DELETE FROM wh_event_archive WHERE stream_id = @s;
+      SELECT wh_roll_off_carried_detail(INTERVAL '0 seconds', 1000);
+      """, ("s", stream));
   }
 
   /// <summary>The whole-history surplus row an earlier audit recorded, as the live rows hold it.</summary>
