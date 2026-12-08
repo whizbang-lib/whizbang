@@ -133,7 +133,7 @@ public class ProtectedModelKeyPrefetchTests {
     var json = await _inFlowAsync(writer, () => Task.FromResult(JsonSerializer.Serialize(model, _options)));
     var (reader, _) = _leases(store: store);
 
-    var read = await _inFlowAsync(reader, async () => {
+    var (read, asked, after) = await _inFlowAsync(reader, async () => {
       await ProtectedDocuments.PrefetchStoredKeysAsync(typeof(Account), json);
       var asked = store.GetManyCalls;
       var element = JsonElement.Parse(json);
@@ -141,8 +141,8 @@ public class ProtectedModelKeyPrefetchTests {
       return (Model: JsonSerializer.Deserialize<Account>(json, _options), Asked: asked, After: store.GetManyCalls);
     });
 
-    await Assert.That(read.Model).IsEqualTo(model);
-    await Assert.That(read.After).IsEqualTo(read.Asked).Because("the keys were cached before the deserializer asked");
+    await Assert.That(read).IsEqualTo(model);
+    await Assert.That(after).IsEqualTo(asked).Because("the keys were cached before the deserializer asked");
     await Assert.That(reader.BlockingFetches).IsEqualTo(0);
   }
 
