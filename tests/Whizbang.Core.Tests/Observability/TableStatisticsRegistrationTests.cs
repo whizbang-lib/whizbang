@@ -136,6 +136,20 @@ public class TableStatisticsRegistrationTests {
   }
 
   [Test]
+  [Arguments("MaxTrackedTables")]
+  [Arguments("EventTypeSampleMaxRows")]
+  [Arguments("MaxEventTypes")]
+  [Arguments("PendingReclamationCountCap")]
+  public async Task ACountBelowOne_IsRefusedWithTheSameRuleAndItsValueAsync(string setting) {
+    var exception = Assert.Throws<OptionsValidationException>(() => _bound(new Dictionary<string, string?> {
+      ["Whizbang:TableStatistics:" + setting] = "0",
+    }));
+
+    await Assert.That(exception.Message).Contains($"Whizbang:TableStatistics:{setting} must be at least 1; it is 0.")
+      .Because("every count setting states the one rule and the value it was given");
+  }
+
+  [Test]
   public async Task AZeroInterval_IsAcceptedAsTheWayToTurnTheSampleOffAsync() {
     var options = _bound(new Dictionary<string, string?> {
       ["Whizbang:TableStatistics:EventTypeSampleInterval"] = "00:00:00",
