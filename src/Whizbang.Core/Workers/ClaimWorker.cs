@@ -346,8 +346,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   internal event Action<int>? SpacingNapStarted;
 
   /// <summary>
-  /// Raised as the bus-wired loop starts waiting for a wake, with the wait's timeout in milliseconds. The signal a test
-  /// reads to know how long the loop would wait without a wake, without waiting on a clock.
+  /// Raised as the loop starts waiting for a wake, with the wait's timeout in milliseconds. The signal a test reads to
+  /// know the loop reached its wait, and how long it would wait without a wake, without waiting on a clock.
   /// </summary>
   internal event Action<int>? WakeWaitStarted;
 
@@ -681,7 +681,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           WakeWaitStarted?.Invoke(wakeWaitMs);
           _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(wakeWaitMs), stoppingToken);
         } else {
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_computeAdaptivePollWaitMs()), stoppingToken);
+          var adaptiveWaitMs = _computeAdaptivePollWaitMs();
+          WakeWaitStarted?.Invoke(adaptiveWaitMs);
+          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(adaptiveWaitMs), stoppingToken);
         }
       } catch (OperationCanceledException) {
         break;
