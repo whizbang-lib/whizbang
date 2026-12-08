@@ -180,7 +180,8 @@ public sealed class DispatchOutboxCollector {
   /// by the open unit of work (#2783). A receptor handling's outbox writes are written only when its receptor returns (so a
   /// refusal can drop them), so a row the handling creates cannot exist inside it: a read for it finds nothing, and a poll
   /// for it waits out its whole timeout. The read fails at once instead, naming the receptor and the held message. Every
-  /// collector the open work holds writes in is asked, so a receptor invoked locally sees what the one around it holds.
+  /// collector the open work holds writes in is asked, so a receptor invoked locally sees what the one around it holds; a
+  /// collector whose step already ended and released its writes is not.
   /// Outside a handling, or when nothing held is on that stream, it returns and the read's "not found" stands.
   /// </summary>
   /// <remarks>Called by every lens read by id that finds nothing; a read that finds its row is never refused.</remarks>
@@ -193,7 +194,8 @@ public sealed class DispatchOutboxCollector {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWriteReadTests.cs</tests>
   public static void ThrowIfReadMissesAHeldWrite(Guid id, Type modelType) {
     ArgumentNullException.ThrowIfNull(modelType);
-    for (var holding = Current; holding is not null; holding = holding.Outer) {
+    // Released collectors are skipped (#2944): what a handling released is written, no longer held
+    for (var holding = Current; holding is not null; holding = holding.OpenOuter) {
       if (holding._collected.Find(m => m.StreamId == id) is { } held) {
         var who = holding.ReceptorId is { } receptor ? $"Receptor {receptor}" : "A receptor";
         throw new InvalidOperationException(
