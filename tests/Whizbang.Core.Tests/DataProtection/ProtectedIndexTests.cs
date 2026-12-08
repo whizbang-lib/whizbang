@@ -12,8 +12,8 @@ namespace Whizbang.Core.Tests.DataProtection;
 
 /// <summary>
 /// Tests for hashed lookups on protected perspective model members (#2918): the keyed hash an indexed member stores, the
-/// hash a lookup computes, the index keys the leases hold, the drain's and the lens's key prefetch, and the bounded wait a
-/// synchronous document reader falls back to.
+/// hash a lookup computes, the index keys the leases hold, and the drain's and the lens's key prefetch. The bounded wait a
+/// synchronous document reader falls back to is in Whizbang.Core.Component.Tests (ProtectedKeyWaitTests).
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/DataProtection/ProtectedIndex.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/DataProtection/ProtectedPayloadLeases.cs</code-under-test>
@@ -54,10 +54,10 @@ public class ProtectedIndexTests {
     return (new ProtectedPayloadLeases(cache, new AesGcmFieldCipher()) { IndexKeyStore = store, KeyFetchTimeout = timeout ?? TimeSpan.FromSeconds(10) }, store);
   }
 
-  private static Task<T> _inFlowAsync<T>(ProtectedPayloadLeases leases, Func<T> work) => Task.Run(() => {
+  private static Task<T> _inFlowAsync<T>(ProtectedPayloadLeases leases, Func<T> work) => Task.FromResult(ProtectedFlow.Run(() => {
     ProtectedDocuments.Use(leases);
     return work();
-  });
+  }));
 
   [Test]
   public async Task TheAttribute_IndexesNothing_UntilItIsAskedToAsync() {
@@ -101,7 +101,7 @@ public class ProtectedIndexTests {
     await Assert.That(all[0]).IsNotNull();
     await Assert.That(all[1]).IsNull();
     await Assert.That(empty).IsEmpty();
-    await Assert.That(async () => await Task.Run(() => ProtectedIndex.Hash(DataClass.PersonalData, "Contact", "a", typeof(string))))
+    await Assert.That(() => ProtectedFlow.Run(() => ProtectedIndex.Hash(DataClass.PersonalData, "Contact", "a", typeof(string))))
       .Throws<ProtectedDataException>().WithMessageContaining("outside a lens query");
     await Assert.That(() => ProtectedIndex.Stored("a")).Throws<InvalidOperationException>();
   }
@@ -174,35 +174,6 @@ public class ProtectedIndexTests {
   }
 
   [Test]
-  public async Task ASynchronousRead_OfAKeyNotCached_IsCounted_AndWaitsForTheStoreAsync() {
-    var pending = new PendingStore();
-    var leases = new ProtectedPayloadLeases(
-      new SubjectKeyCache(pending, Microsoft.Extensions.Options.Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()),
-      new AesGcmFieldCipher());
-    // The store answers only once the reader is counted as waiting: no clock decides the order.
-    var answer = Task.Run(() => {
-      SpinWait.SpinUntil(() => leases.BlockingFetches > 0);
-      pending.Answer();
-    });
-
-    var key = leases.KeyForRead(new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health));
-    await answer;
-
-    await Assert.That(key).IsNull().Because("the store holds no such key");
-    await Assert.That(leases.BlockingFetches).IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task ASynchronousRead_TheStoreNeverAnswers_FailsOnceTheTimeoutPassesAsync() {
-    var leases = new ProtectedPayloadLeases(
-      new SubjectKeyCache(new PendingStore(), Microsoft.Extensions.Options.Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()),
-      new AesGcmFieldCipher()) { KeyFetchTimeout = TimeSpan.FromMilliseconds(1) };
-
-    await Assert.That(() => leases.KeyForRead(new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health)))
-      .Throws<ProtectedDataException>().WithMessageContaining("did not answer");
-  }
-
-  [Test]
   public async Task TheKeyFetchTimeout_ComesFromConfiguration_AndAValueThatIsNoTimeSpanIsRefusedAsync() {
     static IConfiguration Config(string value) => new ConfigurationBuilder()
       .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DataProtection:KeyFetchTimeout"] = value }).Build();
@@ -235,28 +206,5 @@ public class ProtectedIndexTests {
     await Assert.That(defaults.KeyFetchTimeout).IsEqualTo(TimeSpan.FromSeconds(10));
     await Assert.That(() => new ProtectedDocumentFieldConverter<string?>(null!, info)).Throws<ArgumentNullException>();
     await Assert.That(() => new ProtectedDocumentFieldConverter<string?>(_email, null!)).Throws<ArgumentNullException>();
-  }
-
-  /// <summary>A key store whose reads answer only when told to.</summary>
-  private sealed class PendingStore : ISubjectKeyStore {
-    private readonly TaskCompletionSource<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> _answer =
-      new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public void Answer() => _answer.SetResult(new Dictionary<SubjectKeyRef, SubjectKey>());
-
-    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
-      new(_answer.Task);
-
-    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
-
-    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
-      new(_answer.Task);
-
-    public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
-
-    public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
   }
 }

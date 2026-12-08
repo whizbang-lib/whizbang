@@ -62,10 +62,11 @@ public class ProtectedModelKeyPrefetchTests {
     return (new ProtectedPayloadLeases(cache, new AesGcmFieldCipher()) { DefaultProjectionStorage = defaultStorage }, store);
   }
 
-  private static Task<T> _inFlowAsync<T>(ProtectedPayloadLeases leases, Func<Task<T>> work) => Task.Run(async () => {
+  // An async method is a flow of its own: the leases it names are gone again when it returns to its caller.
+  private static async Task<T> _inFlowAsync<T>(ProtectedPayloadLeases leases, Func<Task<T>> work) {
     ProtectedDocuments.Use(leases);
     return await work();
-  });
+  }
 
   [Test]
   public async Task AModelsPrefetch_CreatesEveryKeyItsSealedMembersAreWrittenUnder_SoItsSaveAsksTheStoreNothingAsync() {

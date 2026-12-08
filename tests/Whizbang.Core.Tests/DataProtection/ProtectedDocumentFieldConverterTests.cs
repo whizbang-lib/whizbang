@@ -77,19 +77,19 @@ public class ProtectedDocumentFieldConverterTests {
 
   // Each write and read runs in a flow of its own, as a perspective worker's or a lens query's does: the leases a flow names
   // never leak into another.
-  private static Task<string> _writeAsync(ProtectedPayloadLeases? leases, object value) => Task.Run(() => {
+  private static Task<string> _writeAsync(ProtectedPayloadLeases? leases, object value) => Task.FromResult(ProtectedFlow.Run(() => {
     if (leases is not null) {
       ProtectedDocuments.Use(leases);
     }
     return JsonSerializer.Serialize(value, _options);
-  });
+  }));
 
-  private static Task<T?> _readAsync<T>(ProtectedPayloadLeases? leases, string json) => Task.Run(() => {
+  private static Task<T?> _readAsync<T>(ProtectedPayloadLeases? leases, string json) => Task.FromResult(ProtectedFlow.Run(() => {
     if (leases is not null) {
       ProtectedDocuments.Use(leases);
     }
     return JsonSerializer.Deserialize<T>(json, _options);
-  });
+  }));
 
   [Test]
   public async Task Write_UnderTheShippedDefault_SealsEveryMemberButAnExplicitPlaintextOne_NamingItsKeyAsync() {
@@ -180,7 +180,7 @@ public class ProtectedDocumentFieldConverterTests {
     await using var held = await cache.AcquireAsync(ProtectedTypes.ReadRefsFor(typeof(Account), [_subject]));
     var asked = store.GetManyCalls + store.GetOrCreateManyCalls;
 
-    var read = await Task.Run(() => {
+    var read = ProtectedFlow.Run(() => {
       using (SubjectKeyLeaseScope.Enter(held, new AesGcmFieldCipher())) {
         return JsonSerializer.Deserialize<Account>(json, _options);
       }
@@ -196,7 +196,7 @@ public class ProtectedDocumentFieldConverterTests {
     await using var held = await cache.AcquireOrCreateAsync(ProtectedTypes.WriteRefsOf(_account));
     var asked = store.GetManyCalls + store.GetOrCreateManyCalls;
 
-    var json = await Task.Run(() => {
+    var json = ProtectedFlow.Run(() => {
       ProtectedDocuments.Use(leases);
       using (SubjectKeyLeaseScope.Enter(held, new AesGcmFieldCipher())) {
         return JsonSerializer.Serialize(_account, _options);
@@ -213,7 +213,7 @@ public class ProtectedDocumentFieldConverterTests {
     var json = await _writeAsync(leases, _account);
     await using var unrelated = await cache.AcquireOrCreateAsync([new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Other)]);
 
-    var read = await Task.Run(() => {
+    var read = ProtectedFlow.Run(() => {
       ProtectedDocuments.Use(leases);
       using (SubjectKeyLeaseScope.Enter(unrelated, new AesGcmFieldCipher())) {
         return JsonSerializer.Deserialize<Account>(json, _options);
@@ -293,7 +293,7 @@ public class ProtectedDocumentFieldConverterTests {
   public async Task Write_OfAPlaintextMember_LeavesNoOwnerForAConverterWrittenNextOnTheSameThreadAsync() {
     var (leases, _, _) = _leases();
 
-    var refused = await Task.Run(() => {
+    var refused = ProtectedFlow.Run(() => {
       ProtectedDocuments.Use(leases);
       JsonSerializer.Serialize(new Card(Guid.CreateVersion7(), "Ada"), _options);
       return Assert.Throws<ProtectedDataException>(() => JsonSerializer.Serialize(new Loose("x@example.com"), _options));
@@ -307,7 +307,7 @@ public class ProtectedDocumentFieldConverterTests {
   public async Task Write_OfANullMember_WritesNull_AndNamesNoOwnerForTheNextAsync() {
     var (leases, _, _) = _leases();
 
-    var json = await Task.Run(() => {
+    var json = ProtectedFlow.Run(() => {
       ProtectedDocuments.Use(leases);
       var written = JsonSerializer.Serialize(_account with { Email = null }, _options);
       // On the same thread, a converter the generator did not wire finds no owner left behind by the null.
