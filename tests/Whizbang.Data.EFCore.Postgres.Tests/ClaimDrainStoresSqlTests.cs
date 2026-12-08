@@ -28,6 +28,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Shard3")]
 public class ClaimDrainStoresSqlTests : EFCoreTestBase {
   private const string STORE_PASS = "_emit_event_store_chain_for_inbox(";
+  /// <summary>MessageFailureReason.Unknown, the column's value for a row nothing has marked.</summary>
+  private const int UNKNOWN_FAILURE_REASON = 99;
 
   [Test]
   public async Task WithTheDrainStoring_TheClaimRunsNoStorePass_AndOffersTheUnstoredStreamAsync() {
@@ -130,7 +132,7 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
 
   /// <summary>
   /// An inbox event the caller holds under a live lease, never stored (chain_emitted_at NULL), with the store's hold-back
-  /// marker when given; returns its stream.
+  /// marker when given (otherwise Unknown, 99, as the store writes); returns its stream.
   /// </summary>
   private static async Task<Guid> _heldUnstoredEventAsync(NpgsqlConnection conn, Guid instance, int? failureReason) {
     var stream = Guid.CreateVersion7();
@@ -150,7 +152,7 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry, failure_reason)
       SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 1, {attempts}, 3, '{holder}', {lease},
-             {(failureReason is null ? "NULL" : failureReason.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))}
+             {(failureReason ?? UNKNOWN_FAILURE_REASON).ToString(System.Globalization.CultureInfo.InvariantCulture)}
       FROM m
       """);
 
