@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#refused-queries</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryRewriterTests.cs</tests>
 internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : ExpressionVisitor {
   private static readonly MethodInfo _stored = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Stored))!;
   private static readonly MethodInfo _hash = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Hash))!;

@@ -17,7 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.Functions;
 /// (#2918).
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#hashed-lookups</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedProjectionsTests.cs</tests>
 public sealed class ProtectedIndexTranslator(ISqlExpressionFactory sqlExpressionFactory, IRelationalTypeMappingSource typeMappingSource)
     : IMethodCallTranslator {
   private static readonly MethodInfo _stored = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Stored))!;
@@ -52,7 +52,7 @@ public sealed class ProtectedIndexTranslator(ISqlExpressionFactory sqlExpression
 
 /// <summary>Contributes <see cref="ProtectedIndexTranslator"/> to Entity Framework's method translators.</summary>
 /// <docs>fundamentals/security/subject-data-protection#hashed-lookups</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedProjectionsTests.cs</tests>
 public sealed class ProtectedIndexTranslatorPlugin(ISqlExpressionFactory sqlExpressionFactory, IRelationalTypeMappingSource typeMappingSource)
     : IMethodCallTranslatorPlugin {
   /// <inheritdoc/>

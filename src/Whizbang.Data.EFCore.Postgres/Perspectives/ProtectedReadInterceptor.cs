@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// methods for a lens over a protected model.
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#reading-protected-projections</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryRewriterTests.cs</tests>
 public sealed class ProtectedReadInterceptor : DbCommandInterceptor {
   /// <summary>The single instance every Whizbang context uses.</summary>
   public static ProtectedReadInterceptor Instance { get; } = new();

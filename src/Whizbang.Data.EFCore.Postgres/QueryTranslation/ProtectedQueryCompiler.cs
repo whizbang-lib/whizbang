@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// options extension that every generated perspective context carries.
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#refused-queries</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryRewriterTests.cs</tests>
 public sealed class ProtectedQueryCompiler(
     IQueryContextFactory queryContextFactory,
     ICompiledQueryCache compiledQueryCache,
