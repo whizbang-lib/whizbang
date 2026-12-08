@@ -2965,7 +2965,7 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<Guid>>([]);
 
   /// <summary>
-  /// <see cref="ComputeStreamDigestsAsync"/>, folded against a settle cutoff read once, at the moment of the fold,
+  /// #2946: <see cref="ComputeStreamDigestsAsync"/>, folded against a settle cutoff read once, at the moment of the fold,
   /// from this store's clock, and that cutoff with the result: an asker compares the answer against a fold that leaves out
   /// exactly the events created after the same instant, however much later it compares. Default: the recompute, with the
   /// cutoff read from the host's clock just before it.
@@ -2986,7 +2986,7 @@ public interface IWorkCoordinator {
   }
 
   /// <summary>
-  /// <see cref="ComputeStreamDigestsForChunkAsync"/> over the whole history of <paramref name="streamIds"/>, counting
+  /// #2946: <see cref="ComputeStreamDigestsForChunkAsync"/> over the whole history of <paramref name="streamIds"/>, counting
   /// only events created before <paramref name="settledBefore"/>, the cutoff the origin's answer was folded against, so both
   /// sides leave out the same unsettled events. Null when unsupported. Default: the chunk fold with a settle window that
   /// reaches back to the cutoff from the host's clock.

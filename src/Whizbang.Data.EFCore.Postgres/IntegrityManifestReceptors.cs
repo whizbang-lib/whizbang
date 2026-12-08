@@ -309,7 +309,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
         // types-level request has memory-killed origins with large stores.
         digests = await coordinator.ComputeTypeDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
       } else if (recomputed) {
-        // The settle cutoff travels with the answer, so the asker leaves out the same unsettled events however much later
+        // #2946: the settle cutoff travels with the answer, so the asker leaves out the same unsettled events however much later
         // it compares.
         var settled = await coordinator.ComputeStreamDigestsSettledAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
         digests = settled.Digests;
@@ -993,7 +993,7 @@ public sealed partial class IntegrityManifestReceptor(
       // Sweep manifests compare recompute-to-recompute — now bounded to the chunk's streams.
       // The whole-store recompute survives ONLY as the compat path for engines without the
       // bounded fold; it is the memory-killer on large lanes.
-      // The answer's settle cutoff, when it carries one: the origin left out what was created after it, by its clock at
+      // #2946: the answer's settle cutoff, when it carries one: the origin left out what was created after it, by its clock at
       // the moment it folded, so measuring the settle window again now would count events the answer could not.
       var chunk = message.SettledBefore is DateTimeOffset settledBefore
         ? await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(

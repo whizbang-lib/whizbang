@@ -260,7 +260,7 @@ public sealed record StreamDigest {
 public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? BelowSequence = null);
 
 /// <summary>
-/// A whole-history stream fold and the settle cutoff it was folded against: events created at or after
+/// #2946: a whole-history stream fold and the settle cutoff it was folded against: events created at or after
 /// <paramref name="SettledBefore"/> are not in <paramref name="Digests"/>. An origin's answer carries the cutoff
 /// (<see cref="IntegrityManifest.SettledBefore"/>), so the asker's fold leaves out the same events.
 /// </summary>

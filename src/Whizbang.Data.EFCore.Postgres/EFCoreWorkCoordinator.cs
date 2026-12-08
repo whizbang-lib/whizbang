@@ -4043,7 +4043,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     _computeStreamDigestsForChunkAsync(originServiceId, streamIds, sinceSequence: null, untilSequence: null, TimeSpan.Zero,
       settledBefore, cancellationToken);
 
-  // The chunk fold, leaving out events created at or after settledBefore when given, else after the settle window measured
+  // #2946: the chunk fold, leaving out events created at or after settledBefore when given, else after the settle window measured
   // from this database's clock now.
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "The chunk fold's own inputs: the origin, the chunk's streams, the window's two bounds, the settle window or its cutoff, and cancellation.")]
@@ -6230,7 +6230,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return new DateTimeOffset((DateTime)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!, TimeSpan.Zero);
     }, cancellationToken);
 
-  // The whole-history stream recompute, leaving out events created at or after settledBefore when given, else after the
+  // #2946: the whole-history stream recompute, leaving out events created at or after settledBefore when given, else after the
   // settle window measured from this database's clock now.
   private Task<IReadOnlyList<StreamDigest>> _computeStreamDigestsAsync(
     Guid? originServiceId,

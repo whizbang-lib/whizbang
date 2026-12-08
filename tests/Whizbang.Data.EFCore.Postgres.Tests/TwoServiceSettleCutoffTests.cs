@@ -11,7 +11,7 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// The real shape a read of live rows and logs found, across two services (<see cref="TwoServiceHarness"/>): a re-check of
+/// #2946: the real shape a read of live rows and logs found, across two services (<see cref="TwoServiceHarness"/>): a re-check of
 /// a whole-history row is answered with the origin's whole-history fold of every stream of the type, and the consumer
 /// compares each stream the answer names with its own whole-history fold. Both leave out events younger than the settle
 /// window, but each side measured "younger" against its OWN clock at its OWN moment: the origin when it folded, the
