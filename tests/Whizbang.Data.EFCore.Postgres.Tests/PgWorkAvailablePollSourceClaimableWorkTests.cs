@@ -178,11 +178,39 @@ public class PgWorkAvailablePollSourceClaimableWorkTests : EFCoreTestBase {
   public async Task Perspective_AnUnownedEventOnAnotherInstancesStream_DoesNotRaiseAsync() {
     var stream = (Guid)TrackedGuid.New();
     await using var conn = await _openAsync();
+    await _heartbeatAsync(conn, _b);
     await _ledgerAsync(conn, stream, MINE, _b);
     await _perspectiveEventAsync(conn, stream, MINE);
 
     await Assert.That(await _ticksRaisedAsync(_perspectiveSource())).IsEqualTo(0)
       .Because("the stream is another instance's: its live stored owner takes it, not this instance");
+  }
+
+  [Test]
+  public async Task Outbox_AnUnownedRowOnTheStreamOfADeadOwner_RaisesAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await using var conn = await _openAsync();
+    await _heartbeatAsync(conn, _b);
+    await _execAsync(conn, "UPDATE wh_service_instances SET last_heartbeat_at = NOW() - INTERVAL '1 hour' WHERE instance_id = @b", ("b", _b));
+    await _ledgerAsync(conn, stream, MINE, _b);
+    await _outboxRowAsync(conn, stream, MINE);
+
+    await Assert.That(await _ticksRaisedAsync(_outboxSource())).IsEqualTo(1)
+      .Because("a dead ledger owner holds nothing: the acquisition takes the row (others_live counts live instances only), "
+        + "so a pull source that answered no would be narrower than the claim");
+  }
+
+  [Test]
+  public async Task Inbox_AnUnownedRowOnAStreamWhoseLedgerLeaseRanOut_RaisesAsync() {
+    var stream = (Guid)TrackedGuid.New();
+    await using var conn = await _openAsync();
+    await _heartbeatAsync(conn, _b);
+    await _ledgerAsync(conn, stream, MINE, _b);
+    await _execAsync(conn, "UPDATE wh_active_streams SET lease_expiry = NOW() - INTERVAL '1 second' WHERE stream_id = @s", ("s", stream));
+    await _inboxRowAsync(conn, stream, MINE);
+
+    await Assert.That(await _ticksRaisedAsync(_inboxSource())).IsEqualTo(1)
+      .Because("a ledger owner whose lease ran out holds nothing: the acquisition takes the row (others_live counts live leases only)");
   }
 
   // --- ownership by map: only the partition's owner takes its work --------------------------------------

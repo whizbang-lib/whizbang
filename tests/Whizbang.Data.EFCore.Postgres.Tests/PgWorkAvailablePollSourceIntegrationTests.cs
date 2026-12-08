@@ -63,17 +63,29 @@ public class PgWorkAvailablePollSourceIntegrationTests : EFCoreTestBase {
     return (source, instance);
   }
 
-  private async Task _pinStreamToInstanceAsync(Guid streamId, Guid instanceId) {
+  private async Task _pinStreamToInstanceAsync(Guid streamId, Guid instanceId, int? leaseSeconds = null) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await using var cmd = new NpgsqlCommand(@"
-      INSERT INTO wh_active_streams (stream_id, partition_number, assigned_instance_id, created_at, last_activity_at)
-      VALUES (@stream_id, 0, @instance_id, NOW(), NOW())
+      INSERT INTO wh_active_streams (stream_id, partition_number, assigned_instance_id, created_at, last_activity_at, lease_expiry)
+      VALUES (@stream_id, 0, @instance_id, NOW(), NOW(),
+              CASE WHEN @lease::int IS NULL THEN NULL ELSE NOW() + make_interval(secs => @lease::int) END)
       ON CONFLICT (stream_id) DO UPDATE
         SET assigned_instance_id = EXCLUDED.assigned_instance_id,
             last_activity_at = NOW();", conn);
     cmd.Parameters.AddWithValue("stream_id", streamId);
     cmd.Parameters.AddWithValue("instance_id", instanceId);
+    cmd.Parameters.AddWithValue("lease", (object?)leaseSeconds ?? DBNull.Value);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private async Task _registerLiveInstanceAsync(Guid instanceId) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand(@"
+      INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
+      VALUES (@id, 'utest-peer', 'utest-host', 2, NOW(), NOW(), '{}'::jsonb);", conn);
+    cmd.Parameters.AddWithValue("id", instanceId);
     await cmd.ExecuteNonQueryAsync();
   }
 
@@ -132,7 +144,10 @@ public class PgWorkAvailablePollSourceIntegrationTests : EFCoreTestBase {
     var (source, _) = _createOutboxSource();
     var otherInstance = Guid.NewGuid();
     var streamId = Guid.NewGuid();
-    await _pinStreamToInstanceAsync(streamId, otherInstance);
+    // #2958: the other instance is live and holds the stream under a live ledger lease, as an instance draining the stream
+    // does. A ledger owner that is dead or whose lease ran out holds nothing, and the acquisition takes its rows.
+    await _registerLiveInstanceAsync(otherInstance);
+    await _pinStreamToInstanceAsync(streamId, otherInstance, leaseSeconds: 300);
     await _insertOutboxRowAsync(streamId);
 
     var sink = new CountingSink();
