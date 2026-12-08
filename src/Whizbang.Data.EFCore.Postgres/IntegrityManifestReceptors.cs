@@ -2667,9 +2667,9 @@ public sealed partial class IntegrityManifestReceptor(
     if (floors is not { Count: > 0 }) {
       return null;
     }
-    var windowed = message.ComputedThrough is not null;
+    // A windowed answer carries its bounds; one over the whole history carries neither, and the prefix is the history's.
     return await coordinator.ComputeCutPrefixDigestsAsync(
-      message.OriginServiceId, floors, windowed ? message.SinceSequence ?? 0 : null, message.ComputedThrough, settle,
+      message.OriginServiceId, floors, message.SinceSequence, message.ComputedThrough, settle,
       cancellationToken).ConfigureAwait(false);
   }
 

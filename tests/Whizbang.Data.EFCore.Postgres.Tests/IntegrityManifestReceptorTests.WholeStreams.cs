@@ -90,6 +90,22 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
+  public async Task ManifestReceptor_ABucketUndecidedByHeldEvents_WithNoGapTracker_AsksNothingAsync() {
+    var coordinator = new AuditCoordinator();
+    var stream = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [_digest(stream, 0x1, 0x1, 1)];
+    coordinator.UnsequencedDigests = [_digest(stream, 0x4, 0x4, 1)];
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { PublishReportEvents = false });
+    var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_digest(stream, 0x3, 0x3, 2)])));
+
+    await Assert.That(transport.Published.Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest)) == true))
+      .IsEmpty().Because("without a gap tracker no origin's address is known: directed or not at all");
+  }
+
+  [Test]
   public async Task ManifestReceptor_ABucketUndecidedByHeldEvents_WithoutAServiceName_AsksNothingAsync() {
     var coordinator = new AuditCoordinator();
     var stream = TrackedGuid.New().Value;
