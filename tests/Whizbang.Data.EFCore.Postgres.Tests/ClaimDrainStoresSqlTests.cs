@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Serialization;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -112,6 +115,29 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
     await Assert.That(reason).IsEqualTo(6).Because("LeaseExpired");
   }
 
+  // --- the coordinator's claim ---------------------------------------------------------------------------
+
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync(bool drainStores) {
+    await using var ctx = CreateDbContext();
+    var conn = (NpgsqlConnection)ctx.Database.GetDbConnection();
+    await conn.OpenAsync();
+    var instance = Guid.CreateVersion7();
+    await _registerAsync(conn, instance);
+    var message = Guid.CreateVersion7();
+    await _inboxEventAsync(conn, message, Guid.CreateVersion7(), instance, "NOW() + INTERVAL '5 minutes'", attempts: 1, failureReason: null);
+
+    _ = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions())
+      .ClaimWorkAsync(new ClaimWorkRequest(instance, "DrainSvc", "host", 1) { DrainStores = drainStores });
+
+    await Assert.That(await _storedAsync(conn, message)).IsEqualTo(!drainStores)
+      .Because(drainStores
+        ? "the caller's drain stores what it fetches, so the claim leaves the event to it"
+        : "a caller whose drain does not store keeps the claim's own pass");
+  }
+
   // --- helpers -----------------------------------------------------------------------------------------
 
   private sealed record ClaimRun(IReadOnlyList<string> Statements, IReadOnlyList<Guid> Offered) {
@@ -216,6 +242,12 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
     await using var reader = await cmd.ExecuteReaderAsync();
     await reader.ReadAsync();
     return (reader.IsDBNull(0) ? null : reader.GetGuid(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt32(2));
+  }
+
+  private static async Task<bool> _storedAsync(NpgsqlConnection conn, Guid message) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = $"SELECT chain_emitted_at IS NOT NULL FROM wh_inbox_state WHERE message_id = '{message}'";
+    return (bool)(await cmd.ExecuteScalarAsync())!;
   }
 
   private static async Task _execAsync(NpgsqlConnection conn, string sql) {
