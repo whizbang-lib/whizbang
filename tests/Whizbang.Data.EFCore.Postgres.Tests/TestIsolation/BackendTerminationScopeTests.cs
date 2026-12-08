@@ -68,6 +68,7 @@ public partial class BackendTerminationScopeTests {
     var statements = Directory.EnumerateFiles(testsDirectory, "*.cs", SearchOption.AllDirectories)
       .Where(path => !path.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
         && !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
+        && !path.Contains($"{separator}.whizbang{separator}", StringComparison.Ordinal)
         && !path.EndsWith(nameof(BackendTerminationScopeTests) + ".cs", StringComparison.Ordinal))
       .SelectMany(path => {
         var text = File.ReadAllText(path);
