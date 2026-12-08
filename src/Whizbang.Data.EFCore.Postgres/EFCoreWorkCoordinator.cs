@@ -249,15 +249,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// Creates its own database connection to allow calling after the scoped DbContext is disposed.
   /// </summary>
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HolderReleaseCoordinatorTests.cs:Deregister_ThroughTheCoordinator_TheOwnerOfWhatItReleasedHearsItAsync</tests>
   public async Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) {
     var schema = _resolveSchema(typeof(OutboxRecord));
-    var functionName = BuildSchemaQualifiedName(schema, "deregister_instance");
-
-#pragma warning disable S2077
-    var sql = $"SELECT {functionName}({{0}})";
-#pragma warning restore S2077
-
-    await _dbContext.Database.ExecuteSqlRawAsync(sql, [instanceId], cancellationToken);
+    await using var scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    // #2958: the release queues a doorbell for each live owner of what it released; rung after the call commits.
+    using var doorbells = DoorbellRinger.Watch(scope.Connection);
+    await using (var cmd = scope.Connection.CreateCoordinatorCommand()) {
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "deregister_instance")}(@p_instance_id)";
+      cmd.Parameters.Add(new NpgsqlParameter(PARAM_INSTANCE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = instanceId });
+      _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
@@ -337,6 +341,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await Whizbang.Data.Postgres.StreamTypePolicyWriter.WriteAsync(
         scope.Connection, BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.StreamTypePolicyWriter.FUNCTION_NAME), policies,
         cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HolderReleaseCoordinatorTests.cs:ReleaseLapsedLeases_ThroughTheCoordinator_ReleasesTheStray_AndTheOwnerHearsItAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HolderReleaseCoordinatorTests.cs:ReleaseLapsedLeases_WithNothingToRelease_RingsNothingAsync</tests>
+  public async Task<int> ReleaseLapsedLeasesAsync(TimeSpan grace, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    return await Whizbang.Data.Postgres.LapsedLeaseSweep.RunAsync(
+        scope.Connection, BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME),
+        BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), grace, _logger, cancellationToken).ConfigureAwait(false);
   }
 
   public async ValueTask<ServiceBacklog?> CountServiceBacklogAsync(CancellationToken cancellationToken = default) {
@@ -547,6 +564,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HolderReleaseCoordinatorTests.cs:AcknowledgeHandover_ThroughTheCoordinator_TheNewOwnerHearsItAsync</tests>
   public async Task<IReadOnlyList<int>> AcknowledgeHandoverAsync(
     Guid instanceId, IReadOnlyList<PartitionHandover> handovers, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(handovers);
@@ -557,6 +575,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var schema = _resolveSchema(typeof(OutboxRecord));
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    // #2958: the flip queues a doorbell for the new owner of each partition it flipped; rung after the call commits.
+    using var doorbells = DoorbellRinger.Watch(__scope.Connection);
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
     cmd.CommandText = $"SELECT partition_number FROM {BuildSchemaQualifiedName(schema, "wh_acknowledge_handover")}(@p_instance_id, @p_partitions, @p_epochs)";
     cmd.Parameters.Add(new NpgsqlParameter(PARAM_INSTANCE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = instanceId });
@@ -567,10 +587,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
       Value = handovers.Select(h => h.Epoch).ToArray()
     });
     var flipped = new List<int>();
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-    while (await reader.ReadAsync(cancellationToken)) {
-      flipped.Add(reader.GetInt32(0));
+    await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken)) {
+      while (await reader.ReadAsync(cancellationToken)) {
+        flipped.Add(reader.GetInt32(0));
+      }
     }
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken).ConfigureAwait(false);
     return flipped;
   }
 
