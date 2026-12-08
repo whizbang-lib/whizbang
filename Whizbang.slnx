@@ -103,6 +103,7 @@
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Ids.Fixtures/Whizbang.Data.EFCore.Postgres.Ids.Fixtures.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Tests/Whizbang.Data.EFCore.Postgres.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Dapper.Postgres.Tests/Whizbang.Data.Dapper.Postgres.Tests.csproj" />
+    <Project Path="tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Schema.Tests/Whizbang.Data.Schema.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Tests/Whizbang.Data.Tests.csproj" />
     <Project Path="tests/Whizbang.Documentation.Tests/Whizbang.Documentation.Tests.csproj" />

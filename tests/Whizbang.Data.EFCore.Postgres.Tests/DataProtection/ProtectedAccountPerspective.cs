@@ -41,8 +41,10 @@ public sealed record ProtectedAccountModel {
 /// <summary>Opens or restates an account.</summary>
 /// <remarks>
 /// Not itself protected: every unscoped host in this shared test assembly reads the events its perspectives read, and a
-/// protected one would stop each of them from starting without a subject key store (the startup check is fail-closed;
-/// protected messages that hosts read live in Whizbang.Core.Unit.DataProtection.Tests for that reason).
+/// protected one would stop each of them from starting without a subject key store (the startup check is fail-closed).
+/// Protected messages that hosts read live in projects of their own for that reason: the startup check's in
+/// Whizbang.Core.Unit.DataProtection.Tests, the live drain of a protected event in
+/// Whizbang.Data.Postgres.DataProtection.Integration.Tests.
 /// </remarks>
 public sealed record ProtectedAccountOpened : IEvent {
   /// <summary>The account.</summary>
