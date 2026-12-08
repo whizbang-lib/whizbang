@@ -24,3 +24,6 @@ testcontainers/ryuk:0.14.0@sha256:7c1a8a9a47c780ed0f983770a662f80deb115d95cce3e2
 # A pooler in front of the shared PostgreSQL, so a database is reached under an alias of its own name
 # (StrongIdPooledDatabaseNameTests, #2518).
 edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+# A pooler before 1.26, which refuses a search_path startup parameter it neither ignores nor tracks, as Azure Database
+# for PostgreSQL's built-in PgBouncer does (CoordinationThroughPoolerTests, #2947).
+edoburu/pgbouncer:v1.25.1-p0@sha256:4a8371e79d6627e74f553d0aaa8e4c5ace20e30034fb296e569b71c89c99e108
