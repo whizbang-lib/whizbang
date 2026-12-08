@@ -5030,7 +5030,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var assignmentStale = false;
     // #2554: in map mode the claim found no valid partition map, so it claimed nothing and the instance waits.
     var mapUnavailable = false;
+    // #2958: the inbox rows the claim's acquisition leased; null when the claim does not say.
+    int? inboxAcquired = null;
     void OnClaimNotice(object? sender, NpgsqlNoticeEventArgs e) {
+      inboxAcquired = Whizbang.Data.Postgres.ClaimAcquisitionNotices.AddInboxAcquired(e.Notice.MessageText, inboxAcquired);
       mapUnavailable |= string.Equals(e.Notice.MessageText, Whizbang.Data.Postgres.CoordinatorOwnershipNotices.PARTITION_MAP_UNAVAILABLE, StringComparison.Ordinal);
       outboxAcquisitionFull |= string.Equals(e.Notice.MessageText, OutboxClaimNotices.ACQUISITION_FULL, StringComparison.Ordinal);
       registrationStale |= string.Equals(e.Notice.MessageText, OutboxClaimNotices.REGISTRATION_STALE, StringComparison.Ordinal);
@@ -5110,6 +5113,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       InboxStreams = ClaimedInboxStreamFolder.Fold(rows),
       Outstanding = outstanding,
       OutboxAcquisitionFull = outboxAcquisitionFull,
+      InboxRowsAcquired = inboxAcquired,
       InstanceRegistrationStale = registrationStale,
       PartitionAssignmentStale = assignmentStale,
       PartitionMapUnavailable = mapUnavailable,

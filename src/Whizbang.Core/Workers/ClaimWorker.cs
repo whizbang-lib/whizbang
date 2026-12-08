@@ -1155,8 +1155,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // nothing about it and does not count toward the license to steal.
       Interlocked.Increment(ref _consecutiveInboxEmptyClaims);
     }
-    if (allowSteal && foundInbox) {
-      LogStoleWork(_logger, batch.InboxWork.Count, batch.InboxStreamIds.Count);
+    // #2958: only when stealing could have happened and the claim leased new rows. With ownership by map the store never
+    // steals (only a partition's owner claims; the epochs a map-mode claim carries say which mode it ran in), and a
+    // claim returns the streams it re-offers with the ones it acquired, so only the acquisition's own count says it took
+    // anything. A store that does not report it logs nothing.
+    if (allowSteal && batch.StreamEpochs.Count == 0 && batch.InboxRowsAcquired is int acquired and > 0) {
+      LogStoleWork(_logger, acquired);
     }
 
     // Keep the rows-per-stream estimate current. The store claims by stream while the budget is in
@@ -1435,8 +1439,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   [LoggerMessage(EventId = 15, Level = LogLevel.Information,
     Message = "ClaimWorker took unowned work from other residues after its own came back empty: "
-            + "{Rows} inbox rows across {Streams} streams (#725)")]
-  static partial void LogStoleWork(ILogger logger, int rows, int streams);
+            + "{Rows} inbox rows (#725)")]
+  static partial void LogStoleWork(ILogger logger, int rows);
 
   [LoggerMessage(EventId = 16, Level = LogLevel.Information,
     Message = "ClaimWorker narrowed the claim window from {Previous} to {Current} streams: the claim itself "
@@ -1516,8 +1520,10 @@ public sealed class ClaimWorkerOptions {
 
   /// <summary>
   /// When <c>true</c> (default), the claim loop runs a safety-net poll on the
-  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 30 s) even
-  /// when LISTEN/NOTIFY is healthy, to catch any work the listener might have missed.
+  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 5 s, doubling per empty claim up to
+  /// <see cref="PollingMaxIntervalMilliseconds"/>) even when LISTEN/NOTIFY is healthy, to catch any work the listener
+  /// might have missed. With the signal bus wired the loop also waits at most
+  /// <see cref="PollingMaxIntervalMilliseconds"/> for a wake between claims, whatever this says.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -1586,11 +1592,11 @@ public sealed class ClaimWorkerOptions {
   /// 5 s, but workers don't poll claim_work every second on a steady-state DB.
   /// </para>
   /// <para>
-  /// Root cause of the cold-start latency: <c>notify_instance_owners</c> joins
-  /// <c>wh_active_streams</c> on the stream_id and emits <b>zero</b> per-instance
-  /// NOTIFYs for streams not yet claimed. The proper architectural fix is a broadcast
-  /// NOTIFY on first-touch (before per-instance fan-out); until that lands, this
-  /// option's value is the trade-off between cold-start latency and steady-state cost.
+  /// The cold-start latency it was tuned against came from doorbells that reached no instance for a stream nobody
+  /// had claimed yet. That is no longer so: a store rings the instance that will claim a new stream (the partition's
+  /// owner with ownership by map, the rank-deterministic owner otherwise), and the work-available pull sources ask
+  /// whether there is work the instance could take now. This value is the steady-state cost of the safety-net poll
+  /// against how late it catches a doorbell that was lost.
   /// </para>
   /// <para>
   /// Falls back to the tight <see cref="PollingIntervalMilliseconds"/> automatically the
