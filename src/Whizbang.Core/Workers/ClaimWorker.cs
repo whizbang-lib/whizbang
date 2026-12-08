@@ -590,6 +590,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           } else {
             _consecutiveEmptyPolls = 0;
             _releasedThisStreak = false;
+            _inboxConsumersIdleSince = null;
+            _perspectiveConsumersIdleSince = null;
             Volatile.Write(ref _lastFreshWorkTicks, Environment.TickCount64);
           }
           await _distributeAsync(batch, stoppingToken);
@@ -832,8 +834,21 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// <summary>Own-residue claims that must come back without inbox work before stealing is allowed (#725).</summary>
   internal const int STEAL_AFTER_EMPTY_CLAIMS = 2;
 
-  /// <summary>Consecutive re-offers of the same work set before leased-but-unstarted rows are released (#724).</summary>
-  internal const int RELEASE_UNSTARTED_AFTER_REPEATS = 8;
+  /// <summary>
+  /// How long an instance's consumers of a kind must have been idle, while the claim kept re-offering the same work set,
+  /// before the leased-but-unstarted rows of that kind are released (#724, #2958).
+  /// </summary>
+  /// <remarks>
+  /// Measured in time, never in claims: claims are as frequent as the loop's wakes, and counted in claims the release
+  /// fired on ordinary drain latency (a stream waits its turn, or is applied, for half a second to a dozen seconds). Thirty
+  /// seconds is well past that and a tenth of the default lease.
+  /// </remarks>
+  internal static readonly TimeSpan ReleaseUnstartedAfterIdle = TimeSpan.FromSeconds(30);
+
+  // #724, #2958: since when each kind's consumers have been idle while the claim re-offered the same work set; null while
+  // they are busy, or since the last claim that made progress.
+  private long? _inboxConsumersIdleSince;
+  private long? _perspectiveConsumersIdleSince;
 
   private int _consecutiveInboxEmptyClaims;
 
@@ -883,9 +898,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   }
 
   /// <summary>
-  /// The #724 release: when this loop has re-offered the same work set for a sustained streak, the
-  /// rows it leased but never started are given back so a sibling can take them. Streams whose drain
-  /// has begun are never released. The store does the row selection; this only names the streams.
+  /// The #724 release: when this loop keeps re-offering the same work set while the consumers of a kind have been idle for
+  /// <see cref="ReleaseUnstartedAfterIdle"/>, the rows of that kind it leased but never started are given back so a sibling
+  /// can take them. Streams whose drain has begun are never released, and nothing is released with ownership by map. The
+  /// store does the row selection; this only names the streams.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -902,16 +918,31 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// perspective stream goes to the instance its partition is assigned to and nothing steals it, so a
   /// stream of a partition assigned to this instance comes back to it, with its attempt refunded.
   /// </para>
+  /// <para>
+  /// #2958: the release waits for what #724 asked for, idle consumers, measured in time. Inbox consumers are idle while no
+  /// inbox stream is draining and the inbox working set holds no row; perspective consumers while no perspective stream is
+  /// draining. A busy consumer means the held streams are queued behind its work, not stuck. With ownership by map only a
+  /// partition's owner may take its rows, which is the releaser, so a release would hand them straight back and charge
+  /// their attempts again: it never runs there.
+  /// </para>
   /// </remarks>
   private async Task _releaseUnstartedIfStuckAsync(WorkBatch batch, CancellationToken ct) {
-    var streak = _cycleReport.CurrentRepeatStreak;
-    if (streak < RELEASE_UNSTARTED_AFTER_REPEATS || _releasedThisStreak) {
+    // A map-mode claim carries the epochs of its streams' partitions.
+    if (batch.StreamEpochs.Count > 0) {
+      return;
+    }
+    var inboxIdle = _idleLongEnough(ref _inboxConsumersIdleSince,
+      busy: _inboxDrainChannel.InFlightStreams.Any() || _inboxChannel.HeldPayloadBytes > 0);
+    var perspectiveIdle = _idleLongEnough(ref _perspectiveConsumersIdleSince,
+      busy: _perspectiveDrainChannel.InFlightStreams.Any());
+    if (_releasedThisStreak || !(inboxIdle || perspectiveIdle)) {
       return;
     }
     _releasedThisStreak = true;
 
-    var inboxStreams = _notInFlight(batch.InboxStreamIds, _inboxDrainChannel.IsInFlight);
-    var perspectiveStreams = _notInFlight(batch.PerspectiveStreamIds, _perspectiveDrainChannel.IsInFlight);
+    var streak = _cycleReport.CurrentRepeatStreak;
+    List<Guid> inboxStreams = inboxIdle ? _notInFlight(batch.InboxStreamIds, _inboxDrainChannel.IsInFlight) : [];
+    List<Guid> perspectiveStreams = perspectiveIdle ? _notInFlight(batch.PerspectiveStreamIds, _perspectiveDrainChannel.IsInFlight) : [];
     if (inboxStreams.Count == 0 && perspectiveStreams.Count == 0) {
       return;
     }
@@ -965,6 +996,20 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   [LoggerMessage(EventId = 21, Level = LogLevel.Information,
     Message = "Run control: released {InboxReleased} inbox and {PerspectiveReleased} perspective rows this instance had leased and not started, so a peer takes them over")]
   private static partial void LogReleasedHeldWork(ILogger logger, int inboxReleased, int perspectiveReleased);
+
+  /// <summary>
+  /// Whether a kind's consumers have been idle for <see cref="ReleaseUnstartedAfterIdle"/>: a busy reading clears the
+  /// idle mark, an idle one starts it if it is not running, and the answer is whether it has run that long.
+  /// </summary>
+  private bool _idleLongEnough(ref long? idleSince, bool busy) {
+    if (busy) {
+      idleSince = null;
+      return false;
+    }
+    var now = _time.GetTimestamp();
+    idleSince ??= now;
+    return _time.GetElapsedTime(idleSince.Value, now) >= ReleaseUnstartedAfterIdle;
+  }
 
   // Both callers pass a drain channel's IsInFlight method group, so the predicate always exists.
   private static List<Guid> _notInFlight(List<Guid> streamIds, Func<Guid, bool> isInFlight) =>
@@ -1464,7 +1509,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   static partial void LogClaimWindowNarrowedOnLatency(ILogger logger, int previous, int current, double elapsedMs);
 
   [LoggerMessage(EventId = 17, Level = LogLevel.Warning,
-    Message = "ClaimWorker re-offered the same work set {Streak} times with no drain progress and released its "
+    Message = "ClaimWorker re-offered the same work set {Streak} times while its consumers sat idle and released its "
             + "unstarted leases: {InboxReleased} inbox rows in {InboxStreams} streams, {PerspectiveReleased} "
             + "perspective rows in {PerspectiveStreams} streams, so a sibling may take them (#724)")]
   static partial void LogReleasedUnstarted(
