@@ -98,6 +98,15 @@ public sealed class DispatchOutboxCollector {
   }
 
   /// <summary>
+  /// Starts detached work, on the flow it runs on, with no collector (#2944). A detached lifecycle stage outlives the step
+  /// that starts it and flows that step's context on purpose (its security context, its admission mark), but it is never
+  /// part of that step's unit of work: its own handling holds and releases its writes. Called first thing in the
+  /// detached task, so the step's own flow keeps its collector.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Lifecycle/DetachedStageHeldWritesTests.cs</tests>
+  internal static void ClearForDetachedWork() => _current.Value = null;
+
+  /// <summary>
   /// Diverts one fully-built outbox message into the collector, or, once it is released (#2944), into the nearest unit
   /// still open around it. Called by the dispatcher's outbox seam.
   /// </summary>

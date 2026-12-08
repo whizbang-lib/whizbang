@@ -4050,6 +4050,8 @@ public abstract partial class Dispatcher(
 
   private Task _runDetachedStagesAsync(IMessageEnvelope envelope, LifecycleStage[] stages) =>
     Task.Run(async () => {
+      // Flows the caller's security context and admission mark, but not its unit of work (#2944)
+      DispatchOutboxCollector.ClearForDetachedWork();
       try {
         // Dispatcher is a singleton: the scoped IReceptorInvoker comes from a scope of the stage's own
         await using var scope = _scopeFactory.CreateAsyncScope();
