@@ -346,6 +346,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   internal event Action<int>? SpacingNapStarted;
 
   /// <summary>
+  /// Raised as the bus-wired loop starts waiting for a wake, with the wait's timeout in milliseconds. The signal a test
+  /// reads to know how long the loop would wait without a wake, without waiting on a clock.
+  /// </summary>
+  internal event Action<int>? WakeWaitStarted;
+
+  /// <summary>
   /// Wake for NEW work (a store-level doorbell or a strategy persisting fresh rows) — as opposed
   /// to <see cref="RequestImmediatePoll"/>, which the system's own completion-feedback traffic
   /// also pulls. The distinction matters to the repeat-claim spacing: completion feedback must
@@ -662,7 +668,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           }
         }
         if (_signalBus.IsConfigured) {
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_options.PollingMaxIntervalMilliseconds), stoppingToken);
+          var wakeWaitMs = _options.PollingMaxIntervalMilliseconds;
+          WakeWaitStarted?.Invoke(wakeWaitMs);
+          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(wakeWaitMs), stoppingToken);
         } else {
           _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_computeAdaptivePollWaitMs()), stoppingToken);
         }
