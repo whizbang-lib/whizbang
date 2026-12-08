@@ -52,6 +52,29 @@ public class HeldWriteReadTests {
   }
 
   [Test]
+  public async Task ThrowIfReadMissesAHeldWrite_UnitOfWorkNamingNoReceptor_SaysAReceptorAsync() {
+    // A worker's own unit of work (the inbox's pre-fanout hook) is not a receptor's, so it names none.
+    var streamId = Guid.CreateVersion7();
+    using var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox(streamId));
+
+    var thrown = await Assert.That(() => DispatchOutboxCollector.ThrowIfReadMissesAHeldWrite(streamId, typeof(DraftView)))
+      .ThrowsExactly<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).StartsWith("A receptor read DraftView");
+  }
+
+  [Test]
+  public async Task ThrowIfReadMissesAHeldWrite_HandlingHoldsOnlyOtherStreams_ReturnsAsync() {
+    using var holding = DispatchOutboxCollector.BeginCollecting();
+    holding.Collector.Add(_outbox(Guid.CreateVersion7()));
+
+    DispatchOutboxCollector.ThrowIfReadMissesAHeldWrite(Guid.CreateVersion7(), typeof(DraftView));
+
+    await Assert.That(holding.Collector.Collected).Count().IsEqualTo(1);
+  }
+
+  [Test]
   public async Task ThrowIfReadMissesAHeldWrite_OutsideAnyHandling_ReturnsAsync() {
     DispatchOutboxCollector.ThrowIfReadMissesAHeldWrite(Guid.CreateVersion7(), typeof(DraftView));
 
