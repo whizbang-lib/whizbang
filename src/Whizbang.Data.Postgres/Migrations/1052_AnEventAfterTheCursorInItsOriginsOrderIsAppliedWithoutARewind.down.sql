@@ -395,6 +395,8 @@ COMMENT ON FUNCTION __SCHEMA__.update_perspective_cursors(JSONB, BOOLEAN) IS
 
 SELECT __SCHEMA__.drop_all_overloads('get_stream_events_with_origin_order');
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_follows_origin_marks(UUID, BIGINT, BIGINT, UUID, UUID, BIGINT, UUID, UUID, UUID, JSONB);
+-- RECLAIM: not required: the at_ columns are a few bytes per cursor row, reused as cursors are rewritten. Nothing reads
+--          them once the functions above are restored.
 ALTER TABLE __SCHEMA__.wh_perspective_cursors
   DROP COLUMN IF EXISTS at_event_id,
   DROP COLUMN IF EXISTS at_origin,
