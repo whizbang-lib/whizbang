@@ -297,6 +297,8 @@ public class ConnectionLaneRegistrationTests {
   [Arguments(ConnectionRole.Probe, "-probe")]
   [Arguments(ConnectionRole.Maintenance, "-maintenance")]
   [Arguments(ConnectionRole.Stamper, "-stamper")]
+  [Arguments(ConnectionRole.Pooled, "-probe")]
+  [Arguments(ConnectionRole.ReadOnly, "-probe")]
   public async Task EachLane_HasItsApplicationNameAsync(ConnectionRole role, string suffix) {
     var instance = Guid.Parse("0193d4a4-0000-7000-8000-000000000001");
 
@@ -329,6 +331,8 @@ public class ConnectionLaneRegistrationTests {
   [Arguments(ConnectionRole.Probe, 6)]
   [Arguments(ConnectionRole.Maintenance, 7)]
   [Arguments(ConnectionRole.Stamper, 1)]
+  [Arguments(ConnectionRole.Pooled, 6)]
+  [Arguments(ConnectionRole.ReadOnly, 6)]
   public async Task EachLane_IsSizedByItsOwnOptionAsync(ConnectionRole role, int expected) {
     var lanes = new ConnectionLaneOptions { SignalSize = 4, CoordinationSize = 5, ProbeSize = 6, MaintenanceSize = 7 };
 

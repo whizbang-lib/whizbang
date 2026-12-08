@@ -19,7 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.BackendMemory;
 /// backend that cached the maintenance functions exits, kept across a light loop's cycles, and recycled at its cap.
 /// </summary>
 [Category("Shard4")]
-[NotInParallel("backend-memory")]
+[NotInParallel("backend-memory")] // waits on the slot's backend in the server's pg_stat_activity, which the memory cases also read
 public class RecyclingLaneConnectionTests : EFCoreTestBase {
   private const string SLOT = "maintenance-heavy";
 

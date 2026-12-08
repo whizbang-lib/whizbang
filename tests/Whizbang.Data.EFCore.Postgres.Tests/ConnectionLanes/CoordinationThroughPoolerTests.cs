@@ -38,7 +38,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/ConnectionLaneRegistration.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
-[NotInParallel("connection-lanes")]
+[NotInParallel("connection-lanes")] // votes for a role in the shared role table and runs a pooler beside the lane cases
 public class CoordinationThroughPoolerTests : EFCoreTestBase {
   private const string ALIAS = "coordination_alias";
   private const string ROLE = "pooler-role";

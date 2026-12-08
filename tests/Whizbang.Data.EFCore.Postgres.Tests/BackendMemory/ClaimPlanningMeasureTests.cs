@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.BackendMemory;
 /// test assembly.
 /// </remarks>
 [Category("Benchmark")]
-[NotInParallel("backend-memory-measurement")]
+[NotInParallel("backend-memory-measurement")] // a measurement: other cases' load on the server would skew it
 public class ClaimPlanningMeasureTests : EFCoreTestBase {
   private const int ROWS = 20_000;
   private const int POLLS = 200;

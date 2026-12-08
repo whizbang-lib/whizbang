@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.BackendMemory;
 /// <c>backend-memory.txt</c> beside the test assembly).
 /// </remarks>
 [Category("Benchmark")]
-[NotInParallel("backend-memory-measurement")]
+[NotInParallel("backend-memory-measurement")] // a measurement: other cases' load on the server would skew it
 public class BackendMemoryMeasureTests : EFCoreTestBase {
   private const int HOT_ITERATIONS = 20;
   private readonly StringBuilder _report = new();

@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 /// <code-under-test>src/Whizbang.Data.Postgres/MaintenanceLane.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/DbContextMaintenanceLaneBinder.cs</code-under-test>
 [Category("Shard1")]
-[NotInParallel("maintenance-lane")]
+[NotInParallel("maintenance-lane")] // judges every backend of the database by name after a lane cycle
 public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
   // The pooled path's own name: a backend carrying it after a lane cycle was opened outside the lane.
   private const string POOLED_NAME = "lane-guard-pooled";

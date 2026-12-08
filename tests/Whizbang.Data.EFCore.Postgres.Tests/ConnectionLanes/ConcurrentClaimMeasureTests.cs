@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 /// report is <c>concurrent-claim-&lt;shape&gt;.txt</c> beside the test assembly.
 /// </summary>
 [Category("Benchmark")]
-[NotInParallel("backend-memory-measurement")]
+[NotInParallel("backend-memory-measurement")] // a measurement: other cases' load on the server would skew it
 public class ConcurrentClaimMeasureTests : EFCoreTestBase {
   private const int CLAIMERS = 8;
   private const int CLAIMS_PER_CLAIMER = 1500;

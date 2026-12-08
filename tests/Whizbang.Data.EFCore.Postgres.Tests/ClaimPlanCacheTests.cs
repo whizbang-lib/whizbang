@@ -26,7 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1016_TheClaimPollKeepsThePlansOfItsProbes.sql</code-under-test>
 [Category("Shard2")]
 [Category("Integration")]
-[NotInParallel("claim-plan-cache")]
+[NotInParallel("claim-plan-cache")] // reads the server's pg_stat_statements counts, which other cases' claim polls would add to
 public class ClaimPlanCacheTests : EFCoreTestBase {
   private const int ROWS = 20_000;
   private const int WARM_POLLS = 8;

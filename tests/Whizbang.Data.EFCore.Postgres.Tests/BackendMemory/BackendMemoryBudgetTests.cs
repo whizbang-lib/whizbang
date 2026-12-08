@@ -13,7 +13,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.BackendMemory;
 /// nothing) is locked here, so the design is revisited if PostgreSQL ever changes it.
 /// </summary>
 [Category("Shard4")]
-[NotInParallel("backend-memory")]
+[NotInParallel("backend-memory")] // reads a backend's memory and cached plans, which other cases' load on the server would skew
 public class BackendMemoryBudgetTests : EFCoreTestBase {
   private const int HOT_ITERATIONS = 5;
   private const long HOT_PATH_BUDGET_BYTES = 24L * 1024 * 1024;

@@ -152,7 +152,7 @@ public class HeavyWorkAdmissionTests : EFCoreTestBase {
     var admission = _admission(new HeavyWorkOptions());
     var lease = await admission.TryAdmitAsync("table-rewrite");
     await using (var killer = await _dataSource.OpenConnectionAsync()) {
-      await using var kill = new NpgsqlCommand("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name LIKE @p", killer);
+      await using var kill = new NpgsqlCommand("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE @p", killer);
       kill.Parameters.AddWithValue("p", _prefix + "%");
       await kill.ExecuteNonQueryAsync();
     }

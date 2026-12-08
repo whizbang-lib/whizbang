@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/ConnectionLaneRegistration.cs</code-under-test>
 [Category("Shard1")]
-[NotInParallel("connection-lanes")]
+[NotInParallel("connection-lanes")] // reads lane backends by name in pg_stat_activity and holds lanes at their size
 public class ConnectionLaneIntegrationTests : EFCoreTestBase {
   private ServiceProvider _lanes(Guid instanceId) {
     var services = new ServiceCollection();
@@ -179,7 +179,7 @@ public class ConnectionLaneIntegrationTests : EFCoreTestBase {
     await using var admin = new NpgsqlConnection(ConnectionString);
     await admin.OpenAsync(cancellationToken);
     await using var cmd = new NpgsqlCommand(
-      "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = @name", admin);
+      "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND application_name = @name", admin);
     cmd.Parameters.AddWithValue("name", applicationName);
     await cmd.ExecuteScalarAsync(cancellationToken);
   }
