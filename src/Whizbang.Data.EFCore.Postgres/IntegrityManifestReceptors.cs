@@ -1278,9 +1278,10 @@ public sealed partial class IntegrityManifestReceptor(
   /// <summary>
   /// #1792: decides which deficit buckets this comparison may add to the paced repair drain's ledger.
   /// A bucket the ledger already tracks is always admitted (its row is refreshed, the backlog does not
-  /// grow). A NEW bucket is admitted while this comparison has added fewer than
-  /// <see cref="StreamIntegrityOptions.MaxAutoRepairRequestsPerAudit"/> and the backlog is below
-  /// <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/>. Everything else is deferred: nothing is
+  /// grow). A NEW bucket is admitted while the drain has free room, the backlog below
+  /// <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/>, and (#2931) this comparison has added fewer than
+  /// <see cref="StreamIntegrityOptions.MaxRepairDrainAdmissionsPerComparison"/>; a fixed 25 kept an idle drain idle.
+  /// Everything else is deferred: nothing is
   /// written for it, it stays divergent, and a later audit re-detects it. Non-deficit divergences are
   /// never repaired, so they pass through untouched. Without a backlog reading (an engine that cannot
   /// probe, or a failed probe) the per-comparison cap alone applies, and every key counts as new.
@@ -1308,7 +1309,8 @@ public sealed partial class IntegrityManifestReceptor(
       probe = null;   // an answer that does not line up with the keys cannot be trusted per key.
     }
     var headroom = probe is null ? long.MaxValue : Math.Max(0L, backlogCap - probe.Backlog);
-    var perComparison = Math.Max(0, options.MaxAutoRepairRequestsPerAudit);
+    // #2931: admission follows the drain's free room; the ceiling only bounds one comparison's share of it.
+    var perComparison = Math.Max(0, options.MaxRepairDrainAdmissionsPerComparison);
 
     var (admitted, byCap, byBacklog) = _partitionForDrain(divergent, probe?.Tracked, headroom, perComparison);
     // Deferring the repair does not make the divergence any less detected.
@@ -2466,10 +2468,10 @@ public sealed partial class IntegrityManifestReceptor(
 
   [LoggerMessage(EventId = 67, Level = LogLevel.Warning,
     Message = "AUDIT Deferred {Deferred} new deficit bucket(s) from '{OriginServiceName}' instead of adding them to the " +
-              "paced repair drain: {ByCap} past the per-audit cap of {PerAuditCap}, {ByBacklog} past the backlog bound; " +
+              "paced repair drain: {ByCap} past the per-comparison admission ceiling of {AdmissionCeiling}, {ByBacklog} past the backlog bound; " +
               "drain backlog {Backlog}. They stay divergent and a later audit re-detects them once the drain has made room.")]
   static partial void LogRepairAdmissionDeferred(ILogger logger, int deferred, string originServiceName, int byCap,
-    int perAuditCap, int byBacklog, string backlog);
+    int admissionCeiling, int byBacklog, string backlog);
 
   [LoggerMessage(EventId = 66, Level = LogLevel.Warning,
     Message = "AUDIT bulk backfill requested: {EventType} (tenant {TenantScope}) — {Deficit} event(s) missing " +
