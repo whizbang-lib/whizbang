@@ -965,10 +965,10 @@ public abstract partial class Dispatcher(
   // still resolved per write, and a registration that resolves to nothing is handled there.
   private readonly bool _outboxRegistered =
     serviceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IWorkCoordinatorStrategy)) ?? true;
-  // The watch a local handler's hold of its writes is measured on (#2782).
-  private readonly HeldWritesWatch _heldWritesWatch =
-    new(serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System, HeldWritesWatch.DefaultThreshold,
-      serviceProvider.GetService<DispatcherMetrics>(), serviceProvider);
+  // The watch a local handler's hold of its writes is measured on (#2782), made the first time a handler holds its writes.
+  private HeldWritesWatch? _heldWritesWatchInstance;
+  private HeldWritesWatch _heldWritesWatch => _heldWritesWatchInstance ??=
+    new(_timeProvider, _whizbangOptions.Guardrails.HeldWritesWarningThreshold, _dispatcherMetrics, _internalServiceProvider);
   // The namespace-derived traits of each message type (owned, system command), computed once per type.
   private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, MessageTraits> _namespaceTraits = new();
 

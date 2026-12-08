@@ -24,9 +24,6 @@ internal sealed partial class HeldWritesWatch {
   /// <summary>The log category the warning is written under.</summary>
   internal const string LOG_CATEGORY = "Whizbang.Core.Messaging.HeldWrites";
 
-  /// <summary>How long a handling may hold its writes before the warning, unless configured otherwise.</summary>
-  internal static TimeSpan DefaultThreshold => TimeSpan.FromSeconds(5);
-
   /// <summary>What the warning and the metrics call a handling whose receptor was not named.</summary>
   internal const string UNNAMED_RECEPTOR = "an unnamed receptor";
 

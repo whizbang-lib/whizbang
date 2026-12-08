@@ -140,6 +140,7 @@ Whizbang:EventStore:Metadata:WriteForm=Linked
 Whizbang:EventStore:RetiredTypes:BatchStreams=500
 Whizbang:EventStore:RetiredTypes:MaxBatchesPerCycle=10
 Whizbang:Guardrails:EnableChaosHooks=false
+Whizbang:Guardrails:HeldWritesWarningThreshold=00:00:05
 Whizbang:Guardrails:OnDoubleFire=Warn
 Whizbang:Guardrails:PersistInvocations=Envelope
 Whizbang:Guardrails:ReceptorInvocationTracking=TrackAndEnforce

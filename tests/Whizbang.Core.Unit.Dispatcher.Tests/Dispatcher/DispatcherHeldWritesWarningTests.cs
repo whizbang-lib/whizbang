@@ -49,12 +49,13 @@ public class DispatcherHeldWritesWarningTests {
   }
 
   [Test]
-  public async Task LocalInvokeAsync_HandlerHoldsItsSendUnderTheThreshold_DoesNotWarnAsync() {
+  public async Task LocalInvokeAsync_HandlerHoldsItsSendsUnderTheThreshold_DoesNotWarnAsync() {
     var time = new FakeTimeProvider();
     var logs = new List<(LogLevel Level, string Message)>();
     var dispatcher = _dispatcher(time, logs, new RecordingStrategy(), works: TimeSpan.FromSeconds(1), receptorName: "SeatReceptor");
 
     await dispatcher.LocalInvokeAsync(new ReserveSeat("A1"));
+    await dispatcher.LocalInvokeAsync(new ReserveSeat("A2"));
 
     await Assert.That(logs.Where(l => l.Level == LogLevel.Warning)).IsEmpty();
   }

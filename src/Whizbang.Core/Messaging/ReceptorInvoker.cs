@@ -57,6 +57,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private IWorkCoordinatorStrategy? _outboxStrategyInstance;
   private bool _outboxStrategyResolved;
   private HeldWritesWatch? _heldWritesWatch;
+  private readonly TimeSpan _heldWritesWarningThreshold;
   private readonly Locks.NamedLocks? _namedLocks;
   private readonly IPerspectiveSyncAwaiter? _syncAwaiter;
   private readonly HashSet<string> _ownedDomains;
@@ -150,6 +151,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     var guardrails = whizbangOptions?.Guardrails ?? new Configuration.WhizbangGuardrailsOptions();
     _invocationTracking = guardrails.ReceptorInvocationTracking;
     _onDoubleFire = guardrails.OnDoubleFire;
+    _heldWritesWarningThreshold = guardrails.HeldWritesWarningThreshold;
 
     // Optional test-only observer. Null in production when nothing is registered.
     _firingObserver = scopedProvider.GetService<IReceptorFiringObserver>();
@@ -1072,7 +1074,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// <summary>The watch this invoker's holds are measured on (#2782), made the first time a body holds its writes.</summary>
   private HeldWritesWatch _heldWrites() =>
     _heldWritesWatch ??= new HeldWritesWatch(
-      _scopedProvider.GetService<TimeProvider>() ?? TimeProvider.System, HeldWritesWatch.DefaultThreshold,
+      _scopedProvider.GetService<TimeProvider>() ?? TimeProvider.System, _heldWritesWarningThreshold,
       _scopedProvider.GetService<Observability.DispatcherMetrics>(), _scopedProvider);
 
   /// <summary>The outbox strategy of this invoker's scope, resolved once; null in a host without an outbox.</summary>

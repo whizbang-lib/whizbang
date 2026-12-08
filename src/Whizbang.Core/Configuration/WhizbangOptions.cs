@@ -117,6 +117,19 @@ public class WhizbangGuardrailsOptions {
   /// that would otherwise require real crashes or external timing manipulation to exercise.
   /// </summary>
   public bool EnableChaosHooks { get; set; }
+
+  /// <summary>
+  /// How long a receptor handling may hold its outbox writes before a warning is logged when it releases them (#2782). A
+  /// handling's writes are written only when its receptor returns, so a receptor doing long work holds everything it
+  /// sent for the whole run; past this threshold the release logs a warning naming the receptor, the handled message,
+  /// the hold and the number of writes, and counts it on <c>whizbang.dispatcher.held_writes.long_holds</c>. Zero or less
+  /// turns the warning off; the hold is still recorded on <c>whizbang.dispatcher.held_writes.duration</c>.
+  /// Default: 5 seconds
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#long-work-holds-its-writes</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Configuration/ProcessWideOptionsBindingTests.cs:HeldWritesWarningThreshold_Unconfigured_IsFiveSeconds_AndTheKeyMovesItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs:InvokeAsync_ThresholdConfigured_WarnsPastItAsync</tests>
+  public TimeSpan HeldWritesWarningThreshold { get; set; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>
