@@ -690,12 +690,20 @@ public static class PostgresDriverExtensions {
         // instead of on the pooled connections the hot path uses; the binder puts this context on the slot. Each slot's
         // data source is configured as the service's own (JSON, dynamic JSON, vector). With no credential-bearing
         // maintenance string the lane is absent and the work stays on the pooled path.
+        // #2939: every registered context gets a binder, each bound to the lane of its own database; a context on a
+        // database no maintenance string reaches stays on the pooled path. One lane per database, all the holder's.
         selector.Services.TryAddScoped<Whizbang.Core.Workers.MaintenanceLaneConnection>();
+        selector.Services.TryAddSingleton(sp => DbContextMaintenanceLanes.Build(sp, ConfigureMaintenanceLaneSlot));
         selector.Services.TryAddSingleton<Whizbang.Core.Workers.IMaintenanceLane>(sp =>
-          (Whizbang.Core.Workers.IMaintenanceLane?)Whizbang.Data.Postgres.Notifications.ConnectionLaneRegistration.BuildMaintenanceLane(sp, ConfigureMaintenanceLaneSlot)
-            ?? Whizbang.Data.Postgres.UnavailableMaintenanceLane.Instance);
-        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Workers.IMaintenanceLaneBinder>(
-          new DbContextMaintenanceLaneBinder(dbContextType)));
+          sp.GetRequiredService<DbContextMaintenanceLanes>().Registered);
+        if (!selector.Services.Any(d => d.ImplementationInstance is MaintenanceLaneContext registered && registered.DbContextType == dbContextType)) {
+          selector.Services.AddSingleton(new MaintenanceLaneContext(dbContextType, connectionStringName,
+            selector.ConnectionStringName is null
+              ? Whizbang.Core.Naming.WhizbangNamingConvention.LegacyConnectionStringName(TypeNameFormatter.SimpleName(selector.DbContextType))
+              : null));
+          selector.Services.AddSingleton<Whizbang.Core.Workers.IMaintenanceLaneBinder>(sp =>
+            new DbContextMaintenanceLaneBinder(dbContextType, sp.GetRequiredService<DbContextMaintenanceLanes>()));
+        }
 
         // TURNKEY: Register Postgres LISTEN/NOTIFY listener. Binds WhizbangNotificationOptions
         // from "Whizbang:Database" so users only need to set ConnectionStringKey +

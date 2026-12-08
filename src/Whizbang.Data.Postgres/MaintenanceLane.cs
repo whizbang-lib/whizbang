@@ -77,6 +77,9 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
   /// <summary>The number of slots.</summary>
   public int Size { get; }
 
+  /// <summary>The connection string the slots open with, before each slot names itself; null for a lane built in a test.</summary>
+  internal string? ConnectionString { get; private init; }
+
   /// <inheritdoc />
   public bool IsAvailable => true;
 
@@ -101,7 +104,7 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
     var policy = new LaneConnectionRecyclePolicy(options.RecycleSettings);
     return new MaintenanceLane(options.MaintenanceSize,
       slot => new RecyclingLaneConnection(laneString, slot.ToString(CultureInfo.InvariantCulture), policy, timeProvider, configure),
-      logger, timeProvider);
+      logger, timeProvider) { ConnectionString = laneString };
   }
 
   /// <inheritdoc />

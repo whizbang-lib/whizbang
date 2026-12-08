@@ -315,6 +315,134 @@ public class MaintenanceLaneScopeTests {
     await Assert.That(MaintenanceLaneConnection.Current).IsNull();
   }
 
+  // ===== #2939: a host whose contexts reach more than one database =====
+
+  /// <summary>
+  /// #2939: a binder whose data access is on another database is bound to a slot of that database's lane, borrowed for
+  /// the same cycle and the same kind of slot, never to the host lane's connection; the host lane's connection stays the
+  /// ambient one. Disposing the scope ends and returns both slots; a child binds to both without borrowing again.
+  /// </summary>
+  [Test]
+  [Arguments(MaintenanceLaneSlot.Heavy, true)]
+  [Arguments(MaintenanceLaneSlot.Light, false)]
+  public async Task ABinderOnAnotherDatabase_IsBoundToItsOwnLanesSlot_BorrowedForTheSameCycleAsync(MaintenanceLaneSlot slot, bool heavy) {
+    var lane = new FakeLane();
+    var other = new FakeLane();
+    var host = new RecordingBinder();
+    var elsewhere = new RecordingBinder { Lane = _ => other };
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    var services = _services(lane, holder, host);
+    services.AddSingleton<IMaintenanceLaneBinder>(elsewhere);
+    await using var provider = services.BuildServiceProvider();
+    var factory = provider.GetRequiredService<IServiceScopeFactory>();
+
+    await using (var scope = await MaintenanceLaneScope.CreateAsync(factory, slot, CancellationToken.None)) {
+      await Assert.That(lane.Acquired).IsEquivalentTo([slot]);
+      await Assert.That(other.Acquired).IsEquivalentTo([slot]).Because("the other database's lane lends the same kind of slot");
+      await Assert.That(host.Bound.Single().Connection).IsSameReferenceAs(lane.Leases.Single().Connection);
+      await Assert.That(elsewhere.Bound.Single().Connection).IsSameReferenceAs(other.Leases.Single().Connection)
+        .Because("a context is never bound to a lane on another database");
+      await Assert.That(MaintenanceLaneConnection.Current).IsSameReferenceAs(lane.Leases.Single().Connection);
+      await Assert.That(scope.ServiceProvider.GetRequiredService<MaintenanceLaneConnection>().Connection)
+        .IsSameReferenceAs(lane.Leases.Single().Connection);
+      await using (var child = scope.CreateChild(factory)) {
+        await Assert.That(elsewhere.Bound[1].Connection).IsSameReferenceAs(other.Leases.Single().Connection);
+        await Assert.That(host.Bound[1].Connection).IsSameReferenceAs(lane.Leases.Single().Connection);
+      }
+      await Assert.That(other.Acquired).Count().IsEqualTo(1).Because("a child borrows nothing");
+    }
+
+    await Assert.That(lane.Leases.Single().EndedCycles).IsEquivalentTo([heavy]);
+    await Assert.That(other.Leases.Single().EndedCycles).IsEquivalentTo([heavy])
+      .Because("the other database's slot recycles after heavy work too");
+    await Assert.That(lane.Leases.Single().DisposeCount).IsEqualTo(1);
+    await Assert.That(other.Leases.Single().DisposeCount).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task TwoBindersOnTheSameOtherDatabase_ShareOneSlotAsync() {
+    var lane = new FakeLane();
+    var other = new FakeLane();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    var first = new RecordingBinder { Lane = _ => other };
+    var second = new RecordingBinder { Lane = _ => other };
+    var services = _services(lane, holder, first);
+    services.AddSingleton<IMaintenanceLaneBinder>(second);
+    await using var provider = services.BuildServiceProvider();
+
+    await using (var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None)) {
+      await Assert.That(other.Acquired).Count().IsEqualTo(1);
+      await Assert.That(second.Bound.Single().Connection).IsSameReferenceAs(first.Bound.Single().Connection);
+    }
+  }
+
+  [Test]
+  public async Task ABinderWhoseDatabaseHasNoLane_StaysOnThePooledPathAsync() {
+    var lane = new FakeLane();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    var unbound = new RecordingBinder { Lane = _ => null };
+    var host = new RecordingBinder();
+    var services = _services(lane, holder, unbound);
+    services.AddSingleton<IMaintenanceLaneBinder>(host);
+    await using var provider = services.BuildServiceProvider();
+    var factory = provider.GetRequiredService<IServiceScopeFactory>();
+
+    await using var scope = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Heavy, CancellationToken.None);
+    await using var child = scope.CreateChild(factory);
+
+    await Assert.That(scope.OnLane).IsTrue();
+    await Assert.That(unbound.Bound).IsEmpty().Because("a context whose database has no lane is left on the pooled path");
+    await Assert.That(host.Bound).Count().IsEqualTo(2);
+    await Assert.That(lane.Acquired).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task AnotherDatabasesSlotThatFailsToOpen_ReturnsEverySlot_AndDisposesTheScopeAsync() {
+    var lane = new FakeLane();
+    var other = new FakeLane { OpenThrows = true };
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder, new RecordingBinder { Lane = _ => other }).BuildServiceProvider();
+    var factory = new CountingScopeFactory(provider);
+
+    await Assert.That(async () => await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Heavy, CancellationToken.None))
+      .Throws<NpgsqlException>();
+
+    await Assert.That(lane.Leases.Single().DisposeCount).IsEqualTo(1);
+    await Assert.That(other.Leases.Single().DisposeCount).IsEqualTo(1);
+    await Assert.That(factory.DisposedScopes).IsEqualTo(1);
+    await Assert.That(MaintenanceLaneConnection.Current).IsNull();
+  }
+
+  [Test]
+  public async Task ACycleEndedByTheWorker_EndsEveryDatabasesSlotOnceAsync() {
+    var lane = new FakeLane { RecycleAnswer = true };
+    var other = new FakeLane();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder, new RecordingBinder { Lane = _ => other }).BuildServiceProvider();
+
+    await using (var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None)) {
+      await Assert.That(await scope.EndCycleAsync(heavyCycleEnded: false)).IsTrue()
+        .Because("the answer is the host lane's slot's");
+    }
+
+    await Assert.That(lane.Leases.Single().EndedCycles).IsEquivalentTo([false]);
+    await Assert.That(other.Leases.Single().EndedCycles).IsEquivalentTo([false]);
+  }
+
+  [Test]
+  public async Task ABinderThatSaysNothing_IsOnTheHostLaneAsync() {
+    IMaintenanceLaneBinder binder = new DefaultBinder();
+    var lane = new FakeLane();
+
+    await Assert.That(binder.LaneOf(lane)).IsSameReferenceAs(lane);
+  }
+
+  private sealed class DefaultBinder : IMaintenanceLaneBinder {
+    public void Bind(IServiceProvider scopeServices, DbConnection connection) {
+      // Never bound in this test.
+    }
+  }
+
   private static async Task<DbConnection?> _ambientInACalleeAsync() {
     await Task.Yield();
     return MaintenanceLaneConnection.Current;
@@ -374,6 +502,9 @@ public class MaintenanceLaneScopeTests {
     public List<(IServiceProvider Services, DbConnection Connection)> Bound { get; } = [];
     public bool Throw { get; init; }
     public bool ThrowNext { get; set; }
+    public Func<IMaintenanceLane, IMaintenanceLane?>? Lane { get; init; }
+
+    public IMaintenanceLane? LaneOf(IMaintenanceLane hostLane) => Lane is null ? hostLane : Lane(hostLane);
 
     public void Bind(IServiceProvider scopeServices, DbConnection connection) {
       if (Throw || ThrowNext) {

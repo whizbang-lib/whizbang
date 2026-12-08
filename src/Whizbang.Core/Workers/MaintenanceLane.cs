@@ -84,6 +84,19 @@ public interface IMaintenanceLaneBinder {
   /// <param name="scopeServices">The scope's provider.</param>
   /// <param name="connection">The slot's open connection, owned by the slot.</param>
   void Bind(IServiceProvider scopeServices, DbConnection connection);
+
+  /// <summary>
+  /// The lane this binder's data access runs on (#2939), given the lane the host registered: that lane by default; in a
+  /// host whose contexts reach more than one database, the lane of this binder's own database, so a context is never
+  /// bound to a connection on another database; or <see langword="null"/> when its database has no lane, so its data
+  /// access stays on the pooled path. The host lane's <see cref="IMaintenanceLane.ReleaseOnRoleLoss"/> lets go of every
+  /// lane a binder names here.
+  /// </summary>
+  /// <param name="hostLane">The registered <see cref="IMaintenanceLane"/>.</param>
+  /// <returns>The lane to bind on, or <see langword="null"/> for none.</returns>
+  /// <docs>operations/configuration/configuration-reference#the-maintenance-lane</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs:ABinderOnAnotherDatabase_IsBoundToItsOwnLanesSlot_BorrowedForTheSameCycleAsync</tests>
+  IMaintenanceLane? LaneOf(IMaintenanceLane hostLane) => hostLane;
 }
 
 /// <summary>
@@ -178,16 +191,17 @@ public sealed class MaintenanceLaneConnection {
 public sealed class MaintenanceLaneScope : IAsyncDisposable {
   private readonly AsyncServiceScope _scope;
   private readonly IMaintenanceLaneLease? _lease;
-  private readonly DbConnection? _connection;
+  // #2939: each lane's open connection in this cycle, the host lane's first, and the slots borrowed from the others.
+  private readonly LaneConnections? _lanes;
   // The scope's link in the flow that created it; a child shares its parent's flow and has none of its own.
   private MaintenanceLaneConnection.Ambient? _ambient;
   private bool _cycleEnded;
 
-  private MaintenanceLaneScope(AsyncServiceScope scope, MaintenanceLaneSlot slot, IMaintenanceLaneLease? lease, DbConnection? connection) {
+  private MaintenanceLaneScope(AsyncServiceScope scope, MaintenanceLaneSlot slot, IMaintenanceLaneLease? lease, LaneConnections? lanes) {
     _scope = scope;
     Slot = slot;
     _lease = lease;
-    _connection = connection;
+    _lanes = lanes;
   }
 
   /// <summary>The scope's provider.</summary>
@@ -197,7 +211,7 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   public MaintenanceLaneSlot Slot { get; }
 
   /// <summary>Whether the scope runs on a lane slot.</summary>
-  public bool OnLane => _connection is not null;
+  public bool OnLane => _lanes is not null;
 
   /// <summary>
   /// Opens a cycle's scope: on the lane when a lane is registered and this instance has the maintainer's turn
@@ -222,21 +236,25 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
       IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, MaintenanceLaneConnection.Ambient ambient, CancellationToken cancellationToken) {
     var scope = scopeFactory.CreateAsyncScope();
     IMaintenanceLaneLease? lease = null;
+    LaneConnections? lanes = null;
     try {
       var services = scope.ServiceProvider;
       // The lane is the holder's alone: an instance without the turn runs (and skips) on the pooled path, and the
       // question itself tells a registered lane to let its connections go.
       if (services.GetService<IMaintenanceLane>() is not { IsAvailable: true } lane || !MaintainerDuty.IsThisInstancesTurn(services)) {
-        return new MaintenanceLaneScope(scope, slot, lease: null, connection: null) { _ambient = ambient };
+        return new MaintenanceLaneScope(scope, slot, lease: null, lanes: null) { _ambient = ambient };
       }
       lease = await lane.AcquireAsync(slot, cancellationToken).ConfigureAwait(false);
-      var connection = await lease.OpenAsync(cancellationToken).ConfigureAwait(false);
-      _bind(services, connection);
-      ambient.Bind(connection);
-      return new MaintenanceLaneScope(scope, slot, lease, connection) { _ambient = ambient };
+      lanes = new LaneConnections(lane, await lease.OpenAsync(cancellationToken).ConfigureAwait(false));
+      await lanes.BindAsync(services, slot, cancellationToken).ConfigureAwait(false);
+      ambient.Bind(lanes.HostConnection);
+      return new MaintenanceLaneScope(scope, slot, lease, lanes) { _ambient = ambient };
     } catch {
       ambient.Leave();
-      // A slot borrowed before the failure goes back; the scope goes either way.
+      // Every slot borrowed before the failure goes back, another database's first; the scope goes either way.
+      if (lanes is not null) {
+        await lanes.ReturnOthersAsync().ConfigureAwait(false);
+      }
       if (lease is not null) {
         await lease.DisposeAsync().ConfigureAwait(false);
       }
@@ -255,16 +273,17 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   public MaintenanceLaneScope CreateChild(IServiceScopeFactory scopeFactory) {
     ArgumentNullException.ThrowIfNull(scopeFactory);
     var scope = scopeFactory.CreateAsyncScope();
-    if (_connection is null) {
-      return new MaintenanceLaneScope(scope, Slot, lease: null, connection: null);
+    if (_lanes is null) {
+      return new MaintenanceLaneScope(scope, Slot, lease: null, lanes: null);
     }
     try {
-      _bind(scope.ServiceProvider, _connection);
+      _lanes.BindChild(scope.ServiceProvider);
     } catch {
       scope.Dispose();
       throw;
     }
-    return new MaintenanceLaneScope(scope, Slot, lease: null, connection: _connection);
+    // The child shares the parent's connections and returns nothing: the parent's cycle owns the slots.
+    return new MaintenanceLaneScope(scope, Slot, lease: null, lanes: _lanes);
   }
 
   /// <summary>Ends the slot's cycle now; a later dispose does not end it again. A plain or child scope has nothing to end.</summary>
@@ -275,6 +294,7 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
       return false;
     }
     _cycleEnded = true;
+    await _lanes!.EndOthersAsync(heavyCycleEnded).ConfigureAwait(false);
     return await _lease.EndCycleAsync(heavyCycleEnded).ConfigureAwait(false);
   }
 
@@ -297,14 +317,67 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
     try {
       await EndCycleAsync(heavyCycleEnded: Slot == MaintenanceLaneSlot.Heavy).ConfigureAwait(false);
     } finally {
-      await _lease.DisposeAsync().ConfigureAwait(false);
+      try {
+        await _lanes!.ReturnOthersAsync().ConfigureAwait(false);
+      } finally {
+        await _lease.DisposeAsync().ConfigureAwait(false);
+      }
     }
   }
 
-  private static void _bind(IServiceProvider services, DbConnection connection) {
-    services.GetService<MaintenanceLaneConnection>()?.Bind(connection);
-    foreach (var binder in services.GetServices<IMaintenanceLaneBinder>()) {
-      binder.Bind(services, connection);
+  /// <summary>
+  /// One cycle's connections, by lane (#2939): the host lane's, then one slot of each other lane a binder names, borrowed
+  /// for the same cycle and the same kind of slot, in the binders' order, so two cycles never wait on each other's slots
+  /// in opposite orders.
+  /// </summary>
+  /// <param name="hostLane">The registered lane.</param>
+  /// <param name="hostConnection">Its slot's open connection.</param>
+  private sealed class LaneConnections(IMaintenanceLane hostLane, DbConnection hostConnection) {
+    private readonly Dictionary<IMaintenanceLane, DbConnection> _connections =
+      new(ReferenceEqualityComparer.Instance) { [hostLane] = hostConnection };
+    private readonly List<IMaintenanceLaneLease> _others = [];
+
+    public DbConnection HostConnection { get; } = hostConnection;
+
+    // Binds every binder to its lane's connection, borrowing a slot of each other lane the first time one is named.
+    public async ValueTask BindAsync(IServiceProvider services, MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
+      services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection);
+      foreach (var binder in services.GetServices<IMaintenanceLaneBinder>()) {
+        if (binder.LaneOf(hostLane) is not { } lane) {
+          continue;
+        }
+        if (!_connections.TryGetValue(lane, out var connection)) {
+          var lease = await lane.AcquireAsync(slot, cancellationToken).ConfigureAwait(false);
+          _others.Add(lease);
+          connection = await lease.OpenAsync(cancellationToken).ConfigureAwait(false);
+          _connections[lane] = connection;
+        }
+        binder.Bind(services, connection);
+      }
+    }
+
+    // Every lane a binder names is open already: the parent bound the same binders.
+    public void BindChild(IServiceProvider services) {
+      services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection);
+      foreach (var binder in services.GetServices<IMaintenanceLaneBinder>()) {
+        if (binder.LaneOf(hostLane) is { } lane) {
+          binder.Bind(services, _connections[lane]);
+        }
+      }
+    }
+
+    public async ValueTask EndOthersAsync(bool heavyCycleEnded) {
+      foreach (var lease in _others) {
+        _ = await lease.EndCycleAsync(heavyCycleEnded).ConfigureAwait(false);
+      }
+    }
+
+    // Returns the other lanes' slots, once.
+    public async ValueTask ReturnOthersAsync() {
+      foreach (var lease in _others) {
+        await lease.DisposeAsync().ConfigureAwait(false);
+      }
+      _others.Clear();
     }
   }
 }

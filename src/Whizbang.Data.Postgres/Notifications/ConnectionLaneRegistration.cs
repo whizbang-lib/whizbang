@@ -166,7 +166,6 @@ internal static class ConnectionLaneRegistration {
   internal static MaintenanceLane? BuildMaintenanceLane(IServiceProvider sp, Action<NpgsqlDataSourceBuilder>? configure) {
     var configuration = sp.GetService<IConfiguration>() ?? new ConfigurationBuilder().Build();
     var options = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
-    var lanes = sp.GetRequiredService<IOptions<ConnectionLaneOptions>>().Value;
     var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
 
     var explicitString = sp.GetService<ExplicitNotificationConnectionString>()?.Value;
@@ -180,9 +179,26 @@ internal static class ConnectionLaneRegistration {
       MaintenanceLaneLog.NoCredentialBearingString(logger);
       return null;
     }
+    return CreateMaintenanceLane(sp, connectionString, resolution.ConnectionName, configure);
+  }
 
+  /// <summary>
+  /// Builds a maintenance lane on one credential-bearing connection string (#2910, #2939): the connection's own command
+  /// timeout and TCP keepalive applied, each slot named <c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>. Opens nothing.
+  /// </summary>
+  /// <param name="sp">The service provider.</param>
+  /// <param name="connectionString">The credential-bearing connection string.</param>
+  /// <param name="connectionName">The <c>ConnectionStrings</c> entry it came from, whose timeout key applies, or null.</param>
+  /// <param name="configure">Configures each slot's data source as the service's own is, or null.</param>
+  /// <returns>The lane.</returns>
+  internal static MaintenanceLane CreateMaintenanceLane(
+      IServiceProvider sp, string connectionString, string? connectionName, Action<NpgsqlDataSourceBuilder>? configure) {
+    var configuration = sp.GetService<IConfiguration>() ?? new ConfigurationBuilder().Build();
+    var options = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
+    var lanes = sp.GetRequiredService<IOptions<ConnectionLaneOptions>>().Value;
+    var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Data.Postgres.MaintenanceLane") ?? NullLogger.Instance;
     var builder = new NpgsqlConnectionStringBuilder(connectionString);
-    if (resolution.ConnectionName is { } timeoutConnection) {
+    if (connectionName is { } timeoutConnection) {
       PostgresCommandTimeouts.Apply(configuration, timeoutConnection, builder);
     }
     PostgresNotificationsServiceCollectionExtensions.ApplyTcpKeepAlive(builder, options);

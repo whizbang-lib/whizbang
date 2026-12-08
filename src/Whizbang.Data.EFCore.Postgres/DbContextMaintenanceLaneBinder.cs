@@ -19,9 +19,14 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// the next step, and the slot decides when it closes.
 /// </remarks>
 /// <param name="dbContextType">The context the driver was registered for.</param>
+/// <param name="lanes">The host's lanes, which say which one this context's database has (#2939).</param>
 /// <docs>operations/configuration/configuration-reference#the-maintenance-lane</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/MaintenanceLaneIntegrationTests.cs</tests>
-internal sealed class DbContextMaintenanceLaneBinder(Type dbContextType) : IMaintenanceLaneBinder {
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/MultiDatabaseMaintenanceLaneTests.cs</tests>
+internal sealed class DbContextMaintenanceLaneBinder(Type dbContextType, DbContextMaintenanceLanes lanes) : IMaintenanceLaneBinder {
+  /// <inheritdoc />
+  public IMaintenanceLane? LaneOf(IMaintenanceLane hostLane) => lanes.LaneOf(dbContextType, hostLane);
+
   /// <inheritdoc />
   public void Bind(IServiceProvider scopeServices, DbConnection connection) {
     ArgumentNullException.ThrowIfNull(scopeServices);
