@@ -378,6 +378,22 @@ public interface IWorkCoordinator {
     => Task.CompletedTask;
 
   /// <summary>
+  /// The safety sweep (#2958): releases every lease that ran out more than <paramref name="grace"/> ago on a partition its
+  /// holder does not own, which a release (the reap, a deregistration, a handover) missed, and records that it ran, so a
+  /// claim may leave other holders' lapsed leases to it. The maintenance worker calls this on every tick of the
+  /// maintainer, before the sweep's idle gate, with the maintenance interval as the grace: a lapsed lease matters most
+  /// while the service is busy, which is when the gated sweep waits.
+  /// </summary>
+  /// <param name="grace">How long a lease must have been over before it is released.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>How many work rows were released. The default releases nothing and records nothing: an engine without
+  /// leases has none to recover, and a claim on it never relies on the sweep.</returns>
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerLapsedLeaseSweepTests.cs</tests>
+  Task<int> ReleaseLapsedLeasesAsync(TimeSpan grace, CancellationToken cancellationToken = default)
+    => Task.FromResult(0);
+
+  /// <summary>
   /// Records a heartbeat for this instance. Fired on its own cadence by the C# HeartbeatWorker can fire on its own cadence (5 s default) independent of polling.
   /// Sub-millisecond UPSERT against <c>wh_service_instances</c>. Default impl throws so existing
   /// non-Postgres backends (test fakes, in-memory) only opt in when ready.
