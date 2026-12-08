@@ -196,7 +196,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
       return;
     }
     // #2657: of the asker's candidates, the events this store holds as received from it: the proof it wrote them.
-    var receivedFromRequester = await _receivedFromRequesterAsync(coordinator, message, cancellationToken).ConfigureAwait(false);
+    var receivedFromRequester = await _receivedFromRequesterAsync(coordinator, message, eventTypes, cancellationToken).ConfigureAwait(false);
     IReadOnlyList<StreamDigest> digests;
     var recomputed = message.UseRecompute;
     long? computedThrough = null;
@@ -206,6 +206,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var shortened = false;
     var nothingSettledAbove = false;
     IReadOnlyList<Guid>? answeredStreams = null;
+    DateTimeOffset? settledBefore = null;
 
     if (message.Windowed && message.Level == ManifestLevel.Types && !message.Recheck
         && _sealTheConsumerHolds(message) is long consumerSeal) {
@@ -215,15 +216,32 @@ public sealed partial class IntegrityManifestRequestReceptor(
         .ConfigureAwait(false);
     }
 
+    // #2927: a type-level window over history this origin sealed into epochs folds whole epochs, which keep what its cuts
+    // removed, for an asker that reads an aligned answer.
+    var grid = message.Windowed && message.Level == ManifestLevel.Types && message.AlignsToEpochs
+      ? await coordinator.GetIntegrityEpochGridAsync(cancellationToken).ConfigureAwait(false)
+      : null;
+    var since = grid?.AlignStart(message.SinceSequence) ?? message.SinceSequence;
+
     if (message.Windowed) {
       // #80-B negotiated scope: answer only [SinceSequence, UntilSequence) — epoch-served, so the
       // cost is the open window, not the store. A null result means the engine cannot window —
       // the honest fallback is the legacy full answer below (correct, just unbounded) — never a
       // fabricated watermark the engine cannot stand behind.
-      var (until, capEnd) = AuditWindowCap.Clamp(message.SinceSequence, message.UntilSequence, options.MaxAuditWindowSequences);
+      // #2929: an ask for named streams' whole history is bounded by the streams it names, so the cap does not shorten it.
+      var (until, capEnd) = message.WholeStreams && message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 }
+        ? (message.UntilSequence ?? long.MaxValue, (long?)null)
+        : AuditWindowCap.Clamp(since, message.UntilSequence, options.MaxAuditWindowSequences);
       // #2813: a walk past a shortened window hints its width, so the first fold is about what one chunk holds.
-      var hintedEnd = _hintedEnd(message, until);
+      var hintedEnd = _hintedEnd(message, since, until);
       until = hintedEnd ?? until;
+      if (grid is not null) {
+        // #2927: the window ends on an epoch boundary too. A shortened end is the end the answer reports.
+        var aligned = grid.AlignEnd(since, until);
+        hintedEnd = hintedEnd is null ? null : aligned;
+        capEnd = capEnd is null ? null : aligned;
+        until = aligned;
+      }
       // #2815: a stream-level ask that names its streams is answered for those alone, in one page, when this engine can.
       var byStream = message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 } named
         ? await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(
@@ -232,13 +250,13 @@ public sealed partial class IntegrityManifestRequestReceptor(
       answeredStreams = byStream is null ? null : message.StreamIds;
       var windowed = byStream ?? (message.Level == ManifestLevel.Types
         ? await coordinator.ComputeTypeDigestsWindowedAsync(
-            null, eventTypes, message.SinceSequence, until, settle,
+            null, eventTypes, since, until, settle,
             cancellationToken).ConfigureAwait(false)
         : await coordinator.ComputeStreamDigestsWindowedAsync(
             null, eventTypes, message.SinceSequence, until,
             message.ResumeAfterStreamId, message.MaxDigests ?? options.MaxDigestsPerManifest, settle,
             cancellationToken).ConfigureAwait(false));
-      if (windowed is { Digests.Count: 0 } && windowed.ComputedThrough <= message.SinceSequence) {
+      if (windowed is { Digests.Count: 0 } && windowed.ComputedThrough <= since) {
         // #2349: nothing settled at or above the asker's start. The engine folds nothing for such a window (it reads the
         // settled head first and returns before the fold), and a type-level ask is answered with exactly that, so the
         // asker can tell an unchanged origin from a lost answer and stop asking it until something moves. A drill-down
@@ -255,7 +273,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
       }
       if (windowed is { Digests.Count: > 0 } && message.Level == ManifestLevel.Types) {
         // #2813: a window seals only from an answer that arrives whole, in one chunk; shorten it until it fits one.
-        var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, message.SinceSequence, windowed, settle,
+        var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, since, windowed, settle, grid,
           cancellationToken).ConfigureAwait(false);
         shortened = !ReferenceEquals(fitted, windowed);
         windowed = fitted;
@@ -286,16 +304,22 @@ public sealed partial class IntegrityManifestRequestReceptor(
         // (the DIM default). The recompute distinguishes them — cheap when truly empty.
         recomputed = digests.Count == 0;
       }
-      if (recomputed) {
+      if (recomputed && message.Level == ManifestLevel.Types) {
         // Types-level answers roll up AT THE STORE — materializing one row per stream to answer a
         // types-level request has memory-killed origins with large stores.
-        digests = message.Level == ManifestLevel.Types
-          ? await coordinator.ComputeTypeDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false)
-          : await coordinator.ComputeStreamDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
+        digests = await coordinator.ComputeTypeDigestsAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
+      } else if (recomputed) {
+        // #2946: the settle cutoff travels with the answer, so the asker leaves out the same unsettled events however much later
+        // it compares.
+        var settled = await coordinator.ComputeStreamDigestsSettledAsync(null, eventTypes, settle, cancellationToken).ConfigureAwait(false);
+        digests = settled.Digests;
+        settledBefore = settled.SettledBefore;
       }
       // #2008: only owned types are this origin's emissions; the rest of the local lane was received from its authors.
       digests = _ownedOnly(services, digests);
-      if (digests.Count == 0) {
+      // #2928: a type-level re-check is answered whatever it finds: an answer naming no digest of a type it was asked about
+      // is what lets the asker close a lane neither side holds anything of.
+      if (digests.Count == 0 && !(message.Recheck && message.Level == ManifestLevel.Types)) {
         // Nothing this origin emitted for those types: silence, not an empty manifest. #2665: but for the proof a re-check
         // asked for, which travels alone.
         await _publishProofAloneAsync(services, coordinator, transport, serializer, options, message, rules, receivedFromRequester,
@@ -327,6 +351,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
     // keeps chunk order.
     var destination = Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options);
     var chunks = 0;
+    // #2927: the cuts this origin made before cuts carried their digest, which its answer describes without.
+    var cutFloors = await _cutFloorsAsync(coordinator, message.Level, digests, cancellationToken).ConfigureAwait(false);
 
     // do-while: a WINDOWED quiet window (zero digests, watermark advanced) must still publish —
     // only an answer can carry the watermark, and silence would freeze the asker's seal forever
@@ -345,7 +371,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           Digests = chunk,
           Level = message.Level,
           Recomputed = recomputed,
-          SinceSequence = answeredWindowed ? message.SinceSequence : null,
+          SinceSequence = answeredWindowed ? since : null,
           ComputedThrough = computedThrough,
           ResumeAfterStreamId = resumeAfter,
           ChunkCount = totalChunks,
@@ -356,10 +382,14 @@ public sealed partial class IntegrityManifestRequestReceptor(
           WindowCapped = windowCapped,
           WindowNumber = message.WindowNumber,
           Recheck = message.Recheck,
-          // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held.
-          RequestedEventTypes = message.Level == ManifestLevel.Streams ? eventTypes : null,
+          // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held. #2928: and a
+          // type-level re-check's, so the asker can tell a type this origin holds nothing of from one it was not asked.
+          RequestedEventTypes = message.Level == ManifestLevel.Streams || message.Recheck ? eventTypes : null,
           NothingSettledAbove = nothingSettledAbove,
-          ReceivedFromRequester = receivedFromRequester,
+          ReceivedFromRequester = receivedFromRequester.Received,
+          RequesterLaneDigests = receivedFromRequester.Lanes,
+          OriginOwnEventIds = receivedFromRequester.Own,
+          SettledBefore = settledBefore,
           // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
           PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
             ? message.ResumeAfterStreamId ?? Guid.Empty
@@ -369,6 +399,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
           AuditPositionsWalked = message.AuditPositionsWalked,
           // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
           NarrowingUntil = message.NarrowingUntil,
+          EpochWidth = answeredWindowed ? grid?.Width : null,
+          EpochSealedEnd = answeredWindowed ? grid?.SealedEnd : null,
+          CutFloors = _floorsFor(cutFloors, message.Level, chunk),
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -395,6 +428,36 @@ public sealed partial class IntegrityManifestRequestReceptor(
     LogManifestSent(logger, digests.Count, chunks, message.RequesterService);
   }
 
+  /// <summary>The most uncarried cuts one answer announces (#2927). More are left out, and their history stays a surplus
+  /// at the consumer: an unannounced cut can only hold a seal, never mask a gap.</summary>
+  internal const int MAX_CUT_FLOORS_PER_ANSWER = 5_000;
+
+  /// <summary>
+  /// #2927: the uncarried cuts an answer announces: every one (up to the bound) for a type-level answer, whose roll-ups
+  /// fold every stream of their types; those of the streams it names for a stream-level one.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.CutFloors.cs</tests>
+  private static async Task<IReadOnlyList<StreamCutFloor>> _cutFloorsAsync(
+      IWorkCoordinator coordinator, ManifestLevel level, IReadOnlyList<StreamDigest> digests, CancellationToken cancellationToken) {
+    if (level == ManifestLevel.Types) {
+      return await coordinator.IntegrityUncarriedCutFloorsAsync(null, MAX_CUT_FLOORS_PER_ANSWER, cancellationToken).ConfigureAwait(false);
+    }
+    return digests.Count == 0
+      ? []
+      : await coordinator.IntegrityUncarriedCutFloorsAsync(
+          [.. digests.Select(d => d.StreamId).Distinct()], MAX_CUT_FLOORS_PER_ANSWER, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>#2927: the floors one chunk carries: all of them on a type-level answer, those of the chunk's streams on a
+  /// stream-level page; null when none applies, as from an origin that predates the field.</summary>
+  private static List<StreamCutFloor>? _floorsFor(IReadOnlyList<StreamCutFloor> floors, ManifestLevel level, List<StreamDigest> chunk) {
+    List<StreamCutFloor> applies = level == ManifestLevel.Types
+      ? [.. floors]
+      : [.. floors.Where(f => chunk.Exists(d => d.StreamId == f.StreamId))];
+    return applies.Count == 0 ? null : applies;
+  }
+
   /// <summary>
   /// #2665: an origin with no digest to answer still sends the proof the request asked for: one answer with no digests,
   /// no watermark and no walk cursor, only the events it holds as received from the requester. The requester returns
@@ -408,9 +471,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
     Justification = "One directed answer: the scope's services and the three collaborators the caller already resolved, the options, the request, the rules, the proof and cancellation.")]
   private static async Task _publishProofAloneAsync(
       IServiceProvider services, IWorkCoordinator coordinator, ITransport transport, IEnvelopeSerializer serializer,
-      StreamIntegrityOptions options, RequestIntegrityManifest message, RuleFingerprint rules, IReadOnlyList<Guid>? proof,
+      StreamIntegrityOptions options, RequestIntegrityManifest message, RuleFingerprint rules, RequesterProof proof,
       CancellationToken cancellationToken) {
-    if (proof is null) {
+    if (proof.Received is null && proof.Lanes is null) {
       return;
     }
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
@@ -426,7 +489,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
         ChunkCount = 1,
         WindowNumber = message.WindowNumber,
         Recheck = message.Recheck,
-        ReceivedFromRequester = proof,
+        ReceivedFromRequester = proof.Received,
+        RequesterLaneDigests = proof.Lanes,
+        OriginOwnEventIds = proof.Own,
         RuleFingerprint = rules,
         RequestId = message.RequestId,
         TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -483,18 +548,63 @@ public sealed partial class IntegrityManifestRequestReceptor(
   }
 
   /// <summary>
+  /// What this origin proves it holds as received from the requester: which of the request's
+  /// <see cref="RequestIntegrityManifest.WrittenHereCandidates"/> (#2657) and, for the request's
+  /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>, the digest buckets it holds under the requester's lane
+  /// (#2943). Each null when nothing was asked or nothing is held so.
+  /// </summary>
+  private sealed record RequesterProof(IReadOnlyList<Guid>? Received, IReadOnlyList<StreamDigest>? Lanes, IReadOnlyList<Guid>? Own = null);
+
+  /// <summary>
+  /// #2943: the most of its own event ids an origin answers beside the buckets it holds under a requester's lane. Buckets
+  /// are answered whole or not at all, in order, until the next would pass the bound; the rest are answered on a later
+  /// re-check, once the rows of those answered are healed.
+  /// </summary>
+  internal const int MAX_ORIGIN_OWN_EVENT_IDS = 10_000;
+
+  /// <summary>
   /// #2657: which of the request's <see cref="RequestIntegrityManifest.WrittenHereCandidates"/> this store holds as
   /// received from the requester, at most <see cref="RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES"/> of them
-  /// looked up; null when the request asked nothing (an older requester asks nothing) or none is held so.
+  /// looked up; and (#2943) the buckets it holds under the requester's lane for the request's streams, at most as many
+  /// streams. Nothing is read for a request that asked nothing (an older requester asks nothing).
   /// </summary>
-  private static async Task<IReadOnlyList<Guid>?> _receivedFromRequesterAsync(
-      IWorkCoordinator coordinator, RequestIntegrityManifest message, CancellationToken cancellationToken) {
-    if (message.WrittenHereCandidates is not { Count: > 0 } candidates || message.RequesterServiceId is not Guid requester) {
-      return null;
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs</tests>
+  private static async Task<RequesterProof> _receivedFromRequesterAsync(
+      IWorkCoordinator coordinator, RequestIntegrityManifest message, IReadOnlyList<string>? eventTypes,
+      CancellationToken cancellationToken) {
+    if (message.RequesterServiceId is not Guid requester) {
+      return new RequesterProof(null, null);
     }
-    var held = await coordinator.IntegrityHeldAsReceivedFromAsync(
-      requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
-    return held.Count > 0 ? held : null;
+    IReadOnlyList<Guid>? received = null;
+    if (message.WrittenHereCandidates is { Count: > 0 } candidates) {
+      var held = await coordinator.IntegrityHeldAsReceivedFromAsync(
+        requester, [.. candidates.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
+      received = held.Count > 0 ? held : null;
+    }
+    if (message.WrittenHereStreams is not { Count: > 0 } streams) {
+      return new RequesterProof(received, null);
+    }
+    var buckets = await coordinator.IntegrityRequesterLaneDigestsAsync(
+      requester, eventTypes, [.. streams.Take(RequestIntegrityManifest.MAX_WRITTEN_HERE_CANDIDATES)], cancellationToken).ConfigureAwait(false);
+    if (buckets.Count == 0) {
+      return new RequesterProof(received, null);
+    }
+    // The origin's own events of those buckets, which the requester leaves out of what it proposes; buckets whole, in order,
+    // within the bound.
+    var own = await coordinator.IntegrityOwnEventIdsAsync(buckets, cancellationToken).ConfigureAwait(false);
+    var byBucket = own.ToLookup(o => (o.StreamId, o.TenantScope, o.EventType), o => o.EventId);
+    var lanes = new List<StreamDigest>();
+    var ownIds = new List<Guid>();
+    foreach (var bucket in buckets) {
+      var ids = byBucket[(bucket.StreamId, bucket.TenantScope ?? string.Empty, bucket.EventType)].ToList();
+      if (ownIds.Count + ids.Count > MAX_ORIGIN_OWN_EVENT_IDS) {
+        break;
+      }
+      lanes.Add(bucket);
+      ownIds.AddRange(ids);
+    }
+    return lanes.Count == 0 ? new RequesterProof(received, null) : new RequesterProof(received, lanes, ownIds);
   }
 
   /// <summary>
@@ -515,10 +625,10 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WalkBudget.cs</tests>
-  private static long? _hintedEnd(RequestIntegrityManifest message, long until) =>
+  private static long? _hintedEnd(RequestIntegrityManifest message, long since, long until) =>
     message.Level == ManifestLevel.Types && message.WindowWidthHint is long hint and > 0
-      && message.SinceSequence <= long.MaxValue - hint && message.SinceSequence + hint < until
-      ? message.SinceSequence + hint
+      && since <= long.MaxValue - hint && since + hint < until
+      ? since + hint
       : null;
 
   /// <summary>
@@ -533,14 +643,20 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.OneChunkWindow.cs</tests>
   [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
-    Justification = "One fold of the asked window: the scope's services, the coordinator, the options, the asked types and start, the fold to shorten, the settle horizon and cancellation.")]
+    Justification = "One fold of the asked window: the scope's services, the coordinator, the options, the asked types and start, the fold to shorten, the settle horizon, the epoch grid it shortens on (#2927) and cancellation.")]
   private static async Task<WindowedDigestResult> _fitOneChunkAsync(
       IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IReadOnlyList<string>? eventTypes,
-      long since, WindowedDigestResult windowed, TimeSpan settle, CancellationToken cancellationToken) {
+      long since, WindowedDigestResult windowed, TimeSpan settle, IntegrityEpochGrid? grid, CancellationToken cancellationToken) {
     var fitted = windowed;
     while (_ownedOnly(services, fitted.Digests).Count > options.MaxDigestsPerManifest && fitted.ComputedThrough - since > 1) {
+      var half = since + ((fitted.ComputedThrough - since) / 2);
+      // #2927: on the epoch grid, a window shortens to an epoch boundary, and no further than one epoch.
+      var end = grid?.AlignEnd(since, half) ?? half;
+      if (end >= fitted.ComputedThrough) {
+        break;
+      }
       var shorter = await coordinator.ComputeTypeDigestsWindowedAsync(
-        null, eventTypes, since, since + ((fitted.ComputedThrough - since) / 2), settle, cancellationToken).ConfigureAwait(false);
+        null, eventTypes, since, end, settle, cancellationToken).ConfigureAwait(false);
       if (shorter is null || shorter.ComputedThrough <= since) {
         break;
       }
@@ -620,8 +736,13 @@ public sealed partial class IntegrityManifestReceptor(
     if (message.ReceivedFromRequester is { Count: > 0 } proven) {
       await _returnProvenWrittenHereAsync(message, proven, cancellationToken).ConfigureAwait(false);
     }
+    // #2943: and the events the origin holds under this service's lane where it no longer stores them (an archived
+    // stream), proven by the bucket they fold to.
+    if (message.RequesterLaneDigests is { Count: > 0 } lanes) {
+      await _returnByRequesterLaneAsync(message, lanes, cancellationToken).ConfigureAwait(false);
+    }
     if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted
-        && !_isCompleteRecheck(message)) {
+        && !_isCompleteRecheck(message) && !_isCompleteTypeRecheck(message)) {
       return;
     }
     // NON-QUEUEING by design. Waiting here looked free but was not: every queued manifest held
@@ -685,6 +806,14 @@ public sealed partial class IntegrityManifestReceptor(
     message.Recheck && message.Level == ManifestLevel.Streams && message.ChunkCount == 1
     && message.ResumeAfterStreamId is null && message.RequestedEventTypes is { Count: > 0 };
 
+  /// <summary>
+  /// #2928: a type-level re-check answer over the whole history (no window) that is the whole answer (one chunk) and names
+  /// the types it was asked for. A type it names no digest of holds nothing digest-eligible at the origin.
+  /// </summary>
+  private static bool _isCompleteTypeRecheck(IntegrityManifest message) =>
+    message.Recheck && message.Level == ManifestLevel.Types && message.ComputedThrough is null && message.ChunkCount == 1
+    && message.RequestedEventTypes is { Count: > 0 };
+
   /// <summary>Metrics for the gate path, which runs before any scope exists. Root-resolved and
   /// cached — StreamIntegrityMetrics is a singleton wherever it is registered at all.</summary>
   private Whizbang.Core.Observability.StreamIntegrityMetrics? _gateMetrics;
@@ -733,7 +862,8 @@ public sealed partial class IntegrityManifestReceptor(
     var answered = message;
     var kept = message.Digests.Where(d => keeps(d.EventType)).ToList();
     // #2225: a walk page left with nothing to compare still carries the walk's cursor; it is followed below.
-    if (kept.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !_isCompleteRecheck(message)) {
+    if (kept.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !_isCompleteRecheck(message)
+        && !_isCompleteTypeRecheck(message)) {
       return;
     }
     if (kept.Count < message.Digests.Count) {
@@ -801,6 +931,21 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
 
+    // #2928: a whole-history type-level re-check answer names every type it was asked about; one it names no digest of
+    // holds nothing digest-eligible at the origin, and when this service holds nothing of it either, its rows are closed.
+    if (_isCompleteTypeRecheck(answered)) {
+      var unanswered = answered.RequestedEventTypes!
+        .Where(t => Compares(t) && !answered.Digests.Any(d => string.Equals(d.EventType, t, StringComparison.Ordinal)))
+        .Distinct(StringComparer.Ordinal).ToList();
+      if (unanswered.Count > 0) {
+        _recordHeals(services, await coordinator.IntegrityHealTypesAbsentOnBothSidesAsync(
+          answered.OriginServiceId, unanswered, cancellationToken).ConfigureAwait(false));
+      }
+      if (message.Digests.Count == 0) {
+        return;
+      }
+    }
+
     // #2225: a stream-level page with nothing to compare (it held no digest, or every one was left out above) still says,
     // by its cursor, that the walk has more pages. Only an origin that echoes the walk's types can be followed: such a
     // page names no type of its own, and asking for none would ask for nothing.
@@ -848,7 +993,14 @@ public sealed partial class IntegrityManifestReceptor(
       // Sweep manifests compare recompute-to-recompute — now bounded to the chunk's streams.
       // The whole-store recompute survives ONLY as the compat path for engines without the
       // bounded fold; it is the memory-killer on large lanes.
-      local = await coordinator.ComputeStreamDigestsForChunkAsync(
+      // #2946: the answer's settle cutoff, when it carries one: the origin left out what was created after it, by its clock at
+      // the moment it folded, so measuring the settle window again now would count events the answer could not.
+      var atCutoff = message.SettledBefore is DateTimeOffset settledBefore
+        ? await coordinator.ComputeStreamDigestsForChunkSettledBeforeAsync(
+            message.OriginServiceId, chunkStreams, settledBefore, cancellationToken).ConfigureAwait(false)
+        : null;
+      local = atCutoff
+        ?? await coordinator.ComputeStreamDigestsForChunkAsync(
           message.OriginServiceId, chunkStreams, sinceSequence: null, untilSequence: null, settle,
           cancellationToken).ConfigureAwait(false)
         ?? await coordinator.ComputeStreamDigestsAsync(message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
@@ -865,12 +1017,16 @@ public sealed partial class IntegrityManifestReceptor(
           ?? await coordinator.ComputeStreamDigestsAsync(message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     }
     var localByBucket = local.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+    // #2927: what this service holds of a stream at or below a cut the origin could not carry is compared by neither side.
+    var cutPrefix = await _cutPrefixAsync(coordinator, message, chunkStreams, settle, cancellationToken).ConfigureAwait(false);
+    _leaveOut(localByBucket, cutPrefix?.Placed, typeLevel: false);
     // #2102: a windowed fold counts an event by its origin sequence, and one held without it reads as missing. The
     // disagreeing streams' sequence-less events are folded (bounded by the chunk, and paid only when a bucket disagrees)
     // and placed by identity: they complete the window, bound it, or leave it undecided.
     var heldByBucket = message.ComputedThrough is null
       ? []
       : await _unsequencedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false);
+    _leaveOut(heldByBucket, cutPrefix?.Unplaced, typeLevel: false);
 
     // Convergence bounding: the ledger suppresses re-reports of unchanged divergence inside the
     // cooldown and backs off repair re-requests per bucket — a persistent divergence (origin
@@ -899,6 +1055,7 @@ public sealed partial class IntegrityManifestReceptor(
     // process died (observed live, fleet-wide).
     var healedKeys = new List<IntegrityRepairLedger.DivergenceKey>();
     var undecidedKeys = new List<IntegrityRepairLedger.DivergenceKey>();
+    var heldUndecided = new List<StreamDigest>();
     var divergent = new List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>();
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
@@ -921,8 +1078,9 @@ public sealed partial class IntegrityManifestReceptor(
         continue;   // the bucket changed inside the settle window — in-flight, not divergence.
       }
       if (placement.Verdict == HeldWindowVerdict.Undecided) {
-        // #2102: the window cannot confirm a deficit, so none is kept; the full-history compare decides the stream.
+        // #2102: the window cannot confirm a deficit, so none is kept. #2929: the stream's whole history decides it.
         undecidedKeys.Add(key);
+        heldUndecided.Add(origin);
         continue;
       }
 
@@ -992,6 +1150,11 @@ public sealed partial class IntegrityManifestReceptor(
       metrics?.UnplacedBuckets.Add(undecidedKeys.Count,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
       LogUnplacedBuckets(logger, undecidedKeys.Count, message.OriginServiceName);
+    }
+    if (heldUndecided.Count > 0) {
+      // #2929: a bucket the window left undecided by events held without the origin's sequence is decided by its stream's
+      // whole history, asked for now, so a real gap below it is found without waiting for the position fill.
+      await _askWholeStreamsAsync(services, options, message, heldUndecided, cancellationToken).ConfigureAwait(false);
     }
     if (healedKeys.Count > 0) {
       // The heal's own delete reports each bucket's first-sighting age — per-stream
@@ -1278,9 +1441,10 @@ public sealed partial class IntegrityManifestReceptor(
   /// <summary>
   /// #1792: decides which deficit buckets this comparison may add to the paced repair drain's ledger.
   /// A bucket the ledger already tracks is always admitted (its row is refreshed, the backlog does not
-  /// grow). A NEW bucket is admitted while this comparison has added fewer than
-  /// <see cref="StreamIntegrityOptions.MaxAutoRepairRequestsPerAudit"/> and the backlog is below
-  /// <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/>. Everything else is deferred: nothing is
+  /// grow). A NEW bucket is admitted while the drain has free room, the backlog below
+  /// <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/>, and (#2931) this comparison has added fewer than
+  /// <see cref="StreamIntegrityOptions.MaxRepairDrainAdmissionsPerComparison"/>; a fixed 25 kept an idle drain idle.
+  /// Everything else is deferred: nothing is
   /// written for it, it stays divergent, and a later audit re-detects it. Non-deficit divergences are
   /// never repaired, so they pass through untouched. Without a backlog reading (an engine that cannot
   /// probe, or a failed probe) the per-comparison cap alone applies, and every key counts as new.
@@ -1308,7 +1472,8 @@ public sealed partial class IntegrityManifestReceptor(
       probe = null;   // an answer that does not line up with the keys cannot be trusted per key.
     }
     var headroom = probe is null ? long.MaxValue : Math.Max(0L, backlogCap - probe.Backlog);
-    var perComparison = Math.Max(0, options.MaxAutoRepairRequestsPerAudit);
+    // #2931: admission follows the drain's free room; the ceiling only bounds one comparison's share of it.
+    var perComparison = Math.Max(0, options.MaxRepairDrainAdmissionsPerComparison);
 
     var (admitted, byCap, byBacklog) = _partitionForDrain(divergent, probe?.Tracked, headroom, perComparison);
     // Deferring the repair does not make the divergence any less detected.
@@ -1385,6 +1550,84 @@ public sealed partial class IntegrityManifestReceptor(
   /// THIS replica's selection fairness, and a restart merely resets the rotation.
   /// </summary>
   private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Origin, string EventType), DateTimeOffset> _lastDrilled = new();
+
+  /// <summary>
+  /// Per-(origin, stream) time of the last whole-stream ask (#2929). In-memory and per-process, as <see cref="_lastDrilled"/>:
+  /// it bounds the asks to one per stream per audit interval, whatever the origin answers (an origin that predates the
+  /// ask answers the capped window, which leaves the bucket undecided again), and a restart merely asks once more.
+  /// </summary>
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Origin, Guid Stream), DateTimeOffset> _wholeStreamsAsked = new();
+
+  /// <summary>
+  /// #2929: asks the origin for the whole history of each stream a windowed comparison left undecided because this service
+  /// holds some of its events without the origin's sequence. Every such event counts in every window, so no window can
+  /// tell a genuine gap from them; the stream's whole history can: its answer is compared with every event held here,
+  /// placed or not, and a stream short of the origin's is a deficit, recorded and repaired as any other. One ask per
+  /// comparison, for the streams not asked about within the audit interval; directed or not at all, as every integrity
+  /// request. A re-check's answer asks nothing: the ledger re-check owns what it compares.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceUndecidedBucketMissingEventTests.cs:AnEventMissingFromABucketTheWindowCannotDecide_IsEventuallyAskedForAndStoredAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WholeStreams.cs</tests>
+  private async Task _askWholeStreamsAsync(
+      IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, List<StreamDigest> undecided,
+      CancellationToken cancellationToken) {
+    if (message.Recheck) {
+      return;
+    }
+    var now = _clock(services).GetUtcNow();
+    var interval = TimeSpan.FromMinutes(Math.Max(1, options.AuditIntervalMinutes));
+    var due = undecided
+      .Where(d => !_wholeStreamsAsked.TryGetValue((message.OriginServiceId, d.StreamId), out var at) || now - at >= interval)
+      .ToList();
+    var sender = _resolveSender(services, options);
+    var originRequestTopic = services.GetService<IntegrityGapTracker>()?.GetRequestTopic(message.OriginServiceId);
+    if (due.Count == 0 || sender is null || string.IsNullOrEmpty(originRequestTopic)) {
+      return;
+    }
+    var (transport, serializer, instanceProvider, requester, topic) = sender;
+    if (_wholeStreamsAsked.Count > 4096) {
+      _wholeStreamsAsked.Clear();   // the bound is a pace, not state: a cleared entry only lets one stream be asked again.
+    }
+    foreach (var d in due) {
+      _wholeStreamsAsked[(message.OriginServiceId, d.StreamId)] = now;
+    }
+    var types = due.Select(d => d.EventType).Distinct(StringComparer.Ordinal).ToList();
+    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
+      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
+      MessageId = new MessageId(TrackedGuid.New()),
+      Payload = new RequestIntegrityManifest {
+        RequestId = TrackedGuid.New(),
+        TraceParent = IntegrityTracing.CurrentTraceParent,
+        RequesterService = requester,
+        Topic = topic,
+        EventTypes = types,
+        Level = ManifestLevel.Streams,
+        UseRecompute = true,
+        Windowed = true,
+        SinceSequence = 0,
+        StreamIds = [.. due.Select(d => d.StreamId).Distinct()],
+        WholeStreams = true,
+        MaxDigests = options.MaxDigestsPerManifest,
+        KnownOriginGeneration = message.OriginGeneration,
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
+      },
+      Hops = [
+        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, now)
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      Target = message.OriginServiceName,
+    };
+    var serialized = serializer.SerializeEnvelope(envelope);
+    await transport.PublishAsync(serialized.JsonEnvelope,
+      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
+      cancellationToken: cancellationToken).ConfigureAwait(false);
+    LogWholeStreamsAsked(logger, due.Count, message.OriginServiceName);
+  }
+
+  [LoggerMessage(EventId = 89, Level = LogLevel.Debug,
+    Message = "AUDIT asked '{OriginServiceName}' for the whole history of {Count} stream(s) a window left undecided by events held without its sequence (#2929)")]
+  static partial void LogWholeStreamsAsked(ILogger logger, int count, string originServiceName);
 
   private async Task _followResumeCursorAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message,
@@ -1526,6 +1769,26 @@ public sealed partial class IntegrityManifestReceptor(
   /// #2657: returns to the local lane exactly the events the origin named as received from this service, among those
   /// still stored under that origin; nothing else moves.
   /// </summary>
+  /// <summary>
+  /// #2943: returns to the local lane, per bucket the origin holds under this service's lane, the events this service holds
+  /// under the origin that are not the origin's own, when they fold to that bucket exactly.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceLaneSplitRealShapeTests.cs</tests>
+  private async Task _returnByRequesterLaneAsync(
+      IntegrityManifest message, IReadOnlyList<StreamDigest> lanes, CancellationToken cancellationToken) {
+    await using var scope = scopeFactory.CreateAsyncScope();
+    var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+    var moved = await coordinator.IntegrityRestoreWrittenHereByLaneAsync(
+      message.OriginServiceId, message.OriginOwnEventIds ?? [], lanes, cancellationToken).ConfigureAwait(false);
+    LogReturnedByRequesterLane(logger, moved, lanes.Count, message.OriginServiceName);
+  }
+
+  [LoggerMessage(EventId = 91, Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': {Moved} event(s) held under the origin that are not its own folded " +
+              "to {Buckets} bucket(s) it holds under this service's lane and went back to the local lane (#2943)")]
+  private static partial void LogReturnedByRequesterLane(ILogger logger, int moved, int buckets, string originServiceName);
+
   private async Task _returnProvenWrittenHereAsync(
       IntegrityManifest message, IReadOnlyList<Guid> proven, CancellationToken cancellationToken) {
     await using var scope = scopeFactory.CreateAsyncScope();
@@ -1579,10 +1842,14 @@ public sealed partial class IntegrityManifestReceptor(
         : await _typeDigestsWithFallbackAsync(coordinator, message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     }
     var localByBucket = local.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+    // #2927: what this service holds at or below a cut the origin could not carry is compared by neither side.
+    var cutPrefix = await _cutPrefixAsync(coordinator, message, null, settle, cancellationToken).ConfigureAwait(false);
+    _leaveOut(localByBucket, cutPrefix?.Placed, typeLevel: true);
     // #2102: a windowed type fold leaves out the events held without the origin's sequence; place them by identity.
     var heldByBucket = windowed
       ? await _unsequencedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
       : [];
+    _leaveOut(heldByBucket, cutPrefix?.Unplaced, typeLevel: true);
 
     var mismatched = new List<string>();
     var matched = new List<StreamDigest>();
@@ -1640,11 +1907,17 @@ public sealed partial class IntegrityManifestReceptor(
       // continuation was in flight). #2814: what this service holds there counts only in the types the origin reports.
       if (windowed && message.ChunkCount == 1 && message.ResumeAfterStreamId is null
           && message.ComputedThrough is long through
-          && (message.Digests.Count > 0 || !local.Any(d => originReports(d.EventType)))
+          // #2927: what this service holds there counts without the cut prefix it left out, so a window wholly inside
+          // history the origin cut is quiet on both sides.
+          && (message.Digests.Count > 0 || !localByBucket.Values.Any(d => originReports(d.EventType)))
           && (message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
         LogSealAdvanced(logger, message.OriginServiceName, through);
+        // #2930: every per-stream row whose window lies below the seal is a gap the advance proved closed, whether the
+        // window was narrowed, capped or reached the head.
+        _recordHeals(services, await coordinator.IntegrityHealStreamRowsThroughAsync(message.OriginServiceId, through, cancellationToken)
+          .ConfigureAwait(false));
         if (message.NarrowingUntil is not null) {
           // #2865: only the first part of a window that did not match is proven. The window above the seal did not match in
           // full, so no match is remembered and no type lane is healed; what is left of the window is narrowed in turn.
@@ -1680,15 +1953,11 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
 
-    var transport = services.GetService<ITransport>();
-    var serializer = services.GetService<IEnvelopeSerializer>();
-    var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var requester = instanceProvider?.ServiceName;
-    var topic = IntegrityRepairSupport.ResolveRepairTopic(options, services);
-    if (transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
+    var sender = _resolveSender(services, options);
+    if (sender is null) {
       return true;   // no drill-down infrastructure: the mismatch re-audits next cycle.
     }
-    var sender = new ControlPlaneSender(transport, serializer, instanceProvider, requester, topic);
+    var (transport, serializer, instanceProvider, requester, topic) = sender;
 
     // Bulk-deficit escalation: a windowed (tenant, type) deficit at or past the threshold skips
     // the stream drill-down entirely — one state-only, range-bounded redelivery of the whole
@@ -2023,6 +2292,13 @@ public sealed partial class IntegrityManifestReceptor(
         is not (long from, long until)) {
       return;
     }
+    if (message.EpochWidth is long width && message.EpochSealedEnd is long sealedEnd
+        && new IntegrityEpochGrid(width, sealedEnd).IsWithinOneEpoch(from, until)) {
+      // #2927: the origin answers no window narrower than one of its sealed epochs, so this one cannot be narrowed: the seal
+      // stays at the epoch, and the next audit asks again.
+      LogNarrowingStoppedAtEpoch(logger, message.OriginServiceName, from, until, width);
+      return;
+    }
     if (until - from <= 1) {
       // One position left: it is the first unproven one. None: a window that ends at or below the seal re-checked sealed
       // history, and there is nothing in it to narrow.
@@ -2182,6 +2458,8 @@ public sealed partial class IntegrityManifestReceptor(
         EventNamespaces = absorbed.Count > 0 ? absorbed : null,
         Level = ManifestLevel.Types,
         Windowed = true,
+        // #2927: read as asked when the origin aligns it to its epoch grid.
+        AlignsToEpochs = true,
         SinceSequence = ask.Since,
         UntilSequence = ask.Until,
         WindowNumber = ask.Window,
@@ -2239,6 +2517,19 @@ public sealed partial class IntegrityManifestReceptor(
     IServiceInstanceProvider? InstanceProvider,
     string Requester,
     string Topic);
+
+  /// <summary>The control-plane essentials of this scope, or null when any is missing: no transport, serializer,
+  /// service name or reply topic, so nothing can be asked.</summary>
+  private static ControlPlaneSender? _resolveSender(IServiceProvider services, StreamIntegrityOptions options) {
+    var transport = services.GetService<ITransport>();
+    var serializer = services.GetService<IEnvelopeSerializer>();
+    var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    var requester = instanceProvider?.ServiceName;
+    var topic = IntegrityRepairSupport.ResolveRepairTopic(options, services);
+    return transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)
+      ? null
+      : new ControlPlaneSender(transport, serializer, instanceProvider, requester, topic);
+  }
 
   // Sent only once the caller found the origin's request address, so the tracker holds it.
   private static async Task _sendBulkBackfillRequestAsync(
@@ -2415,6 +2706,12 @@ public sealed partial class IntegrityManifestReceptor(
               "proven and it is not; it is repaired or excluded like any other difference (#2865)")]
   static partial void LogFirstUnprovenPinned(ILogger logger, string originServiceName, long position);
 
+  [LoggerMessage(EventId = 90, Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}': the first unproven position lies in [{From}, {Until}), inside " +
+              "one of the origin's sealed epochs ({Width} wide), which no narrower window can compare; the seal stays at the " +
+              "epoch until it matches (#2927)")]
+  static partial void LogNarrowingStoppedAtEpoch(ILogger logger, string originServiceName, long from, long until, long width);
+
   [LoggerMessage(EventId = 88, Level = LogLevel.Information,
     Message = "Integrity vs origin '{OriginServiceName}': stream {StreamId} counted a superseding key of {EventType} twice, " +
               "its carried copy and a newer one; the key is now recorded carried and counted once (#2865)")]
@@ -2462,10 +2759,10 @@ public sealed partial class IntegrityManifestReceptor(
 
   [LoggerMessage(EventId = 67, Level = LogLevel.Warning,
     Message = "AUDIT Deferred {Deferred} new deficit bucket(s) from '{OriginServiceName}' instead of adding them to the " +
-              "paced repair drain: {ByCap} past the per-audit cap of {PerAuditCap}, {ByBacklog} past the backlog bound; " +
+              "paced repair drain: {ByCap} past the per-comparison admission ceiling of {AdmissionCeiling}, {ByBacklog} past the backlog bound; " +
               "drain backlog {Backlog}. They stay divergent and a later audit re-detects them once the drain has made room.")]
   static partial void LogRepairAdmissionDeferred(ILogger logger, int deferred, string originServiceName, int byCap,
-    int perAuditCap, int byBacklog, string backlog);
+    int admissionCeiling, int byBacklog, string backlog);
 
   [LoggerMessage(EventId = 66, Level = LogLevel.Warning,
     Message = "AUDIT bulk backfill requested: {EventType} (tenant {TenantScope}) — {Deficit} event(s) missing " +
@@ -2481,6 +2778,60 @@ public sealed partial class IntegrityManifestReceptor(
               "of their events without the origin's commit sequence, so the window cannot confirm a deficit. None is " +
               "recorded or repaired; the full-history comparison decides those streams.")]
   static partial void LogUnplacedBuckets(ILogger logger, int count, string originServiceName);
+
+  /// <summary>
+  /// #2927: this service's own events at or below the floors the answer announced (of <paramref name="streams"/>, or every
+  /// announced stream for a type-level answer), folded over the answer's window as the compared folds are; null when the
+  /// answer announced none that applies, or the engine cannot fold them (the surplus then stays visible).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.CutFloors.cs</tests>
+  private static async Task<IntegrityCutPrefix?> _cutPrefixAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message, List<Guid>? streams, TimeSpan settle,
+      CancellationToken cancellationToken) {
+    var floors = message.CutFloors?.Where(f => streams?.Contains(f.StreamId) != false).ToList();
+    if (floors is not { Count: > 0 }) {
+      return null;
+    }
+    // A windowed answer carries its bounds; one over the whole history carries neither, and the prefix is the history's.
+    return await coordinator.ComputeCutPrefixDigestsAsync(
+      message.OriginServiceId, floors, message.SinceSequence, message.ComputedThrough, settle,
+      cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// #2927: leaves the cut prefix out of the compared folds: each bucket's fold without the prefix's part of it (per
+  /// (tenant, type) for a type-level comparison), and a bucket the prefix was all of removed. A prefix part with no fold
+  /// is nothing the comparison counted.
+  /// </summary>
+  private static void _leaveOut(
+      Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest> folds, IReadOnlyList<StreamDigest>? prefix,
+      bool typeLevel) {
+    foreach (var part in typeLevel ? _byType(prefix ?? []) : prefix ?? []) {
+      var key = (part.TenantScope, part.EventType, part.StreamId);
+      if (!folds.TryGetValue(key, out var fold)) {
+        continue;
+      }
+      if (IntegrityDigestMath.Without(fold, part) is { } left) {
+        folds[key] = left;
+      } else {
+        folds.Remove(key);
+      }
+    }
+  }
+
+  /// <summary>#2927: per-stream prefix parts rolled up per (tenant, type), as a type-level fold rolls up its streams.</summary>
+  private static IEnumerable<StreamDigest> _byType(IReadOnlyList<StreamDigest> prefix) =>
+    prefix.GroupBy(p => (p.TenantScope, p.EventType)).Select(g => new StreamDigest {
+      TenantScope = g.Key.TenantScope,
+      EventType = g.Key.EventType,
+      StreamId = Guid.Empty,
+      DigestLo = g.Aggregate(0L, (x, p) => x ^ p.DigestLo),
+      DigestHi = g.Aggregate(0L, (x, p) => x ^ p.DigestHi),
+      EventCount = g.Sum(p => p.EventCount),
+      IdLo = g.Aggregate((long?)0L, (x, p) => x ^ p.IdLo),
+      IdHi = g.Aggregate((long?)0L, (x, p) => x ^ p.IdHi),
+    });
 
   /// <summary>
   /// #2102: the folds of the events this service holds from the manifest's origin without the origin's commit

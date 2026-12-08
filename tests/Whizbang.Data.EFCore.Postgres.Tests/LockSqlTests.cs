@@ -299,6 +299,37 @@ public class LockSqlTests : EFCoreTestBase {
     await Assert.That(parked.Streams).IsEmpty();
   }
 
+  /// <summary>
+  /// A host that registers its own duty elector keeps the role registration out, and with it the clock that registration
+  /// supplies; a host with no clock of its own then gets locks on the system clock. The age of the oldest parked message is
+  /// read on that clock against the time the database parked it, so it is near zero; on any other clock (a test clock at
+  /// the epoch, say) it would be decades off.
+  /// </summary>
+  [Test]
+  public async Task TheDriverRegistration_ForAHostWithItsOwnElectorAndNoClock_GivesTheLocksTheSystemClockAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton<Whizbang.Core.Startup.IDutyElector>(new HostElector());
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+    services.AddWhizbangPostgresCoordination(ConnectionString);
+    await using var provider = services.BuildServiceProvider();
+    await Assert.That(provider.GetService<TimeProvider>()).IsNull()
+      .Because("precondition: the host's elector keeps the role registration, and the clock it supplies, out");
+
+    var locks = provider.GetRequiredService<OperatingModeLocks>();
+    _ = await locks.ParkAsync(await _claimedAsync(null), "cap.registered", null, CancellationToken.None);
+    await locks.RefreshAsync(CancellationToken.None);
+
+    await Assert.That(locks.Parked.Messages).IsEqualTo(1).Because("precondition: the message is parked and counted");
+    await Assert.That(locks.OldestAge).IsBetween(TimeSpan.FromMinutes(-1), TimeSpan.FromHours(1))
+      .Because($"the locks read the system clock against the database's park time ({locks.OldestAge})");
+  }
+
+  /// <summary>A host's own duty elector, which grants nothing; only its registration matters here.</summary>
+  private sealed class HostElector : Whizbang.Core.Startup.IDutyElector {
+    public Task<Whizbang.Core.Startup.DutyAttempt> TryAcquireAsync(string duty, CancellationToken cancellationToken) =>
+      Task.FromResult(Whizbang.Core.Startup.DutyAttempt.Lost(Whizbang.Core.Startup.DutyRefusal.Contended, "the host's own"));
+  }
+
   [Test]
   public async Task TheDriverRegistration_ParksThroughTheOperatingModesLocks_RecordingTheInstanceAsync() {
     var instance = (Guid)TrackedGuid.New();

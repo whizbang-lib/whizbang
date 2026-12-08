@@ -142,6 +142,34 @@ public class ReceiveOriginVersionSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2945: an event carrying both an origin position and an origin version arrives after events of its origin that carry
+  /// neither, with higher ids, were applied. The replay places an event with neither among its origin's positioned events
+  /// by id, so those events come after the newcomer: applying the newcomer live applies it out of its origin's order, and
+  /// the rewind is needed. The replay itself is the oracle.
+  /// </summary>
+  [Test]
+  public async Task APositionedVersionedEvent_ArrivingAfterUnpositionedUnversionedOnesWithHigherIds_DeclaresWhatTheReplayNeedsAsync() {
+    await using var s = await _scenarioAsync();
+    var applied = new List<(Guid Id, Guid Origin, long Position, long? Version)> {
+      (s.Id(8), s.OriginA, 0, null),
+      (s.Id(9), s.OriginA, 0, null),
+    };
+    foreach (var (id, origin, position, version) in applied) {
+      var stored = await s.ReceiveOneAsync(id, origin, position, version);
+      await s.CompleteAsync(last: stored, applied: [stored]);
+    }
+    await s.ClearFlagAsync();
+    var newcomer = (Id: s.Id(1), Origin: s.OriginA, Position: 10L, Version: (long?)1L);
+
+    var stored2 = await s.ReceiveOneAsync(newcomer.Id, newcomer.Origin, newcomer.Position, newcomer.Version);
+
+    var needed = _replayPutsItBeforeAnAppliedEvent([.. applied, newcomer], newcomer);
+    await Assert.That(needed).IsTrue().Because("precondition: the replay places the two applied events after the newcomer");
+    await Assert.That(await s.FlagAsync()).IsEqualTo((REWIND_REQUIRED, (Guid?)stored2))
+      .Because("the newcomer belongs before events already applied, so it must declare the rewind the replay needs");
+  }
+
+  /// <summary>
   /// The property, with versions: over seeded random streams (one or two origins, every event versioned in its origin's
   /// order, some stamped and some not, any arrival order), every event delivered and applied in turn, then one more. The
   /// replay is the oracle: the marks declare exactly when it folds the newcomer before an applied event of its origin.

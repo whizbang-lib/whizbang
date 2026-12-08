@@ -105,11 +105,16 @@ public static class PerspectiveIdempotencyFilter {
   /// position is the row's own event redelivered, and dropping it stands. An unstamped side cannot be compared and is
   /// left to <see cref="IsAlreadyApplied"/>, which already defers on it.
   /// </para>
+  /// <para>
+  /// The row's own event is never an anchor, whatever its commit sequence (#2933): a row that applied an event after its
+  /// position in the stream's order, stored below it, records that event with the higher commit sequence it already held.
+  /// </para>
   /// </remarks>
   /// <param name="lastAppliedEventId">The row's recorded last applied event id.</param>
   /// <param name="lastAppliedCommitSequence">That event's commit sequence.</param>
   /// <param name="events">The batch's events, as (id, commit sequence).</param>
   /// <returns>The id of the batch's earliest-committed event below the row's position, or null.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveIdempotencyFilterTests.cs:FindRewindAnchor_TheRowsOwnEventBelowTheSequenceItRecords_IsNoAnchorAsync</tests>
   public static Guid? FindRewindAnchor(
       string? lastAppliedEventId,
       long? lastAppliedCommitSequence,
@@ -118,10 +123,13 @@ public static class PerspectiveIdempotencyFilter {
     if (string.IsNullOrEmpty(lastAppliedEventId) || lastAppliedCommitSequence is not long position) {
       return null;
     }
+    // #2933: the row's own event is applied whatever its commit sequence. A row that applied an event after its position
+    // in the stream's order, stored below it, records that event with the higher commit sequence it already held.
+    var own = Guid.TryParse(lastAppliedEventId, out var parsed) ? parsed : (Guid?)null;
     Guid? anchor = null;
     long anchorSequence = 0;
     foreach (var (eventId, commitSequence) in events) {
-      if (commitSequence is not long sequence || sequence >= position) {
+      if (commitSequence is not long sequence || sequence >= position || eventId == own) {
         continue;
       }
       if (anchor is null || sequence < anchorSequence

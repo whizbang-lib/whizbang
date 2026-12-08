@@ -177,6 +177,17 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   public IReadOnlyList<Guid>? StreamIds { get; init; }
 
   /// <summary>
+  /// #2929: with <see cref="StreamIds"/> on a windowed stream-level ask, asks for each named stream's whole history from
+  /// <see cref="SinceSequence"/> to <see cref="UntilSequence"/> (null: the settled head) in one answer, which the origin's
+  /// window cap (<c>MaxAuditWindowSequences</c>) does not shorten: a fold of named streams costs their events, not the
+  /// window's width. Asked for the buckets a window left undecided because events are held there without the origin's
+  /// sequence: every held event of such a stream counts in every window, so only the stream's whole history decides it.
+  /// An origin that predates the field answers the capped window, and the bucket waits for the next audit, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
+  public bool WholeStreams { get; init; }
+
+  /// <summary>
   /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
   /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
   /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
@@ -204,6 +215,24 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
   public long? NarrowingUntil { get; init; }
+
+  /// <summary>
+  /// #2927: on a windowed type-level ask, true when the asker reads an answer whose window the origin aligned to its epoch
+  /// grid (<see cref="IntegrityManifest.EpochWidth"/>): over history the origin has sealed into epochs, a window starting or
+  /// ending inside an epoch would fold that part from the events still stored, without what a cut removed, while the asker
+  /// still holds them. False from an asker that predates the field, which the origin then answers over the exact window.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public bool AlignsToEpochs { get; init; }
+
+  /// <summary>
+  /// #2943: with <see cref="WrittenHereCandidates"/>, the streams of the surplus rows the candidates come from: the origin
+  /// answers the digest buckets it holds under the requester's lane for them
+  /// (<see cref="IntegrityManifest.RequesterLaneDigests"/>), which say exactly what it holds as received from the
+  /// requester when it no longer stores the events (a stream archived there). Null from a requester that predates it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? WrittenHereStreams { get; init; }
 }
 
 /// <summary>
@@ -366,6 +395,17 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public IReadOnlyList<Guid>? RequestedStreamIds { get; init; }
 
   /// <summary>
+  /// #2927: the streams this origin cut before cuts carried their digest, each with the version the cut reached
+  /// (inclusive): the origin's answer describes only what it still holds of them, and nothing holds the digest of what it
+  /// removed. A consumer leaves its own events of such a stream from this origin at or below the version out of every
+  /// fold it compares with this answer, so both sides compare what both still hold; events above it are compared as
+  /// before, so a gap there is still found. Null from an origin that predates the field or has no such cut: a consumer
+  /// then compares everything it holds, and a surplus stays visible.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  public IReadOnlyList<StreamCutFloor>? CutFloors { get; init; }
+
+  /// <summary>
   /// #2813: true when the origin answered less than its window cap because the answer would not fit one chunk, or it
   /// folded only the width the ask hinted (<see cref="RequestIntegrityManifest.WindowWidthHint"/>). The next window of the
   /// walk then hints twice this one's width. False otherwise, and from an origin that predates the field.
@@ -387,6 +427,50 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
   public long? NarrowingUntil { get; init; }
+
+  /// <summary>
+  /// #2927: the width of the origin's epochs when it aligned this answer's window to them (the ask set
+  /// <see cref="RequestIntegrityManifest.AlignsToEpochs"/>), with <see cref="EpochSealedEnd"/>: a window over sealed epochs
+  /// starts and ends on an epoch boundary, so its fold includes what cuts removed there. Null when the window was not
+  /// aligned, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public long? EpochWidth { get; init; }
+
+  /// <summary>
+  /// #2927: with <see cref="EpochWidth"/>, the end of the history the origin has sealed into epochs (exclusive): within it
+  /// the origin answers no window narrower than one epoch, so an asker narrowing toward a gap stops at the epoch.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public long? EpochSealedEnd { get; init; }
+
+  /// <summary>
+  /// #2943: the digest buckets the origin holds under the requester's lane for the ask's
+  /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>. The requester returns to its own lane the events it holds
+  /// under the origin that are not the origin's own (<see cref="OriginOwnEventIds"/>), when they fold to one of these
+  /// buckets exactly. Null when the ask named
+  /// no streams or the origin holds nothing under the requester's lane there, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<StreamDigest>? RequesterLaneDigests { get; init; }
+
+  /// <summary>
+  /// #2943: with <see cref="RequesterLaneDigests"/>, the origin's own events in those buckets (stored or archived). The
+  /// requester proposes as the events the origin holds under its lane those it holds under the origin that are not among
+  /// these, and returns them only when they fold to the bucket exactly. Null when no bucket was answered.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? OriginOwnEventIds { get; init; }
+
+  /// <summary>
+  /// #2946: on a stream-level answer folded over the whole history, the settle cutoff the origin folded against: it left
+  /// out the events created at or after this instant, by its own clock at the moment it folded. The asker's fold leaves out
+  /// the events it received at or after the same instant instead of measuring the settle window again at the later moment
+  /// it compares, when it would count events the answer could not. Null on a windowed or table answer (their bounds are
+  /// positions or update times) and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  public DateTimeOffset? SettledBefore { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

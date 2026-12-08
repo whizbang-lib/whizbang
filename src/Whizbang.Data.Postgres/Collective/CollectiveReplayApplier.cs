@@ -256,7 +256,8 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
     var positions = await _toListAsync(
       CollectivePositions(_eventStoreQuery.Query, typeNames, tenantId),
       cancellationToken).ConfigureAwait(false);
-    var streamIds = positions.Select(p => p.StreamId).Distinct().ToList();
+    // #2936: a stream none of whose collectives follows the start has nothing to fold, so it is not read.
+    var streamIds = positions.Where(p => start.Follows(p.EventId, p.CommitSequence)).Select(p => p.StreamId).Distinct().ToList();
     if (_archivedStreams is not null && _foldsStreamsArchivedWhole()) {
       // A collective stream archived whole has no hot row; the ledger lists it, and the read below goes through the
       // archive. A stream the hot store already named is read once.
@@ -270,15 +271,23 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
 
     var allCollectives = new List<MessageEnvelope<IEvent>>();
     var byStream = new List<List<MessageEnvelope<IEvent>>>();
+    // #2936: the streams are read together, one round trip for all of them, where the store reads in batches.
+    var batch = await _eventStore.ReadPolymorphicManyAsync(
+      [.. streamIds.Select(static id => (id, (Guid?)null))], collectiveTypes, cancellationToken).ConfigureAwait(false);
     foreach (var streamId in streamIds) {
       var collectives = new List<MessageEnvelope<IEvent>>();
-      await foreach (var envelope in _eventStore
-          .ReadPolymorphicAsync(streamId, null, collectiveTypes, cancellationToken)
-          .Where(e => e.Payload is ICollectiveEvent)
-          .Where(start.Follows)
-          .WithCancellation(cancellationToken)
-          .ConfigureAwait(false)) {
-        collectives.Add(envelope);
+      if (batch is not null) {
+        // The batch maps every stream it was asked for, an empty one to an empty list.
+        collectives.AddRange(batch[streamId].Where(e => e.Payload is ICollectiveEvent).Where(start.Follows));
+      } else {
+        await foreach (var envelope in _eventStore
+            .ReadPolymorphicAsync(streamId, null, collectiveTypes, cancellationToken)
+            .Where(e => e.Payload is ICollectiveEvent)
+            .Where(start.Follows)
+            .WithCancellation(cancellationToken)
+            .ConfigureAwait(false)) {
+          collectives.Add(envelope);
+        }
       }
       allCollectives.AddRange(collectives);
       byStream.Add(collectives);

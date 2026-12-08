@@ -18,8 +18,16 @@ namespace Whizbang.Core.Health;
 /// give the role a holder.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A read that fails is Degraded too, with the reason, rather than an exception: the database's own
 /// component reports reachability, and this one must not turn that into a second, noisier failure.
+/// </para>
+/// <para>
+/// A successful read is kept for one observe interval (#2935): probes arrive every few seconds, and reading every
+/// role's assignment on each one made the role status query the largest statement of an idle fleet. A role's holder
+/// changes on the scale of its lease, so a report up to one interval old says what a fresh one would. A failed read is
+/// not kept: the next probe reads again.
+/// </para>
 /// </remarks>
 /// <docs>proposals/duty-role-assignment</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/RoleAssignmentHealthSourceTests.cs</tests>
@@ -27,6 +35,15 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
   private readonly IRoleAssignmentReader _reader;
   private readonly RoleAssignmentOptions _options;
   private readonly IStartupStageGate? _stages;
+  private readonly TimeProvider _time;
+  private readonly TimeSpan _observeInterval;
+  private Observation? _last;
+
+  /// <summary>
+  /// How long a successful read answers the probes that follow it when the host names no interval: the instance
+  /// assignment monitor's default observe interval, 30 seconds.
+  /// </summary>
+  public static readonly TimeSpan DefaultObserveInterval = new InstanceAssignmentOptions().ObserveInterval;
 
   /// <summary>Creates the source.</summary>
   /// <param name="reader">Reads the assignments.</param>
@@ -43,13 +60,36 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
   /// so the source reports Degraded without reading them. Null reads at every probe.
   /// </param>
   public RoleAssignmentHealthSource(
-      IRoleAssignmentReader reader, IOptions<RoleAssignmentOptions> options, IStartupStageGate? stages) {
+      IRoleAssignmentReader reader, IOptions<RoleAssignmentOptions> options, IStartupStageGate? stages)
+    : this(reader, options, stages, TimeProvider.System, DefaultObserveInterval) {
+  }
+
+  /// <summary>
+  /// Creates the source, keeping each successful read for <paramref name="observeInterval"/> on
+  /// <paramref name="time"/> (#2935).
+  /// </summary>
+  /// <param name="reader">Reads the assignments.</param>
+  /// <param name="options">Which roles are held by assignment.</param>
+  /// <param name="stages">This instance's stage gate; null reads from the first probe on.</param>
+  /// <param name="time">The clock the kept read ages on.</param>
+  /// <param name="observeInterval">How long a successful read answers the probes that follow it; positive.</param>
+  /// <docs>proposals/duty-role-assignment</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/RoleAssignmentHealthProbeReadsTests.cs</tests>
+  public RoleAssignmentHealthSource(
+      IRoleAssignmentReader reader, IOptions<RoleAssignmentOptions> options, IStartupStageGate? stages,
+      TimeProvider time, TimeSpan observeInterval) {
     ArgumentNullException.ThrowIfNull(reader);
     ArgumentNullException.ThrowIfNull(options);
+    ArgumentNullException.ThrowIfNull(time);
+    ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(observeInterval, TimeSpan.Zero);
     _reader = reader;
     _options = options.Value;
     _stages = stages;
+    _time = time;
+    _observeInterval = observeInterval;
   }
+
+  private sealed record Observation(DateTimeOffset ReadAt, IReadOnlyList<RoleAssignmentSnapshot> Snapshots);
 
   /// <inheritdoc />
   public string Component => "roles";
@@ -60,9 +100,16 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
       return new ComponentHealth(ComponentState.Degraded,
         "role assignments are read from the Elect stage on; this instance is in an earlier one");
     }
-    System.Collections.Generic.IReadOnlyList<RoleAssignmentSnapshot> snapshots;
+    IReadOnlyList<RoleAssignmentSnapshot> snapshots;
+    var now = _time.GetUtcNow();
+    var last = Volatile.Read(ref _last);
     try {
-      snapshots = await _reader.ReadAssignmentsAsync(cancellationToken).ConfigureAwait(false);
+      if (last is not null && now - last.ReadAt < _observeInterval) {
+        snapshots = last.Snapshots;
+      } else {
+        snapshots = await _reader.ReadAssignmentsAsync(cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _last, new Observation(now, snapshots));
+      }
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
       throw;
 #pragma warning disable CA1031 // reported, not swallowed: the failure is the Degraded detail

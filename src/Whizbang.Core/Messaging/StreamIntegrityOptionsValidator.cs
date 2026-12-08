@@ -6,7 +6,8 @@ using Microsoft.Extensions.Options;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// Rejects a <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/> below one, and a
+/// Rejects a <see cref="StreamIntegrityOptions.MaxRepairDrainBacklog"/> or a
+/// <see cref="StreamIntegrityOptions.MaxRepairDrainAdmissionsPerComparison"/> (#2931) below one, and a
 /// <see cref="StreamIntegrityOptions.RepairAnswerTimeoutMinutes"/> below one, and a re-attribution interval, batch size
 /// or batches-per-pass bound below one (#2008), a paced backfill setting below one (#2092), an audit window cap below one
 /// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a given-up re-arm wait below one minute or a cap below that wait (#2742), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), where the options are read,
@@ -35,6 +36,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
         $"Whizbang:StreamIntegrity:RepairAnswerTimeoutMinutes must be at least 1 (was {options.RepairAnswerTimeoutMinutes}); " +
         "a requested bucket waits that long for its answer, and a timeout below one minute asks again at once.");
     }
+    _atLeastOne(failures, "MaxRepairDrainAdmissionsPerComparison", options.MaxRepairDrainAdmissionsPerComparison,
+      "it bounds the new deficit buckets one comparison adds to the paced repair drain, and a bound below one admits nothing to repair (#2931)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,
       "it is how long a directed integrity request lives at the broker, and below a minute it expires before its addressee reads it (#2078)");
     _atLeastOne(failures, "ReattributionIntervalSeconds", options.ReattributionIntervalSeconds,

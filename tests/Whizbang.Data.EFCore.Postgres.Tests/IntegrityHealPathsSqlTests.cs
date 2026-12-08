@@ -219,6 +219,92 @@ public class IntegrityHealPathsSqlTests : EFCoreTestBase {
       .Because("the marked row was closed by its mark and is not closed again");
   }
 
+  // ===== #2930: a seal advance heals the per-stream rows below it =====
+
+  [Test]
+  public async Task HealStreamRowsThrough_ForgetsTheOriginsStreamRowsBelowTheSeal_AndNothingElseAsync() {
+    var (coordinator, metrics, conn, origin, type) = await _arrangeAsync();
+    var other = TrackedGuid.New().Value;
+    IntegrityRepairLedger.DivergenceKey Key(Guid o) => new(o, null, type, TrackedGuid.New().Value);
+    var below = Key(origin);
+    var marked = Key(origin);
+    var atTheSeal = Key(origin);
+    var above = Key(origin);
+    var whole = Key(origin);
+    var lane = new IntegrityRepairLedger.DivergenceKey(origin, null, type, Guid.Empty);
+    var elsewhere = Key(other);
+    foreach (var key in new[] { below, marked, atTheSeal, above, whole, lane, elsewhere }) {
+      await _reportAsync(coordinator, key, deficit: 1);
+    }
+    await coordinator.IntegrityStampRepairWindowsAsync(origin, [below, marked, lane], 10, 200);
+    await coordinator.IntegrityStampRepairWindowsAsync(origin, [atTheSeal], 250, 300);
+    await coordinator.IntegrityStampRepairWindowsAsync(origin, [above], 250, 301);
+    await coordinator.IntegrityStampRepairWindowsAsync(other, [elsewhere], 10, 200);
+    await _execAsync(conn, "UPDATE wh_integrity_ledger SET unhealable_at = $1 WHERE stream_id = $2", _t0, marked.StreamId);
+
+    var ages = await ((IWorkCoordinator)coordinator).IntegrityHealStreamRowsThroughAsync(origin, 300);
+
+    await Assert.That(ages).Count().IsEqualTo(3)
+      .Because("the per-stream rows whose window ends at or below the seal's 300 lie in proven history");
+    await Assert.That(await _rowExistsAsync(conn, origin, below.StreamId)).IsFalse();
+    await Assert.That(await _rowExistsAsync(conn, origin, marked.StreamId)).IsFalse();
+    await Assert.That(await _rowExistsAsync(conn, origin, atTheSeal.StreamId)).IsFalse()
+      .Because("the seal's position is exclusive, so a window ending at it is wholly below it");
+    await Assert.That(await _rowExistsAsync(conn, origin, above.StreamId)).IsTrue()
+      .Because("a window that reaches past the seal may hold a gap the seal did not prove");
+    await Assert.That(await _rowExistsAsync(conn, origin, whole.StreamId)).IsTrue()
+      .Because("a row with no window was recorded over the whole history, which a seal does not cover");
+    await Assert.That(await _rowExistsAsync(conn, origin, Guid.Empty)).IsTrue().Because("a type lane is left to its own heal");
+    await Assert.That(await _rowExistsAsync(conn, other, elsewhere.StreamId)).IsTrue().Because("another origin's seal is its own");
+    await Assert.That(_how(metrics, CLOSED, "healed")).IsEqualTo(2L)
+      .Because("the marked row was closed by its mark and is not closed again");
+  }
+
+  // ===== #2928: a type neither side holds heals its lanes =====
+
+  [Test]
+  public async Task HealTypesAbsentOnBothSides_ForgetsOnlyTheRowsOfTypesThisServiceHoldsNothingOfAsync() {
+    var (coordinator, metrics, conn, origin, type) = await _arrangeAsync();
+    const string HELD = "Contracts.HeldHere";
+    const string UNASKED = "Contracts.Unasked";
+    var lane = new IntegrityRepairLedger.DivergenceKey(origin, null, type, Guid.Empty);
+    var stream = new IntegrityRepairLedger.DivergenceKey(origin, null, type, TrackedGuid.New().Value);
+    var marked = new IntegrityRepairLedger.DivergenceKey(origin, "tenant-b", type, Guid.Empty);
+    var heldLane = new IntegrityRepairLedger.DivergenceKey(origin, null, HELD, Guid.Empty);
+    var heldStream = new IntegrityRepairLedger.DivergenceKey(origin, null, HELD, TrackedGuid.New().Value);
+    var heldElsewhere = new IntegrityRepairLedger.DivergenceKey(origin, null, HELD, TrackedGuid.New().Value);
+    var unasked = new IntegrityRepairLedger.DivergenceKey(origin, null, UNASKED, Guid.Empty);
+    var elsewhere = new IntegrityRepairLedger.DivergenceKey(TrackedGuid.New().Value, null, type, Guid.Empty);
+    foreach (var key in new[] { lane, stream, marked, heldLane, heldStream, heldElsewhere, unasked, elsewhere }) {
+      await _reportAsync(coordinator, key, deficit: 1);
+    }
+    await _execAsync(conn, "UPDATE wh_integrity_ledger SET unhealable_at = $1 WHERE tenant_scope = 'tenant-b'", _t0);
+    // This service holds one stream of HELD from the origin: its lane and that stream are not empty here.
+    await _localDigestAsync(conn, origin, HELD, heldStream.StreamId, 3, 5);
+    await _execAsync(conn, """
+      INSERT INTO wh_stream_digests (origin_service_id, scope_tenant, event_type, stream_id, digest_lo, digest_hi, event_count)
+      VALUES ($1, '', $2, $3, 0, 0, 0)
+      """, origin, type, stream.StreamId);
+
+    var ages = await ((IWorkCoordinator)coordinator).IntegrityHealTypesAbsentOnBothSidesAsync(origin, [type, HELD]);
+
+    await Assert.That(ages).Count().IsEqualTo(4)
+      .Because("the asked type's lanes and stream (a digest that counts nothing holds nothing), and HELD's other stream");
+    await Assert.That(await _rowExistsAsync(conn, origin, Guid.Empty, type)).IsFalse();
+    await Assert.That(await _rowExistsAsync(conn, origin, stream.StreamId)).IsFalse();
+    await Assert.That(await _rowExistsAsync(conn, origin, heldElsewhere.StreamId)).IsFalse()
+      .Because("this service holds nothing of that stream, and the origin nothing of its type");
+    await Assert.That(await _rowExistsAsync(conn, origin, Guid.Empty, HELD)).IsTrue()
+      .Because("this service holds a stream of the type, so the two sides do not agree on it");
+    await Assert.That(await _rowExistsAsync(conn, origin, heldStream.StreamId)).IsTrue()
+      .Because("this service holds the stream: a surplus, not an agreement");
+    await Assert.That(await _rowExistsAsync(conn, origin, Guid.Empty, UNASKED)).IsTrue().Because("a type not asked about is not judged");
+    await Assert.That(await _rowExistsAsync(conn, elsewhere.OriginServiceId, Guid.Empty)).IsTrue()
+      .Because("another origin's answer is its own");
+    await Assert.That(_how(metrics, CLOSED, "healed")).IsEqualTo(3L)
+      .Because("the marked lane was closed by its mark and is not closed again");
+  }
+
   // ===== #2702: a bucket absent on both sides is healed =====
 
   [Test]

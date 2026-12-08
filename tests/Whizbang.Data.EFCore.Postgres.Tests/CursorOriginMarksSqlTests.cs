@@ -27,7 +27,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/perspectives/rewind#origin-marks</docs>
 [Category("Shard4")]
-public class CursorOriginMarksSqlTests : EFCoreTestBase {
+public partial class CursorOriginMarksSqlTests : EFCoreTestBase {
   private const string EVENT_TYPE = "Whizbang.Tests.OriginMarksProbeEvent";
   private const string OTHER_TYPE = "Whizbang.Tests.OriginMarksUnreadEvent";
   private const string PERSPECTIVE = "origin_marks_probe";
@@ -289,7 +289,7 @@ public class CursorOriginMarksSqlTests : EFCoreTestBase {
     return new Scenario(this, conn);
   }
 
-  private sealed class Scenario(CursorOriginMarksSqlTests test, NpgsqlConnection conn) : IAsyncDisposable {
+  private sealed partial class Scenario(CursorOriginMarksSqlTests test, NpgsqlConnection conn) : IAsyncDisposable {
     public ValueTask DisposeAsync() => conn.DisposeAsync();
 
     private readonly string _prefix = ((Guid)TrackedGuid.New()).ToString("D")[..19];

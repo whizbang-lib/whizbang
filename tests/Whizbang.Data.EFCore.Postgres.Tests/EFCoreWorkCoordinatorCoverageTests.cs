@@ -133,8 +133,8 @@ public class EFCoreWorkCoordinatorCoverageTests : EFCoreTestBase {
 
     await using (var replace = conn.CreateCommand()) {
       replace.CommandText = """
-        DROP FUNCTION IF EXISTS get_stream_events_with_cursor_generation(uuid, uuid[], timestamptz, integer);
-        CREATE FUNCTION get_stream_events_with_cursor_generation(
+        DROP FUNCTION IF EXISTS get_stream_events_with_origin_order(uuid, uuid[], timestamptz, integer);
+        CREATE FUNCTION get_stream_events_with_origin_order(
           p_instance_id UUID,
           p_stream_ids UUID[],
           p_now TIMESTAMPTZ DEFAULT NOW(),
@@ -147,10 +147,11 @@ public class EFCoreWorkCoordinatorCoverageTests : EFCoreTestBase {
           out_metadata TEXT,
           out_scope TEXT,
           out_event_work_id UUID,
-          out_version BIGINT
+          out_version BIGINT,
+          out_follows_cursor_at BIGINT
         ) AS $fn$
           SELECT __STREAM_ID__::uuid, __EVENT_ID__::uuid, 'Contracts.Legacy'::text,
-                 '{}'::text, NULL::text, NULL::text, __WORK_ID__::uuid, 1::bigint
+                 '{}'::text, NULL::text, NULL::text, __WORK_ID__::uuid, 1::bigint, NULL::bigint
         $fn$ LANGUAGE sql;
         """
         .Replace("__STREAM_ID__", $"'{streamId}'")
@@ -175,6 +176,10 @@ public class EFCoreWorkCoordinatorCoverageTests : EFCoreTestBase {
                "not an exception that stalls the whole drain");
     await Assert.That(rows[0].IsFirstInStream).IsFalse()
       .Because("no out_first_in_stream column (before 264) -- an event whose position the read does not know is never first");
+    await Assert.That(rows[0].Failures).IsEqualTo(0)
+      .Because("no out_failures column (before 139) -- the dead-letter check never fires off a lease count");
+    await Assert.That(rows[0].CursorGeneration).IsNull()
+      .Because("no out_cursor_generation column (#2788) -- the drain keeps its cached cursor");
   }
 
   [Test]

@@ -521,4 +521,31 @@ public class CursorInversionDetectorTests {
     await Assert.That(cooled.Count).IsEqualTo(0);
     await Assert.That(fresh.Count).IsEqualTo(1);
   }
+
+  /// <summary>
+  /// #2933: an event below the cursor by commit sequence that the fetch found after it in the stream's order is no
+  /// inversion, but only for the row of the perspective judged and against the cursor this worker holds; a real inversion
+  /// beside it is still the anchor.
+  /// </summary>
+  [Test]
+  public async Task AnEventTheFetchFoundAfterTheCursor_IsNoInversion_OnlyAgainstTheSameCursorAsync() {
+    var streamId = (Guid)TrackedGuid.New();
+    var (follows, before) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+    StreamEventData row(Guid id, long seq, string perspective, long? followsAt) =>
+      _raw(streamId, id, seq) with { PerspectiveName = perspective, FollowsCursorAt = followsAt };
+
+    var followsOnly = _lookup(row(follows, 101, "P", followsAt: 201));
+    await Assert.That(PerspectiveWorker._resolveInversionAnchor([_envelope(follows)], followsOnly, null, 201L, "P")).IsNull()
+      .Because("the fetch judged it after the cursor this worker holds");
+    await Assert.That(PerspectiveWorker._resolveInversionAnchor([_envelope(follows)], followsOnly, null, 250L, "P")).IsEqualTo(follows)
+      .Because("judged against another cursor: the verdict says nothing about this one");
+    await Assert.That(PerspectiveWorker._resolveInversionAnchor([_envelope(follows)], followsOnly, null, 201L, "Q")).IsEqualTo(follows)
+      .Because("another perspective's verdict: its marks are not this perspective's");
+    await Assert.That(PerspectiveWorker._resolveInversionAnchor([_envelope(follows)], followsOnly, null, 201L)).IsEqualTo(follows)
+      .Because("a caller naming no perspective trusts no verdict");
+
+    var mixed = _lookup(row(follows, 101, "P", followsAt: 201), row(before, 150, "P", followsAt: null));
+    await Assert.That(PerspectiveWorker._resolveInversionAnchor([_envelope(follows), _envelope(before)], mixed, null, 201L, "P"))
+      .IsEqualTo(before).Because("a real inversion beside it is still the anchor");
+  }
 }
