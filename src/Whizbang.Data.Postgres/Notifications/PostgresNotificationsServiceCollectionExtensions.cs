@@ -164,7 +164,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgOutboxWorkAvailablePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(),
+        // #2938: the poll runs on the registered notification data source, not a pool of its own on the direct string.
+        sp.GetService<INotificationDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
       }));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgInboxWorkAvailablePollSource>(sp =>
@@ -172,7 +174,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgInboxWorkAvailablePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(),
+        // #2938: the poll runs on the registered notification data source, not a pool of its own on the direct string.
+        sp.GetService<INotificationDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
       }));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Signals.ISignalSource, PgPerspectiveWorkAvailablePollSource>(sp =>
@@ -180,7 +184,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgPerspectiveWorkAvailablePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(),
+        // #2938: the poll runs on the registered notification data source, not a pool of its own on the direct string.
+        sp.GetService<INotificationDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
       }));
     // Temporal engine (F2): backstop pull source for due schedules.
@@ -189,7 +195,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
         sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
         sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
         sp.GetRequiredService<ILogger<PgScheduleDuePollSource>>(),
-        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>()) {
+        sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<INotifySignalingGate>(),
+        // #2938: the poll runs on the registered notification data source, not a pool of its own on the direct string.
+        sp.GetService<INotificationDataSource>()) {
         SchemaReadyGate = sp.GetService<Whizbang.Core.Workers.ISchemaReadyGate>(),
       }));
     // Temporal engine (F2): the authoritative claimer (wh_claim_due_schedules) + the firing worker.
