@@ -85,6 +85,8 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.Postgres/CoordinatorCatalogSql.cs"] = (1, Use.InProcess, "bookkeeping: whether a body exists"),
     ["src/Whizbang.Data.Postgres/EphemeralDestructionSql.cs"] = (2, Use.InProcess, "deletes reaped ephemeral bodies"),
     ["src/Whizbang.Data.Postgres/Observability/PostgresTableStatisticsProvider.cs"] = (1, Use.InProcess, "table sizes"),
+    ["src/Whizbang.Data.Postgres/Observability/EventTypeSampleShares.cs"] = (1, Use.InProcess,
+      "the catalog's row estimate, to size the event-type sample (#2912)"),
     ["src/Whizbang.Data.Postgres/OperationalTableRegistry.cs"] = (2, Use.InProcess, "names the two tables' roles"),
     ["src/Whizbang.Data.Postgres/OrphanedLifecycleEventsSql.cs"] = (1, Use.InProcess, "reads metadata to reconcile lifecycle events"),
     ["src/Whizbang.Data.Postgres/PostgresFanoutChildRefiler.cs"] = (1, Use.InProcess,

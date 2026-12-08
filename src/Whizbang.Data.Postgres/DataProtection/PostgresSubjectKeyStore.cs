@@ -24,9 +24,11 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreTests.cs</tests>
 public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable {
   private const string WRAP_CONTEXT = "whizbang-subject-key";
+  private const string INDEX_WRAP_CONTEXT = "whizbang-index-key";
   private readonly NpgsqlDataSource _dataSource;
   private readonly IMessageBodyKeyWrapper _wrapper;
   private readonly string _table;
+  private readonly string _indexTable;
 
   /// <summary>Creates the store over its own data source.</summary>
   /// <param name="options">The key database settings.</param>
@@ -44,13 +46,17 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       : new LocalAesKeyWrapper(options.KeyEncryptionKeyId, Convert.FromBase64String(options.KeyEncryptionKey.Reveal())));
     Schema = options.Schema;
     _table = $"{SqlText.Identifier(options.Schema)}.wh_subjects";
+    _indexTable = $"{SqlText.Identifier(options.Schema)}.wh_index_keys";
     _dataSource = NpgsqlDataSource.Create(options.ConnectionString.Reveal());
   }
 
   /// <summary>The schema <c>wh_subjects</c> lives in.</summary>
   public string Schema { get; }
 
-  /// <summary>Creates <c>wh_subjects</c> when it does not exist. Idempotent.</summary>
+  /// <summary>
+  /// Creates <c>wh_subjects</c>, and <c>wh_index_keys</c> (one key per class and purpose for hashed lookups, #2918), when
+  /// they do not exist. Idempotent.
+  /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the table exists.</returns>
   public async Task EnsureSchemaAsync(CancellationToken cancellationToken = default) {
@@ -68,6 +74,16 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (subject_id, data_class, purpose));
       CREATE INDEX IF NOT EXISTS wh_subjects_class_purpose ON {_table} (data_class, purpose);
+      CREATE TABLE IF NOT EXISTS {_indexTable} (
+        data_class TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT '',
+        dek_id UUID NOT NULL UNIQUE,
+        key_version INTEGER NOT NULL,
+        wrapped_key BYTEA NOT NULL,
+        kek_id TEXT NOT NULL,
+        wrap_algorithm TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (data_class, purpose));
       """);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -137,6 +153,61 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     // Read back what is stored: a concurrent writer may have created some of the keys first, and its keys win.
     foreach (var (reference, key) in await GetManyAsync(missing, cancellationToken).ConfigureAwait(false)) {
       found[reference] = key;
+    }
+    return found;
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// Index keys live in <c>wh_index_keys</c>, apart from the subjects' keys, so no subject selector, however wide, destroys
+  /// one; they are wrapped like subject keys, bound to their (class, purpose).
+  /// </remarks>
+  public async ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
+      IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(slices);
+    List<ProtectedIndexSlice> wanted = [.. slices.Distinct()];
+    await using (var command = _dataSource.CreateCommand($"""
+      INSERT INTO {_indexTable} (data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm)
+      SELECT * FROM unnest($1::text[], $2::text[], $3::uuid[], $4::integer[], $5::bytea[], $6::text[], $7::text[])
+      ON CONFLICT (data_class, purpose) DO NOTHING
+      """)) {
+      var keys = new SubjectKey[wanted.Count];
+      var wrapped = new byte[wanted.Count][];
+      for (var i = 0; i < wanted.Count; i++) {
+        keys[i] = SubjectKey.CreateRandom();
+        wrapped[i] = (await _wrapper.WrapAsync(keys[i].Material, _indexAssociatedData(wanted[i], keys[i].DekId, keys[i].Version), cancellationToken)
+          .ConfigureAwait(false)).ToArray();
+      }
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = wanted.Select(static s => s.DataClass).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = wanted.Select(static s => s.Purpose ?? string.Empty).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = keys.Select(static k => k.DekId).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keys.Select(static k => k.Version).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = wrapped });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(_wrapper.KeyId, wanted.Count).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(_wrapper.WrapAlgorithm, wanted.Count).ToArray() });
+      await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    // Read back what is stored: a concurrent writer's keys, and keys created before, win.
+    List<(ProtectedIndexSlice Slice, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
+    await using (var command = _dataSource.CreateCommand($"""
+      SELECT t.data_class, t.purpose, t.dek_id, t.key_version, t.wrapped_key, t.kek_id
+      FROM {_indexTable} t
+      JOIN unnest($1::text[], $2::text[]) AS r(data_class, purpose) ON t.data_class = r.data_class AND t.purpose = r.purpose
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = wanted.Select(static s => s.DataClass).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = wanted.Select(static s => s.Purpose ?? string.Empty).ToArray() });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var purpose = reader.GetString(1);
+        rows.Add((new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose),
+          reader.GetGuid(2), reader.GetInt32(3), (byte[])reader[4], reader.GetString(5)));
+      }
+    }
+    var found = new Dictionary<ProtectedIndexSlice, SubjectKey>(rows.Count);
+    foreach (var (slice, dekId, version, wrapped, kekId) in rows) {
+      var material = await _wrapper.UnwrapAsync(wrapped, kekId, _indexAssociatedData(slice, dekId, version), cancellationToken)
+        .ConfigureAwait(false);
+      found[slice] = new SubjectKey(dekId, version, material);
     }
     return found;
   }
@@ -244,6 +315,10 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   // What a wrap binds beside the key id: the row it belongs to, so a wrapped key moved to another row does not unwrap.
   private static byte[] _associatedData(SubjectKeyRef reference, Guid dekId, int version) =>
     Encoding.UTF8.GetBytes($"{WRAP_CONTEXT}|{reference.Subject:N}|{reference.DataClass}|{reference.Purpose}|{dekId:N}|{version}");
+
+  // An index key's wrap binds its (class, purpose), apart from any subject key's, so neither unwraps as the other.
+  private static byte[] _indexAssociatedData(ProtectedIndexSlice slice, Guid dekId, int version) =>
+    Encoding.UTF8.GetBytes($"{INDEX_WRAP_CONTEXT}|{slice.DataClass}|{slice.Purpose}|{dekId:N}|{version}");
 }
 
 /// <summary>

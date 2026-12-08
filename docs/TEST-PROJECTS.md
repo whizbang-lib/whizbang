@@ -173,12 +173,13 @@ despite the name, a unit project),
 | `Whizbang.Transports.HotChocolate.Component.Tests` | Component tests of the HotChocolate transport that run a second async flow, moved out of `Whizbang.Transports.HotChocolate.Tests` |
 | `Whizbang.Transports.RabbitMQ.Component.Tests` | Component tests of the RabbitMQ transport (real consumer threads, flush loops and drainers against in-process channel doubles), moved out of `Whizbang.Transports.RabbitMQ.Tests` |
 
-### Integration (15)
+### Integration (16)
 
 | Project | Tags | Suite |
 |---------|------|-------|
 | `Whizbang.Data.EFCore.Postgres.Tests` | Postgres;Docker;Data | PostgreSQL (five shards) |
 | `Whizbang.Data.Dapper.Postgres.Tests` | Postgres;Docker;Data | PostgreSQL |
+| `Whizbang.Data.Postgres.DataProtection.Integration.Tests` | Postgres;Docker;Data | PostgreSQL (its own leg): live drains of protected events, kept out of the shared projects because a protected event read there stops their hosts from starting without a key store (#2918, as #2900) |
 | `Whizbang.Transports.RabbitMQ.Integration.Tests` | RabbitMQ;Docker;Messaging | RabbitMQ |
 | `ECommerce.RabbitMQ.Integration.Tests` | RabbitMQ;Docker;Messaging;ECommerce | RabbitMQ |
 | `ECommerce.Lifecycle.Integration.Tests` | RabbitMQ;Docker;Lifecycle | RabbitMQ |

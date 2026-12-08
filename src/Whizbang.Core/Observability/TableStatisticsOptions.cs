@@ -40,16 +40,25 @@ public sealed class TableStatisticsOptions {
 
   /// <summary>The default for <see cref="PendingReclamationCountCap"/>.</summary>
   public const int DEFAULT_PENDING_RECLAMATION_COUNT_CAP = 10_000;
+
+  /// <summary>The default for <see cref="EventTypeSampleMaxRows"/>.</summary>
+  public const int DEFAULT_EVENT_TYPE_SAMPLE_MAX_ROWS = 5_000;
+
+  /// <summary>The default for <see cref="SampleJitter"/>.</summary>
+  public const double DEFAULT_SAMPLE_JITTER = 0.25;
 #pragma warning restore CA1707
 
-  /// <summary>The default for <see cref="PendingReclamationSampleInterval"/>: five minutes.</summary>
-  public static readonly TimeSpan DefaultPendingReclamationSampleInterval = TimeSpan.FromMinutes(5);
+  /// <summary>
+  /// The default for <see cref="PendingReclamationSampleInterval"/>: thirty minutes (#2912; five before, which read every
+  /// database of a shared server every five minutes for a gauge).
+  /// </summary>
+  public static readonly TimeSpan DefaultPendingReclamationSampleInterval = TimeSpan.FromMinutes(30);
 
   /// <summary>The default for <see cref="CollectionInterval"/>: five minutes (#2349; thirty seconds before).</summary>
   public static readonly TimeSpan DefaultCollectionInterval = TimeSpan.FromMinutes(5);
 
-  /// <summary>The default for <see cref="EventTypeSampleInterval"/>: fifteen minutes.</summary>
-  public static readonly TimeSpan DefaultEventTypeSampleInterval = TimeSpan.FromMinutes(15);
+  /// <summary>The default for <see cref="EventTypeSampleInterval"/>: one hour (#2912; fifteen minutes before).</summary>
+  public static readonly TimeSpan DefaultEventTypeSampleInterval = TimeSpan.FromHours(1);
 
   /// <summary>
   /// How often each instance reads the tables' sizes, rows, bloat, unused indexes and queue depths into the gauges.
@@ -96,7 +105,7 @@ public sealed class TableStatisticsOptions {
   /// </summary>
   /// <remarks>
   /// Configuration key <c>Whizbang:TableStatistics:EventTypeSampleInterval</c>, environment variable
-  /// <c>Whizbang__TableStatistics__EventTypeSampleInterval</c>. Default <c>00:15:00</c>.
+  /// <c>Whizbang__TableStatistics__EventTypeSampleInterval</c>. Default <c>01:00:00</c> (#2912).
   /// </remarks>
   public TimeSpan EventTypeSampleInterval { get; set; } = DefaultEventTypeSampleInterval;
 
@@ -109,6 +118,19 @@ public sealed class TableStatisticsOptions {
   /// <c>Whizbang__TableStatistics__EventTypeSamplePercent</c>. Default 1.
   /// </remarks>
   public double EventTypeSamplePercent { get; set; } = DEFAULT_EVENT_TYPE_SAMPLE_PERCENT;
+
+  /// <summary>
+  /// About how many rows of each table one event-type sample reads, at most (#2912). Each table is sampled at the smaller
+  /// of <see cref="EventTypeSamplePercent"/> and the share that reads this many rows by the catalog's row estimate, so
+  /// a sample costs the same however large the store grows. Must be at least 1.
+  /// </summary>
+  /// <remarks>
+  /// Configuration key <c>Whizbang:TableStatistics:EventTypeSampleMaxRows</c>, environment variable
+  /// <c>Whizbang__TableStatistics__EventTypeSampleMaxRows</c>. Default 5000.
+  /// </remarks>
+  /// <docs>operations/observability/metrics#event-type-bytes</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventTypeSampleSharesTests.cs:TheShare_ReadsAboutTheCap_AndNeverMoreThanAskedAsync</tests>
+  public int EventTypeSampleMaxRows { get; set; } = DEFAULT_EVENT_TYPE_SAMPLE_MAX_ROWS;
 
   /// <summary>
   /// The most event types reported by name, the largest by bytes. The rest are summed under
@@ -127,7 +149,7 @@ public sealed class TableStatisticsOptions {
   /// </summary>
   /// <remarks>
   /// Configuration key <c>Whizbang:TableStatistics:PendingReclamationSampleInterval</c>, environment variable
-  /// <c>Whizbang__TableStatistics__PendingReclamationSampleInterval</c>. Default <c>00:05:00</c>.
+  /// <c>Whizbang__TableStatistics__PendingReclamationSampleInterval</c>. Default <c>00:30:00</c> (#2912).
   /// </remarks>
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:ThePendingReclamationReading_BindsFromTheTableStatisticsSectionAsync</tests>
@@ -142,6 +164,20 @@ public sealed class TableStatisticsOptions {
   /// <c>Whizbang__TableStatistics__PendingReclamationCountCap</c>. Default 10000.
   /// </remarks>
   /// <docs>operations/observability/metrics#pending-reclamation</docs>
-  /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:WithoutConfiguration_PendingReclamationIsReadEveryFiveMinutes_CountingUpToTenThousandAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:WithoutConfiguration_PendingReclamationIsReadEveryThirtyMinutes_CountingUpToTenThousandAsync</tests>
   public int PendingReclamationCountCap { get; set; } = DEFAULT_PENDING_RECLAMATION_COUNT_CAP;
+
+  /// <summary>
+  /// How far into its window the event-type sample and the pending-reclamation reading start, at most, as a share of
+  /// their interval drawn at random for each run (#2911). Each database's windows are already shifted by a phase read
+  /// from its name, so databases sharing a server read at different times; this spreads one database's instances inside
+  /// the window too. From 0 to 0.5, so a run never leaves the window it claims.
+  /// </summary>
+  /// <remarks>
+  /// Configuration key <c>Whizbang:TableStatistics:SampleJitter</c>, environment variable
+  /// <c>Whizbang__TableStatistics__SampleJitter</c>. Default 0.25.
+  /// </remarks>
+  /// <docs>operations/observability/metrics#when-the-readings-run</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Observability/PendingReclamationSamplerTests.cs:TheJitter_DelaysTheRunInsideItsWindow_AndTheClaimIsStillTheWindowAsync</tests>
+  public double SampleJitter { get; set; } = DEFAULT_SAMPLE_JITTER;
 }

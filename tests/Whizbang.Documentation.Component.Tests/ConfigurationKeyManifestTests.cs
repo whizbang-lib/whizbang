@@ -119,6 +119,9 @@ public class ConfigurationKeyManifestTests {
     // the driver's and is never built here.
     Whizbang.Core.Observability.TableStatisticsServiceCollectionExtensions.AddWhizbangTableStatistics(
       services, (_, _) => throw new InvalidOperationException("the manifest harness builds no provider"));
+    // #2913: the heavy-work settings are bound by the registration both data drivers call; the admission is the
+    // driver's and is never built here.
+    services.AddWhizbangHeavyWorkAdmission(_ => throw new InvalidOperationException("the manifest harness builds no admission"));
     services.AddGraphQLServer().AddWhizbangStartupStatus();
 
     await using var provider = services.BuildServiceProvider();
@@ -169,6 +172,8 @@ public class ConfigurationKeyManifestTests {
 
     // #2875: the subject key cache's options are built from configuration by a factory registered as IOptions<>.
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectKeyCacheOptions>>()?.Value, "SubjectKeyCacheOptions");
+    // #2918: the projection storage default is read by a factory registered as IOptions<> with the pipeline defaults.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.DataProtectionOptions>>()?.Value, "DataProtectionOptions");
 
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");

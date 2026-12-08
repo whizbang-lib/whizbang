@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 
@@ -169,7 +170,7 @@ public sealed partial class PgSharedNotifyConnection(
   public async Task<bool> ProbeNowAsync(CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     var resolution = NotificationConnectionStringResolver.Resolve(
-      _options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+      _options, _configuration, _connectionStringFallback, ConnectionRole.Signal).WithAppliedSearchPath();
     if (resolution.ConnectionString is null && _dataSource is null) {
       MarkUnavailable("no connection string resolvable");
       return false;
@@ -419,8 +420,9 @@ public sealed partial class PgSharedNotifyConnection(
       return;
     }
 
+    // #2917: the signal role reads <key>-signal first, and warns once when it lands on a transaction pooler.
     var resolution = NotificationConnectionStringResolver.Resolve(
-      _options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+      _options, _configuration, _connectionStringFallback, ConnectionRole.Signal, _logger).WithAppliedSearchPath();
     if (resolution.ConnectionString is null && _dataSource is null) {
       if (_options.SignalingMode == WorkSignalingMode.ListenNotify) {
         throw new InvalidOperationException(
@@ -547,7 +549,7 @@ public sealed partial class PgSharedNotifyConnection(
         }
         attempt++;
         MarkUnavailable(ex.Message);
-        var delay = _computeBackoff(attempt);
+        var delay = ComputeReconnectDelay(attempt, ex);
         LogReconnect(_logger, ex.Message, resolution.Source, _options.ConnectionStringKey ?? "(unset)", delay.TotalSeconds);
         try {
           await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
@@ -885,6 +887,24 @@ public sealed partial class PgSharedNotifyConnection(
   internal static class SignalingModeName {
     public const string LISTEN_NOTIFY = "listen_notify";
     public const string POLLING_ONLY = "polling_only";
+  }
+
+  /// <summary>
+  /// The random draw each reconnect wait is taken with, in [0, 1); null draws at random. A test fixes it.
+  /// </summary>
+  internal Func<double>? ReconnectJitter { get; set; }
+
+  /// <summary>
+  /// The wait before reconnect <paramref name="attempt"/> (#2915): a full-jitter draw under the exponential backoff, at
+  /// least the refusal floor when the server refused the connection, so a fleet whose LISTEN connections dropped
+  /// together does not reconnect together.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/ConnectionRetryJitterTests.cs</tests>
+  internal TimeSpan ComputeReconnectDelay(int attempt, Exception failure) {
+    var floor = Whizbang.Core.Workers.DatabaseAvailabilityOptions.RefusalFloorFor(
+      failure, Whizbang.Core.Workers.DatabaseAvailabilityOptions.DefaultRefusalFloor);
+    var draw = (ReconnectJitter ?? Whizbang.Core.Workers.FullJitterBackoff.RandomDraw)();
+    return Whizbang.Core.Workers.FullJitterBackoff.Draw(_computeBackoff(attempt), floor, draw);
   }
 
   private TimeSpan _computeBackoff(int attempt) {

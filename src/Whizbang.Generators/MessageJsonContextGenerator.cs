@@ -682,7 +682,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       return null;
     }
 
-    return _buildMessageTypeInfo(typeSymbol, isCommand, isEvent, isSerializable, isComposite) with { IsPerspectiveModel = isPerspectiveModel };
+    return _buildMessageTypeInfo(typeSymbol, isCommand, isEvent, isSerializable, isComposite, isPerspectiveModel);
   }
 
   /// <summary>
@@ -2034,7 +2034,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // Create JsonTypeInfo and CACHE IT IMMEDIATELY before returning
     // This is critical for self-referencing types
     sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
-    if (message.Protection is not null) {
+    if (message.Protection is { IsDocument: false }) {
       // #2850: the object's subject ids are current while its protected members are written.
       sb.AppendLine("  jsonTypeInfo.OnSerializing = global::Whizbang.Core.DataProtection.SubjectKeyLeaseScope.EnterObject;");
       sb.AppendLine("  jsonTypeInfo.OnSerialized = global::Whizbang.Core.DataProtection.SubjectKeyLeaseScope.ExitObject;");
@@ -3827,7 +3827,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// properties. The one place the several discovery paths describe a type, so they cannot drift.
   /// </summary>
   private static JsonMessageTypeInfo _buildMessageTypeInfo(
-      INamedTypeSymbol type, bool isCommand, bool isEvent, bool isSerializable, bool isComposite) {
+      INamedTypeSymbol type, bool isCommand, bool isEvent, bool isSerializable, bool isComposite, bool isPerspectiveModel = false) {
     // Use custom format that includes nullability annotations to avoid CS8619/CS8603 warnings
     var properties = _getAllPropertiesIncludingInherited(type)
         .Select(static p => _toPropertyInfo(p))
@@ -3844,8 +3844,12 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         Properties: properties,
         ConstructorArgumentCount: _constructorArgumentCount(type, properties)
     ) {
-      // #2850: a command's or event's protected members get the converter that seals them under their subject's key.
-      Protection = isCommand || isEvent ? ProtectedDataResolver.Resolve(type) : null,
+      IsPerspectiveModel = isPerspectiveModel,
+      // #2850: a command's or event's protected members get the converter that seals them under their subject's key;
+      // #2918: a perspective model's get the document converter, which stores each in its projection storage.
+      Protection = isCommand || isEvent || isPerspectiveModel
+        ? ProtectedDataResolver.Resolve(type, isDocument: !isCommand && !isEvent)
+        : null,
     };
   }
 
@@ -3877,8 +3881,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         continue;
       }
 
-      return _buildMessageTypeInfo(modelType, isCommand: false, isEvent: false, isSerializable: true, isComposite: false)
-        with { IsPerspectiveModel = true };
+      return _buildMessageTypeInfo(modelType, isCommand: false, isEvent: false, isSerializable: true, isComposite: false,
+        isPerspectiveModel: true);
     }
 
     return null;

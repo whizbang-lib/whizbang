@@ -547,10 +547,10 @@ public static class GeneratedModelRegistration {
         var resolvedConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(
             config, connectionStringKey, legacyConnectionStringKey,
             sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("Whizbang.ConnectionStrings"));
-        // A key present with a blank value is no connection string (#1660).
-        var connectionString = config.GetConnectionString(resolvedConnectionStringKey) is { } configured && !string.IsNullOrWhiteSpace(configured)
-            ? configured
-            : throw new InvalidOperationException($"Connection string '{resolvedConnectionStringKey}' not found in configuration.");
+        // #2917: the pooled role of the one resolver; a key present with a blank value is no connection string (#1660).
+        var connectionString = global::Whizbang.Core.Configuration.WhizbangConnectionStrings.Resolve(config, new global::Whizbang.Core.Configuration.ConnectionStringRequest(
+            global::Whizbang.Core.Configuration.ConnectionRole.Pooled, resolvedConnectionStringKey)).ConnectionString
+            ?? throw new InvalidOperationException($"Connection string '{resolvedConnectionStringKey}' not found in configuration.");
 
         // Apply connection pool settings from configuration (ConnectionPool section)
         var connStringBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
@@ -636,8 +636,8 @@ public static class GeneratedModelRegistration {
       // Convention: try "{Name}-init" connection string first (direct Postgres, bypasses PgBouncer)
       var config = scope.ServiceProvider.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
       var initConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(config, "db", "test-db", logger);
-      // A blank -init key is no -init connection: SchemaInitConnection reads it as none (#1660).
-      var initConnStr = new global::Whizbang.Data.EFCore.Postgres.SchemaInitConnection(config?.GetConnectionString(initConnectionStringKey + "-init")).ConnectionString;
+      // #2917: the schema-initialization role of the one resolver; only its own -init key (never blank, #1660) is a connection of its own.
+      var initConnStr = global::Whizbang.Data.EFCore.Postgres.SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger).ConnectionString;
       // Schema initialization's own timeout key (Whizbang:Postgres:<name>-init:CommandTimeoutSeconds), with or without an -init string.
       var initCommandTimeoutSeconds = global::Whizbang.Data.Postgres.PostgresCommandTimeouts.Configured(config, initConnectionStringKey + "-init");
 

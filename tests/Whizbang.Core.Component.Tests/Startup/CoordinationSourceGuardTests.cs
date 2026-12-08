@@ -93,6 +93,8 @@ public partial class CoordinationSourceGuardTests {
     ["src/Whizbang.Data.Postgres/AdvisoryLockProbe.cs"] = "reads whether the transaction-scoped schema lock is held elsewhere, so a "
       + "contender waits for the session doing schema work instead of queueing behind it: the state of an exclusion lock, which "
       + "judges no instance and holds no duty (#2044)",
+    ["src/Whizbang.Data.Postgres/PostgresHeavyWorkAdmission.cs"] = "counts the server's heavy-work connections by application name "
+      + "and its backends against max_connections, to admit heavy work (#2913); it judges no instance",
     ["src/Whizbang.Data.Postgres/QueueIndexSql.cs"] = "names the sessions a queue-index rebuild that gave up was waiting on, and how "
       + "long their transactions have been open, so an operator can find them (#2611); it judges no instance",
   };

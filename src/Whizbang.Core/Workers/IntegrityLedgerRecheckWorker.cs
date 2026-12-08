@@ -120,7 +120,8 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     if (!_options.LedgerRecheckEnabled || !_options.AuditEnabled) {
       return;
     }
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the re-check runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return;   // another instance holds the maintainer duty and re-checks the ledger.

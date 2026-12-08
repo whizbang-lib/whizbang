@@ -138,7 +138,8 @@ public sealed partial class IntegrityAuditWorker(
   /// on the maintainer and only when the idle gate admits it, like the rest of the integrity work.
   /// </summary>
   private async Task _runSealRecheckAloneAsync(CancellationToken cancellationToken) {
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);
     var services = scope.ServiceProvider;
     var coordinator = services.GetService<IWorkCoordinator>();
@@ -194,6 +195,24 @@ public sealed partial class IntegrityAuditWorker(
   /// off by <see cref="PerspectiveGapRepairLedger"/>) spend no budget: each is counted and summarized per perspective for an
   /// operator, and the budget goes to the next gap.
   /// </remarks>
+  /// <summary>
+  /// One page of the coverage walk (#2913): it reads every stream of the store, so it is heavy work under the server-wide
+  /// admission. Null when a busy server defers it to the next audit, which resumes where the last page ended.
+  /// </summary>
+  private async Task<IReadOnlyList<PerspectiveCoverageGap>?> _walkCoverageAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
+    var admission = services.GetService<IHeavyWorkAdmission>();
+    var lease = admission is null ? null : await admission.TryAdmitAsync(COVERAGE_AUDIT, cancellationToken).ConfigureAwait(false);
+    if (admission is not null && lease is null) {
+      LogCoverageAuditDeferred(_logger);
+      return null;
+    }
+    await using (lease) {
+      return await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, _gapLedger.ResumeAfter, cancellationToken)
+        .ConfigureAwait(false);
+    }
+  }
+
   private async Task _auditCoverageAsync(
       IServiceProvider services, IWorkCoordinator coordinator, IDispatcher dispatcher,
       Observability.StreamIntegrityMetrics? metrics, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
@@ -201,8 +220,9 @@ public sealed partial class IntegrityAuditWorker(
     // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
     // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
     // next cycle resumes after this page, so the gaps past the cap are reached too.
-    var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, _gapLedger.ResumeAfter, cancellationToken)
-      .ConfigureAwait(false);
+    if (await _walkCoverageAsync(services, coordinator, settle, maxGapReports, cancellationToken).ConfigureAwait(false) is not { } gaps) {
+      return;
+    }
     if (gaps.Count >= maxGapReports) {
       LogCoverageGapsCapped(_logger, maxGapReports);
     }
@@ -295,7 +315,8 @@ public sealed partial class IntegrityAuditWorker(
   /// </summary>
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One audit cycle runs the local half (verification, epoch drift, gap reports, optional rebuild) and the cross-service half (ask each reachable origin), and its return value distinguishes a cycle that asked nobody from a deployment with nobody to ask. Both halves feed that one answer.")]
   private async Task<bool> _runAuditCoreAsync(bool forceFullCompare, bool forceRecheck, CancellationToken cancellationToken) {
-    await using var scope = _scopeFactory.CreateAsyncScope();
+    // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);   // system work nobody waits on: everything dispatched here inherits background
     var services = scope.ServiceProvider;
     var coordinator = services.GetService<IWorkCoordinator>();
@@ -548,6 +569,13 @@ public sealed partial class IntegrityAuditWorker(
     IntegrityAskDecision.BoundReached => "bound_reached",
     _ => "nothing_remembered",
   };
+
+  /// <summary>The heavy-work kind of the coverage audit's walk of the store (#2913).</summary>
+  internal const string COVERAGE_AUDIT = "coverage-audit";
+
+  [LoggerMessage(EventId = 101, Level = LogLevel.Information,
+    Message = "Perspective coverage audit deferred to the next audit: the database server is too busy for heavy work")]
+  private static partial void LogCoverageAuditDeferred(ILogger logger);
 
   [LoggerMessage(EventId = 100, Level = LogLevel.Debug,
     Message = "Integrity manifest ask to origin '{OriginServiceName}' ({OriginServiceId}) skipped: nothing moved since the "

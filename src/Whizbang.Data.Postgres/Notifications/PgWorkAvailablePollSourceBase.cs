@@ -32,6 +32,15 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// relaxed interval (correctness backstop); if NOTIFY is unavailable the pull source carries the
 /// full wake load without any code change on the subscriber side.
 /// </para>
+/// <para>
+/// <strong>Tight only while the database answers (#2909).</strong> NOTIFY going down most often means the database
+/// went down, and tightening then turns every instance into a connection storm against a server that is restarting.
+/// The source tightens only while the database answers and LISTEN does not: never while its own last tick failed, and
+/// never while the instance's shared <see cref="IDatabaseAvailability"/> says the database is unavailable. A tick
+/// that fails backs off with full jitter (at least the refusal floor for a refused connection, and what is left of
+/// the shared window); while the shared window is open a tick sends nothing; the first tick that answers reports the
+/// database available and, if NOTIFY is still down, tightens. The probe never touches the LISTEN connection or its pool.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/signal-bus/signal-bus</docs>
 public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollSignalSource<TSignal>
@@ -41,9 +50,10 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly ILogger _logger;
   private readonly INotificationConnectionStringFallback? _connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource;
+  private readonly IProbeDataSource? _notificationDataSource;
   private readonly INotifySignalingGate? _signalingGate;
   private readonly TimeSpan _relaxedInterval;
+  private volatile bool _notifyDown;
 
   /// <summary>Tight cadence used while the NOTIFY push transport is unavailable.</summary>
   private static readonly TimeSpan _tightInterval = TimeSpan.FromMilliseconds(500);
@@ -58,7 +68,7 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     ILogger logger,
     INotificationConnectionStringFallback? connectionStringFallback = null,
     INotifySignalingGate? signalingGate = null,
-    INotificationDataSource? notificationDataSource = null
+    IProbeDataSource? notificationDataSource = null
   ) : base(clock, interval, WorkAvailablePollDefaults.IdleBackoff) {
     _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
     ArgumentNullException.ThrowIfNull(configuration);
@@ -81,8 +91,37 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
   }
 
   private void _onGateAvailabilityChanged(bool nowAvailable) {
-    Reschedule(nowAvailable ? _relaxedInterval : _tightInterval);
+    _notifyDown = !nowAvailable;
+    Reschedule(_notifyDown && _databaseAnswers ? _tightInterval : _relaxedInterval);
   }
+
+  /// <summary>Whether the database answered this source's last tick and the instance has not found it unavailable.</summary>
+  private bool _databaseAnswers => !IsBackingOff && DatabaseAvailability?.IsAvailable != false;
+
+  /// <summary>
+  /// The instance's shared database-unavailable state (#2915): a failed tick reports to it, a tick sends nothing while
+  /// its backoff window is open, and the source tightens only while it says the database is available. Null keeps the
+  /// source's own backoff only.
+  /// </summary>
+  /// <docs>fundamentals/workers/transient-database-failures#database-unavailable</docs>
+  public IDatabaseAvailability? DatabaseAvailability { get; init; }
+
+  /// <inheritdoc />
+  protected override TimeSpan OnTickFailed(Exception exception) {
+    var shared = DatabaseAvailability?.ReportFailure(exception) ?? TimeSpan.Zero;
+    var refusal = DatabaseAvailabilityOptions.RefusalFloorFor(exception, DatabaseAvailabilityOptions.DefaultRefusalFloor);
+    return shared > refusal ? shared : refusal;
+  }
+
+  /// <inheritdoc />
+  protected override void OnTickRecovered() {
+    if (_notifyDown && _databaseAnswers) {
+      Reschedule(_tightInterval);
+    }
+  }
+
+  /// <summary>The probe lane this probe opens connections from (#2910), or null for its own connection string.</summary>
+  internal IProbeDataSource? ProbeDataSource => _notificationDataSource;
 
   /// <summary>
   /// The schema-ready gate. While it is closed a tick detects nothing and sends no query: the tables the detection
@@ -104,11 +143,14 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     if (SchemaReadyGate is { IsReady: false }) {
       return false;   // #1636: the tables this reads may not exist yet, and nothing claims work before the gate opens
     }
-    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+    if (DatabaseAvailability is { WaitBeforeAttempt: var wait } && wait > TimeSpan.Zero) {
+      return false;   // #2915: the instance found the database unavailable; wait out its window without connecting
+    }
+    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback, Whizbang.Core.Configuration.ConnectionRole.Probe).WithAppliedSearchPath();
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForProbe(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return false;   // no connection available — nothing to detect; NOTIFY path will drive us when the DB comes back
     }
@@ -116,6 +158,7 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
     await using var cmd = new NpgsqlCommand(DetectSql, conn);
     cmd.Parameters.AddWithValue("instance_id", _instanceProvider.InstanceId);
     var result = await cmd.ExecuteScalarAsync(cancellationToken);
+    DatabaseAvailability?.ReportSuccess();
     return ScalarResult.IsTrue(result);
   }
 

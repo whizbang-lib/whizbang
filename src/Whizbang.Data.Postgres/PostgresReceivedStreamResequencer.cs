@@ -32,6 +32,10 @@ public sealed partial class PostgresReceivedStreamResequencer(
 
   private readonly string _prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
 
+  // A singleton the scheduled step reaches from a maintenance-lane scope: there it opens on the lane (#2910).
+  private readonly Func<CancellationToken, ValueTask<NpgsqlConnection>> _openConnection =
+    PostgresArchiveConnection.OnTheAmbientLane(openConnection);
+
   /// <inheritdoc />
   public async Task<ReceivedStreamResequenceReport> ResequenceAsync(
       ReceivedStreamResequenceRequest request, CancellationToken cancellationToken = default) {
@@ -40,7 +44,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
     if (logger is not null) {
       LogStarting(logger, request.RunId, request.DryRun, request.RequestedBy, request.Reason);
     }
-    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openConnection(cancellationToken).ConfigureAwait(false);
 
     var run = new RunState(request);
     while (await _nextBatchAsync(connection, run, cancellationToken).ConfigureAwait(false)) {

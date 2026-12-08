@@ -107,7 +107,7 @@ public sealed partial class WrittenHereOriginRestorationStep : IMaintenanceStep 
         || string.Equals(name.Trim(), ServiceInstanceInfo.Unknown.ServiceName, StringComparison.OrdinalIgnoreCase)) {
       return _skipped("skipped (no service name: only this service's name proves an event was written here)");
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var walk = new Walk(
       database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".",
       name, Math.Max(1, options.ReattributionBatchSize), services.GetService<StreamIntegrityMetrics>());

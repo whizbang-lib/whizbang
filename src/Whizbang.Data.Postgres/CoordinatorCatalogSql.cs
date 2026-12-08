@@ -109,21 +109,21 @@ internal static class CoordinatorCatalogSql {
   internal static async Task<IReadOnlyList<EphemeralSnapshotTarget>> EphemeralPairsNeedingSnapshotAsync(
       DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText =
+      // #2916: one keyset batch of ephemeral pointers at or above the scan floor (597, #2574), from this scan's cursor.
+      EphemeralReapScanBatchSql.With(prefix, EphemeralReapScanBatchSql.SNAPSHOT) +
       // #2296: one target per pair, naming its reap boundary, the eligible body with the highest version.
       "SELECT es.stream_id, ma.target_name, c.last_event_id, (array_agg(es.event_id ORDER BY es.version DESC))[1] " +
-      $"FROM {prefix}wh_event_body eb " +
-      $"JOIN {prefix}wh_event_store es ON es.event_id = eb.event_id " +
+      "FROM batch es " +
+      $"JOIN {prefix}wh_event_body eb ON eb.event_id = es.event_id " +
       $"LEFT JOIN {prefix}wh_ephemeral_type_grace g ON g.event_type = es.event_type " +
       $"JOIN {prefix}wh_message_associations ma ON ma.normalized_message_type = es.event_type AND ma.association_type = 'perspective' " +
       // 403 (#2295): a perspective that keeps no rewind floor takes no snapshot, so it is never a target.
       $"  AND NOT EXISTS (SELECT 1 FROM {prefix}wh_message_associations nf WHERE nf.association_type = '{EphemeralRewindFloor.NO_FLOOR_ASSOCIATION_TYPE}' " +
       "    AND nf.target_name = ma.target_name) " +
       $"JOIN {prefix}wh_perspective_cursors c ON c.stream_id = es.stream_id AND c.perspective_name = ma.target_name " +
-      // #13b4 safety gate: only EPHEMERAL events; consumed sourced bodies are never snapshot targets.
-      "WHERE (es.flags & 8) = 8 " +
-      // 597 (#2574): from the oldest ephemeral event that still has a body, not every pointer the reap left behind.
-      $"AND {EphemeralReapScanFloorSql.AtOrAboveFloor(prefix)} " +
-      "AND es.created_at < NOW() - (COALESCE(g.grace_seconds, " +
+      // #13b4 safety gate: only EPHEMERAL events (the batch reads those alone); consumed sourced bodies are never
+      // snapshot targets.
+      "WHERE es.created_at < NOW() - (COALESCE(g.grace_seconds, " +
       $"    (SELECT setting_value::int FROM {prefix}wh_settings WHERE setting_key = 'ephemeral_rewind_grace_seconds'), 300) " +
       "  * INTERVAL '1 second') " +
       "AND c.last_event_id IS NOT NULL " +

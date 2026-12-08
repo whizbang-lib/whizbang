@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Whizbang.Core.Configuration;
 
 namespace Whizbang.Core.Notifications;
 
@@ -24,7 +26,13 @@ public static class NotificationConnectionStringResolver {
   /// <c>Search Path</c> already inside the connection string wins over both (applied by the
   /// Postgres-side helper, not here — this layer is provider-agnostic).
   /// </param>
-  public sealed record Resolution(string? ConnectionString, ResolutionSource Source, string? SearchPath = null);
+  public sealed record Resolution(string? ConnectionString, ResolutionSource Source, string? SearchPath = null) {
+    /// <summary>
+    /// The <c>ConnectionStrings</c> entry that supplied the string (<c>db-signal</c>, <c>db-direct</c>, <c>db</c>), which
+    /// also keys its <c>Whizbang:Postgres:&lt;name&gt;</c> settings; null for an explicit string, the fallback or nothing.
+    /// </summary>
+    public string? ConnectionName { get; init; }
+  }
 
   /// <summary>Provenance of a resolved connection string.</summary>
   public enum ResolutionSource {
@@ -41,16 +49,19 @@ public static class NotificationConnectionStringResolver {
     /// the EF Core DbContext's connection string surfaced by <c>.WithDriver.Postgres&lt;TDbContext&gt;()</c>.
     /// </summary>
     DbContextFallback,
+    /// <summary>Used the role's own suffix, <c>ConnectionStrings:{Key}-signal</c> for the signal connection (#2917).</summary>
+    RoleSuffix,
   }
 
   /// <summary>
-  /// Resolves the connection string per the documented precedence:
+  /// Resolves the <see cref="ConnectionRole.Coordination"/> role's connection string (#2910):
   /// <list type="number">
   ///   <item><description><see cref="WhizbangNotificationOptions.DirectConnectionString"/> if non-empty</description></item>
-  ///   <item><description><c>ConnectionStrings:{ConnectionStringKey}-direct</c> from <paramref name="config"/></description></item>
   ///   <item><description><c>ConnectionStrings:{ConnectionStringKey}</c> (pooled) from <paramref name="config"/></description></item>
   ///   <item><description>Otherwise <c>null</c></description></item>
   /// </list>
+  /// The coordination stores keep no session, so they never read <c>{ConnectionStringKey}-direct</c>; the signal
+  /// connection resolves with <see cref="ConnectionRole.Signal"/>, which does.
   /// </summary>
   public static Resolution Resolve(WhizbangNotificationOptions options, IConfiguration config)
     => Resolve(options, config, fallback: null);
@@ -64,7 +75,31 @@ public static class NotificationConnectionStringResolver {
   public static Resolution Resolve(
       WhizbangNotificationOptions options,
       IConfiguration config,
-      INotificationConnectionStringFallback? fallback) {
+      INotificationConnectionStringFallback? fallback) =>
+    Resolve(options, config, fallback, ConnectionRole.Coordination);
+
+  /// <summary>
+  /// Resolves the connection string for one notification-layer <paramref name="role"/> through the shared resolver
+  /// (<see cref="WhizbangConnectionStrings.Resolve"/>, #2917): <see cref="WhizbangNotificationOptions.DirectConnectionString"/>,
+  /// the role's own suffix (<c>{ConnectionStringKey}-signal</c> for <see cref="ConnectionRole.Signal"/>),
+  /// <c>{ConnectionStringKey}-direct</c> for a role that reads it, <c>{ConnectionStringKey}</c>, then
+  /// <paramref name="fallback"/>. The overloads without a role resolve the <see cref="ConnectionRole.Coordination"/>
+  /// role, which reads the pooled <c>{ConnectionStringKey}</c> and not <c>-direct</c> (#2910).
+  /// </summary>
+  /// <param name="options">The notification options.</param>
+  /// <param name="config">The host configuration.</param>
+  /// <param name="fallback">The last-resort source, typically the DbContext's connection string.</param>
+  /// <param name="role">The connection's role.</param>
+  /// <param name="logger">Where a session role behind a transaction pooler is reported, once.</param>
+  /// <returns>The resolved string, its provenance and its search path.</returns>
+  /// <docs>operations/configuration/configuration-reference#connection-roles</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/NotificationConnectionStringResolverTests.cs</tests>
+  public static Resolution Resolve(
+      WhizbangNotificationOptions options,
+      IConfiguration config,
+      INotificationConnectionStringFallback? fallback,
+      ConnectionRole role,
+      ILogger? logger = null) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(config);
 
@@ -75,27 +110,30 @@ public static class NotificationConnectionStringResolver {
       ? options.SearchPath
       : fallback?.GetSearchPath();
 
-    if (options.DirectConnectionString?.Reveal() is { } explicitString && !string.IsNullOrWhiteSpace(explicitString)) {
-      return new Resolution(explicitString, ResolutionSource.ExplicitOption, searchPath);
-    }
-
-    if (!string.IsNullOrWhiteSpace(options.ConnectionStringKey)) {
-      var direct = config.GetConnectionString($"{options.ConnectionStringKey}-direct");
-      if (!string.IsNullOrWhiteSpace(direct)) {
-        return new Resolution(direct, ResolutionSource.DirectKey, searchPath);
-      }
-
-      var pooled = config.GetConnectionString(options.ConnectionStringKey);
-      if (!string.IsNullOrWhiteSpace(pooled)) {
-        return new Resolution(pooled, ResolutionSource.PooledKeyFallback, searchPath);
-      }
-    }
-
-    var fallbackValue = fallback?.GetConnectionString();
-    if (!string.IsNullOrWhiteSpace(fallbackValue)) {
-      return new Resolution(fallbackValue, ResolutionSource.DbContextFallback, searchPath);
-    }
-
-    return new Resolution(null, ResolutionSource.None, searchPath);
+    var resolved = WhizbangConnectionStrings.Resolve(config,
+      new ConnectionStringRequest(role, string.IsNullOrWhiteSpace(options.ConnectionStringKey) ? null : options.ConnectionStringKey) {
+        ExplicitConnectionString = options.DirectConnectionString?.Reveal(),
+        Fallback = fallback is null ? null : fallback.GetConnectionString,
+      },
+      logger);
+    return new Resolution(resolved.ConnectionString, SourceOf(resolved.Source), searchPath) { ConnectionName = resolved.Name };
   }
+
+  // Indexed by ConnectionStringSource. No notification option names an entry, so ExplicitName never arrives; it would
+  // be an explicit option if it did.
+  private static readonly ResolutionSource[] _sources = [
+    ResolutionSource.None,
+    ResolutionSource.ExplicitOption,
+    ResolutionSource.ExplicitOption,
+    ResolutionSource.RoleSuffix,
+    ResolutionSource.DirectKey,
+    ResolutionSource.PooledKeyFallback,
+    ResolutionSource.DbContextFallback,
+  ];
+
+  /// <summary>Where the shared resolver's answer came from, as the notification resolution names it.</summary>
+  /// <param name="source">The shared resolver's source.</param>
+  /// <returns>The notification resolution's source.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/NotificationConnectionStringResolverTests.cs:SourceOf_NamesEverySourceOfTheSharedResolverAsync</tests>
+  internal static ResolutionSource SourceOf(ConnectionStringSource source) => _sources[(int)source];
 }

@@ -121,7 +121,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     if (!options.Enabled) {
       return _skipped("skipped (Whizbang:StreamIntegrity:OriginPositionFill:Enabled=false)");
     }
-    var store = new OriginPositionStore(services.GetRequiredService<PostgresArchiveConnection>());
+    var store = new OriginPositionStore(PostgresArchiveConnection.For(services));
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var unfilled = await store.UnfilledAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateUnfilledOriginPositions(unfilled);
@@ -150,7 +150,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     var walk = new WalkTally();
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
-    var exclusions = new IntegrityExclusionStore(services.GetRequiredService<PostgresArchiveConnection>());
+    var exclusions = new IntegrityExclusionStore(PostgresArchiveConnection.For(services));
     var sources = new AskSources(exclusions, store, options, clock);
     while (walk.Batches < budget) {
       var ask = await sources.NextAsync(cancellationToken).ConfigureAwait(false);

@@ -72,8 +72,7 @@ public sealed class DapperPhysicalColumnFillMaintenanceStep(
   private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
 
-    await using var connection = new NpgsqlConnection(_connectionString);
-    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await using var connection = await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
     var schema = await DapperCoordinatorSchema.ResolveAsync(_connectionString, connection, cancellationToken).ConfigureAwait(false);
     var quotedSchema = PgIdentifier.Quote(schema);
     if (!await PhysicalColumnFill.AnyArmedAsync(connection, quotedSchema, cancellationToken).ConfigureAwait(false)) {

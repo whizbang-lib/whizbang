@@ -8,8 +8,10 @@ using Npgsql;
 namespace Whizbang.Data.Postgres.Notifications;
 
 /// <summary>
-/// Opt-in DI marker for an <see cref="NpgsqlDataSource"/> the notification
-/// workers should use when opening connections.
+/// The reserved signal lane (#2910): the <see cref="NpgsqlDataSource"/> the LISTEN connection, its self-test and the
+/// signal NOTIFY sends open their connections on, and nothing else. The coordination stores take
+/// <see cref="ICoordinationDataSource"/> and the wake probes <see cref="IProbeDataSource"/>, so nothing can borrow,
+/// queue on or exhaust the connections a LISTEN reconnect needs; a source guard keeps it that way.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -32,6 +34,7 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/notifications-and-pgbouncer</docs>
+/// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 public interface INotificationDataSource {
   /// <summary>
   /// The data source the notification workers will open connections on, or

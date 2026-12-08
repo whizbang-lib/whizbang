@@ -147,6 +147,40 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
   }
 
   /// <summary>
+  /// A call that fails after its connection opened (here, while the store asks the server for its schema) fails the
+  /// call and returns the connection to the pool. The pool holds one connection, so a leaked one would leave every
+  /// later open waiting out the pool's timeout and then failing.
+  /// </summary>
+  [Test]
+  public async Task TryClaim_FailingAfterTheConnectionOpens_FailsTheCall_AndReturnsTheConnectionAsync() {
+    // The search path is a server option, not the string's Search Path, so the store asks the server for its schema;
+    // the schema it puts ahead of pg_catalog has a current_schema() that refuses.
+    await _executeAsync("""
+      CREATE SCHEMA refuses_lookup;
+      CREATE FUNCTION refuses_lookup.current_schema() RETURNS name LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'schema lookup refused'; END $$;
+      """, []);
+    var refusing = new NpgsqlConnectionStringBuilder(ConnectionString) {
+      Options = "-c search_path=refuses_lookup,pg_catalog",
+      MaxPoolSize = 1,
+      Timeout = 5,
+    }.ConnectionString;
+    var store = new DapperClaimedEmissionStore(refusing);
+
+    var first = await Assert.That(() => store.TryClaimAsync("k", TrackedGuid.New(), CancellationToken.None)).Throws<PostgresException>();
+    var second = await Assert.That(() => store.GetClaimedByAsync("k", CancellationToken.None)).Throws<PostgresException>();
+    await using var connection = new NpgsqlConnection(refusing);
+    await connection.OpenAsync();
+
+    await Assert.That(first!.MessageText).IsEqualTo("schema lookup refused");
+    await Assert.That(second!.MessageText).IsEqualTo("schema lookup refused")
+      .Because("the second call opened the pool's one connection again, so the first call gave it back");
+    await Assert.That(connection.State).IsEqualTo(System.Data.ConnectionState.Open)
+      .Because("both failed calls returned the pool's one connection");
+    NpgsqlConnection.ClearPool(connection);
+  }
+
+  /// <summary>
   /// A host whose tables live in a named schema claims in that schema's table, found as the Dapper work
   /// coordinator finds it: the connection string's search path, skipping <c>$user</c> (#1894).
   /// </summary>

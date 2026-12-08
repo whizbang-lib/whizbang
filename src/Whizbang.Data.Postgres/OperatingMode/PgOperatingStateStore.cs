@@ -31,7 +31,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   private readonly WhizbangNotificationOptions _options;
   private readonly IConfiguration _configuration;
   private readonly Func<INotificationConnectionStringFallback?> _connectionStringFallback;
-  private readonly Func<INotificationDataSource?> _notificationDataSource;
+  private readonly Func<ICoordinationDataSource?> _notificationDataSource;
 
   /// <summary>Creates the store over the given connection sources.</summary>
   /// <param name="options">The notification options (connection string, search path).</param>
@@ -42,7 +42,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
       IOptions<WhizbangNotificationOptions> options,
       IConfiguration configuration,
       INotificationConnectionStringFallback? connectionStringFallback = null,
-      INotificationDataSource? notificationDataSource = null)
+      ICoordinationDataSource? notificationDataSource = null)
     : this(options, configuration, () => connectionStringFallback, () => notificationDataSource) {
   }
 
@@ -54,7 +54,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
       IOptions<WhizbangNotificationOptions> options,
       IConfiguration configuration,
       Func<INotificationConnectionStringFallback?> connectionStringFallback,
-      Func<INotificationDataSource?> notificationDataSource) {
+      Func<ICoordinationDataSource?> notificationDataSource) {
     _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
     _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     _connectionStringFallback = connectionStringFallback;
@@ -144,10 +144,26 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   }
 
   /// <inheritdoc />
+  /// <remarks>
+  /// The place is read on the direct connection the stamper lane resolves (#2910): <c>&lt;key&gt;-direct</c>, then
+  /// <c>&lt;key&gt;</c>, in the order the coordination stores used before they moved to the pooled <c>&lt;key&gt;</c>.
+  /// A pooler's host and database alias are not the database's place, and a binding recorded before the move would
+  /// otherwise read as a restored copy and refuse the start.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/CoordinationThroughPoolerTests.cs:TheCoordinationStoresAndProbes_WorkThroughATransactionModePoolerAsync</tests>
   public async Task<(string Host, string Database)> CurrentDatabaseAsync(CancellationToken cancellationToken) {
-    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var conn = DirectPlace?.Invoke()?.DataSource is { } direct
+      ? await direct.OpenConnectionAsync(cancellationToken).ConfigureAwait(false)
+      : await _openAsync(cancellationToken).ConfigureAwait(false);
     return PlaceOf(conn);
   }
+
+  /// <summary>
+  /// The direct lane the database's place is read on (#2910), resolved when it is first needed. Without one (a store
+  /// built without the driver's registration, or a driver that registers no lanes) the place is read on the
+  /// coordination connection.
+  /// </summary>
+  internal Func<IStamperDataSource?>? DirectPlace { get; init; }
 
   /// <summary>
   /// The host (lower-cased) and database a connection names. Npgsql reports no host for a connection without a live
@@ -248,7 +264,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
 
   private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback()).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource(), resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource(), resolution);
     if (!plan.IsAvailable) {
       throw new InvalidOperationException(
         "No database connection is available for the operating state; the state stays unresolved and messaging stays held.");

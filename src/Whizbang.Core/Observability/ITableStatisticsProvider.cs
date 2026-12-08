@@ -312,8 +312,14 @@ public readonly record struct UnusedIndex(string TableName, long Bytes);
 /// The most event types reported by name, at least 1; the rest are summed under
 /// <see cref="TableStatisticsOptions.OTHER_EVENT_TYPES"/>.
 /// </param>
+/// <param name="MaxRows">
+/// About how many rows of each table the sample reads, at most (#2912): each table is read at the smaller of
+/// <paramref name="SamplePercent"/> and the share that reads this many rows by the catalog's estimate.
+/// </param>
 /// <docs>operations/observability/metrics#event-type-bytes</docs>
-public readonly record struct EventTypeSampleRequest(string ClaimKey, double SamplePercent, int MaxEventTypes) {
+public readonly record struct EventTypeSampleRequest(
+    string ClaimKey, double SamplePercent, int MaxEventTypes,
+    int MaxRows = TableStatisticsOptions.DEFAULT_EVENT_TYPE_SAMPLE_MAX_ROWS) {
   /// <summary>The bytes the whole table holds, estimated from the bytes the sample read.</summary>
   /// <param name="sampledBytes">The bytes the sample read.</param>
   /// <returns>The sampled bytes scaled up by the share of the table that was not read.</returns>
@@ -321,8 +327,17 @@ public readonly record struct EventTypeSampleRequest(string ClaimKey, double Sam
   /// A sample of pages reads each page with the same probability, so the bytes it reads are, in expectation, the
   /// table's bytes times that share.
   /// </remarks>
-  public long Extrapolate(long sampledBytes) =>
-    (long)Math.Round(sampledBytes * 100d / SamplePercent, MidpointRounding.AwayFromZero);
+  public long Extrapolate(long sampledBytes) => Extrapolate(sampledBytes, SamplePercent);
+
+  /// <summary>
+  /// The bytes a whole table holds, estimated from the bytes a sample of <paramref name="percent"/> of its pages read
+  /// (#2912: each table of the sample is read at its own share).
+  /// </summary>
+  /// <param name="sampledBytes">The bytes the sample read.</param>
+  /// <param name="percent">The share of the table's pages the sample read, greater than 0 and at most 100.</param>
+  /// <returns>The sampled bytes scaled up by the share of the table that was not read.</returns>
+  public static long Extrapolate(long sampledBytes, double percent) =>
+    (long)Math.Round(sampledBytes * 100d / percent, MidpointRounding.AwayFromZero);
 }
 
 /// <summary>

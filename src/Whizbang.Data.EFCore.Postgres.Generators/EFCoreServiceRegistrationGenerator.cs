@@ -607,7 +607,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         DeclaredConverters: declaredConverters,
         KeptObjects: KeepSchemaObjectDiscovery.From(modelType as INamedTypeSymbol),
         IsRecursive: MappedPathDiscovery.IsRecursive(modelType as INamedTypeSymbol),
-        StreamIdPropertyName: _guidStreamIdProperty(modelType));
+        StreamIdPropertyName: _guidStreamIdProperty(modelType),
+        ProtectedHashIndexes: _protectedHashIndexes(modelType));
   }
 
   /// <summary>
@@ -740,7 +741,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         DeclaredConverters: candidate.DeclaredConverters,
         KeptObjects: candidate.KeptObjects,
         IsRecursive: candidate.IsRecursive,
-        StreamIdPropertyName: candidate.StreamIdPropertyName);
+        StreamIdPropertyName: candidate.StreamIdPropertyName,
+        ProtectedHashIndexes: candidate.ProtectedHashIndexes);
   }
 
 
@@ -1686,6 +1688,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("    // writes, whether or not this context carries the options extension whose type mapping makes it one");
       sb.AppendLine("    // (#2518).");
       sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdConvention.Apply(modelBuilder, this);");
+      sb.AppendLine("    // A protected member of a perspective model is read through the protected reader, sealed or plaintext, and never");
+      sb.AppendLine("    // written by Entity Framework (#2918). Last, so it sees each member's stored type.");
+      sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.ProtectedDocumentMembers.Apply(modelBuilder);");
       sb.AppendLine("  }");
       sb.AppendLine();
       if (dbContext.OwnOnConfiguring is { } ownOnConfiguring) {
@@ -2431,10 +2436,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("      var resolvedConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(");
       sb.AppendLine("          config, connectionStringKey, legacyConnectionStringKey,");
       sb.AppendLine("          sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger(\"Whizbang.ConnectionStrings\"));");
-      sb.AppendLine("      // A key present with a blank value is no connection string (#1660).");
-      sb.AppendLine("      var connectionString = config.GetConnectionString(resolvedConnectionStringKey) is { } configured && !string.IsNullOrWhiteSpace(configured)");
-      sb.AppendLine("          ? configured");
-      sb.AppendLine("          : throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
+      sb.AppendLine("      // #2917: the pooled role of the one resolver; a key present with a blank value is no connection string (#1660).");
+      sb.AppendLine("      var connectionString = global::Whizbang.Core.Configuration.WhizbangConnectionStrings.Resolve(config, new global::Whizbang.Core.Configuration.ConnectionStringRequest(");
+      sb.AppendLine("          global::Whizbang.Core.Configuration.ConnectionRole.Pooled, resolvedConnectionStringKey)).ConnectionString");
+      sb.AppendLine("          ?? throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
       sb.AppendLine();
       sb.AppendLine("      // Apply connection pool settings from configuration (ConnectionPool section)");
       sb.AppendLine("      var connStringBuilder = new NpgsqlConnectionStringBuilder(connectionString);");
@@ -2573,10 +2578,10 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("        var resolvedConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(");
     sb.AppendLine("            config, connectionStringKey, legacyConnectionStringKey,");
     sb.AppendLine("            sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger(\"Whizbang.ConnectionStrings\"));");
-    sb.AppendLine("        // A key present with a blank value is no connection string (#1660).");
-    sb.AppendLine("        var connectionString = config.GetConnectionString(resolvedConnectionStringKey) is { } configured && !string.IsNullOrWhiteSpace(configured)");
-    sb.AppendLine("            ? configured");
-    sb.AppendLine("            : throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
+    sb.AppendLine("        // #2917: the pooled role of the one resolver; a key present with a blank value is no connection string (#1660).");
+    sb.AppendLine("        var connectionString = global::Whizbang.Core.Configuration.WhizbangConnectionStrings.Resolve(config, new global::Whizbang.Core.Configuration.ConnectionStringRequest(");
+    sb.AppendLine("            global::Whizbang.Core.Configuration.ConnectionRole.Pooled, resolvedConnectionStringKey)).ConnectionString");
+    sb.AppendLine("            ?? throw new InvalidOperationException($\"Connection string '{resolvedConnectionStringKey}' not found in configuration.\");");
     sb.AppendLine();
     sb.AppendLine("        // Apply connection pool settings from configuration (ConnectionPool section)");
     sb.AppendLine("        var connStringBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);");
@@ -2648,8 +2653,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("      // Convention: try \"{Name}-init\" connection string first (direct Postgres, bypasses PgBouncer)");
     sb.AppendLine("      var config = scope.ServiceProvider.GetService<Microsoft.Extensions.Configuration.IConfiguration>();");
     sb.AppendLine($"      var initConnectionStringKey = global::Whizbang.Core.Naming.WhizbangNamingConvention.ResolveConnectionStringName(config, \"{defaultConnectionStringKey}\", {_legacyLiteral(dbContext)}, logger);");
-    sb.AppendLine("      // A blank -init key is no -init connection: SchemaInitConnection reads it as none (#1660).");
-    sb.AppendLine("      var initConnStr = new global::Whizbang.Data.EFCore.Postgres.SchemaInitConnection(config?.GetConnectionString(initConnectionStringKey + \"-init\")).ConnectionString;");
+    sb.AppendLine("      // #2917: the schema-initialization role of the one resolver; only its own -init key (never blank, #1660) is a connection of its own.");
+    sb.AppendLine("      var initConnStr = global::Whizbang.Data.EFCore.Postgres.SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger).ConnectionString;");
     sb.AppendLine("      // Schema initialization's own timeout key (Whizbang:Postgres:<name>-init:CommandTimeoutSeconds), with or without an -init string.");
     sb.AppendLine("      var initCommandTimeoutSeconds = global::Whizbang.Data.Postgres.PostgresCommandTimeouts.Configured(config, initConnectionStringKey + \"-init\");");
     sb.AppendLine();
@@ -3405,7 +3410,62 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb, perspective.JsonIndexes, $"{quotedSchema}.{perspective.StoreName}", shortName,
       statement => PerspectiveIndexSql.Ensure(statement, quotedSchema));
     _appendCompositeIndexes(sb, perspective, quotedSchema, shortName);
+    _appendProtectedHashIndexes(sb, perspective, quotedSchema, shortName);
   }
+
+  /// <summary>
+  /// Appends the index each hashed-lookup member of a protected model reads (#2918): over the hash it stores beside its
+  /// sealed value, the expression a lookup on it is translated to, so an equality lookup is an index scan.
+  /// </summary>
+  private static void _appendProtectedHashIndexes(
+      StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema, string shortName) {
+    if (perspective.ProtectedHashIndexes.IsDefaultOrEmpty) {
+      return;
+    }
+    foreach (var member in perspective.ProtectedHashIndexes) {
+      var literal = member.Replace("'", "''");
+      sb.AppendLine(PerspectiveIndexSql.Ensure(
+        $"CREATE INDEX IF NOT EXISTS {_indexName($"idx_{shortName}_{member.ToLowerInvariant()}_h")} ON {quotedSchema}.{perspective.StoreName} "
+        + $"((jsonb_extract_path_text(data, '{literal}', 'h')));",
+        quotedSchema));
+    }
+  }
+
+  private const string PROTECTED_ATTRIBUTE = "global::Whizbang.Core.Attributes.ProtectedAttribute";
+  private const string JSON_PROPERTY_NAME_ATTRIBUTE = "global::System.Text.Json.Serialization.JsonPropertyNameAttribute";
+
+  /// <summary>
+  /// The JSON names of the model's protected members that ask for a hashed lookup (<c>Indexed = true</c>) and are not
+  /// declared plaintext: the members whose rows store a hash to index (#2918).
+  /// </summary>
+  private static ImmutableArray<string> _protectedHashIndexes(ITypeSymbol modelType) {
+    var builder = ImmutableArray.CreateBuilder<string>();
+    for (var level = modelType as INamedTypeSymbol; level is not null; level = level.BaseType) {
+      foreach (var property in level.GetMembers().OfType<IPropertySymbol>()) {
+        var attribute = _attributeOf(level, property, PROTECTED_ATTRIBUTE);
+        if (attribute is null
+            || attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Indexed").Value.Value is not true
+            || attribute.NamedArguments.FirstOrDefault(static a => a.Key == "Storage").Value.Value is 1) {
+          continue;
+        }
+        var json = property.GetAttributes()
+          .FirstOrDefault(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, JSON_PROPERTY_NAME_ATTRIBUTE))
+          ?.ConstructorArguments[0].Value as string ?? property.Name;
+        if (!builder.Contains(json)) {
+          builder.Add(json);
+        }
+      }
+    }
+    return builder.ToImmutable();
+  }
+
+  // An attribute on the property, or on the primary-constructor parameter of the same name.
+  private static AttributeData? _attributeOf(INamedTypeSymbol owner, IPropertySymbol property, string attributeName) =>
+    property.GetAttributes().FirstOrDefault(a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, attributeName))
+    ?? owner.InstanceConstructors.SelectMany(static c => c.Parameters)
+      .Where(p => string.Equals(p.Name, property.Name, StringComparison.OrdinalIgnoreCase))
+      .SelectMany(static p => p.GetAttributes())
+      .FirstOrDefault(a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, attributeName));
 
   /// <summary>
   /// Appends indexes for promoted fields that declared <c>[Indexed]</c>, vector fields included.
@@ -4216,7 +4276,8 @@ internal sealed record PerspectiveModelInfo(
     ImmutableArray<DeclaredConverterInfo> DeclaredConverters = default,
     ImmutableArray<KeptSchemaObjectInfo> KeptObjects = default,
     bool IsRecursive = false,
-    string? StreamIdPropertyName = null) {
+    string? StreamIdPropertyName = null,
+    ImmutableArray<string> ProtectedHashIndexes = default) {
   /// <summary>The table that holds the model's rows behind its read contract, <see cref="TableName"/> (#2773).</summary>
   public string StoreName => PerspectiveTableNaming.StoreName(TableName);
 }
@@ -4269,7 +4330,8 @@ internal sealed record PerspectiveModelCandidate(
     ImmutableArray<DeclaredConverterInfo> DeclaredConverters = default,
     ImmutableArray<KeptSchemaObjectInfo> KeptObjects = default,
     bool IsRecursive = false,
-    string? StreamIdPropertyName = null);
+    string? StreamIdPropertyName = null,
+    ImmutableArray<string> ProtectedHashIndexes = default);
 
 /// <summary>
 /// An app's custom stored-form migration: a class implementing <c>IStoredFormMigration&lt;TModel&gt;</c>.

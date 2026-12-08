@@ -49,8 +49,7 @@ public sealed partial class DapperPostgresPerspectiveCheckpointCompleter(
       return;
     }
 
-    await using var connection = new NpgsqlConnection(_connectionString);
-    await connection.OpenAsync(cancellationToken);
+    await using var connection = await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
     try {

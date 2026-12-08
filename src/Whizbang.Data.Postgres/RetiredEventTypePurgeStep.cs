@@ -103,7 +103,7 @@ public sealed partial class RetiredEventTypePurgeStep : IMaintenanceStep {
       return new RetiredEventTypePurgeResult(0, 0, 0, 0, [], stillDeclared, "skipped (nothing retired)");
     }
     var types = string.Join(", ", names);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var unknown = await _reportUnknownNamesAsync(database, prefix, names, cancellationToken).ConfigureAwait(false);
 

@@ -140,7 +140,52 @@ and ref-counted leases; generated converters; write and read lease wiring; `subj
 applies plaintext; with the key destroyed the event still materializes with that field redacted and other
 keys' fields intact; a protected type serialized outside a lease throws.
 
+### S1 status
+Shipped in #2876 (S1, #2875) and #2908 (the key-store startup check over consumed and written types, #2900).
+
 ### S2. Protected projections and the query guard
+**S2 decisions (owner, 2026-12-07):**
+- **The projection storage default stays runtime configuration** (`Whizbang:DataProtection:DefaultProjectionStorage`,
+  shipped `Ciphertext`). Consequences: the compile-time analyzer treats an unmarked member as ciphertext (querying it
+  needs an explicit `Storage = Plaintext`, or `Indexed = true` for equality); the runtime guard uses the resolved storage;
+  readers accept both stored forms for every protected member, so flipping the default never breaks a written row (new
+  writes take the new form, a rebuild converts the rest); the key goes through the normal options and config-key
+  machinery.
+- Queries the database cannot answer are refused (analyzer error with a new WHIZ id, runtime translation error naming
+  model, member and operator), never an empty or misordered result.
+- `Indexed = true` stores a keyed HMAC beside the ciphertext, key per (class, purpose) in the key store; equality (and
+  `Contains` over values if cheap) is rewritten to the hash; range, prefix, sort and LIKE stay refused; the hash lives
+  only in projection rows.
+
+**S2a shipped on `feat/2918-protected-projections` (storage and lens reads):** `ProtectedStorage` and
+`ProtectedAttribute.Storage`; `DataProtectionOptions.DefaultProjectionStorage`; perspective models protected by the
+generator (`ProtectedDocumentFieldConverter`, a getter that names the model so the value is sealed under its subject,
+the document envelope also naming its key: `sub`, `cls`, `pur`); `ProtectedDocuments` names the flow's keys (the
+perspective worker, every runner, the EF Core store and every lens query name them; the Dapper store relies on the
+pipeline); Entity Framework reads each protected document member through `ProtectedJsonValueReaderWriter` and never
+writes one; the analyzer treats a perspective model like a message. A protected member that is not a scalar the
+document maps (`[PhysicalField]`, a split model's promoted column, a nested object) is refused when the EF model is
+built.
+
+**S2b shipped on the same branch (hashed lookups, the query guard, reads that never wait):** `Indexed = true` stores
+HMAC-SHA256 of the value's persistence form under a per-(class, purpose) index key beside the sealed value (`"h"`); index
+keys live in the key store (`GetOrCreateIndexKeysAsync`, the key database's `wh_index_keys`, apart from subject keys) and
+are loaded by the startup step. The EF Core query compiler runs the guard and rewrite before parameter extraction:
+`member == value`, `!=` and `Contains` on an indexed member become `jsonb_extract_path_text(data, 'Member', 'h') = @hash`
+with the hash a client-side parameter, served by a generated expression index; every other filter, sort, group or join
+over a sealed member is refused (`ProtectedDataException`, WHIZ152 at build time, WHIZ153 for unstorable members). The
+drain never waits for a key: it prefetches each batch's document keys for the subjects its protected events name, and the
+runner's one key seam (`_keysOfAsync`, called by each fold as it produces a model, and at the end of every replay)
+resolves every folded model's keys before anything serializes it, so a save site added later is covered without a
+change; snapshot reads and the drivers' raw row reads prefetch the keys their documents name before deserializing. No
+existing seam gathered the dirty models before serialization (each stream's write is serialized as it is prepared), so
+the seam sits where models are made rather than where they are written. Locked by the live drain tests and the guard over
+every runner entry point that saves, in `Whizbang.Data.Postgres.DataProtection.Integration.Tests`, the project of their
+own that protected events read by a perspective need (as #2900). An asynchronous lens query buffers its rows and
+prefetches their keys before materializing; a synchronous query waits, bounded by `Whizbang:DataProtection:KeyFetchTimeout`
+(documented limitation). A destroyed date or time reads as its own default (an optional one reads as its type's default
+through Entity Framework, documented and locked).
+
 Per-field projection storage (plaintext or ciphertext, service default), ciphertext through the Persistence
 profile, decrypt once per drain batch on load and encrypt once on save. Hashed index columns for `Indexed`
 fields. Lens query guard: analyzer error plus runtime translation error for filter/sort/group/join over a

@@ -96,7 +96,7 @@ public static class RoleAssignmentServiceCollectionExtensions {
       sp.GetRequiredService<ILogger<PgRoleElector>>(),
       sp.GetService<ILibraryVersionProvider>(),
       sp.GetService<INotificationConnectionStringFallback>(),
-      sp.GetService<INotificationDataSource>(),
+      sp.GetService<ICoordinationDataSource>(),
       metrics: sp.GetRequiredService<RoleAssignmentMetrics>(),
       // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
       runPermit: sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>(),
@@ -123,7 +123,7 @@ public static class RoleAssignmentServiceCollectionExtensions {
       sp.GetRequiredService<IConfiguration>(),
       sp.GetRequiredService<IServiceInstanceProvider>(),
       sp.GetService<INotificationConnectionStringFallback>(),
-      sp.GetService<INotificationDataSource>()));
+      sp.GetService<ICoordinationDataSource>()));
     services.AddSingleton(sp => new DutyHolderWorker(
       sp.GetRequiredService<IDutyElector>(),
       sp.GetRequiredService<IPendingDutyWorkStore>(),

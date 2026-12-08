@@ -249,34 +249,53 @@ internal static class TableMaintenanceSql {
         continue;
       }
       if (skipVacuumedWithin > TimeSpan.Zero
-          && await _vacuumedSecondsAgoAsync(conn, qualified, skipVacuumedWithin, cancellationToken).ConfigureAwait(false) is { } ago) {
+          && await _vacuumedSecondsAgoAsync(conn, qualified, qualify(VACUUM_LEDGER), table, skipVacuumedWithin, cancellationToken)
+            .ConfigureAwait(false) is { } ago) {
         outcomes.Add(new WorkTableVacuum(table, false, string.Create(System.Globalization.CultureInfo.InvariantCulture,
           $"{table} was vacuumed {ago:F0} s ago, within the {skipVacuumedWithin.TotalSeconds:F0} s window")) { RecentlyVacuumed = true });
         continue;
       }
       await VacuumAnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
+      await _recordVacuumAsync(conn, qualify(VACUUM_LEDGER), table, cancellationToken).ConfigureAwait(false);
       outcomes.Add(new WorkTableVacuum(table, true, null));
     }
     return outcomes;
   }
 
+  /// <summary>The framework's own record of its work-table vacuums (#2914, migration 1007).</summary>
+  internal const string VACUUM_LEDGER = "wh_work_table_vacuums";
+
   /// <summary>
-  /// How many seconds ago the database last vacuumed the table, manually or by autovacuum, when that is inside
-  /// <paramref name="window"/>; null otherwise (never vacuumed, or longer ago). The statistics view records it for every
-  /// instance, so this is the fleet's memory of the last vacuum.
+  /// How many seconds ago the table was last vacuumed, when that is inside <paramref name="window"/>; null otherwise
+  /// (never vacuumed, or longer ago). The later of the statistics view's record (manual or autovacuum) and the
+  /// framework's own (#2914): crash recovery resets the statistics, and the framework's record survives it, so a
+  /// restart after a crash does not vacuum every work table of every database again.
   /// </summary>
   private static async Task<double?> _vacuumedSecondsAgoAsync(
-      DbConnection conn, string qualified, TimeSpan window, CancellationToken cancellationToken) {
+      DbConnection conn, string qualified, string ledger, string table, TimeSpan window, CancellationToken cancellationToken) {
     await using var cmd = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
-    cmd.CommandText = """
-      SELECT EXTRACT(EPOCH FROM now() - GREATEST(s.last_vacuum, s.last_autovacuum))::DOUBLE PRECISION
-        FROM pg_stat_user_tables s
-       WHERE s.relid = to_regclass(@q)::OID
-         AND GREATEST(s.last_vacuum, s.last_autovacuum) > now() - @window
+    cmd.CommandText = $"""
+      SELECT EXTRACT(EPOCH FROM now() - v.at)::DOUBLE PRECISION
+        FROM (SELECT GREATEST(
+                (SELECT GREATEST(s.last_vacuum, s.last_autovacuum) FROM pg_stat_user_tables s WHERE s.relid = to_regclass(@q)::OID),
+                (SELECT l.vacuumed_at FROM {ledger} l WHERE l.table_name = @table)) AS at) v
+       WHERE v.at > now() - @window
       """;
     cmd.Parameters.Add(new NpgsqlParameter("q", qualified));
+    cmd.Parameters.Add(new NpgsqlParameter(nameof(table), table));
     cmd.Parameters.Add(new NpgsqlParameter(nameof(window), window));
     return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as double?;
+  }
+
+  /// <summary>Records that the framework vacuumed <paramref name="table"/> now (#2914).</summary>
+  private static async Task _recordVacuumAsync(DbConnection conn, string ledger, string table, CancellationToken cancellationToken) {
+    await using var cmd = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
+    cmd.CommandText = $"""
+      INSERT INTO {ledger} (table_name, vacuumed_at) VALUES (@table, now())
+      ON CONFLICT (table_name) DO UPDATE SET vacuumed_at = EXCLUDED.vacuumed_at
+      """;
+    cmd.Parameters.Add(new NpgsqlParameter(nameof(table), table));
+    await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary><c>VACUUM ANALYZE</c> of one work table, bounded by <see cref="WORK_TABLE_VACUUM_TIMEOUT_SECONDS"/>.</summary>

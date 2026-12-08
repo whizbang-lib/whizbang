@@ -392,8 +392,9 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// so the claim and the events are in the same schema.
   /// </para>
   /// <para>
-  /// <c>TABLESAMPLE SYSTEM</c> reads whole pages, each with the requested probability, of three tables, each sampled
-  /// on its own at the same share: <c>wh_event_body</c>, joined to <c>wh_event_store</c> for the type, for the
+  /// <c>TABLESAMPLE SYSTEM</c> reads whole pages, each with its table's probability, of three tables, each sampled
+  /// on its own at the smaller of the share asked for and the share that reads about <c>MaxRows</c> of its rows by the
+  /// catalog's estimate (#2912, <see cref="EventTypeSampleShares"/>): <c>wh_event_body</c>, joined to <c>wh_event_store</c> for the type, for the
   /// payload and metadata; <c>wh_event_store</c> for the pointer row every event keeps, measured as the whole row;
   /// and <c>wh_outbox</c>, for the metadata its rows holding an event carry inline (a command is no event type's).
   /// <c>pg_column_size</c> is the size the row stores, after compression, which is what the disk pays for. A stored
@@ -410,6 +411,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.SamplePercent);
     ArgumentOutOfRangeException.ThrowIfGreaterThan(request.SamplePercent, 100d);
     ArgumentOutOfRangeException.ThrowIfLessThan(request.MaxEventTypes, 1);
+    ArgumentOutOfRangeException.ThrowIfLessThan(request.MaxRows, 1);
 
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
     var quotedSchema = _schema is null
@@ -419,15 +421,18 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       return null;
     }
 
+    // #2912: each table at the share that reads about MaxRows of its rows by the catalog's estimate, never more than the
+    // share asked for, so a sample costs the same however large the store grows.
+    var shares = await EventTypeSampleShares.ReadAsync(connection, quotedSchema, request, ct).ConfigureAwait(false);
     var perType = new Dictionary<string, PartSums>(StringComparer.Ordinal);
-    // One statement, three samples: each table is sampled on its own at the same share, so each part is extrapolated
+    // One statement, three samples: each table is sampled on its own at its own share, so each part is extrapolated
     // from its own table. The second column says which table a row came from.
     await using var cmd = new NpgsqlCommand($"""
       SELECT es.event_type, {BODY_SOURCE},
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(b.event_data)), 0)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(b.metadata)), 0)::bigint
-      FROM {quotedSchema}.wh_event_body b TABLESAMPLE SYSTEM (@percent)
+      FROM {quotedSchema}.wh_event_body b TABLESAMPLE SYSTEM (@body_percent)
       JOIN {quotedSchema}.wh_event_store es ON es.event_id = b.event_id
       GROUP BY es.event_type
       UNION ALL
@@ -435,18 +440,20 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(es.*)), 0)::bigint,
              0::bigint
-      FROM {quotedSchema}.wh_event_store es TABLESAMPLE SYSTEM (@percent)
+      FROM {quotedSchema}.wh_event_store es TABLESAMPLE SYSTEM (@pointer_percent)
       GROUP BY es.event_type
       UNION ALL
       SELECT o.message_type, {OUTBOX_SOURCE},
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(o.metadata)), 0)::bigint,
              0::bigint
-      FROM {quotedSchema}.wh_outbox o TABLESAMPLE SYSTEM (@percent)
+      FROM {quotedSchema}.wh_outbox o TABLESAMPLE SYSTEM (@outbox_percent)
       WHERE o.is_event
       GROUP BY o.message_type
       """, connection);
-    cmd.Parameters.AddWithValue("percent", request.SamplePercent);
+    cmd.Parameters.AddWithValue("body_percent", shares.Body);
+    cmd.Parameters.AddWithValue("pointer_percent", shares.Pointer);
+    cmd.Parameters.AddWithValue("outbox_percent", shares.Outbox);
     await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
     while (await reader.ReadAsync(ct).ConfigureAwait(false)) {
       var type = EventTypeMatchingHelper.NormalizeTypeName(reader.GetString(0));
@@ -457,7 +464,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       sums.Add(reader.GetInt32(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));
     }
 
-    return _fold(perType, request);
+    return _fold(perType, request, shares);
   }
 
   /// <inheritdoc />
@@ -508,7 +515,8 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   }
 
   /// <summary>The largest types by bytes under their names, the rest summed under the other name.</summary>
-  private static Dictionary<string, EventTypeBytes> _fold(Dictionary<string, PartSums> perType, EventTypeSampleRequest request) {
+  private static Dictionary<string, EventTypeBytes> _fold(
+      Dictionary<string, PartSums> perType, EventTypeSampleRequest request, (double Body, double Pointer, double Outbox) shares) {
     var folded = new Dictionary<string, PartSums>(StringComparer.Ordinal);
     var rank = 0;
     foreach (var (type, sums) in perType
@@ -521,7 +529,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       }
       total.Add(sums);
     }
-    return folded.ToDictionary(t => t.Key, t => t.Value.ToBytes(request), StringComparer.Ordinal);
+    return folded.ToDictionary(t => t.Key, t => t.Value.ToBytes(shares), StringComparer.Ordinal);
   }
 
   private const int BODY_SOURCE = 0;
@@ -563,15 +571,16 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       Add(OUTBOX_SOURCE, other._outboxRows, other._outbox, 0);
     }
 
-    public EventTypeBytes ToBytes(EventTypeSampleRequest request) => new(
-      Data: _part(_bodyRows, _data, request),
-      Metadata: _part(_bodyRows, _metadata, request),
-      PointerRow: _part(_pointerRows, _pointer, request),
-      OutboxMetadata: _part(_outboxRows, _outbox, request));
+    /// <summary>Each part, extrapolated from the share its own table was sampled at (#2912).</summary>
+    public EventTypeBytes ToBytes((double Body, double Pointer, double Outbox) shares) => new(
+      Data: _part(_bodyRows, _data, shares.Body),
+      Metadata: _part(_bodyRows, _metadata, shares.Body),
+      PointerRow: _part(_pointerRows, _pointer, shares.Pointer),
+      OutboxMetadata: _part(_outboxRows, _outbox, shares.Outbox));
 
     /// <summary>A part's mean and extrapolated total, or nothing where the sample read no rows of it.</summary>
-    private static EventPartBytes _part(long rows, long bytes, EventTypeSampleRequest request) =>
-      rows == 0 ? default : new(rows, (double)bytes / rows, request.Extrapolate(bytes));
+    private static EventPartBytes _part(long rows, long bytes, double percent) =>
+      rows == 0 ? default : new(rows, (double)bytes / rows, EventTypeSampleRequest.Extrapolate(bytes, percent));
   }
 
   /// <summary>The connection's current schema, quoted, where the provider was given none.</summary>

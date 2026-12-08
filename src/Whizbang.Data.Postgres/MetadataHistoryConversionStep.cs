@@ -134,7 +134,7 @@ public sealed partial class MetadataHistoryConversionStep : IMaintenanceStep {
   /// <returns>What the cycle did.</returns>
   public async Task<MetadataHistoryConversionResult> ConvertAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var total = new MetadataHistoryConversionResult(0, 0, 0, 0, 0, 0, 0, OK);
     var started = _time.GetUtcNow();

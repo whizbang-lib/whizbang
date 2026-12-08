@@ -59,7 +59,7 @@ public sealed partial class OnlineTableRewriteStep(
     IEnumerable<ITableRewriter> rewriters,
     IOptions<MaintenanceWorkerOptions> options,
     ICapabilityRegistry? capabilities,
-    ILogger<OnlineTableRewriteStep> logger) : IMaintenanceStep {
+    ILogger<OnlineTableRewriteStep> logger) : IHeavyMaintenanceStep {
   private const string BUDGET_KEY = "Whizbang:Workers:Maintenance:OnlineRewriteMaxBytesPerCycle";
   private const string REBUILD_LIMIT_KEY = "Whizbang:Workers:Maintenance:BlueGreenRewriteMaxPerCycle";
   private const string BLUE_GREEN_TOOL = "a blue-green rebuild";
@@ -71,6 +71,10 @@ public sealed partial class OnlineTableRewriteStep(
 
   /// <inheritdoc />
   public string Name => "online-table-rewrite";
+
+  /// <inheritdoc />
+  /// <remarks>A rewrite copies a whole table, so it runs only under the server-wide admission (#2913).</remarks>
+  public string HeavyWorkKind => "table-rewrite";
 
   /// <inheritdoc />
   public Task RunAsync(MaintenanceRunContext context) {

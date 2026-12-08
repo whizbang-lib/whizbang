@@ -130,7 +130,7 @@ public sealed partial class SupersedingHistoryReconcileStep : IMaintenanceStep {
       LogNothing(_logger, OFF);
       return new SupersedingHistoryReconcileResult(0, 0, 0, 0, 0, OFF);
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var json = services.GetService<JsonSerializerOptions>() ?? JsonContextRegistry.CreateCombinedOptions();
     var targets = _targets(_types(), services.GetService<IMessageTypeCatalog>());
     var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches)

@@ -26,7 +26,7 @@ public sealed class PgOutboxWorkAvailablePollSource(
   ILogger<PgOutboxWorkAvailablePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
   INotifySignalingGate? signalingGate = null,
-  INotificationDataSource? notificationDataSource = null
+  IProbeDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<WorkOutboxAvailableSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
@@ -52,7 +52,7 @@ public sealed class PgInboxWorkAvailablePollSource(
   ILogger<PgInboxWorkAvailablePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
   INotifySignalingGate? signalingGate = null,
-  INotificationDataSource? notificationDataSource = null
+  IProbeDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<WorkInboxAvailableSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
@@ -78,7 +78,7 @@ public sealed class PgPerspectiveWorkAvailablePollSource(
   ILogger<PgPerspectiveWorkAvailablePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
   INotifySignalingGate? signalingGate = null,
-  INotificationDataSource? notificationDataSource = null
+  IProbeDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<WorkPerspectiveAvailableSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),

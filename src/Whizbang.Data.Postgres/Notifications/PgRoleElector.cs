@@ -80,7 +80,7 @@ public sealed partial class PgRoleElector : IDutyElector, Whizbang.Core.RunContr
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly ILogger<PgRoleElector> _logger;
   private readonly INotificationConnectionStringFallback? _connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource;
   private readonly TimeProvider _time;
   private readonly RoleAssignmentMetrics? _metrics;
   private readonly int[] _versionKey;
@@ -115,7 +115,7 @@ public sealed partial class PgRoleElector : IDutyElector, Whizbang.Core.RunContr
       ILogger<PgRoleElector> logger,
       ILibraryVersionProvider? libraryVersion,
       INotificationConnectionStringFallback? connectionStringFallback = null,
-      INotificationDataSource? notificationDataSource = null,
+      ICoordinationDataSource? notificationDataSource = null,
       TimeProvider? timeProvider = null,
       RoleAssignmentMetrics? metrics = null,
       Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
@@ -344,7 +344,7 @@ public sealed partial class PgRoleElector : IDutyElector, Whizbang.Core.RunContr
   /// <inheritdoc />
   public async Task<IReadOnlyList<RoleAssignmentSnapshot>> ReadAssignmentsAsync(CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     var snapshots = new List<RoleAssignmentSnapshot>();
     var connection = await plan.OpenAsync(cancellationToken).ConfigureAwait(false);
     await using (connection.ConfigureAwait(false)) {
@@ -394,7 +394,7 @@ public sealed partial class PgRoleElector : IDutyElector, Whizbang.Core.RunContr
 
   private async Task<DutyAttempt> _voteFreshAsync(string role, CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return _unavailable(role);
     }
@@ -450,7 +450,7 @@ public sealed partial class PgRoleElector : IDutyElector, Whizbang.Core.RunContr
   private async Task<Dictionary<string, DutyAttempt>> _voteManyAsync(IReadOnlyList<string> candidates, CancellationToken cancellationToken) {
     var attempts = new Dictionary<string, DutyAttempt>(StringComparer.Ordinal);
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return attempts;   // each one-at-a-time attempt reports the missing connection itself
     }

@@ -15,8 +15,9 @@ namespace Whizbang.Core.Attributes;
 /// never left unencrypted because the attribute landed on the parameter rather than the property.
 /// </para>
 /// <para>
-/// In this release the attribute applies to the members of commands and events (WHIZ147 elsewhere). A protected value is
-/// never an identifier: it cannot be a stream id or a key (WHIZ145).
+/// The attribute applies to the members of commands, events and perspective models (WHIZ147 elsewhere). A protected value
+/// is never an identifier: it cannot be a stream id or a key (WHIZ145). On a perspective model, <see cref="Storage"/> says
+/// whether the projection row keeps it sealed or queryable.
 /// </para>
 /// </remarks>
 /// <example>
@@ -51,4 +52,23 @@ public sealed class ProtectedAttribute(string dataClass, string? purpose = null)
   /// type names more than one subject (<c>Subject = nameof(PayerId)</c>).
   /// </summary>
   public string? Subject { get; init; }
+
+  /// <summary>
+  /// How the member is stored when it is a member of a perspective model: <see cref="ProtectedStorage.Ciphertext"/>,
+  /// <see cref="ProtectedStorage.Plaintext"/>, or (unset) the service's default,
+  /// <c>Whizbang:DataProtection:DefaultProjectionStorage</c>. Commands and events always carry the value sealed.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#protected-projections</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public ProtectedStorage Storage { get; init; }
+
+  /// <summary>
+  /// On a perspective model member stored as ciphertext: also store a keyed hash (HMAC, a key per data class and purpose,
+  /// held in the key store) beside the sealed value, so an equality lookup (<c>==</c>, <c>!=</c>, or <c>Contains</c> over a
+  /// list of values) finds the row. Range, prefix, sort and pattern queries stay refused. The hash lives only in the
+  /// projection row, never in the event store or on the wire, and reveals which rows share a value.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#hashed-lookups</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public bool Indexed { get; init; }
 }

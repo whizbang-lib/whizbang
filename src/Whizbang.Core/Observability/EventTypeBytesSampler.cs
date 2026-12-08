@@ -16,11 +16,13 @@ namespace Whizbang.Core.Observability;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The window is <see cref="TableStatisticsOptions.EventTypeSampleInterval"/> long and starts on a multiple of
-/// it, read from the clock, so every instance names the same window the same way and asks for it at the same
-/// moment. The provider claims the window; the instance that takes it samples and reports, and every other
-/// instance clears its reading. That keeps one instance reporting at a time, so a dashboard that sums across
-/// instances does not count the store twice.
+/// The window is <see cref="TableStatisticsOptions.EventTypeSampleInterval"/> long and is one of the database's
+/// <see cref="SampleWindows"/> (#2911): shifted past each multiple of the interval by a phase read from the database's
+/// name, so the databases sharing a server sample at different times, with each run started at a random point in the head
+/// of its window. Every instance of one database names the same window the same way. The provider claims the window; the
+/// instance that takes it samples and reports, and every other instance clears its reading. That keeps one instance
+/// reporting at a time, so a dashboard that sums across instances does not count the store twice. A start waits for its
+/// database's next window.
 /// </para>
 /// <para>
 /// A failed sample is logged and costs that window only. An interval of zero turns the sampler off.
@@ -31,6 +33,7 @@ namespace Whizbang.Core.Observability;
 /// <param name="options">The interval, the share sampled and the cap on event types.</param>
 /// <param name="logger">Optional logger.</param>
 /// <param name="timeProvider">The clock the window is read from; null is the system clock.</param>
+/// <param name="random">Draws each run's jitter inside its window; null is the shared random source.</param>
 /// <docs>operations/observability/metrics#event-type-bytes</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/EventTypeBytesSamplerTests.cs</tests>
 public sealed partial class EventTypeBytesSampler(
@@ -38,7 +41,8 @@ public sealed partial class EventTypeBytesSampler(
     TableStatisticsMetrics metrics,
     IOptions<TableStatisticsOptions> options,
     ILogger<EventTypeBytesSampler>? logger,
-    TimeProvider? timeProvider = null) : BackgroundService {
+    TimeProvider? timeProvider = null,
+    Random? random = null) : BackgroundService {
 
   private const string CLAIM_PREFIX = "whizbang:event-type-bytes:";
 
@@ -47,6 +51,7 @@ public sealed partial class EventTypeBytesSampler(
   private readonly TableStatisticsOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
   private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+  private readonly Random _random = random ?? Random.Shared;
 
   /// <summary>Raised after each sample, with whether this instance took the window.</summary>
   public event Action<bool>? SampleCompleted;
@@ -59,22 +64,29 @@ public sealed partial class EventTypeBytesSampler(
       return;
     }
 
+    // #2911: windows shifted by this database's phase, and each run drawn into the head of its window, so the databases
+    // sharing a server do not all read at once. The first reading waits for the database's next window.
+    if (await _windowsAsync(interval, stoppingToken).ConfigureAwait(false) is not { } windows) {
+      return;
+    }
+    var (window, wait) = windows.Next(_time.GetUtcNow(), _random.NextDouble());
     while (true) {
-      var now = _time.GetUtcNow().UtcTicks;
-      var window = now - (now % interval.Ticks);
+      try {
+        await Task.Delay(wait, _time, stoppingToken).ConfigureAwait(false);
+      } catch (OperationCanceledException) {
+        return;
+      }
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var provider = scope.ServiceProvider.GetService<ITableStatisticsProvider>();
-        if (provider is null) {
-          LogProviderNotRegistered(_logger);
-          return;
-        }
+        // Registered: the windows were read through it, and a registration does not come and go.
+        var provider = scope.ServiceProvider.GetRequiredService<ITableStatisticsProvider>();
 
         var sample = await provider.SampleEventTypeBytesAsync(
           new EventTypeSampleRequest(
             CLAIM_PREFIX + window.ToString(CultureInfo.InvariantCulture),
             _options.EventTypeSamplePercent,
-            _options.MaxEventTypes),
+            _options.MaxEventTypes,
+            _options.EventTypeSampleMaxRows),
           stoppingToken).ConfigureAwait(false);
         metrics.UpdateEventTypeBytes(sample ?? _nothing);
         SampleCompleted?.Invoke(sample is not null);
@@ -84,15 +96,37 @@ public sealed partial class EventTypeBytesSampler(
         LogSampleFailed(_logger, ex);
       }
 
-      // Until the next window starts, measured from now, so a slow sample never makes an instance late for it.
-      var untilNext = interval - TimeSpan.FromTicks(_time.GetUtcNow().UtcTicks % interval.Ticks);
-      try {
-        await Task.Delay(untilNext, _time, stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
-        return;
-      }
+      // The next window, measured from now, so a slow reading never makes an instance late for it.
+      (window, wait) = windows.Next(_time.GetUtcNow(), _random.NextDouble(), after: window);
     }
   }
+
+  /// <summary>
+  /// This database's windows (#2911), their phase read from the database's name; null when no provider is registered
+  /// or the host is shutting down. A name that cannot be read is logged and phases the windows as an unnamed database.
+  /// </summary>
+  private async Task<SampleWindows?> _windowsAsync(TimeSpan interval, CancellationToken stoppingToken) {
+    string? database;
+    try {
+      await using var scope = scopeFactory.CreateAsyncScope();
+      var provider = scope.ServiceProvider.GetService<ITableStatisticsProvider>();
+      if (provider is null) {
+        LogProviderNotRegistered(_logger);
+        return null;
+      }
+      database = await provider.GetDatabaseNameAsync(stoppingToken).ConfigureAwait(false);
+    } catch (ObjectDisposedException) {
+      return null;  // the host is shutting down
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogDatabaseNotNamed(_logger, ex);
+      database = null;
+    }
+    return SampleWindows.For(interval, database ?? string.Empty, _options.SampleJitter);
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "The database's name could not be read, so its sample windows are phased as an unnamed database's")]
+  private static partial void LogDatabaseNotNamed(ILogger logger, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Debug,
     Message = "Event-type sample is off: Whizbang:TableStatistics:EventTypeSampleInterval is 00:00:00")]

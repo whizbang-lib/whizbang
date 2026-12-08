@@ -31,7 +31,7 @@ public sealed partial class PgScheduleClaimer(
   IOptions<TemporalOptions> temporalOptions,
   ILogger<PgScheduleClaimer> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null) : IScheduleClaimer {
+  ICoordinationDataSource? notificationDataSource = null) : IScheduleClaimer {
 #pragma warning restore S107
   // #2575: the claim's ownership rule (SchedulePredicate), built once.
   private static readonly string _nextFireSql = @"
@@ -45,7 +45,7 @@ public sealed partial class PgScheduleClaimer(
   private readonly IConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
   private readonly IServiceInstanceProvider _instanceProvider = instanceProvider ?? throw new ArgumentNullException(nameof(instanceProvider));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource = notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly int _partitionCount = (claimWorkerOptions?.Value ?? new ClaimWorkerOptions()).PartitionCount;
   private readonly int _leaseSeconds = (temporalOptions?.Value ?? new TemporalOptions()).LeaseDurationSeconds;
   private readonly ILogger<PgScheduleClaimer> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -56,7 +56,7 @@ public sealed partial class PgScheduleClaimer(
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return 0;   // no DB connection yet — the doorbell / backstop drives us when it returns
     }
@@ -90,7 +90,7 @@ public sealed partial class PgScheduleClaimer(
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return null;
     }
@@ -117,7 +117,7 @@ public sealed partial class PgScheduleClaimer(
   /// </remarks>
   public async Task<ScheduleOverdueReading?> GetOverdueSchedulesAsync(TimeSpan bound, CancellationToken cancellationToken = default) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return null;
     }
