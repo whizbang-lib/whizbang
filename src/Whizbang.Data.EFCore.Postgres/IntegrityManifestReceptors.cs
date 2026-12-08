@@ -1450,7 +1450,7 @@ public sealed partial class IntegrityManifestReceptor(
     if (message.Recheck) {
       return;
     }
-    var now = DateTimeOffset.UtcNow;
+    var now = _clock(services).GetUtcNow();
     var interval = TimeSpan.FromMinutes(Math.Max(1, options.AuditIntervalMinutes));
     var due = undecided
       .Where(d => !_wholeStreamsAsked.TryGetValue((message.OriginServiceId, d.StreamId), out var at) || now - at >= interval)

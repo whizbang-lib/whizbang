@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -41,6 +42,41 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(ask.EventTypes).IsEquivalentTo(["Contracts.TypeX"]);
     await Assert.That(ask.Recheck).IsFalse().Because("its answer is compared as any drill-down page, and a deficit is recorded");
     await Assert.That(asks[0].Destination.Address).IsEqualTo("origin.requests").Because("directed to the origin, as every ask");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ABucketUndecidedByHeldEvents_IsAskedAboutAgain_OnceTheIntervalHasPassedAsync() {
+    var clock = new FakeTimeProvider(_fixedNow);
+    var (coordinator, transport, receptor, stream) = _wholeStreamsFixture(knowsTheOrigin: true, clock);
+    var answer = _windowed(_manifest(coordinator, [_digest(stream, 0x3, 0x3, 2)]));
+
+    await receptor.HandleAsync(answer);
+    clock.Advance(TimeSpan.FromMinutes(new StreamIntegrityOptions().AuditIntervalMinutes));
+    await receptor.HandleAsync(answer);
+
+    await Assert.That(transport.Published.Count(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest)) == true))
+      .IsEqualTo(2).Because("a stream still undecided an audit interval later is asked about again");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_TheWholeStreamsPace_IsBounded_SoAStreamIsAskedAgainOnceItWasForgottenAsync() {
+    var (coordinator, transport, receptor, _) = _wholeStreamsFixture(knowsTheOrigin: true);
+    var many = Enumerable.Range(0, 4_097).Select(_ => TrackedGuid.New().Value).ToList();
+    coordinator.ReceivedDigests = [.. coordinator.ReceivedDigests, .. many.Select(s => _digest(s, 0x1, 0x1, 1))];
+    coordinator.UnsequencedDigests = [.. coordinator.UnsequencedDigests, .. many.Select(s => _digest(s, 0x4, 0x4, 1))];
+    var fresh = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [.. coordinator.ReceivedDigests, _digest(fresh, 0x1, 0x1, 1)];
+    coordinator.UnsequencedDigests = [.. coordinator.UnsequencedDigests, _digest(fresh, 0x4, 0x4, 1)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [.. many.Select(s => _digest(s, 0x3, 0x3, 2))])));
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_digest(fresh, 0x3, 0x3, 2)])));
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_digest(many[0], 0x3, 0x3, 2)])));
+
+    var asks = transport.Published.Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest)) == true)
+      .Select(p => _deserializeRequest(p.Envelope)).ToList();
+    await Assert.That(asks).Count().IsEqualTo(3)
+      .Because("past 4,096 remembered streams the pace is cleared, so a stream asked about before is asked about again");
+    await Assert.That(asks[2].StreamIds).IsEquivalentTo([many[0]]);
   }
 
   [Test]
@@ -115,7 +151,7 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor, Guid Stream)
-      _wholeStreamsFixture(bool knowsTheOrigin) {
+      _wholeStreamsFixture(bool knowsTheOrigin, TimeProvider? clock = null) {
     var coordinator = new AuditCoordinator();
     var stream = TrackedGuid.New().Value;
     // One event placed in the window and one held without the origin's sequence: two held, the origin's two, folds differ.
@@ -126,7 +162,8 @@ public partial class IntegrityManifestReceptorTests {
     if (knowsTheOrigin) {
       tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     }
-    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { PublishReportEvents = false }, tracker: tracker);
+    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { PublishReportEvents = false }, tracker: tracker,
+      clock: clock ?? new FakeTimeProvider(_fixedNow));
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor, stream);
   }
