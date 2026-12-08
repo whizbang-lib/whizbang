@@ -58,7 +58,8 @@ public partial class ClaimsReadThePartitionMapGuardTests {
     // The positive control: before migration 566, every one of these tested its partitions by a bare modulo. A guard that
     // cannot find it there proves nothing by finding nothing now.
     foreach (var function in _claimFunctions) {
-      var body = _lastWordOf(function, name => string.CompareOrdinal(name, "566") < 0);
+      // Before 566 by number (the order the migrations run in), never as text, where 1016 sorts before 566.
+      var body = _lastWordOf(function, name => Whizbang.Data.Postgres.MigrationFileOrder.Instance.Compare(name, "566") < 0);
 
       await Assert.That(_bareModulo().IsMatch(body)).IsTrue()
         .Because($"{function}'s definition before 566 ranks by modulo, which this guard must see");
