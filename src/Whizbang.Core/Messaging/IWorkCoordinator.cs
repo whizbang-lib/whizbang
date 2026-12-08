@@ -863,6 +863,42 @@ public interface IWorkCoordinator {
   }
 
   /// <summary>
+  /// Stores inbox messages exactly as <see cref="StoreInboxMessagesAsync"/> does, reads the redelivery observations
+  /// when <paramref name="readObservations"/> asks for them (as <see cref="StoreInboxMessagesWithObservationsAsync"/>
+  /// does), and reports how many of the stored messages became work <paramref name="instanceId"/> could claim now
+  /// (#2958).
+  /// </summary>
+  /// <remarks>
+  /// The transport consumer wakes its claim loop after a delivery only when the delivery made such work. A delivery
+  /// settled on receive (no local consumer), made of duplicates, or, with ownership by map, stored in another
+  /// instance's partitions makes none: the store rings the partition's owner for a new stream itself, and a claim on
+  /// the receiver finds nothing to take. Default implementation: stores as before and reports that it cannot say
+  /// (<see cref="InboxStoreReport.WorkForInstance"/> null), which the caller treats as work, so a coordinator that does
+  /// not count wakes the claim loop as before.
+  /// </remarks>
+  /// <param name="messages">Inbox messages to store.</param>
+  /// <param name="partitionCount">Partition count; see <see cref="StoreInboxMessagesAsync"/>.</param>
+  /// <param name="instanceId">The receiving instance, whose claimable work is counted.</param>
+  /// <param name="readObservations">Whether to read the redelivery observations (a poison detector is wired).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The observations, when read, and the work the receiving instance could claim, when known.</returns>
+  /// <docs>fundamentals/work-coordinator/claim-loop#what-wakes-the-claim-loop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerWakeTests.cs</tests>
+  async Task<InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (readObservations) {
+      return new InboxStoreReport(
+        await StoreInboxMessagesWithObservationsAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false), null);
+    }
+    await StoreInboxMessagesAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false);
+    return new InboxStoreReport([], null);
+  }
+
+  /// <summary>
   /// Stores new outbox messages directly via the <c>store_outbox_messages</c> SQL function,
   /// which also copies event rows into the event store (<c>_emit_event_store_chain</c>). Used by Dispatcher's
   /// <see cref="IWorkCoordinatorStrategy"/> implementations to insert queued outbox messages
@@ -5384,6 +5420,7 @@ public record WorkBatch {
   /// <docs>fundamentals/work-coordinator/claim-loop</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:FullOutboxAcquisition_ClaimsAgainWithoutSpacingAsync</tests>
   public bool OutboxAcquisitionFull { get; init; }
+
 
   /// <summary>
   /// True when the claim found the calling instance's registration row missing or stale. The claim
