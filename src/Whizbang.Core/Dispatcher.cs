@@ -965,6 +965,10 @@ public abstract partial class Dispatcher(
   // still resolved per write, and a registration that resolves to nothing is handled there.
   private readonly bool _outboxRegistered =
     serviceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IWorkCoordinatorStrategy)) ?? true;
+  // The watch a local handler's hold of its writes is measured on (#2782).
+  private readonly HeldWritesWatch _heldWritesWatch =
+    new(serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System, HeldWritesWatch.DefaultThreshold,
+      serviceProvider.GetService<DispatcherMetrics>(), serviceProvider);
   // The namespace-derived traits of each message type (owned, system command), computed once per type.
   private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, MessageTraits> _namespaceTraits = new();
 
@@ -6830,8 +6834,13 @@ public abstract partial class Dispatcher(
   /// <returns>The scope to dispose when the body returns.</returns>
   /// <docs>fundamentals/identity/whizbang-ids#a-receptor-invoked-locally</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LocalInvokeDeriveFromTests.cs</tests>
-  protected LocalReceptorHandlingScope EnterLocalReceptorHandling(string receptorId) =>
-    ReceptorHandling.EnterLocalInvocation(_instanceProvider.ServiceName, receptorId);
+  protected LocalReceptorHandlingScope EnterLocalReceptorHandling(string receptorId) {
+    // #2782, #2783: the unit of work this body holds its writes in is named after it
+    if (DispatchOutboxCollector.Current is { } holding) {
+      holding.ReceptorId = receptorId;
+    }
+    return ReceptorHandling.EnterLocalInvocation(_instanceProvider.ServiceName, receptorId);
+  }
 
   /// <summary>
   /// Implemented by generated code - returns a strongly-typed delegate for invoking a receptor.
@@ -7002,7 +7011,8 @@ public abstract partial class Dispatcher(
       : msg => CommandRefusal.HoldingWritesAsync(
         (Dispatcher: this, Inner: inner, Message: msg),
         static s => s.Inner(s.Message),
-        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None));
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+        _heldHandlingOf(msg));
 
   /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
   private VoidReceptorInvoker _holdingVoid(VoidReceptorInvoker inner) =>
@@ -7014,7 +7024,8 @@ public abstract partial class Dispatcher(
           await s.Inner(s.Message).ConfigureAwait(false);
           return true;
         },
-        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None)).AsTask());
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+        _heldHandlingOf(msg)).AsTask());
 
   /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
   private Func<object, ValueTask<object?>> _holdingAny(Func<object, ValueTask<object?>> inner) =>
@@ -7023,7 +7034,14 @@ public abstract partial class Dispatcher(
       : msg => CommandRefusal.HoldingWritesAsync(
         (Dispatcher: this, Inner: inner, Message: msg),
         static s => s.Inner(s.Message),
-        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None));
+        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+        _heldHandlingOf(msg));
+
+  /// <summary>
+  /// The handling a local handler's hold is reported against (#2782): the message it handles. The receptor is named by
+  /// generated local dispatch as it enters the body, and a local invoke has no handled message id.
+  /// </summary>
+  private HeldHandling _heldHandlingOf(object message) => new(_heldWritesWatch, null, message.GetType(), null);
 
   /// <summary>
   /// Implemented by generated code - returns a sync delegate for invoking a sync receptor.

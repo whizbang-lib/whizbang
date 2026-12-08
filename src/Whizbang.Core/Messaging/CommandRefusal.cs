@@ -111,19 +111,29 @@ internal static class CommandRefusal {
   /// <param name="state">The state.</param>
   /// <param name="body">The receptor body.</param>
   /// <param name="releaseToOutbox">Queues and flushes held writes when no outer unit of work is open.</param>
+  /// <param name="handling">
+  /// The handling the body runs in, and the watch its hold is measured on (#2782): released writes are reported against it,
+  /// and the unit of work is named after its receptor, so whatever asks what the work holds can say whose it is.
+  /// </param>
   /// <returns>The body's result.</returns>
   /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs</tests>
   internal static async ValueTask<TResult> HoldingWritesAsync<TState, TResult>(
-      TState state, Func<TState, ValueTask<TResult>> body, Func<TState, IReadOnlyList<OutboxMessage>, ValueTask> releaseToOutbox) {
+      TState state, Func<TState, ValueTask<TResult>> body, Func<TState, IReadOnlyList<OutboxMessage>, ValueTask> releaseToOutbox,
+      HeldHandling handling) {
     // #2659: the body's reads, joined with the handling's when one is open, so its writes name the versions it read
     using var reads = StreamReads.Begin();
     var outer = DispatchOutboxCollector.Current;
     IReadOnlyList<OutboxMessage> held;
+    DispatchOutboxCollector collector;
     TResult result = default!;
     ExceptionDispatchInfo? failure = null;
+    var startedAt = handling.Watch.Start();
     using (var holding = DispatchOutboxCollector.BeginCollecting()) {
-      held = holding.Collector.Collected;
+      collector = holding.Collector;
+      collector.ReceptorId = handling.ReceptorId;
+      held = collector.Collected;
       try {
         result = await body(state).ConfigureAwait(false);
       } catch (Exception ex) when (Find(ex) is null) {
@@ -131,6 +141,8 @@ internal static class CommandRefusal {
         failure = ExceptionDispatchInfo.Capture(ex);
       }
     }
+    // #2782: measured once per handling, at release; a refusal dropped the writes and never reaches here
+    handling.Watch.Released(startedAt, held.Count, collector.ReceptorId, handling.MessageType, handling.MessageId);
     if (held.Count > 0) {
       if (outer is not null) {
         foreach (var message in held) {

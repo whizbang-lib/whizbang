@@ -56,6 +56,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private readonly IEventCascader? _eventCascader;
   private IWorkCoordinatorStrategy? _outboxStrategyInstance;
   private bool _outboxStrategyResolved;
+  private HeldWritesWatch? _heldWritesWatch;
   private readonly Locks.NamedLocks? _namedLocks;
   private readonly IPerspectiveSyncAwaiter? _syncAwaiter;
   private readonly HashSet<string> _ownedDomains;
@@ -1064,8 +1065,15 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     return await CommandRefusal.HoldingWritesAsync(
       (Invoker: this, Receptor: receptor, Ctx: ctx, Token: cancellationToken),
       static s => s.Receptor.InvokeAsync(s.Invoker._scopedProvider, s.Ctx.Message, s.Ctx.Envelope, s.Ctx.CallerInfo, s.Token),
-      static (s, held) => CommandRefusal.QueueAndFlushAsync(s.Invoker._outboxStrategy()!, held, s.Token)).ConfigureAwait(false);
+      static (s, held) => CommandRefusal.QueueAndFlushAsync(s.Invoker._outboxStrategy()!, held, s.Token),
+      new HeldHandling(_heldWrites(), receptor.ReceptorId, ctx.Message.GetType(), ctx.Envelope.MessageId.Value)).ConfigureAwait(false);
   }
+
+  /// <summary>The watch this invoker's holds are measured on (#2782), made the first time a body holds its writes.</summary>
+  private HeldWritesWatch _heldWrites() =>
+    _heldWritesWatch ??= new HeldWritesWatch(
+      _scopedProvider.GetService<TimeProvider>() ?? TimeProvider.System, HeldWritesWatch.DefaultThreshold,
+      _scopedProvider.GetService<Observability.DispatcherMetrics>(), _scopedProvider);
 
   /// <summary>The outbox strategy of this invoker's scope, resolved once; null in a host without an outbox.</summary>
   private IWorkCoordinatorStrategy? _outboxStrategy() {

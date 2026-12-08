@@ -54,6 +54,13 @@ public sealed class DispatchOutboxCollector {
   internal DispatchOutboxCollector? Outer { get; }
 
   /// <summary>
+  /// The receptor whose handling holds its writes in this collector (#2782, #2783), or null when the collector is not a
+  /// handling's or the receptor was not named. Named when the hold opens, or by generated local dispatch as it enters the
+  /// receptor's body, so a report of what the work holds can say whose it is.
+  /// </summary>
+  internal string? ReceptorId { get; set; }
+
+  /// <summary>
   /// Opens a collector on the current async flow. Outbox writes are buffered until the returned scope is
   /// disposed, which restores the previous collector (supporting nesting). Read <see cref="Collected"/>
   /// before disposing.
