@@ -88,6 +88,48 @@ public class ThreeServiceTwoOriginsTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// A archives the only stream it holds whole, before C's seal reached it, and writes nothing more; B is busy all the
+  /// while. A announced its history (its checkpoint stands at the stream's last position) and still holds its digest
+  /// (the type's bucket and the closed epochs count all of it), so both sides agree on it and C's seal for A passes it,
+  /// as it does when A cut only a prefix.
+  /// </summary>
+  /// <remarks>
+  /// RED on develop (#2959): C's seal for A stays at 0 through every cycle. A answers each windowed ask with "nothing
+  /// settled above" (no digests, computed through 0) because it reads its settled head from its live event store first,
+  /// which an archive of everything it held has emptied. The answer counts as a full match, so nothing is requested, but
+  /// the seal never moves past history A itself announced, for as long as A writes nothing new.
+  /// </remarks>
+  [Test]
+  public async Task AnOriginThatArchivedEveryStreamItHolds_IsSealedPastTheHistoryItAnnouncedAsync() {
+    await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE],
+      o => o.RepairDrainEnabled = true);
+    var streamA = (Guid)TrackedGuid.New();
+    var fromA = await h.WriteAndDeliverAsync(h.A, [h.C], _events(streamA, A_EVENTS));
+    var streamB = (Guid)TrackedGuid.New();
+    var aLast = await ThreeServiceHarness.CountAsync(h.A.Store,
+      "SELECT MAX(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", fromA));
+    await h.CheckpointAsync(h.A, h.C);
+    await _cutOnAAsync(h, streamA, OriginCut.ArchiveWhole);
+
+    for (var cycle = 0; cycle < 4; cycle++) {
+      await h.WriteAndDeliverAsync(h.B, [h.C], _events(streamB, 2));
+      await h.CheckpointAsync(h.A, h.C);
+      await h.CheckpointAsync(h.B, h.C);
+      await h.AuditAsync(h.C, h.A, TwoServiceAudit.TypesWindowed, TYPE);
+      await h.AuditAsync(h.C, h.B, TwoServiceAudit.TypesWindowed, TYPE);
+      await h.RunDrainAsync(h.C);
+    }
+
+    var ledger = await ThreeServiceHarness.LedgerAsync(h.C);
+    await Assert.That(ThreeServiceHarness.RepairsAsked(h.C, h.A)).IsEmpty()
+      .Because($"nothing of A's is missing at C; C's ledger: {ledger}");
+    await Assert.That(await ThreeServiceHarness.SealAsync(h.C, h.B)).IsGreaterThan(0L)
+      .Because("positive control: the same cycles seal B");
+    await Assert.That(await ThreeServiceHarness.SealAsync(h.C, h.A)).IsGreaterThan(aLast)
+      .Because($"A announced its history through {aLast} and still holds its digest, so C's seal for A passes it; C's ledger: {ledger}");
+  }
+
+  /// <summary>
   /// Both origins lose an event of the same type at the same moment, with a repair cap of one attempt per bucket. Each
   /// origin's bucket is its own: the attempt C spends on A's loss is not the attempt B's loss needed, so both heal.
   /// </summary>
