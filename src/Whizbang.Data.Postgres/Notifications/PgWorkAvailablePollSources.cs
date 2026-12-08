@@ -25,11 +25,12 @@ public sealed class PgOutboxWorkAvailablePollSource(
   IServiceInstanceProvider instanceProvider,
   ILogger<PgOutboxWorkAvailablePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotifySignalingGate? signalingGate = null
+  INotifySignalingGate? signalingGate = null,
+  INotificationDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<WorkOutboxAvailableSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
-  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate) {
+  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
   protected override string DetectSql => @"
     SELECT EXISTS (
@@ -50,11 +51,12 @@ public sealed class PgInboxWorkAvailablePollSource(
   IServiceInstanceProvider instanceProvider,
   ILogger<PgInboxWorkAvailablePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotifySignalingGate? signalingGate = null
+  INotifySignalingGate? signalingGate = null,
+  INotificationDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<WorkInboxAvailableSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
-  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate) {
+  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
   protected override string DetectSql => @"
     SELECT EXISTS (
@@ -75,11 +77,12 @@ public sealed class PgPerspectiveWorkAvailablePollSource(
   IServiceInstanceProvider instanceProvider,
   ILogger<PgPerspectiveWorkAvailablePollSource> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotifySignalingGate? signalingGate = null
+  INotifySignalingGate? signalingGate = null,
+  INotificationDataSource? notificationDataSource = null
 ) : PgWorkAvailablePollSourceBase<WorkPerspectiveAvailableSignal>(
   clock,
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
-  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate) {
+  options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
   protected override string DetectSql => @"
     SELECT EXISTS (

@@ -6511,6 +6511,18 @@ public record StreamEventData {
   public long? CursorGeneration { get; init; }
 
   /// <summary>
+  /// The commit sequence of the cursor's event when this row's event is below it by commit sequence yet follows it in the
+  /// stream's order (<c>get_stream_events_with_origin_order.out_follows_cursor_at</c>, #2933): the cursor's event is of the
+  /// row's origin, and the row follows every applied event of that origin by the cursor's origin marks, so a replay deals it
+  /// into a place after them. Null when it does not, when the fetch could not judge it, or for a driver that does not.
+  /// The drain trusts it only when it is the commit sequence its own cursor holds, and carries it onto the envelope
+  /// (<see cref="Observability.MessageEnvelope{T}.FollowsCursorAt"/>) for the perspective runner.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#after-the-cursor-in-its-origins-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.FollowsOriginOrder.cs:TheDrainFetch_NamesTheCursorsSequence_ForARowBelowItThatFollowsItInItsOriginsOrder_AndNoneOtherwiseAsync</tests>
+  public long? FollowsCursorAt { get; init; }
+
+  /// <summary>
   /// What a driver says, in <see cref="UnreadableReason"/>, about an ephemeral event whose body is gone: the reap deleted
   /// it past its retention, so it never comes back.
   /// </summary>

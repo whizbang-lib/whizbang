@@ -4745,6 +4745,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
+    // #2937: the call says in its own response whether it queued a doorbell; the ring below runs only when it did.
+    using var doorbells = DoorbellRinger.Watch(conn);
     await using var cmd = conn.CreateCoordinatorCommand();
     cmd.CommandText = $"SELECT {functionName}(@p_cursors::jsonb, @p_ids, @p_debug_mode, @p_epochs)";
     cmd.Parameters.Add(new NpgsqlParameter("p_cursors", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = cursorsJson });
@@ -4758,7 +4760,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     TenureFill.Forget(_tenures, eventWorkIds);
     // #720: the hot call queued its doorbells instead of notifying inside its transaction; ring them now,
     // after the commit, on their own autocommit so no notifying commit waits on another.
-    await DoorbellRinger.RingAsync(conn, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
   }
 
   /// <inheritdoc />
@@ -4785,6 +4787,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
+    // #2937: the call says in its own response whether it queued a doorbell; the ring below runs only when it did.
+    using var doorbells = DoorbellRinger.Watch(conn);
     await using var cmd = conn.CreateCoordinatorCommand();
     cmd.CommandText = $"SELECT {functionName}(@p_outbox, @p_cursors::jsonb, @p_persp, @p_fail::jsonb, @p_outbox_epochs, @p_persp_epochs)";
     cmd.Parameters.Add(new NpgsqlParameter("p_outbox", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = outboxIds });
@@ -4799,7 +4803,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     TenureFill.Forget(_tenures, outboxIds.Concat(perspIds).Concat(TenureFill.WorkOf(failures)));
     // #720: ring the doorbells the flush queued, after its commit.
-    await DoorbellRinger.RingAsync(conn, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
   }
 
   private string _buildFailuresByCategoryJson(IReadOnlyList<CategoryFailures>? failures) {
@@ -4943,6 +4947,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
+    // #2937: the call says in its own response whether it queued a doorbell; the ring below runs only when it did.
+    using var doorbells = DoorbellRinger.Watch(conn);
     await using var cmd = conn.CreateCoordinatorCommand();
     cmd.CommandText = Whizbang.Data.Postgres.ClaimedTenures.ProjectEpochs(
       Whizbang.Data.Postgres.PgIdentifier.QualifyPrefix(schema),
@@ -5073,11 +5079,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     // #2554: a claim that waited for a map is counted, and warned once per streak; one that had a map ends the streak.
     Whizbang.Data.Postgres.CoordinatorOwnershipNotices.ReportPartitionMap(mapUnavailable, _metrics, _logger);
-    if (rows.Count > 0) {
-      // #720: a claim that leased or re-emitted work may have queued ownership doorbells; ring them
-      // after its commit. An empty claim queued nothing and skips the round trip.
-      await DoorbellRinger.RingAsync(conn, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
-    }
+    // #720: a claim that leased or re-emitted work may have queued ownership doorbells; ring them after its commit.
+    // #2937: only when it did; a claim that queued nothing skips the round trip.
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
 
     // Phase H step 5d: claim_work no longer projects outbox or inbox bodies — only
     // (work_id, stream_id). Both OutboxWork and InboxWork stay empty. The legacy
@@ -5124,6 +5128,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
+    // #2937: the call says in its own response whether it queued a doorbell; the ring below runs only when it did.
+    using var doorbells = DoorbellRinger.Watch(conn);
     await using var cmd = conn.CreateCoordinatorCommand();
     cmd.CommandText = $"SELECT {functionName}(@p_request::jsonb)";
     cmd.Parameters.Add(new NpgsqlParameter("p_request", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = payload });
@@ -5132,7 +5138,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       _ = await cmd.ExecuteScalarAsync(cancellationToken);
     }
     // #720: ring the doorbells the commit queued, after the commit.
-    await DoorbellRinger.RingAsync(conn, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
   }
 
 #pragma warning disable S3776 // one commit path per outcome; splitting it would separate the rows from the failure that explains them
@@ -5162,6 +5168,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
+    // #2937: the call says in its own response whether it queued a doorbell; the ring below runs only when it did.
+    using var doorbells = DoorbellRinger.Watch(conn);
     await using var cmd = conn.CreateCoordinatorCommand();
     cmd.CommandText = $"SELECT handler_id, success, error_message, tier, bulk_error FROM {functionName}(@p_results::jsonb)";
     cmd.Parameters.Add(new NpgsqlParameter("p_results", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = batchJson });
@@ -5185,7 +5193,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       }
     }
     // #720: ring the doorbells the commits queued, after the commits and with the reader closed.
-    await DoorbellRinger.RingAsync(conn, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
     if (fellBack) {
       // #573: the fallback is legitimate; the silence was not. One warning per batch with
       // the Tier-1 SQLSTATE (the diagnosis), and a counter the operator can alert on when
@@ -6667,6 +6675,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await PostgresDeadlockRetry.ExecuteAsync(async () => {
       var now = DateTime.UtcNow;
       // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      // #2937: the store says in its own response whether it queued a doorbell.
+      using var doorbells = DoorbellRinger.Watch((Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection());
       using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), _metrics, _logger)) {
         await _dbContext.Database.ExecuteSqlRawAsync(
@@ -6675,11 +6685,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
           cancellationToken);
       }
       // #720: ring the doorbells the store queued, after its commit. Under an ambient transaction the
-      // rows are not visible yet and the next hot call rings them.
-      if (_dbContext.Database.CurrentTransaction is null) {
+      // rows are not visible yet; they are owed, and the calls that follow ring them (#2937).
+      if (_dbContext.Database.CurrentTransaction is not null) {
+        await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), insideCallersTransaction: true, _logger, cancellationToken);
+      } else {
         await using var ringScope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
             (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
-        await DoorbellRinger.RingAsync(ringScope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+        await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
       }
     }, logger: _logger, cancellationToken: cancellationToken);
   }
@@ -6721,6 +6733,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await PostgresDeadlockRetry.ExecuteAsync(async () => {
       await using var scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+      // #2937: the store says in its own response whether it queued a doorbell.
+      using var doorbells = DoorbellRinger.Watch(scope.Connection);
       await using var cmd = scope.Connection.CreateCoordinatorCommand();
       cmd.CommandText = sql;
       cmd.Parameters.AddWithValue(nameof(messages), json);
@@ -6739,7 +6753,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         }
       }
       // #720: ring the doorbells the store queued, after its commit.
-      await DoorbellRinger.RingAsync(scope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+      await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken);
 
     return Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection);
@@ -6780,6 +6794,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // ExecuteSqlRawAsync call are unchanged.
       var connection = (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection();
       await using var connectionScope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(connection, cancellationToken);
+      // #2937: the store says in its own response whether it queued a doorbell.
+      using var doorbells = DoorbellRinger.Watch(connectionScope.Connection);
       await using var cmd = connectionScope.Connection.CreateCoordinatorCommand();
       cmd.Transaction = _dbContext.Database.CurrentTransaction?.GetDbTransaction() as Npgsql.NpgsqlTransaction;
       cmd.CommandText = sql;
@@ -6794,10 +6810,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         await _reportDeduplicatedOutboxRowsAsync(reader, messages, collisions, cancellationToken);
       }
       // #720: ring after the store. Inside an ambient transaction the queued rows commit with it and
-      // the ring below finds nothing yet; the next hot call on this connection rings them.
-      if (cmd.Transaction is null) {
-        await DoorbellRinger.RingAsync(connectionScope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
-      }
+      // a ring would find nothing yet; they are owed, and the calls that follow ring them (#2937).
+      await doorbells.RingIfQueuedAsync(
+        BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), cmd.Transaction is not null, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken))))));
   }
 
@@ -6963,6 +6978,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var strategy = _dbContext.Database.CreateExecutionStrategy();
     await strategy.ExecuteAsync(async () => {
       await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+      // #2937: the fold says in its own response whether it queued a doorbell.
+      using var doorbells = DoorbellRinger.Watch((Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection());
       await CoalesceSql.StoreCompositeAndCompleteSinglesAsync(
         transaction.GetDbTransaction(), PgIdentifier.QualifyPrefix(schema), json,
         DateTime.UtcNow, partitionCount, foldedIdArray, cancellationToken).ConfigureAwait(false);
@@ -6970,7 +6987,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // #720: ring the doorbells the fold queued, after the commit.
       await using var ringScope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
-      await DoorbellRinger.RingAsync(ringScope.Connection, BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
+      await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken);
     });
   }
 
@@ -7548,8 +7565,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     var schema = _resolveSchema(typeof(OutboxRecord));
     // 576 (#2551): the read that carries each event's version, its stream position. 902 (#2788): and each row's cursor
-    // generation, which the drain compares with the cursor it holds.
-    var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_with_cursor_generation");
+    // generation, which the drain compares with the cursor it holds. 1052 (#2933): and each row's place against the cursor
+    // in its origin's order.
+    var functionName = BuildSchemaQualifiedName(schema, "get_stream_events_with_origin_order");
 
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
@@ -7621,6 +7639,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } catch (IndexOutOfRangeException) {
       // An older fetch without the cursor generation (#2788): the field stays null, and the drain keeps its cached cursor.
     }
+    // 1052 (#2933): the cursor's commit sequence when the row is below it yet follows it in its origin's order.
+    var followsOrdinal = reader.GetOrdinal("out_follows_cursor_at");
     var eventDataOrdinal = reader.GetOrdinal("out_event_data");
     while (await reader.ReadAsync(cancellationToken)) {
       // AOT-safe: read columns by ordinal, parse event_data as string
@@ -7656,6 +7676,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         CursorGeneration = generationOrdinal < 0 || await reader.IsDBNullAsync(generationOrdinal, cancellationToken).ConfigureAwait(false)
           ? null
           : reader.GetInt64(generationOrdinal),
+        FollowsCursorAt = await reader.IsDBNullAsync(followsOrdinal, cancellationToken).ConfigureAwait(false)
+          ? null
+          : reader.GetInt64(followsOrdinal),
       });
     }
 

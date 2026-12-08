@@ -55,6 +55,52 @@ public class RoleAssignmentStatusEvictionScansSqlTests : EFCoreTestBase {
       .Because($"one status read should check evictions once, not once per role row; it scanned the table {scans} times for {ROLES} roles");
   }
 
+  /// <summary>
+  /// #2935: the status reads the tombstones once and judges each row with them passed in; its lapse reason must stay the
+  /// one the vote and the fence give the same row through <c>_role_lapse_reason</c>, for a held, a tombstoned and an
+  /// unregistered holder alike.
+  /// </summary>
+  [Test]
+  public async Task TheStatus_GivesEachRoleTheLapseReasonTheVoteGivesItAsync(CancellationToken cancellationToken) {
+    var held = await _joinAsync(cancellationToken);
+    var tombstoned = await _joinAsync(cancellationToken);
+    var unregistered = await _joinAsync(cancellationToken);
+    await _electAsync("role-held", held, cancellationToken);
+    await _electAsync("role-tombstoned", tombstoned, cancellationToken);
+    await _electAsync("role-unregistered", unregistered, cancellationToken);
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync(cancellationToken);
+    await using (var setup = conn.CreateCommand()) {
+      setup.CommandText = """
+        INSERT INTO wh_instance_evictions (instance_id, reason) VALUES (@tombstoned, 'test');
+        DELETE FROM wh_service_instances WHERE instance_id = @unregistered;
+        """;
+      setup.Parameters.AddWithValue(nameof(tombstoned), tombstoned);
+      setup.Parameters.AddWithValue(nameof(unregistered), unregistered);
+      await setup.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT s.role, COALESCE(s.void_reason, '-'), COALESCE(_role_lapse_reason(r), '-')
+      FROM wh_role_assignment_status() s
+      JOIN wh_role_assignments r ON r.role = s.role
+      ORDER BY s.role
+      """;
+    var rows = new List<(string Role, string Status, string Vote)>();
+    await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken)) {
+      while (await reader.ReadAsync(cancellationToken)) {
+        rows.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+      }
+    }
+
+    await Assert.That(rows.ConvertAll(r => (r.Role, r.Status)))
+      .IsEquivalentTo([("role-held", "-"), ("role-tombstoned", "evicted"), ("role-unregistered", "unregistered")])
+      .Because("precondition: the three holders are judged held, tombstoned and unregistered");
+    await Assert.That(rows.FindAll(r => r.Status != r.Vote)).IsEmpty()
+      .Because("the status and the vote judge a row by the same rule");
+  }
+
   private static async Task<long> _evictionScansAsync(NpgsqlConnection conn, NpgsqlTransaction tx, CancellationToken ct) {
     await using var cmd = conn.CreateCommand();
     cmd.Transaction = tx;

@@ -233,6 +233,42 @@ public class RedeliveryPumpAnswerBundlingTests {
       TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
+  [Test]
+  public async Task PublishAnswer_EachChildCarriesTheStreamVersionItsOriginAppendedItAtAsync() {
+    // #2932: a repaired event is placed as a live one is, by the version its origin appended it at (#2800).
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var serializer = new CaptureSerializer();
+    var pump = _pump(new CaptureTransport(), serializer);
+
+    _ = await pump.PublishAnswerAsync([_evt(stream, 7, 40), _evt(stream, 8, 41)], _window, TOPIC, TARGET, origin);
+
+    await Assert.That(serializer.Composites.Single().InnerStreamVersions).IsEquivalentTo(new long?[] { 7, 8 },
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task InnerStreamVersions_RoundTripOnTheWire_AndAreAbsentFromAnOlderOriginsBundleAsync() {
+    // #2932, rolling deploys: the field rides the wire, and a bundle from an origin that predates it reads as not carried.
+    var options = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
+    var typeInfo = options.GetTypeInfo(typeof(RedeliveryComposite));
+    var sent = new RedeliveryComposite { InnerEventIds = [TrackedGuid.New().Value], InnerStreamVersions = [3] };
+
+    var read = (RedeliveryComposite)System.Text.Json.JsonSerializer.Deserialize(
+      System.Text.Json.JsonSerializer.Serialize(sent, typeInfo), typeInfo)!;
+    var olderNode = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(sent, typeInfo))!.AsObject();
+    _ = olderNode.Remove("InnerStreamVersions");
+    _ = olderNode.Remove("innerStreamVersions");
+    var olderJson = olderNode.ToJsonString();
+    var older = (RedeliveryComposite)System.Text.Json.JsonSerializer.Deserialize(olderJson, typeInfo)!;
+
+    await Assert.That(read.InnerStreamVersions).IsEquivalentTo(new long?[] { 3 });
+    await Assert.That(olderJson).DoesNotContain("nnerStreamVersions").Because("precondition: the bundle of an origin that predates the field");
+    await Assert.That(older.InnerStreamVersions).IsNull().Because("an older origin's bundle carries no versions");
+    await Assert.That(((IIdentityPreservingComposite)read).InnerStreamVersions).IsEquivalentTo(new long?[] { 3 })
+      .Because("the fan-out reads the versions through the identity-preserving contract");
+  }
+
   private static RedeliveryEvent _evt(Guid streamId, long version, long commitSequence) => new() {
     EventId = TrackedGuid.New().Value,
     StreamId = streamId,

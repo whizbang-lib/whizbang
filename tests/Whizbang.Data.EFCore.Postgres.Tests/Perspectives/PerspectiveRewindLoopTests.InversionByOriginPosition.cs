@@ -17,8 +17,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// Census sequencing finding c1: the worker's inversion detector compares a pending event's LOCAL commit sequence with
 /// the cursor's (<c>_findCursorInversionAnchorByCommitSequence</c>), but a stream's events are ordered by their origin
 /// position (#2801). An event the consumer stored before another, but that the origin placed after it, is not an
-/// inversion when it is pending behind a cursor on that other event: applying it live is applying it in order. On the
-/// census 145 rewinds (39,323 events replayed) were of this class: the anchor after the cursor by origin position.
+/// inversion when it is pending behind a cursor on that other event: applying it live is applying it in order. A census
+/// found rewinds of this class: the anchor after the cursor by origin position (#2933).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,17 +29,50 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// position and below it by local commit sequence.
 /// </para>
 /// <para>
-/// Passes only when the worker applies the second note without a rewind (and the row is right). The fold is the same
-/// either way, so the row is checked too: a fix that skips the note is caught.
+/// Passes only when the worker applies the second note without a rewind, the runner does not rewind for it below the
+/// row's position, and the row is right. The fold is the same either way, so the row is checked too: a fix that skips the
+/// note is caught. The control holds the FIRST note instead, a real inversion, which must still be rewound once.
 /// </para>
 /// </remarks>
 /// <code-under-test>src/Whizbang.Core/Workers/PerspectiveWorker.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Perspectives/FollowsCursorOrder.cs</code-under-test>
 public partial class PerspectiveRewindLoopTests {
   [Test]
   [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
   [Arguments(false)]   // its work row waits while the others complete: the completion judges it (903, by local version)
   [Arguments(true)]    // its work row is queued after they complete: the worker's detector judges it (by local commit sequence)
   public async Task AnEventAfterTheCursorByOriginPosition_StoredWithALowerLocalSequence_IsAppliedWithoutARewindAsync(bool queuedLater) {
+    var (rewinds, runnerWarnings) = await _holdANoteAsync(queuedLater, heldIsTheFirst: false);
+
+    await Assert.That(rewinds.Count).IsEqualTo(0)
+      .Because("the second note is after the cursor by origin position, the stream's order (#2801); a lower local commit "
+        + $"sequence does not make it an inversion (worker log: {string.Join(" | ", rewinds.All)})");
+    await Assert.That(runnerWarnings).DoesNotContain("rewind-below-position")
+      .Because("nor does the runner rewind for it below the row's recorded position");
+  }
+
+  /// <summary>
+  /// The control (#2933): the held note is the FIRST, before the cursor by origin position and below it by local commit
+  /// sequence. That is a real inversion: the second note was applied before it, and only a rewind folds the stream in
+  /// order. Passes before and after the fix.
+  /// </summary>
+  [Test]
+  [NotInParallel("IntegrityManifestGates")]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task AnEventBeforeTheCursorByOriginPosition_StoredWithALowerLocalSequence_IsRewoundAsync(bool queuedLater) {
+    var (rewinds, _) = await _holdANoteAsync(queuedLater, heldIsTheFirst: true);
+
+    await Assert.That(rewinds.Count).IsEqualTo(1)
+      .Because($"the first note comes before the applied second note in its origin's order: one rewind (worker log: {string.Join(" | ", rewinds.All)})");
+  }
+
+  /// <summary>
+  /// The origin emits Created, a first note and a second note; the consumer stores Created, then the held note, then the
+  /// other note. The held note's work waits (leased to a stopped writer, or queued only after the run) while Created and
+  /// the other note are applied; then it is released and applied. The row must read "item 2 second" either way.
+  /// </summary>
+  private async Task<(RewindCountingLogger Rewinds, string RunnerWarnings)> _holdANoteAsync(bool queuedLater, bool heldIsTheFirst) {
     var ct = CancellationToken.None;
     var streamId = (Guid)TrackedGuid.New();
     var rewinds = new RewindCountingLogger();
@@ -68,32 +101,33 @@ public partial class PerspectiveRewindLoopTests {
       new TwoServiceEmit(streamId, notedType, 0, null, payload(new LateItemNotedEvent { StreamId = streamId, Text = "first" })),
       new TwoServiceEmit(streamId, notedType, 0, null, payload(new LateItemNotedEvent { StreamId = streamId, Text = "second" })));
     var (created, firstNote, secondNote) = (ids[0], ids[1], ids[2]);
-    await Assert.That((await h.DeliverAsync([created, secondNote, firstNote])).Count).IsEqualTo(3);
-    await Assert.That(await _localSequenceAsync(conn, secondNote, ct)).IsLessThan(await _localSequenceAsync(conn, firstNote, ct))
-      .Because("precondition: the consumer stored the second note before the first");
+    var (held, other) = heldIsTheFirst ? (firstNote, secondNote) : (secondNote, firstNote);
+    await Assert.That((await h.DeliverAsync([created, held, other])).Count).IsEqualTo(3);
+    await Assert.That(await _localSequenceAsync(conn, held, ct)).IsLessThan(await _localSequenceAsync(conn, other, ct))
+      .Because("precondition: the consumer stored the held note before the other");
 
-    // Created and the first note are released to the worker; the second note's work stays leased to the stopped writer,
+    // Created and the other note are released to the worker; the held note's work stays leased to the stopped writer,
     // or, in the second case, is not queued until they complete (as a writer that queues a stream's work again does).
     if (queuedLater) {
       await _executeAsync(conn, """
         DROP TABLE IF EXISTS test_held_perspective_work;
         CREATE TABLE test_held_perspective_work AS SELECT * FROM wh_perspective_events WHERE event_id = @id;
         DELETE FROM wh_perspective_events WHERE event_id = @id;
-        """, secondNote, ct);
+        """, held, ct);
     }
-    var firstWork = await _releaseAllButAsync(conn, streamId, secondNote, ct);
+    var firstWork = await _releaseAllButAsync(conn, streamId, held, ct);
     await pipeline.StartAsync(ct);
     await _completionOfAllAsync(pipeline, conn, streamId, firstWork, ct);
     await Assert.That(await _scalarAsync<Guid>(conn,
       $"SELECT last_event_id FROM wh_perspective_cursors WHERE stream_id = @id AND perspective_name = '{_lateCreatedPerspective}'", streamId, ct))
-      .IsEqualTo(firstNote).Because("precondition: the cursor is on the first note, above the second note's local sequence");
+      .IsEqualTo(other).Because("precondition: the cursor is on the other note, above the held note's local sequence");
     await Assert.That(rewinds.Count).IsEqualTo(0).Because("precondition: nothing so far was out of order");
 
     if (queuedLater) {
       await _executeAsync(conn, """
         INSERT INTO wh_perspective_events SELECT * FROM test_held_perspective_work WHERE event_id = @id;
         DROP TABLE test_held_perspective_work;
-        """, secondNote, ct);
+        """, held, ct);
       await Assert.That(await _scalarAsync<bool>(conn,
         $"SELECT (status & 32) = 32 FROM wh_perspective_cursors WHERE stream_id = @id AND perspective_name = '{_lateCreatedPerspective}'", streamId, ct))
         .IsFalse().Because("precondition: no straggler was queued when the first run completed, so the cursor is not flagged");
@@ -107,9 +141,7 @@ public partial class PerspectiveRewindLoopTests {
       await Assert.That(await row.ExecuteScalarAsync(ct) as string ?? "no row").IsEqualTo("item 2 second")
         .Because("the second note is folded after the first, as the origin ordered them");
     }
-    await Assert.That(rewinds.Count).IsEqualTo(0)
-      .Because("the second note is after the cursor by origin position, the stream's order (#2801); a lower local commit "
-        + $"sequence does not make it an inversion (worker log: {string.Join(" | ", rewinds.All)})");
+    return (rewinds, pipeline.RunnerRewinds.Warnings);
   }
 
   private static async Task<long> _localSequenceAsync(NpgsqlConnection conn, Guid eventId, CancellationToken ct) =>

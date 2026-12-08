@@ -86,6 +86,7 @@ public static class RoleAssignmentServiceCollectionExtensions {
     services.AddMetrics();
     services.TryAddSingleton<WhizbangMetrics>();
     services.TryAddSingleton<RoleAssignmentMetrics>();
+    services.TryAddSingleton(TimeProvider.System);
 
     services.AddSingleton(sp => new PgRoleElector(
       sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
@@ -109,7 +110,10 @@ public static class RoleAssignmentServiceCollectionExtensions {
       new RoleAssignmentHealthSource(
         new DeferredRoleAssignmentReader(sp),
         sp.GetRequiredService<IOptions<RoleAssignmentOptions>>(),
-        sp.GetService<IStartupStageGate>())));
+        sp.GetService<IStartupStageGate>(),
+        // #2935: a read answers the probes of one observe interval, not one probe each.
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<IOptions<InstanceAssignmentOptions>>().Value.ObserveInterval)));
 
     // Pending duty work, and the holder loop that runs it: a skipped duty step is owed to the role
     // (the startup pipeline resolves this store), and whichever instance holds the role runs it.

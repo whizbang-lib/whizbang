@@ -2093,7 +2093,10 @@ public partial class PerspectiveWorker(
     // The same event can appear multiple times when multiple perspectives reference it
     // (get_stream_events joins perspective_events × event_store). Each row has a unique EventWorkId
     // that must be completed individually.
-    return (typedEvents, rawEvents.ToLookup(r => r.EventId));
+    var rawByEventId = rawEvents.ToLookup(r => r.EventId);
+    // #2933: each row's verdict against its perspective's cursor, carried to the runner on the event's envelope.
+    FollowsCursorOrder.Carry(typedEvents, rawByEventId);
+    return (typedEvents, rawByEventId);
   }
 
   /// <summary>
@@ -2969,10 +2972,11 @@ public partial class PerspectiveWorker(
       IReadOnlyList<MessageEnvelope<IEvent>> filteredEvents,
       ILookup<Guid, StreamEventData> rawByEventId,
       Guid? lastProcessedEventId,
-      long? lastProcessedCommitSequence) {
+      long? lastProcessedCommitSequence,
+      string? perspectiveName = null) {
     if (lastProcessedCommitSequence.HasValue) {
       return _findCursorInversionAnchorByCommitSequence(
-        filteredEvents, rawByEventId, lastProcessedCommitSequence.Value);
+        filteredEvents, rawByEventId, lastProcessedCommitSequence.Value, perspectiveName);
     }
     if (lastProcessedEventId.HasValue) {
       // Slice 26.18 — if any pending event is stamped, we can't reliably compare an
@@ -2996,11 +3000,18 @@ public partial class PerspectiveWorker(
   /// rewind. Events without a CommitSequence (stamper hasn't caught up) are SKIPPED — they're
   /// not yet stable for cursor comparison; if the caller has a commit_sequence cursor, that's
   /// authoritative (an unstamped event is newer than any stamped cursor by construction).
+  /// <para>
+  /// #2933: an event below the cursor by commit sequence that the fetch found after it in the stream's order (its origin's
+  /// order, the order a replay folds) is no inversion: applying it live is applying it in order. The fetch's verdict counts
+  /// only for <paramref name="perspectiveName"/>'s row, judged against the same cursor this worker holds.
+  /// </para>
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/CursorInversionDetectorTests.cs:AnEventTheFetchFoundAfterTheCursor_IsNoInversion_OnlyAgainstTheSameCursorAsync</tests>
   internal static Guid? _findCursorInversionAnchorByCommitSequence(
       IReadOnlyList<MessageEnvelope<IEvent>> events,
       ILookup<Guid, StreamEventData> rawByEventId,
-      long cachedCommitSequence) {
+      long cachedCommitSequence,
+      string? perspectiveName = null) {
     Guid? earliestEventId = null;
     long earliestSeq = long.MaxValue;
     foreach (var envelope in events) {
@@ -3014,7 +3025,9 @@ public partial class PerspectiveWorker(
       // (cursor-flush race: row applied but perspective_events delete still in flight).
       // That's an idempotent re-drain, not an inversion. The runner template's idempotency
       // filter handles it without a rewind.
-      if (seq < cachedCommitSequence && seq < earliestSeq) {
+      if (seq < cachedCommitSequence && seq < earliestSeq
+          && (perspectiveName is null
+              || !rawByEventId[msgId].Any(row => FollowsCursorOrder.FollowsTheCursor(row, perspectiveName, cachedCommitSequence)))) {
         earliestSeq = seq;
         earliestEventId = msgId;
       }
