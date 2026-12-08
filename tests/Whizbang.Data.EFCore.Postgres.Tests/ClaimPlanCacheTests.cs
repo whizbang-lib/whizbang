@@ -35,16 +35,23 @@ public class ClaimPlanCacheTests : EFCoreTestBase {
   private const long READ_BUDGET_PER_TABLE = 100;
 
 
-  private static readonly string[] _probes = ["_wh_claim_has_work", "_wh_claim_idle_oldest", "_wh_claim_rank", "_wh_claim_acquisition_open"];
+  private static readonly string[] _probes = [
+    "_wh_claim_has_work", "_wh_claim_idle_oldest", "_wh_claim_rank", "_wh_claim_acquisition_open",
+    // 1120 (#2958): the short-circuit and the guards ask this instead of _wh_claim_has_work and _wh_claim_acquisition_open.
+    // (_wh_claim_holds_work, the held-work probe, is planned per call: a plan kept for a holder id reads a peer's holdings.)
+    "_wh_claimable_candidates",
+  ];
   private static readonly string[] _queueTables = ["wh_outbox", "wh_inbox_state", "wh_perspective_events"];
 
-  // Each probe's statement, by text it has both inline in claim_work (before #2919) and in its helper (after).
+  // Each probe's statement a steady poll runs, by its text in its helper. 1120 (#2958): a poll with nothing to take ends at
+  // the short-circuit, which asks whether the caller holds work (planned per call), then for one candidate row of each
+  // queue, then the idle band's age; the rank and the acquisition guards run past it, so a steady poll of this shape does
+  // not run them.
   private static readonly (string Probe, string Fragment)[] _probeStatements = [
-    ("pending work", "wh_perspective_events WHERE processed_at IS NULL LIMIT 1"),
     ("idle band", "MIN(pe.created_at)"),
-    ("rank", "active_instance_count"),
-    ("outbox acquisition guard", "-- 115: pending singles are never orphan-claimable"),
-    ("perspective acquisition guard", "wh_perspective_events WHERE processed_at IS NULL AND instance_id IS NULL LIMIT 1"),
+    ("outbox candidates", "o.instance_id IS NULL AND COALESCE(o.scheduled_for"),
+    ("inbox candidates", "i.instance_id IS NULL AND i.priority <= 399"),
+    ("perspective candidates", "pe.instance_id IS NULL AND COALESCE(pe.scheduled_for"),
   ];
 
   [Test]
@@ -117,7 +124,8 @@ public class ClaimPlanCacheTests : EFCoreTestBase {
     }
     var after = await _tuplesReadAsync(session, cancellationToken);
     foreach (var (probe, fragment) in _probeStatements) {
-      var plans = await _plansAsync(session, fragment, cancellationToken);
+      var (calls, plans) = await _callsAndPlansAsync(session, fragment, cancellationToken);
+      await Assert.That(calls).IsGreaterThanOrEqualTo((long)POLLS).Because($"precondition: the {probe} probe ran on every steady poll");
       await Assert.That(plans).IsLessThanOrEqualTo(1L)
         .Because($"the {probe} probe was planned {plans} times in {POLLS} steady polls; a probe that keeps its plan is planned once");
     }
@@ -209,15 +217,18 @@ public class ClaimPlanCacheTests : EFCoreTestBase {
     return result;
   }
 
-  // Plans made for the nested statements whose text holds the fragment (whitespace runs read as one space).
-  private static async Task<long> _plansAsync(NpgsqlConnection connection, string fragment, CancellationToken cancellationToken) {
+  // Calls and plans of the nested statements whose text holds the fragment (whitespace runs read as one space).
+  private static async Task<(long Calls, long Plans)> _callsAndPlansAsync(NpgsqlConnection connection, string fragment,
+      CancellationToken cancellationToken) {
     await using var cmd = new NpgsqlCommand("""
-      SELECT coalesce(sum(plans), 0)::bigint FROM pg_stat_statements
+      SELECT coalesce(sum(calls), 0)::bigint, coalesce(sum(plans), 0)::bigint FROM pg_stat_statements
       WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
         AND NOT toplevel AND strpos(regexp_replace(query, '\s+', ' ', 'g'), @fragment) > 0
       """, connection);
     cmd.Parameters.AddWithValue(nameof(fragment), fragment);
-    return (long)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+    await reader.ReadAsync(cancellationToken);
+    return (reader.GetInt64(0), reader.GetInt64(1));
   }
 
   private static async Task<bool> _openGuardAsync(NpgsqlConnection connection, short queue, CancellationToken cancellationToken) {
