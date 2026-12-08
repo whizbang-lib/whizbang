@@ -57,6 +57,14 @@ public sealed class DispatcherMetrics {
   /// <summary>Dispatcher.ProcessTagsIfEnabledAsync execution duration.</summary>
   public Histogram<double> TagProcessingDuration { get; }
 
+  /// <summary>
+  /// How long a receptor handling held its outbox writes before releasing them (#2782), tagged by receptor and handled
+  /// message type: a handling's writes are written only when its receptor returns.
+  /// </summary>
+  /// <docs>operations/observability/metrics#held-writes</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs:InvokeAsync_HoldReleased_RecordsTheHoldAndCountsALongOneAsync</tests>
+  public Histogram<double> HeldWritesDuration { get; }
+
   // Throughput counters
 
   /// <summary>Re-emission cascade signature (#587): events published that this service also consumes, tagged by type.</summary>
@@ -79,6 +87,14 @@ public sealed class DispatcherMetrics {
 
   /// <summary>Dispatch-level errors.</summary>
   public PassiveCounter<long> Errors { get; }
+
+  /// <summary>
+  /// Receptor handlings that held their outbox writes past the warning threshold (#2782), tagged by receptor and handled
+  /// message type; each one also logged a warning. Alert on its rate.
+  /// </summary>
+  /// <docs>operations/observability/metrics#held-writes</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs:InvokeAsync_HoldReleased_RecordsTheHoldAndCountsALongOneAsync</tests>
+  public PassiveCounter<long> LongHeldWrites { get; }
 
   /// <summary>
   /// PublishOnceAsync calls that won the claim and proceeded to PublishAsync.
@@ -121,6 +137,7 @@ public sealed class DispatcherMetrics {
     PerspectiveWaitDuration = meter.CreateHistogram<double>("whizbang.dispatcher.perspective_wait.duration", "ms", "_waitForPerspectivesIfNeededAsync (post-dispatch)");
     SerializationDuration = meter.CreateHistogram<double>("whizbang.dispatcher.serialization.duration", "ms", "_serializeToNewOutboxMessage JSON serialization");
     TagProcessingDuration = meter.CreateHistogram<double>("whizbang.dispatcher.tag_processing.duration", "ms", "_processTagsIfEnabledAsync execution");
+    HeldWritesDuration = meter.CreateHistogram<double>("whizbang.dispatcher.held_writes.duration", "ms", "How long a receptor handling held its outbox writes before releasing them");
 
     MessagesDispatched = meter.CreatePassiveCounter<long>("whizbang.dispatcher.messages_dispatched", description: "Total messages dispatched");
     EventsCascaded = meter.CreatePassiveCounter<long>("whizbang.dispatcher.events_cascaded", description: "Events cascaded from receptor results");
@@ -128,6 +145,7 @@ public sealed class DispatcherMetrics {
     DuplicatesDetected = meter.CreatePassiveCounter<long>("whizbang.dispatcher.duplicates_detected", description: "Inbox dedup rejections");
     PerspectiveSyncTimeouts = meter.CreatePassiveCounter<long>("whizbang.dispatcher.perspective_sync_timeouts", description: "Perspective sync wait timeouts");
     Errors = meter.CreatePassiveCounter<long>("whizbang.dispatcher.errors", description: "Dispatch-level errors");
+    LongHeldWrites = meter.CreatePassiveCounter<long>("whizbang.dispatcher.held_writes.long_holds", description: "Receptor handlings that held their outbox writes past the warning threshold");
     PublishOnceClaimsWon = meter.CreatePassiveCounter<long>("whizbang.dispatcher.publish_once.claims_won", description: "PublishOnceAsync calls that won the claim and emitted the event");
     PublishOnceClaimsLost = meter.CreatePassiveCounter<long>("whizbang.dispatcher.publish_once.claims_lost", description: "PublishOnceAsync calls that lost the claim and intentionally no-opped");
     ReEmissions = meter.CreatePassiveCounter<long>(
