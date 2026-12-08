@@ -5,7 +5,8 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
@@ -127,6 +128,23 @@ public class EventTypeBytesSamplerTests {
   }
 
   [Test]
+  public async Task WithNoOneListening_TheSampleIsStillReported_AndNothingFailsAsync() {
+    // SampleCompleted is optional: a host that never subscribes still gets the gauges, and the raise is not a failure.
+    var provider = new ScriptedProvider(_sample);
+    await using var host = new SamplerHost(provider, new TableStatisticsOptions(), subscribe: false);
+
+    await host.StartAsync();
+    host.Clock.Advance(await host.Clock.NextArmedAsync(_wait));
+    // The timer for the next window is armed only once this window's sample is reported and raised.
+    await host.Clock.NextArmedAsync(_wait);
+
+    await Assert.That(provider.Requests.Count).IsEqualTo(1);
+    await Assert.That(host.Read()).Contains(("whizbang.event_store.estimated_type_bytes", 360_000d, ORDER_PLACED));
+    await Assert.That(host.Logger.Collector.GetSnapshot().Where(r => r.Level >= LogLevel.Warning)).IsEmpty()
+      .Because("raising the event with no handler must not fail the sample");
+  }
+
+  [Test]
   public async Task AZeroInterval_NeverAsksTheProviderAsync() {
     var provider = new ScriptedProvider(_sample);
     await using var host = new SamplerHost(provider, new TableStatisticsOptions { EventTypeSampleInterval = TimeSpan.Zero });
@@ -218,7 +236,7 @@ public class EventTypeBytesSamplerTests {
     private readonly CancellationTokenSource _stopping = new();
     private TaskCompletionSource<bool> _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public SamplerHost(ScriptedProvider? provider, TableStatisticsOptions options, double draw = 0) {
+    public SamplerHost(ScriptedProvider? provider, TableStatisticsOptions options, double draw = 0, bool subscribe = true) {
       var services = new ServiceCollection();
       if (provider is not null) {
         services.AddSingleton<ITableStatisticsProvider>(provider);
@@ -229,10 +247,12 @@ public class EventTypeBytesSamplerTests {
         _container.GetRequiredService<IServiceScopeFactory>(),
         metrics,
         Options.Create(options),
-        NullLogger<EventTypeBytesSampler>.Instance,
+        Logger,
         Clock,
         new FixedDraw(draw));
-      Sampler.SampleCompleted += took => Volatile.Read(ref _next).TrySetResult(took);
+      if (subscribe) {
+        Sampler.SampleCompleted += took => Volatile.Read(ref _next).TrySetResult(took);
+      }
 
       var meter = _factory.CreatedMeters[0];
       _listener.InstrumentPublished = (instrument, listener) => {
@@ -246,6 +266,9 @@ public class EventTypeBytesSamplerTests {
     }
 
     public ArmedTimerClock Clock { get; } = new(_start);
+
+    /// <summary>What the sampler logs.</summary>
+    public FakeLogger<EventTypeBytesSampler> Logger { get; } = new();
 
     public EventTypeBytesSampler Sampler { get; }
 
