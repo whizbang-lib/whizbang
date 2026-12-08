@@ -176,6 +176,9 @@ public partial class PerspectiveRewindLoopTests {
     /// <summary>The rewinds the worker decided on for the stream so far: a cursor flagged for one, or an inversion.</summary>
     public int Rewinds => rewinds.Count;
 
+    /// <summary>Every warning the worker logged so far, in order.</summary>
+    public IReadOnlyCollection<string> Logs => rewinds.All;
+
     /// <summary>Delivers the creating event without its position, then waits for every work row it queued to complete.</summary>
     public async Task DeliverTheCreatingEventAsync(CancellationToken ct) {
       await Assert.That((await h.DeliverAsync([created], withSequence: false)).Count).IsEqualTo(1);
