@@ -36,8 +36,14 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     return services.GetService(typeof(ProtectedPayloadLeases)) as ProtectedPayloadLeases ?? None;
   }
 
+  /// <summary>
+  /// The service's <c>Whizbang:DataProtection:DefaultProjectionStorage</c>: how a protected member of a perspective model
+  /// that names no storage of its own is written.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
+  public Attributes.ProtectedStorage DefaultProjectionStorage { get; init; } = Attributes.ProtectedStorage.Ciphertext;
+
   private readonly ISubjectKeyCache? _cache = cache;
-  private readonly IFieldCipher _cipher = cipher ?? throw new ArgumentNullException(nameof(cipher));
 
   /// <summary>Resolves, creating where needed, the keys writing <paramref name="payload"/> needs.</summary>
   /// <param name="payload">The typed payload about to be serialized.</param>
@@ -50,7 +56,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     }
     var keys = _cacheFor(payload.GetType());
     var lease = await keys.AcquireOrCreateAsync(ProtectedTypes.WriteRefsOf(payload), cancellationToken).ConfigureAwait(false);
-    return new ProtectedPayloadLease(lease, _cipher);
+    return new ProtectedPayloadLease(lease, Cipher);
   }
 
   /// <summary>Resolves the keys reading stored or received payloads needs, one lease for the whole batch.</summary>
@@ -74,7 +80,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
       return ProtectedPayloadLease.None;
     }
     var lease = await _cache!.AcquireAsync(refs, cancellationToken).ConfigureAwait(false);
-    return new ProtectedPayloadLease(lease, _cipher);
+    return new ProtectedPayloadLease(lease, Cipher);
   }
 
   /// <summary>Resolves the keys reading one stored or received payload needs.</summary>
@@ -162,6 +168,198 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     _cache is null
       ? ValueTask.FromResult(ProtectedPayloadLease.None)
       : AcquireForStreamEventsAsync(rows, eventTypes, cancellationToken);
+
+  /// <summary>The cipher protected values are sealed and opened with.</summary>
+  internal IFieldCipher Cipher { get; } = cipher ?? throw new ArgumentNullException(nameof(cipher));
+
+  /// <summary>
+  /// How long a synchronous document reader or writer waits for a key that is not cached
+  /// (<see cref="DataProtectionOptions.KeyFetchTimeout"/>).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public TimeSpan KeyFetchTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+  /// <summary>The store index keys are loaded from: the service's key store, set by its registration.</summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public ISubjectKeyStore? IndexKeyStore { get; init; }
+
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<ProtectedIndexSlice, SubjectKey> _indexKeys = new();
+  private long _blockingFetches;
+
+  /// <summary>
+  /// How many times a synchronous document reader or writer of this service had to wait for the key store, because the key it
+  /// needed was not cached: zero for a service whose perspective drain and lens queries run asynchronously, which resolve
+  /// keys ahead. A count that grows names synchronous lens queries over protected models.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public long BlockingFetches => Interlocked.Read(ref _blockingFetches);
+
+  /// <summary>
+  /// Loads, creating where needed, the index keys of <paramref name="slices"/> and keeps them for the life of the service, so
+  /// a hashed lookup computes its hash without waiting. The key store startup step loads every slice a protected model
+  /// registered in the process declares.
+  /// </summary>
+  /// <param name="slices">The (class, purpose) pairs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys are held.</returns>
+  /// <exception cref="ProtectedDataException">No key store is registered.</exception>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public async ValueTask LoadIndexKeysAsync(IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(slices);
+    if (slices.Count == 0) {
+      return;
+    }
+    var store = IndexKeyStore ?? throw new ProtectedDataException(
+      "A perspective model declares hashed lookups ([Protected(..., Indexed = true)]), but no subject key store is registered "
+      + "to hold their index keys. Register one (for example AddWhizbangSubjectKeyDatabase).");
+    foreach (var (slice, key) in await store.GetOrCreateIndexKeysAsync(slices, cancellationToken).ConfigureAwait(false)) {
+      _indexKeys[slice] = key;
+    }
+  }
+
+  /// <summary>The index key of <paramref name="slice"/>: held since startup; loaded and kept, waiting, when it is not.</summary>
+  internal SubjectKey IndexKeyFor(ProtectedIndexSlice slice) {
+    if (_indexKeys.TryGetValue(slice, out var key)) {
+      return key;
+    }
+    _wait(LoadIndexKeysAsync([slice]).AsTask());
+    return _indexKeys[slice];
+  }
+
+  /// <summary>
+  /// Resolves, creating where needed, the keys every protected perspective model member of the subjects <paramref name="payloads"/> name may be
+  /// sealed under, in one call, and leaves them cached: what the perspective drain does before it applies a batch, so no
+  /// model of those subjects that it loads, applies, snapshots or saves waits for the key store. Only a protected payload
+  /// names its subjects; a model whose subject no protected event names waits, bounded by <see cref="KeyFetchTimeout"/>, on
+  /// its first save.
+  /// </summary>
+  /// <param name="payloads">The batch's event payloads; the subjects each protected one names are the batch's subjects.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys are cached.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public async ValueTask PrefetchDocumentKeysAsync(IEnumerable<object?> payloads, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(payloads);
+    var slices = ProtectedTypes.DocumentSlices();
+    if (_cache is null || slices.Count == 0) {
+      return;
+    }
+    SubjectKeyRef[] refs = [.. payloads.SelectMany(static p => ProtectedTypes.SubjectIdsOf(p) ?? []).Distinct()
+      .SelectMany(subject => slices.Select(s => new SubjectKeyRef(subject, s.DataClass, s.Purpose)))];
+    if (refs.Length == 0) {
+      return;
+    }
+    (await _cache.AcquireOrCreateAsync(refs, cancellationToken).ConfigureAwait(false)).Dispose();
+  }
+
+  /// <summary>
+  /// Resolves, creating where needed, the keys <paramref name="model"/>'s sealed members are written under (each member's
+  /// own subject, for the members whose storage resolves to ciphertext), in one call, and leaves them cached: what a
+  /// perspective runner does with every model it folds before anything serializes it, so no save, snapshot or held row of
+  /// it waits for the key store. Completes at once when the keys are cached already.
+  /// </summary>
+  /// <remarks>
+  /// A member whose subject is not set is skipped: writing it reports that. A model that is not a protected perspective
+  /// model, or leases with no key store, resolve nothing.
+  /// </remarks>
+  /// <param name="model">A folded model, or <see langword="null"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys are cached.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#reading-protected-projections</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedModelKeyPrefetchTests.cs</tests>
+  public ValueTask PrefetchModelKeysAsync(object? model, CancellationToken cancellationToken = default) {
+    if (_cache is null || model is null || ProtectedTypes.SubjectSlotsOf(model) is not { } subjects) {
+      return default;
+    }
+    var refs = new HashSet<SubjectKeyRef>();
+    foreach (var member in ProtectedTypes.MembersOf(model.GetType())) {
+      if (member.StorageUnder(DefaultProjectionStorage) == Attributes.ProtectedStorage.Ciphertext
+          && ProtectedTypes.SubjectAt(subjects, member.SubjectIndex) is { } subject) {
+        refs.Add(new SubjectKeyRef(subject, member.DataClass, member.Purpose));
+      }
+    }
+    if (refs.Count == 0) {
+      return default;
+    }
+    // A cache hit completes at once: the common case, once a stream's first event has been folded.
+    var pending = _cache.AcquireOrCreateAsync(refs, cancellationToken);
+    if (pending.IsCompletedSuccessfully) {
+      pending.Result.Dispose();
+      return default;
+    }
+    return _releasedAsync(pending);
+  }
+
+  private static async ValueTask _releasedAsync(ValueTask<IKeyLease> pending) =>
+    (await pending.ConfigureAwait(false)).Dispose();
+
+  /// <summary>
+  /// Resolves the keys <paramref name="refs"/> name and leaves them cached: what an asynchronous lens query does with the key
+  /// references of the rows it read, before it materializes them.
+  /// </summary>
+  /// <param name="refs">The key references the rows' sealed members name.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the keys that exist are cached.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedIndexTests.cs</tests>
+  public async ValueTask PrefetchStoredKeysAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(refs);
+    if (_cache is null || refs.Count == 0) {
+      return;
+    }
+    (await _cache.AcquireAsync(refs, cancellationToken).ConfigureAwait(false)).Dispose();
+  }
+
+  /// <summary>
+  /// The key <paramref name="reference"/> names, for a document reader that sees one value at a time: a cache hit at once,
+  /// a miss waits for the key store, at most <see cref="KeyFetchTimeout"/>. <see langword="null"/> when the store no longer
+  /// holds it.
+  /// </summary>
+  internal SubjectKey? KeyForRead(SubjectKeyRef reference) {
+    using var lease = _waitFor(_documentCache().AcquireAsync([reference]));
+    return lease[reference];
+  }
+
+  /// <summary>The key <paramref name="reference"/> names, created on first use, for a document writer.</summary>
+  internal SubjectKey KeyForWrite(SubjectKeyRef reference) {
+    using var lease = _waitFor(_documentCache().AcquireOrCreateAsync([reference]));
+    return lease[reference]!;
+  }
+
+  // A document reader or writer is synchronous: a cache hit has completed already; a miss is counted and waits for the key
+  // store, at most the timeout.
+  private IKeyLease _waitFor(ValueTask<IKeyLease> pending) {
+    if (pending.IsCompletedSuccessfully) {
+      return pending.Result;
+    }
+    var task = pending.AsTask();
+    _wait(task);
+    return task.Result;
+  }
+
+  private void _wait(Task task) {
+    if (task.IsCompleted) {
+#pragma warning disable VSTHRD002 // completed: observes the result or its exception without blocking
+      task.GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
+      return;
+    }
+    Interlocked.Increment(ref _blockingFetches);
+#pragma warning disable VSTHRD002, S4462, MA0045 // a synchronous serializer cannot await; the wait is bounded
+    if (Task.WaitAny([task], KeyFetchTimeout) < 0) {
+#pragma warning restore VSTHRD002, S4462, MA0045
+      throw new ProtectedDataException(
+        $"A protected perspective document's key was not cached, and the key store did not answer within {KeyFetchTimeout}. "
+        + "Asynchronous lens queries and the perspective drain resolve keys before they read; a synchronous query cannot.");
+    }
+#pragma warning disable VSTHRD002 // completed above
+    task.GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
+  }
+
+  private ISubjectKeyCache _documentCache() =>
+    _cache ?? throw new ProtectedDataException(
+      "A perspective document has sealed protected members, but no subject key store is registered. Register one (for "
+      + "example AddWhizbangSubjectKeyDatabase) so its keys can be resolved; protected values are never written or read "
+      + "without their keys.");
 
   // A lease entered for the synchronous serializer call that follows. The pipeline's serializers are synchronous, so a key
   // that is not cached is waited for here; the dispatcher and the drain resolve keys ahead, so this is usually a cache hit,

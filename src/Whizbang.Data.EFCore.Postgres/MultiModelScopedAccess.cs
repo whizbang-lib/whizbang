@@ -20,6 +20,8 @@ internal static class MultiModelScopeHelper {
       ScopeFilterInfo? filterInfo)
       where T : class {
     IQueryable<PerspectiveRow<T>> query;
+    // #2918: the rows this query materializes open their sealed members with the service's keys.
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
     if (SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<T>))) {
       SplitModeChangeTrackerHydrator.EnsureHooked(context);
       query = LensExpiryFilter.Apply(context.Set<PerspectiveRow<T>>().AsQueryable());

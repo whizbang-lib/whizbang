@@ -35,7 +35,11 @@ public static class DataProtectionServiceCollectionExtensions {
     AddProtectedPayloadDefaults(services);
     // The defaults may already hold leases built with no key store; these are the service's leases now.
     services.Replace(ServiceDescriptor.Singleton(sp => new ProtectedPayloadLeases(
-      sp.GetRequiredService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>())));
+      sp.GetRequiredService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
+      DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
+      KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
+      IndexKeyStore = sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
+    }));
     return services;
   }
 
@@ -46,11 +50,17 @@ public static class DataProtectionServiceCollectionExtensions {
   /// </summary>
   internal static void AddProtectedPayloadDefaults(IServiceCollection services) {
     services.TryAddSingleton<IFieldCipher, AesGcmFieldCipher>();
-    services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()));
+    services.TryAddSingleton(sp => Options.Create(DataProtectionOptions.Read(sp.GetService<IConfiguration>())));
+    services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
+      DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
+      KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
+    });
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Startup.IStartupStep, SubjectKeyStoreStartupStep>(
       sp => new SubjectKeyStoreStartupStep(
         sp.GetService<ISubjectKeyStore>(), sp.GetService<Messaging.IEventTypeProvider>() ?? Messaging.NullEventTypeProvider.Instance,
-        sp.GetService<Messaging.IConsumerRegistry>(), sp.GetService<Messaging.IAuthorRegistry>())));
+        sp.GetService<Messaging.IConsumerRegistry>(), sp.GetService<Messaging.IAuthorRegistry>()) {
+        Leases = sp.GetRequiredService<ProtectedPayloadLeases>(),
+      }));
   }
 
   // Whizbang:DataProtection:KeyCache:Ttl, read as a time span; the default when absent.
@@ -82,6 +92,10 @@ internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISu
 
   public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
     inner.DescribeAsync(selector, cancellationToken);
+
+  public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
+      IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) =>
+    inner.GetOrCreateIndexKeysAsync(slices, cancellationToken);
 
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
     var removed = await inner.DestroyManyAsync(selector, dryRun, cancellationToken).ConfigureAwait(false);

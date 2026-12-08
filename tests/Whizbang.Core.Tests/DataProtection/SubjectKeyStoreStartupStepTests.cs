@@ -10,6 +10,41 @@ namespace Whizbang.Core.Tests.DataProtection;
 /// <summary>Tests for <see cref="SubjectKeyStoreStartupStep"/>: protected types with no key store fail start.</summary>
 /// <code-under-test>src/Whizbang.Core/DataProtection/SubjectKeyStoreStartupStep.cs</code-under-test>
 public class SubjectKeyStoreStartupStepTests {
+  internal sealed record IndexedDocument(Guid OwnerId, string? Handle);
+
+  private static readonly ProtectedIndexSlice _handles = new(Whizbang.Core.Attributes.DataClass.Other, "Handles");
+
+  static SubjectKeyStoreStartupStepTests() {
+    ProtectedTypes.RegisterDocument(typeof(IndexedDocument), static p => [((IndexedDocument)p).OwnerId], ["OwnerId"],
+      [new ProtectedMember("Handle", _handles.DataClass, _handles.Purpose, 0) { Indexed = true }]);
+  }
+
+  [Test]
+  public async Task WithAKeyStoreAndLeases_EveryIndexKeyAProtectedModelDeclares_IsLoaded_AndTheStepCompletesAsync() {
+    var store = new FakeSubjectKeyStore();
+    var leases = new ProtectedPayloadLeases(null, new AesGcmFieldCipher()) { IndexKeyStore = store };
+    var step = new SubjectKeyStoreStartupStep(store, new Reads([typeof(string)]), null, null) { Leases = leases };
+
+    var report = await step.ExecuteAsync(CancellationToken.None);
+    var calls = store.IndexKeyCalls;
+    var key = leases.IndexKeyFor(_handles);
+
+    await Assert.That(report.Outcome).IsEqualTo(StartupStepOutcome.Completed);
+    await Assert.That(key).IsNotNull();
+    await Assert.That(store.IndexKeyCalls).IsEqualTo(calls).Because("the key was loaded at startup, so the lookup waits for nothing");
+  }
+
+  [Test]
+  public async Task WithLeasesButNoKeyStore_NoIndexKeyIsLoadedAsync() {
+    var store = new FakeSubjectKeyStore();
+    var leases = new ProtectedPayloadLeases(null, new AesGcmFieldCipher()) { IndexKeyStore = store };
+
+    var report = await new SubjectKeyStoreStartupStep(null, new Reads([typeof(string)]), null, null) { Leases = leases }
+      .ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(report.Outcome).IsEqualTo(StartupStepOutcome.Skipped);
+    await Assert.That(store.IndexKeyCalls).IsEqualTo(0);
+  }
   [Test]
   public async Task ProtectedTypes_WithNoKeyStore_FailStart_NamingTheTypesAsync() {
     var step = new SubjectKeyStoreStartupStep(null, new Reads([typeof(GeneratedProtectionRegistered), typeof(string)]), null, null);

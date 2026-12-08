@@ -80,6 +80,8 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
       }
 
       IQueryable<PerspectiveRow<TModel>> baseQuery;
+      // #2918: the rows this query materializes open their sealed members with the service's keys.
+      Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
       if (SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<TModel>))) {
         SplitModeChangeTrackerHydrator.EnsureHooked(_context);
         baseQuery = LensExpiryFilter.Apply(_context.Set<PerspectiveRow<TModel>>().AsQueryable());
@@ -172,6 +174,8 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
 
     public IQueryable<PerspectiveRow<TModel>> Query {
       get {
+        // #2918: the rows this query materializes open their sealed members with the service's keys.
+        Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
         if (_isSplitMode) {
           SplitModeChangeTrackerHydrator.EnsureHooked(context);
           return LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());
@@ -196,6 +200,8 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
     public IQueryable<PerspectiveRow<TModel>> Query {
       get {
         IQueryable<PerspectiveRow<TModel>> baseQuery;
+        // #2918: the rows this query materializes open their sealed members with the service's keys.
+        Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
         if (_isSplitMode) {
           SplitModeChangeTrackerHydrator.EnsureHooked(context);
           baseQuery = LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());

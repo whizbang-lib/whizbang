@@ -63,6 +63,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     }
 
     var json = reader.GetString(0);
+    // #2918: the keys a protected model's sealed members name are cached before the synchronous converter reads them.
+    await Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), json, cancellationToken);
     var typeInfo = jsonOptions.GetTypeInfo(typeof(TModel));
     var model = (TModel?)JsonSerializer.Deserialize(json, typeInfo);
     return model is null || split is null
