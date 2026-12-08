@@ -64,11 +64,12 @@ public class PgWorkAvailablePollSourceDataSourceTests : EFCoreTestBase {
 
     await source.TickForTestsAsync(CancellationToken.None);
 
-    var named = await _connectionsNamedAsync($"whizbang-{instanceId:D}");
+    // The instance's own lanes are named for it (whizbang-<instance>, and -probe for the probe lane the poll runs on).
+    var named = await _connectionsNamedAsync($"whizbang-{instanceId:D}%");
     var unnamedDirect = await _connectionsNamedAsync(directName);
     await Assert.That(named + unnamedDirect).IsEqualTo(1L).Because("precondition: the tick polled, on one connection");
     await Assert.That((named, unnamedDirect)).IsEqualTo((1L, 0L))
-      .Because($"the poll should run on the registered notification data source (connections named for the instance: {named}), "
+      .Because($"the poll should run on a registered data source of the instance (connections named for it: {named}), "
         + $"not open its own pool on the direct string (connections on it: {unnamedDirect})");
   }
 
@@ -76,7 +77,7 @@ public class PgWorkAvailablePollSourceDataSourceTests : EFCoreTestBase {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "SELECT COUNT(*) FROM pg_stat_activity WHERE application_name = @n AND datname = current_database()";
+    cmd.CommandText = "SELECT COUNT(*) FROM pg_stat_activity WHERE application_name LIKE @n AND datname = current_database()";
     cmd.Parameters.AddWithValue("n", applicationName);
     return (long)(await cmd.ExecuteScalarAsync())!;
   }

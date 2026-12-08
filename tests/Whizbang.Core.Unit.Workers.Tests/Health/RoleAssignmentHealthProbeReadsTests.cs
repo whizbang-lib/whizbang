@@ -91,7 +91,7 @@ public class RoleAssignmentHealthProbeReadsTests {
     var options = Options.Create(new RoleAssignmentOptions());
     await Assert.That(() => new RoleAssignmentHealthSource(reader, options, null, null!, TimeSpan.FromSeconds(1)))
       .Throws<ArgumentNullException>();
-    await Assert.That(() => new RoleAssignmentHealthSource(reader, options, null, TimeProvider.System, TimeSpan.Zero))
+    await Assert.That(() => new RoleAssignmentHealthSource(reader, options, null, new FakeTimeProvider(), TimeSpan.Zero))
       .Throws<ArgumentOutOfRangeException>();
   }
 
