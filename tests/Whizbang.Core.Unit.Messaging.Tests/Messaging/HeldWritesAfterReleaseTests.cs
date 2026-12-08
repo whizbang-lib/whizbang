@@ -58,6 +58,33 @@ public class HeldWritesAfterReleaseTests {
   }
 
   [Test]
+  public async Task DetachedWork_AfterTheBodyReleasedInsideAnOpenUnit_WritesIntoThatUnitAsync(CancellationToken cancellationToken) {
+    var bodyReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var lateAdded = new TaskCompletionSource<DispatchOutboxCollector?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var late = _outbox("late");
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+
+    await CommandRefusal.HoldingWritesAsync(
+      0,
+      state => {
+        _ = Task.Run(async () => {
+          await bodyReturned.Task;
+          var current = DispatchOutboxCollector.Current;
+          current?.Add(late);
+          lateAdded.SetResult(current);
+        }, CancellationToken.None);
+        return ValueTask.FromResult(true);
+      },
+      (_, _) => ValueTask.CompletedTask);
+    bodyReturned.SetResult();
+    var target = await lateAdded.Task.WaitAsync(cancellationToken);
+
+    await Assert.That(target).IsSameReferenceAs(outer.Collector)
+      .Because("the nearest unit of work still open around the released one takes the late write");
+    await Assert.That(outer.Collector.Collected).IsEquivalentTo([late]);
+  }
+
+  [Test]
   public async Task DetachedWork_AfterTheBodyAndItsOuterUnitReleased_SeesNoCollectorAsync(CancellationToken cancellationToken) {
     var bothReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var seen = new TaskCompletionSource<DispatchOutboxCollector?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -78,6 +105,57 @@ public class HeldWritesAfterReleaseTests {
 
     await Assert.That(await seen.Task.WaitAsync(cancellationToken)).IsNull()
       .Because("with every unit around it released, a late write goes through the outbox");
+  }
+
+  [Test]
+  public async Task Release_IntoAnOuterUnitReleasedWhileTheBodyRan_GoesThroughTheOutboxAsync(CancellationToken cancellationToken) {
+    // A nested handling whose outer unit ended first (work started in a receptor that outlived it): what the nested
+    // body held cannot join a unit that already committed, so it is released to the outbox.
+    var bodyMayReturn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var bodyAdded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var released = new List<OutboxMessage>();
+    var inBody = _outbox("in-body");
+    var alsoInBody = _outbox("also-in-body");
+    var outer = DispatchOutboxCollector.BeginCollecting();
+
+    var holding = CommandRefusal.HoldingWritesAsync(
+      0,
+      async _ => {
+        DispatchOutboxCollector.Current!.Add(inBody);
+        DispatchOutboxCollector.Current!.Add(alsoInBody);
+        bodyAdded.SetResult();
+        await bodyMayReturn.Task;
+        return true;
+      },
+      (_, held) => {
+        released.AddRange(held);
+        return ValueTask.CompletedTask;
+      });
+    await bodyAdded.Task.WaitAsync(cancellationToken);
+    outer.Dispose();
+    bodyMayReturn.SetResult();
+    await holding;
+
+    await Assert.That(outer.Collector.Collected).IsEmpty()
+      .Because("a unit that already ended never takes another write");
+    await Assert.That(released).IsEquivalentTo([inBody, alsoInBody]);
+  }
+
+  [Test]
+  public async Task Add_OnACollectorWhoseUnitEnded_GoesToTheNearestUnitStillOpenAsync() {
+    var late = _outbox("late");
+    using var outermost = DispatchOutboxCollector.BeginCollecting();
+    var middle = DispatchOutboxCollector.BeginCollecting();
+    var inner = DispatchOutboxCollector.BeginCollecting();
+    inner.Dispose();
+    middle.Dispose();
+
+    inner.Collector.Add(late);
+
+    await Assert.That(inner.Collector.Collected).IsEmpty();
+    await Assert.That(middle.Collector.Collected).IsEmpty();
+    await Assert.That(outermost.Collector.Collected).IsEquivalentTo([late])
+      .Because("a unit that ended never takes another write; the nearest one still open does");
   }
 
   [Test]
