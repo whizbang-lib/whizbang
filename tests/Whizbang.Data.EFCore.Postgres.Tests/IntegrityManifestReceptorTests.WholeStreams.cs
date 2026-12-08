@@ -142,6 +142,21 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
+  public async Task RequestReceptor_AWholeStreamsAskWithAnEnd_ReadsTheNamedStreamsToThatEnd_UncappedAsync() {
+    var stream = TrackedGuid.New().Value;
+    var coordinator = new AuditCoordinator {
+      ForStreamsResult = new WindowedDigestResult { Digests = [_digest(stream, 1, 2, 3)], ComputedThrough = 5_000 },
+    };
+    var sp = _provider(coordinator, new CaptureTransport(), new StreamIntegrityOptions { MaxAuditWindowSequences = 1_000 });
+    var receptor = new IntegrityManifestRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(_windowedAsk(since: 400, until: 5_000, ManifestLevel.Streams) with { WholeStreams = true, StreamIds = [stream] });
+
+    await Assert.That(coordinator.ForStreamsAsks.Single().Until).IsEqualTo(5_000L)
+      .Because("the asked end is kept, and the cap of 1,000 positions does not shorten it");
+  }
+
+  [Test]
   public async Task RequestReceptor_AWholeStreamsTypeLevelAsk_IsStillCappedAsync() {
     var (coordinator, _) = await _answerAsync(
       _windowedAsk(since: 400) with { WholeStreams = true, StreamIds = [TrackedGuid.New().Value] }, computedThrough: 1_400);

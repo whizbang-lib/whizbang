@@ -785,8 +785,7 @@ public sealed partial class IntegrityManifestReceptor(
       message = message with {
         Digests = [.. message.Digests.Where(d => !ownership.IsNotAuthoritative(d.EventType, message.OriginServiceId, ownDomains))],
       };
-      if (message.Digests.Count == 0 && !_continuesAWalk(message) && !_isCompleteRecheck(message)
-          && !_isCompleteTypeRecheck(message)) {
+      if (message.Digests.Count == 0 && !_continuesAWalk(message) && !_isCompleteRecheck(message)) {
         return;
       }
     }

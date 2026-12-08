@@ -52,13 +52,23 @@ public partial class IntegrityManifestReceptorTests {
   public async Task ManifestReceptor_ATypeRecheckThatIsNotTheWholeAnswer_ClosesNothingByAbsenceAsync(
       bool windowed, int chunks, bool namesTypes) {
     var (coordinator, receptor) = _absentTypesFixture();
-    var answer = _typeRecheck(coordinator, [_typeDigest(LANE_TYPE, 41, 42, 5)], namesTypes ? [LANE_TYPE, ABSENT_TYPE] : null)
+    var answer = _typeRecheck(coordinator, [_typeDigest(LANE_TYPE, 41, 42, 5)], namesTypes ? [LANE_TYPE, ABSENT_TYPE] : [])
       with { ChunkCount = chunks, ComputedThrough = windowed ? 300 : null, SinceSequence = windowed ? 0 : null };
 
     await receptor.HandleAsync(answer);
 
     await Assert.That(coordinator.AbsentTypeHeals).IsEmpty()
       .Because("only the whole answer over the whole history says the origin holds nothing of a type");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ATypeRecheckThatNamesNoAskedType_ClosesNothingByAbsenceAsync() {
+    var (coordinator, receptor) = _absentTypesFixture();
+
+    await receptor.HandleAsync(_typeRecheck(coordinator, [_typeDigest(LANE_TYPE, 41, 42, 5)], null));
+
+    await Assert.That(coordinator.AbsentTypeHeals).IsEmpty()
+      .Because("an origin that predates naming the asked types says nothing of the types it holds nothing of");
   }
 
   [Test]
