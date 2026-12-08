@@ -111,14 +111,18 @@ internal static class ConnectionLaneRegistration {
     // Timeout written in the string.
     if (resolution.ConnectionName is { } timeoutConnection) {
       PostgresCommandTimeouts.Apply(configuration, timeoutConnection, builder.ConnectionStringBuilder);
-      // #2347: an entry behind a transaction-mode pooler skips the session reset on close, as the pooled path does.
-      PostgresTransactionPooler.Apply(configuration, timeoutConnection, builder.ConnectionStringBuilder);
     }
     // Multi-schema deployments: the lanes issue unqualified table and function SQL that lives in the SERVICE schema.
     _applySearchPath(builder, options, sp);
     var instanceId = sp.GetRequiredService<IServiceInstanceProvider>().InstanceId;
     builder.ConnectionStringBuilder.MaxPoolSize = SizeOf(lanes, role);
     builder.ConnectionStringBuilder.ApplicationName = ApplicationNameOf(instanceId, role);
+    // #2347, #2910: a pooled lane on an entry behind a transaction-mode pooler skips the session reset on close and stays
+    // open long and warm, as the pooled path does: its client connections hold no backend between transactions, and each
+    // new one costs the pooler a login. A direct lane is a server backend and keeps Npgsql's settings.
+    if (IsPooledLane(role) && resolution.ConnectionName is { } pooledEntry) {
+      PostgresTransactionPooler.Apply(configuration, pooledEntry, builder.ConnectionStringBuilder);
+    }
     // The stamper's one connection lives for its tenure: unpooled, so an instance that lost the role holds nothing.
     if (role == ConnectionRole.Stamper) {
       builder.ConnectionStringBuilder.Pooling = false;

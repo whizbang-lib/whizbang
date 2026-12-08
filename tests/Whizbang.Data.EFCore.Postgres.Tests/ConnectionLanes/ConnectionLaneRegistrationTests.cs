@@ -201,7 +201,8 @@ public class ConnectionLaneRegistrationTests {
 
   /// <summary>
   /// The coordination and probe lanes on an entry marked as behind a transaction pooler need no session, so they do not
-  /// warn, and they skip the session reset on close (#2347) as the pooled path does; the signal lane on it warns once.
+  /// warn; they skip the session reset on close (#2347) and stay open long and warm, as the pooled path does. The signal
+  /// lane on it is left as it was, and warns once.
   /// </summary>
   [Test]
   public async Task ThePooledLanesOnAPoolerEntry_DoNotWarn_AndSkipTheSessionReset_WhileTheSignalLaneWarnsAsync() {
@@ -222,17 +223,44 @@ public class ConnectionLaneRegistrationTests {
     await Assert.That(quiet).IsEqualTo(0).Because("the coordination stores and the probes keep no session");
     await Assert.That(_settingsOf(coordination).NoResetOnClose).IsTrue();
     await Assert.That(_settingsOf(probe).NoResetOnClose).IsTrue();
-    await Assert.That(_settingsOf(signal).NoResetOnClose).IsTrue();
+    // A pooler client connection holds no backend between transactions, but each new one costs the pooler a login.
+    await Assert.That(_settingsOf(coordination).ConnectionIdleLifetime).IsEqualTo(1800);
+    await Assert.That(_settingsOf(coordination).MinPoolSize).IsEqualTo(1);
+    await Assert.That(_settingsOf(probe).ConnectionIdleLifetime).IsEqualTo(1800);
+    await Assert.That(_settingsOf(probe).MinPoolSize).IsEqualTo(1);
+    // The signal lane is a server backend: unchanged, whatever its entry says.
+    await Assert.That(_settingsOf(signal).NoResetOnClose).IsFalse();
+    await Assert.That(_settingsOf(signal).ConnectionIdleLifetime).IsEqualTo(300);
+    await Assert.That(_settingsOf(signal).MinPoolSize).IsEqualTo(0);
     await Assert.That(logged.Count(m => m.Contains("TransactionPooler", StringComparison.Ordinal))).IsEqualTo(1)
       .Because("LISTEN needs a session, which a transaction-mode pooler does not keep");
   }
 
-  /// <summary>A lane on an entry not marked as behind a pooler keeps Npgsql's session reset.</summary>
+  /// <summary>A lane on an entry not marked as behind a pooler keeps Npgsql's session reset and idle lifetime.</summary>
   [Test]
-  public async Task ALaneOnAnUnmarkedEntry_KeepsTheSessionResetAsync() {
+  public async Task ALaneOnAnUnmarkedEntry_KeepsTheSessionResetAndIdleLifetimeAsync() {
     await using var provider = _host(_keyed()).BuildServiceProvider();
 
     await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).NoResetOnClose).IsFalse();
+    await Assert.That(_settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource).ConnectionIdleLifetime).IsEqualTo(300);
+  }
+
+  /// <summary>A pooled lane on a marked entry keeps the lifetime and warmth its string sets, capped at the lane's size.</summary>
+  [Test]
+  public async Task APooledLane_KeepsWhatItsStringSets_AndWarmsNoMoreThanItsSizeAsync() {
+    await using var provider = _host(new Dictionary<string, string?> {
+      ["Whizbang:Database:ConnectionStringKey"] = "db",
+      ["ConnectionStrings:db"] = POOLED + ";Connection Idle Lifetime=90",
+      ["Whizbang:Postgres:db:TransactionPooler"] = "true",
+      ["Whizbang:ConnectionLanes:PooledMinPoolSize"] = "5",
+    }).BuildServiceProvider();
+
+    var coordination = _settingsOf(provider.GetRequiredService<ICoordinationDataSource>().DataSource);
+    var probe = _settingsOf(provider.GetRequiredService<IProbeDataSource>().DataSource);
+
+    await Assert.That(coordination.ConnectionIdleLifetime).IsEqualTo(90);
+    await Assert.That(coordination.MinPoolSize).IsEqualTo(2).Because("the coordination lane holds two");
+    await Assert.That(probe.MinPoolSize).IsEqualTo(1).Because("the probe lane holds one");
   }
 
   /// <summary>

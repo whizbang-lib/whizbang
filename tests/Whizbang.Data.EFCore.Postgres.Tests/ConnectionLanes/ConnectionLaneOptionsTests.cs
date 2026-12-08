@@ -45,6 +45,8 @@ public class ConnectionLaneOptionsTests {
     await Assert.That(options.MaxLifetimeSeconds).IsEqualTo(600);
     await Assert.That(options.MaxDirectConnectionsOnMaintainer).IsEqualTo(5);
     await Assert.That(options.MaxDirectConnectionsOnStamper).IsEqualTo(4);
+    await Assert.That(options.PooledIdleLifetimeSeconds).IsEqualTo(1800);
+    await Assert.That(options.PooledMinPoolSize).IsEqualTo(1);
     await Assert.That(options.RecycleSettings).IsEqualTo(Whizbang.Core.Workers.LaneConnectionRecycleSettings.Default);
   }
 
@@ -114,6 +116,10 @@ public class ConnectionLaneOptionsTests {
   [Arguments("ProbeSize", "0", "between 1 and 16")]
   [Arguments("ProbeSize", "17", "between 1 and 16")]
   [Arguments("MaintenanceSize", "0", "between 1 and 8")]
+  [Arguments("PooledIdleLifetimeSeconds", "9", "between 10 and 86400")]
+  [Arguments("PooledIdleLifetimeSeconds", "86401", "between 10 and 86400")]
+  [Arguments("PooledMinPoolSize", "-1", "between 0 and 16")]
+  [Arguments("PooledMinPoolSize", "17", "between 0 and 16")]
   [Arguments("MaintenanceSize", "9", "between 1 and 8")]
   public async Task ASizeOutsideItsRange_IsRefusedNamingItsKeyAsync(string key, string value, string rule) {
     var failure = await Assert.That(() => _bound(($"Whizbang:ConnectionLanes:{key}", value))).Throws<OptionsValidationException>();
@@ -129,6 +135,17 @@ public class ConnectionLaneOptionsTests {
       new ConnectionLaneOptions { SignalSize = signal, CoordinationSize = coordination, ProbeSize = probe, MaintenanceSize = maintenance });
 
     await Assert.That(result.Succeeded).IsTrue();
+  }
+
+  [Test]
+  public async Task ThePooledSettings_BindFromTheirKeys_AndAnUnreadableOneKeepsItsDefaultAsync() {
+    var options = _bound(("Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds", "3600"), ("Whizbang:ConnectionLanes:PooledMinPoolSize", "0"));
+    var unreadable = _bound(("Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds", "long"), ("Whizbang:ConnectionLanes:PooledMinPoolSize", "few"));
+
+    await Assert.That(options.PooledIdleLifetimeSeconds).IsEqualTo(3600);
+    await Assert.That(options.PooledMinPoolSize).IsEqualTo(0);
+    await Assert.That(unreadable.PooledIdleLifetimeSeconds).IsEqualTo(1800);
+    await Assert.That(unreadable.PooledMinPoolSize).IsEqualTo(1);
   }
 
   [Test]

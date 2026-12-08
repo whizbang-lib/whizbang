@@ -74,6 +74,31 @@ public sealed class ConnectionLaneOptions {
   /// </summary>
   public int ProbeSize { get; set; } = 1;
 
+  /// <summary>The default <see cref="PooledIdleLifetimeSeconds"/>: half an hour.</summary>
+  public const int DEFAULT_POOLED_IDLE_LIFETIME_SECONDS = 1800;
+
+  /// <summary>The default <see cref="PooledMinPoolSize"/>: one warm connection.</summary>
+  public const int DEFAULT_POOLED_MIN_POOL_SIZE = 1;
+
+  /// <summary>The longest <see cref="PooledIdleLifetimeSeconds"/>: a day.</summary>
+  public const int MAX_POOLED_IDLE_LIFETIME_SECONDS = 86_400;
+
+  /// <summary>
+  /// How long a client connection to a transaction-mode pooler stays open while idle, in seconds, on every pooled path
+  /// (the application's pool and the coordination and probe lanes) whose entry is marked
+  /// <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c>. Default 1800, against Npgsql's 300: such a connection holds
+  /// no server backend between transactions, and each new one costs the pooler a login. A
+  /// <c>Connection Idle Lifetime</c> in the connection string wins. Range 10 (Npgsql's pruning interval) to 86400.
+  /// </summary>
+  public int PooledIdleLifetimeSeconds { get; set; } = DEFAULT_POOLED_IDLE_LIFETIME_SECONDS;
+
+  /// <summary>
+  /// How many client connections a pooled path keeps open to a transaction-mode pooler when idle, never more than the
+  /// pool's maximum. Default 1, so a periodic job finds a warm connection instead of logging in again. A
+  /// <c>Minimum Pool Size</c> in the connection string wins. Range 0 to 16.
+  /// </summary>
+  public int PooledMinPoolSize { get; set; } = DEFAULT_POOLED_MIN_POOL_SIZE;
+
   /// <summary>The stamper lane's size: the one connection the stamper holds for its tenure. Not configurable.</summary>
   public const int STAMPER_SIZE = 1;
 
@@ -134,6 +159,9 @@ public sealed class ConnectionLaneOptionsValidator : IValidateOptions<Connection
     _check(failures, nameof(options.CoordinationSize), options.CoordinationSize, ConnectionLaneOptions.MIN_COORDINATION_SIZE);
     _check(failures, nameof(options.ProbeSize), options.ProbeSize, 1);
     _check(failures, nameof(options.MaintenanceSize), options.MaintenanceSize, 1, ConnectionLaneOptions.MAX_MAINTENANCE_SIZE);
+    _check(failures, nameof(options.PooledIdleLifetimeSeconds), options.PooledIdleLifetimeSeconds, 10,
+      ConnectionLaneOptions.MAX_POOLED_IDLE_LIFETIME_SECONDS);
+    _check(failures, nameof(options.PooledMinPoolSize), options.PooledMinPoolSize, 0);
     failures.AddRange(LaneConnectionRecycleSettings.Validate(options.MaxLifetimeSeconds, ConnectionLaneOptions.SECTION));
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
@@ -171,6 +199,12 @@ internal sealed class ConnectionLaneOptionsBinding(IServiceProvider services) : 
     }
     if (int.TryParse(section[LaneConnectionRecycleSettings.MAX_LIFETIME_SECONDS_KEY], NumberStyles.Integer, CultureInfo.InvariantCulture, out var lifetime)) {
       options.MaxLifetimeSeconds = lifetime;
+    }
+    if (int.TryParse(section[nameof(ConnectionLaneOptions.PooledIdleLifetimeSeconds)], NumberStyles.Integer, CultureInfo.InvariantCulture, out var idle)) {
+      options.PooledIdleLifetimeSeconds = idle;
+    }
+    if (int.TryParse(section[nameof(ConnectionLaneOptions.PooledMinPoolSize)], NumberStyles.Integer, CultureInfo.InvariantCulture, out var warm)) {
+      options.PooledMinPoolSize = warm;
     }
   }
 }

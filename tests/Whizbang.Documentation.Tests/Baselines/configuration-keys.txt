@@ -89,6 +89,8 @@ Whizbang:Configuration:UnknownKeys
 Whizbang:ConnectionLanes:CoordinationSize
 Whizbang:ConnectionLanes:MaintenanceSize
 Whizbang:ConnectionLanes:MaxLifetimeSeconds
+Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds
+Whizbang:ConnectionLanes:PooledMinPoolSize
 Whizbang:ConnectionLanes:ProbeSize
 Whizbang:ConnectionLanes:RecycleAfterHeavyCycle
 Whizbang:ConnectionLanes:SignalSize
