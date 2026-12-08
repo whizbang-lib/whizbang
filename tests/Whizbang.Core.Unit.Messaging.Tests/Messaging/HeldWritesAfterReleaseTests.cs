@@ -108,6 +108,28 @@ public class HeldWritesAfterReleaseTests {
   }
 
   [Test]
+  public async Task Release_HandsOverASnapshot_NotTheCollectorsLiveListAsync() {
+    IReadOnlyList<OutboxMessage>? passedToRelease = null;
+    DispatchOutboxCollector? bodyCollector = null;
+
+    await CommandRefusal.HoldingWritesAsync(
+      0,
+      _ => {
+        bodyCollector = DispatchOutboxCollector.Current;
+        bodyCollector!.Add(_outbox("in-body"));
+        return ValueTask.FromResult(true);
+      },
+      (_, held) => {
+        passedToRelease = held;
+        return ValueTask.CompletedTask;
+      });
+
+    await Assert.That(passedToRelease).IsNotSameReferenceAs(bodyCollector!.Collected)
+      .Because("a racing late write must never change the list being flushed");
+    await Assert.That(passedToRelease).Count().IsEqualTo(1);
+  }
+
+  [Test]
   public async Task Release_IntoAnOuterUnitReleasedWhileTheBodyRan_GoesThroughTheOutboxAsync(CancellationToken cancellationToken) {
     // A nested handling whose outer unit ended first (work started in a receptor that outlived it): what the nested
     // body held cannot join a unit that already committed, so it is released to the outbox.
