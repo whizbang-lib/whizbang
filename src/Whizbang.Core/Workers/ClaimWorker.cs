@@ -346,6 +346,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   internal event Action<int>? SpacingNapStarted;
 
   /// <summary>
+  /// Raised as the bus-wired loop starts waiting for a wake, with the wait's timeout in milliseconds. The signal a test
+  /// reads to know how long the loop would wait without a wake, without waiting on a clock.
+  /// </summary>
+  internal event Action<int>? WakeWaitStarted;
+
+  /// <summary>
   /// Wake for NEW work (a store-level doorbell or a strategy persisting fresh rows) — as opposed
   /// to <see cref="RequestImmediatePoll"/>, which the system's own completion-feedback traffic
   /// also pulls. The distinction matters to the repeat-claim spacing: completion feedback must
@@ -611,7 +617,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // backstop isn't wired on every host (in-process transport). So keep a max-interval backstop poll
       // even when bus-wired, so claim_work/claim_orphaned still run periodically and no work can wedge
       // forever waiting on a signal that never fires. The interval (PollingMaxIntervalMs, ~10 s) is far
-      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them.
+      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them. Inside the drain
+      // linger (#665) the wait is the linger cadence instead (#2958): the linger is a tail of real polls after work.
       // When the bus isn't wired (legacy DI), fall back to the adaptive backoff.
       try {
         // A pending wake permit short-circuits both waits below, and the system's own completion
@@ -662,7 +669,17 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           }
         }
         if (_signalBus.IsConfigured) {
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_options.PollingMaxIntervalMilliseconds), stoppingToken);
+          var wakeWaitMs = _options.PollingMaxIntervalMilliseconds;
+          // #2958, restoring #665: inside the drain linger the wake wait is the linger cadence, so the loop really
+          // polls while producers may be suppressing doorbells toward it (its watermark is fresh). Waiting out the
+          // backstop here let a suppressed doorbell's work sit until some other wake or the 10 s timeout, past the 7 s
+          // debounce window the linger exists to outlast. A repeat claim does not linger (the nap above damps re-offer
+          // spin), and the backstop stays the longest wait, never the shortest.
+          if (!_lastClaimWasRepeat && _withinDrainLinger()) {
+            wakeWaitMs = Math.Min(LINGER_POLL_MS, wakeWaitMs);
+          }
+          WakeWaitStarted?.Invoke(wakeWaitMs);
+          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(wakeWaitMs), stoppingToken);
         } else {
           _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_computeAdaptivePollWaitMs()), stoppingToken);
         }
@@ -1138,8 +1155,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // nothing about it and does not count toward the license to steal.
       Interlocked.Increment(ref _consecutiveInboxEmptyClaims);
     }
-    if (allowSteal && foundInbox) {
-      LogStoleWork(_logger, batch.InboxWork.Count, batch.InboxStreamIds.Count);
+    // #2958: only when stealing could have happened and the claim leased new rows. With ownership by map the store never
+    // steals (only a partition's owner claims; the epochs a map-mode claim carries say which mode it ran in), and a
+    // claim returns the streams it re-offers with the ones it acquired, so only the acquisition's own count says it took
+    // anything. A store that does not report it logs nothing.
+    if (allowSteal && batch.StreamEpochs.Count == 0 && batch.InboxRowsAcquired is int acquired and > 0) {
+      LogStoleWork(_logger, acquired);
     }
 
     // Keep the rows-per-stream estimate current. The store claims by stream while the budget is in
@@ -1418,8 +1439,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   [LoggerMessage(EventId = 15, Level = LogLevel.Information,
     Message = "ClaimWorker took unowned work from other residues after its own came back empty: "
-            + "{Rows} inbox rows across {Streams} streams (#725)")]
-  static partial void LogStoleWork(ILogger logger, int rows, int streams);
+            + "{Rows} inbox rows (#725)")]
+  static partial void LogStoleWork(ILogger logger, int rows);
 
   [LoggerMessage(EventId = 16, Level = LogLevel.Information,
     Message = "ClaimWorker narrowed the claim window from {Previous} to {Current} streams: the claim itself "
@@ -1499,8 +1520,10 @@ public sealed class ClaimWorkerOptions {
 
   /// <summary>
   /// When <c>true</c> (default), the claim loop runs a safety-net poll on the
-  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 30 s) even
-  /// when LISTEN/NOTIFY is healthy, to catch any work the listener might have missed.
+  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 5 s, doubling per empty claim up to
+  /// <see cref="PollingMaxIntervalMilliseconds"/>) even when LISTEN/NOTIFY is healthy, to catch any work the listener
+  /// might have missed. With the signal bus wired the loop also waits at most
+  /// <see cref="PollingMaxIntervalMilliseconds"/> for a wake between claims, whatever this says.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -1547,6 +1570,8 @@ public sealed class ClaimWorkerOptions {
   /// is fresher than that window, and the linger polls are the guaranteed pickup. MUST stay
   /// ABOVE the SQL window so the suppression self-expires while the drainer still polls.
   /// Default 8; 0 disables the linger (and the SQL setting should then be 0 too).
+  /// On a host with the signal bus wired the linger also shortens the wait for a wake to the same cadence (#2958); before,
+  /// that wait was the 10 s backstop whatever the linger said, so the linger polled only where the bus was not wired.
   /// </summary>
   public int NotifyDrainLingerSeconds { get; set; } = 8;
 
@@ -1567,11 +1592,11 @@ public sealed class ClaimWorkerOptions {
   /// 5 s, but workers don't poll claim_work every second on a steady-state DB.
   /// </para>
   /// <para>
-  /// Root cause of the cold-start latency: <c>notify_instance_owners</c> joins
-  /// <c>wh_active_streams</c> on the stream_id and emits <b>zero</b> per-instance
-  /// NOTIFYs for streams not yet claimed. The proper architectural fix is a broadcast
-  /// NOTIFY on first-touch (before per-instance fan-out); until that lands, this
-  /// option's value is the trade-off between cold-start latency and steady-state cost.
+  /// The cold-start latency it was tuned against came from doorbells that reached no instance for a stream nobody
+  /// had claimed yet. That is no longer so: a store rings the instance that will claim a new stream (the partition's
+  /// owner with ownership by map, the rank-deterministic owner otherwise), and the work-available pull sources ask
+  /// whether there is work the instance could take now. This value is the steady-state cost of the safety-net poll
+  /// against how late it catches a doorbell that was lost.
   /// </para>
   /// <para>
   /// Falls back to the tight <see cref="PollingIntervalMilliseconds"/> automatically the
