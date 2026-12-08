@@ -16,13 +16,30 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// <docs>fundamentals/work-coordinator/notifications-and-pgbouncer</docs>
 public static class PgSearchPath {
   /// <summary>
+  /// Whether <paramref name="searchPath"/> must be sent as a connection startup parameter: only for a named schema.
+  /// <c>public</c> (bare or quoted) is the server's default and needs none, and a transaction-mode pooler that neither
+  /// ignores nor tracks <c>search_path</c> (Azure Database for PostgreSQL's built-in PgBouncer) refuses the parameter with
+  /// FATAL 08P01 "unsupported startup parameter: search_path" (#2947).
+  /// </summary>
+  /// <param name="searchPath">The resolved search path, or null.</param>
+  /// <returns>True for a search path that names a schema other than <c>public</c>.</returns>
+  /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PgSearchPathCoverageTests.cs:NeedsStartupParameter_IsTrueOnlyForANamedSchemaAsync</tests>
+  public static bool NeedsStartupParameter(string? searchPath) =>
+    !string.IsNullOrWhiteSpace(searchPath)
+    && !string.Equals(searchPath.Replace("\"", string.Empty, StringComparison.Ordinal).Trim(), PUBLIC_SCHEMA, StringComparison.Ordinal);
+
+  private const string PUBLIC_SCHEMA = "public";
+
+  /// <summary>
   /// Returns <paramref name="connectionString"/> with <c>Search Path=<paramref name="searchPath"/></c>
-  /// applied. No-ops when <paramref name="searchPath"/> is null/blank, or when the connection
-  /// string already carries an explicit <c>Search Path</c> (operator config wins).
+  /// applied. No-ops when <paramref name="searchPath"/> is null/blank or <c>public</c> (see
+  /// <see cref="NeedsStartupParameter"/>), or when the connection string already carries an explicit
+  /// <c>Search Path</c> (operator config wins).
   /// </summary>
   public static string Apply(string connectionString, string? searchPath) {
     ArgumentNullException.ThrowIfNull(connectionString);
-    if (string.IsNullOrWhiteSpace(searchPath)) {
+    if (!NeedsStartupParameter(searchPath)) {
       return connectionString;
     }
     var builder = new NpgsqlConnectionStringBuilder(connectionString);

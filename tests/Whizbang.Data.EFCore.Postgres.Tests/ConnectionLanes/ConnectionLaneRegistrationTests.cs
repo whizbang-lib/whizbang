@@ -308,6 +308,51 @@ public class ConnectionLaneRegistrationTests {
   }
 
   /// <summary>
+  /// Hotfix: a service in the <c>public</c> schema (the EF model's default schema is <c>public</c>, or none is known)
+  /// sends no <c>search_path</c> startup parameter on any lane. Azure's built-in PgBouncer (transaction mode) refuses a
+  /// startup parameter it neither ignores nor tracks with FATAL 08P01, which crash-looped every pod; <c>public</c> is the
+  /// server's default, so the parameter bought nothing.
+  /// </summary>
+  [Test]
+  [Arguments(ConnectionRole.Coordination, "public")]
+  [Arguments(ConnectionRole.Coordination, "\"public\"")]
+  [Arguments(ConnectionRole.Coordination, null)]
+  [Arguments(ConnectionRole.Probe, "public")]
+  [Arguments(ConnectionRole.Probe, null)]
+  [Arguments(ConnectionRole.Signal, "public")]
+  [Arguments(ConnectionRole.Stamper, "public")]
+  public async Task APublicSchemaService_SendsNoSearchPathOnTheLaneAsync(ConnectionRole role, string? schema) {
+    var services = _host(_keyed());
+    services.AddSingleton<INotificationConnectionStringFallback>(new SchemaFallback(schema));
+    await using var provider = services.BuildServiceProvider();
+
+    var (dataSource, _) = ConnectionLaneRegistration.Build(provider, role);
+
+    await Assert.That(_settingsOf(dataSource).SearchPath).IsNull()
+      .Because("a transaction-mode pooler that does not track search_path refuses it as a startup parameter");
+  }
+
+  /// <summary>A named schema keeps its search path on every lane: the lanes issue unqualified SQL that lives there.</summary>
+  [Test]
+  [Arguments(ConnectionRole.Coordination)]
+  [Arguments(ConnectionRole.Probe)]
+  [Arguments(ConnectionRole.Signal)]
+  public async Task ANamedSchemaService_KeepsItsSearchPathOnTheLaneAsync(ConnectionRole role) {
+    var services = _host(_keyed());
+    services.AddSingleton<INotificationConnectionStringFallback>(new SchemaFallback("svc_schema"));
+    await using var provider = services.BuildServiceProvider();
+
+    var (dataSource, _) = ConnectionLaneRegistration.Build(provider, role);
+
+    await Assert.That(_settingsOf(dataSource).SearchPath).IsEqualTo("svc_schema");
+  }
+
+  private sealed class SchemaFallback(string? schema) : INotificationConnectionStringFallback {
+    public string? GetConnectionString() => null;
+    public string? GetSearchPath() => schema;
+  }
+
+  /// <summary>
   /// A maintenance slot is named <c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>, numbered from 1, so a reader
   /// of <c>pg_stat_activity</c> (the heavy-work admission count, an operator) can count the lane's backends by prefix,
   /// and the largest slot number still fits the server's name length.
