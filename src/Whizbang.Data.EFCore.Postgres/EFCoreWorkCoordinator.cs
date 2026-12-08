@@ -7951,28 +7951,49 @@ public class EFCoreWorkCoordinator<TDbContext>(
     => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, null, cancellationToken);
 
   /// <inheritdoc />
-  public async Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchAsync(
+  public Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchAsync(
     IReadOnlyList<Guid> streamIds,
     Guid instanceId,
     int maxPerStream,
     long? maxBytes,
-    CancellationToken cancellationToken = default) {
+    CancellationToken cancellationToken = default)
+    => _fetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, storePartitionCount: null, cancellationToken);
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DrainStoreCoordinatorTests.cs</tests>
+  public Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchStoredAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int partitionCount,
+    CancellationToken cancellationToken = default)
+    => _fetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, partitionCount, cancellationToken);
+
+  // #2958: with a partition count, the drain's storing fetch (1142), which stores the streams' held, unstored events first.
+  private async Task<IReadOnlyList<InboxBatchRow>> _fetchInboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int? storePartitionCount,
+    CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(streamIds);
     if (streamIds.Count == 0) {
       return [];
     }
 
-    var schema = _resolveSchema(typeof(OutboxRecord));
-    // 576 (#2551): the fetch that ranks each stream in stream order and returns the rank; 740 (#2633): and the
-    // derivation scheme each row's first claim recorded.
-    var functionName = BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION);
-
     var streamArr = AsArray(streamIds);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var dbConnection = __scope.Connection;
+    using var steppedAside = Whizbang.Data.Postgres.InboxDrainStoreSql.Watch(dbConnection, _logger);
     await using var cmd = dbConnection.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT * FROM {functionName}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)";
+    cmd.CommandText = _inboxFetchSql(_resolveSchema(typeof(OutboxRecord)), storePartitionCount);
+    if (storePartitionCount is { } partitionCount) {
+      cmd.Parameters.Add(new NpgsqlParameter("p_partition_count", partitionCount));
+    }
     cmd.Parameters.Add(new NpgsqlParameter(P_STREAM_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = streamArr });
     cmd.Parameters.Add(new NpgsqlParameter(PARAM_INSTANCE_ID, instanceId));
     cmd.Parameters.Add(new NpgsqlParameter("p_max_per_stream", maxPerStream));
@@ -8020,6 +8041,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
     TenureFill.RecordFetched(_tenures, results, r => r.MessageId, r => r.StreamId);
     return results;
   }
+
+  // 576 (#2551): the fetch that ranks each stream in stream order and returns the rank; 740 (#2633): and the derivation
+  // scheme each row's first claim recorded; 1142 (#2958): with a partition count, the drain's storing fetch.
+  private static string _inboxFetchSql(string schema, int? storePartitionCount) => storePartitionCount is null
+    ? $"SELECT * FROM {BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION)}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)"
+    : $"SELECT * FROM {BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.InboxDrainStoreSql.FETCH_FUNCTION)}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_partition_count)";
 
   /// <summary>
   /// The ordinal of <paramref name="name"/>, or -1 when the function this build talks to predates the column, so a

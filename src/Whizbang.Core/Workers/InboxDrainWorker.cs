@@ -354,8 +354,9 @@ public sealed partial class InboxDrainWorker(
         if (ct.IsCancellationRequested) {
           break;
         }
-        var part = await coordinator.FetchInboxBatchAsync(
-          group.Streams, _instanceProvider.InstanceId, group.Cap, _byteBudget(), ct);
+        // #2958: the storing fetch: an event the claim left unstored is stored before it is fetched.
+        var part = await coordinator.FetchInboxBatchStoredAsync(
+          group.Streams, _instanceProvider.InstanceId, group.Cap, _byteBudget(), _partitionCount(scope.ServiceProvider), ct);
         collected.AddRange(part);
         for (var i = 0; i < group.Streams.Count; i++) {
           capByStream[group.Streams[i]] = group.Cap;
@@ -476,8 +477,8 @@ public sealed partial class InboxDrainWorker(
     while (!ct.IsCancellationRequested) {
       fetchCount++;
       var singleCap = _effectivePerStream();
-      var rowsRaw = await coordinator.FetchInboxBatchAsync(
-        [streamId], _instanceProvider.InstanceId, singleCap, _byteBudget(), ct);
+      var rowsRaw = await coordinator.FetchInboxBatchStoredAsync(
+        [streamId], _instanceProvider.InstanceId, singleCap, _byteBudget(), _partitionCount(scope.ServiceProvider), ct);
       ReportChurnForTest(rowsRaw);
       _observePage(rowsRaw.Count, singleCap, rowsRaw);
 
@@ -550,6 +551,13 @@ public sealed partial class InboxDrainWorker(
     }
     _logPerfIfInteresting(streamId, enqueued, fetchCount, totalDeserMs, totalWriteMs, drainStartTicks);
   }
+
+  /// <summary>
+  /// The partition count the claim stores received events under (#2958): the storing fetch must store under the same one,
+  /// or a perspective event the drain queues would carry another partition than the claim's.
+  /// </summary>
+  private static int _partitionCount(IServiceProvider services) =>
+    services.GetService<IOptions<ClaimWorkerOptions>>()?.Value.PartitionCount ?? new ClaimWorkerOptions().PartitionCount;
 
   /// <summary>
   /// Whether queuing this row keeps the rows this process holds within the working-set byte budget (#1793). Always

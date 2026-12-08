@@ -4624,6 +4624,32 @@ public interface IWorkCoordinator {
     => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, cancellationToken);
 
   /// <summary>
+  /// The inbox drain's fetch (#2958): stores the held, not yet stored received events of <paramref name="streamIds"/>
+  /// first (the store pass that also runs in the claim), then returns what
+  /// <see cref="FetchInboxBatchAsync(IReadOnlyList{Guid}, Guid, int, long?, CancellationToken)"/> returns for them. The
+  /// drain fetches only streams a committed claim leased, so the claim's lease and stream ledger are in place, the order
+  /// the store pass needs (#1256). Idempotent with the claim's own pass.
+  /// </summary>
+  /// <param name="streamIds">Streams to drain.</param>
+  /// <param name="instanceId">The claiming instance.</param>
+  /// <param name="maxPerStream">Row cap per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream; null disables it.</param>
+  /// <param name="partitionCount">The partition count the claim stores under (<c>ClaimWorkerOptions.PartitionCount</c>).</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The fetched rows. The default stores nothing and fetches as the byte-budgeted overload does: an engine
+  /// whose claim stores everything it leases has nothing left to store.</returns>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDrainStoresWhatItFetchesTests.cs</tests>
+  Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchStoredAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int partitionCount,
+    CancellationToken cancellationToken = default)
+    => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, cancellationToken);
+
+  /// <summary>
   /// Cheap ID-only prefetch for the perspective drainer (Phase H step 7 slice 2). Returns
   /// (event_work_id, event_id) tuples for unprocessed <c>wh_perspective_events</c> rows leased
   /// to the caller, scoped to a single (stream_id, perspective_name), ordered by event_id ASC.

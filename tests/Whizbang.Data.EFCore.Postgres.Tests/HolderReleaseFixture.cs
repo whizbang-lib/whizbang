@@ -210,6 +210,37 @@ internal static class HolderReleaseFixture {
              || 'No dispatch failure was recorded for that attempt.'
       """, ("attempts", attempts), ("holder", holder), ("id", inbox));
 
+  /// <summary>A stream whose partition under 10,000 partitions is odd (B's under [A, B]) or even (A's).</summary>
+  public static async Task<Guid> StreamOnAsync(NpgsqlConnection conn, bool odd) {
+    while (true) {
+      var stream = (Guid)TrackedGuid.New();
+      var partition = await ScalarAsync<int>(conn, "SELECT compute_partition(@s, 10000)", ("s", stream));
+      if (partition % 2 == (odd ? 1 : 0)) {
+        return stream;
+      }
+    }
+  }
+
+  /// <summary>Stores one inbox command on <paramref name="stream"/> through the store, returning its id.</summary>
+  public static async Task<Guid> StoreAsync(NpgsqlConnection conn, Guid stream, NpgsqlTransaction? transaction = null, int partitionCount = 10000) {
+    var id = (Guid)TrackedGuid.New();
+    await using var cmd = conn.CreateCommand();
+    cmd.Transaction = transaction;
+    cmd.CommandText = "SELECT count(*) FROM store_inbox_messages(@p::jsonb, @inst, NULL, NOW(), @count)";
+    cmd.Parameters.AddWithValue("p", $$"""
+      [{"MessageId":"{{id}}","HandlerName":"TestHandler","MessageType":"TestMessage",
+        "Envelope":{},"Metadata":{},"Scope":null,"StreamId":"{{stream}}","IsEvent":false}]
+      """);
+    cmd.Parameters.AddWithValue("inst", A);
+    cmd.Parameters.AddWithValue("count", partitionCount);
+    _ = await cmd.ExecuteScalarAsync();
+    return id;
+  }
+
+  public static async Task<Guid?> IntakeOwnerAsync(NpgsqlConnection conn, Guid message) =>
+    await ScalarAsync<object>(conn, "SELECT intake_owner FROM wh_inbox_state WHERE message_id = @m", ("m", message)) is Guid owner
+      ? owner : null;
+
   public static async Task<T> ScalarAsync<T>(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = sql;
