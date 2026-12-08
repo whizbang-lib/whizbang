@@ -315,17 +315,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     return [.. after.Except(before)];
   }
 
-  private static async Task<HashSet<Guid>> _idsPresentAsync(NpgsqlConnection conn, Guid[] ids) {
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "SELECT event_id FROM wh_event_store WHERE event_id = ANY(@ids)";
-    cmd.Parameters.AddWithValue(nameof(ids), ids);
-    var set = new HashSet<Guid>();
-    await using var reader = await cmd.ExecuteReaderAsync();
-    while (await reader.ReadAsync()) {
-      set.Add(reader.GetGuid(0));
-    }
-    return set;
-  }
+  private static Task<HashSet<Guid>> _idsPresentAsync(NpgsqlConnection conn, Guid[] ids) => IntegrityServiceNode.IdsPresentAsync(conn, ids);
 
   // ----- the audit -----
 
@@ -392,7 +382,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     var worker = new RepairDrainWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
       _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<RepairDrainWorker>.Instance,
-      at is DateTimeOffset now ? new FixedClock(now) : null);
+      at is DateTimeOffset now ? new IntegrityServiceNode.FixedClock(now) : null);
     await worker.DrainOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
@@ -405,7 +395,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     var worker = new IntegrityLedgerRecheckWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
       _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<IntegrityLedgerRecheckWorker>.Instance,
-      new FixedClock(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+      new IntegrityServiceNode.FixedClock(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)));
     await worker.RecheckOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
@@ -643,101 +633,28 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     return (string)(await cmd.ExecuteScalarAsync())!;
   }
 
-  private async Task<Guid> _localServiceIdAsync(TwoServiceStore store) {
-    await using var ctx = new WorkCoordinationDbContext(store.Options);
-    return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json).GetLocalServiceIdAsync();
-  }
+  private Task<Guid> _localServiceIdAsync(TwoServiceStore store) => IntegrityServiceNode.LocalServiceIdAsync(store, _json);
 
+  /// <summary>One side's services, built as every integrity harness builds a service (<see cref="IntegrityServiceNode.BuildProvider"/>).</summary>
   private ServiceProvider _buildProvider(
       TwoServiceStore store, IntegrityWireTransport transport, IntegrityWireDispatcher dispatcher, string serviceName,
       StreamIntegrityOptions options, IntegrityGapTracker? tracker,
       IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? clock = null, IRuleFingerprintSource? rules = null,
-      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) {
-    var services = new ServiceCollection();
-    if (pump is not null) {
-      services.AddSingleton(pump);
-    }
-    if (metrics is not null) {
-      services.AddSingleton(metrics);
-    }
-    // #2362: each side's rules and its own pair guard, as the turnkey registration gives every service.
-    services.AddSingleton(rules ?? CatalogRuleFingerprintSource.Empty);
-    services.AddSingleton(sp => new IntegrityPairGuard(sp.GetRequiredService<IRuleFingerprintSource>(), Options.Create(options),
-      NullLogger<IntegrityPairGuard>.Instance, sp.GetService<TimeProvider>()));
-    // #2544: the maintenance-cycle integrity work reaches each side's own database the way the driver registers it.
-    services.AddSingleton(new PostgresArchiveConnection(async ct => {
-      var connection = new NpgsqlConnection(store.ConnectionString);
-      await connection.OpenAsync(ct);
-      return connection;
-    }, "public"));
-    services.AddScoped<IWorkCoordinator>(_ =>
-      new EFCoreWorkCoordinator<WorkCoordinationDbContext>(new WorkCoordinationDbContext(store.Options), _json));
-    services.AddSingleton<ITransport>(transport);
-    services.AddSingleton<IDispatcher>(dispatcher);
-    services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(_json));
-    services.AddSingleton<IServiceInstanceProvider>(new IntegrityWireInstance(serviceName));
-    services.AddSingleton(Options.Create(options));
-    // The durable, coordinator-backed ledger the turnkey registration uses.
-    services.AddSingleton<IIntegrityRepairLedger>(sp =>
-      new CoordinatorIntegrityRepairLedger(sp.GetRequiredService<IServiceScopeFactory>()));
-    services.AddSingleton<IConsumerRegistry>(new Whizbang.Testing.Workers.PermissiveReceptorRegistryQuery());
-    if (consumedEventTypes is not null) {
-      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(consumedEventTypes));
-    }
-    if (clock is not null) {
-      services.AddSingleton(clock);
-    }
-    // The consumer's catalog: what the fan-out derives a redelivered child's flags from, by its type name.
-    services.AddSingleton<IEventMarkerResolver>(new Markers(_markers));
-    if (tracker is not null) {
-      services.AddSingleton(tracker);
-    }
-    var consumerOptions = new TransportConsumerOptions();
-    consumerOptions.Destinations.Add(new TransportDestination(CONSUMER_TOPIC));
-    services.AddSingleton(consumerOptions);
-    return services.BuildServiceProvider();
-  }
+      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) =>
+    IntegrityServiceNode.BuildProvider(new IntegrityProviderSpec(store, transport, dispatcher, serviceName, options, tracker, CONSUMER_TOPIC,
+      _json, _markers) {
+      ConsumedEventTypes = consumedEventTypes,
+      Clock = clock,
+      Rules = rules,
+      Metrics = metrics,
+      Pump = pump,
+    });
 
-  private static async Task<NpgsqlConnection> _openAsync(TwoServiceStore store) {
-    var conn = new NpgsqlConnection(store.ConnectionString);
-    await conn.OpenAsync();
-    return conn;
-  }
+  private static Task<NpgsqlConnection> _openAsync(TwoServiceStore store) => IntegrityServiceNode.OpenAsync(store);
 
-  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = sql;
-    foreach (var (name, value) in parameters) {
-      cmd.Parameters.AddWithValue(name, value);
-    }
-    _ = await cmd.ExecuteNonQueryAsync();
-  }
+  private static Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
+    IntegrityServiceNode.ExecuteAsync(conn, sql, parameters);
 
-  private static async Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = sql;
-    foreach (var (name, value) in parameters) {
-      cmd.Parameters.AddWithValue(name, value);
-    }
-    return Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
-  }
-
-  /// <summary>A clock that always reads one instant.</summary>
-  private sealed class FixedClock(DateTimeOffset now) : TimeProvider {
-    public override DateTimeOffset GetUtcNow() => now;
-  }
-
-  /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives.</summary>
-  private sealed class ConsumedTypes(IReadOnlyList<string> types) : IConsumerRegistry {
-    public bool HasAnyConsumer(string messageType) => true;
-
-    public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [.. types.Select(t => new ConsumedMessageInfo(t, IsEvent: true))];
-  }
-
-  /// <summary>The flags the consumer's catalog declares, by CLR name, as a generated catalog would answer.</summary>
-  private sealed class Markers(Dictionary<string, EventFlags> byName) : IEventMarkerResolver {
-    public EventFlags? Resolve(string clrTypeName) => byName.TryGetValue(clrTypeName, out var flags) ? flags : null;
-
-    public EventFlags? Resolve(Type type) => null;
-  }
+  private static Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
+    IntegrityServiceNode.ScalarAsync(conn, sql, parameters);
 }
