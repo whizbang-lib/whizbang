@@ -342,6 +342,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       EventTypes = eventTypes,
       Level = audit == TwoServiceAudit.Streams ? ManifestLevel.Streams : ManifestLevel.Types,
       Windowed = audit == TwoServiceAudit.TypesWindowed,
+      // As the audit worker asks (#2927): an answer aligned to the origin's epoch grid is read as asked.
+      AlignsToEpochs = audit == TwoServiceAudit.TypesWindowed,
       SinceSequence = audit == TwoServiceAudit.TypesWindowed ? await SealAsync() : 0,
     };
     await _originRequestReceptor.HandleAsync(ask);

@@ -3689,6 +3689,20 @@ public interface IWorkCoordinator {
     Task.FromResult<IntegrityCutPrefix?>(null);
 
   /// <summary>
+  /// #2927: the epoch grid of this service's own lane: the width its epochs fold by and the end of the history sealed into
+  /// them. An integrity answer aligns a type-level window to it, so a window over sealed history folds whole epochs, which
+  /// keep what cuts removed. Null when this engine keeps no epochs, none is sealed yet, or on failure: the answer is then
+  /// over the exact window asked, as before.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The grid, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceCutHistoryRealShapeTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityEpochGridAsync_WithoutProviderSupport_IsNullAsync</tests>
+  Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityEpochGrid?>(null);
+
+  /// <summary>
   /// #2927: the streams this service cut before cuts carried their digest, with the version each cut reached, for an
   /// integrity answer to announce: of <paramref name="streamIds"/> (null: every stream), at most <paramref name="limit"/>,
   /// each only while the cut still stands. Recorded once, by the migration that introduced them. Empty when this engine

@@ -4039,10 +4039,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
                1 AS n,
                {schema}._wh_digest_lane({digestId}, 2) AS ilo,
                {schema}._wh_digest_lane({digestId}, 3) AS ihi
-        FROM unnest(@p_streams::uuid[], @p_floors::bigint[]) AS c(stream_id, through_version)
+        FROM unnest(@p_streams::uuid[], @p_floors::bigint[], @p_below::bigint[]) AS c(stream_id, through_version, below_sequence)
         JOIN {schema}.wh_event_store es ON es.stream_id = c.stream_id
         WHERE es.origin_service_id = @p_origin
-          AND COALESCE(es.origin_stream_version, es.version) <= c.through_version
+          -- #2927 (1035): by the origin's position when held with it, below the lowest the origin still holds (every one
+          -- when it holds none); otherwise by the origin's stream version, never by this service's own numbering.
+          AND CASE WHEN es.origin_commit_sequence IS NOT NULL
+                   THEN c.below_sequence IS NULL OR es.origin_commit_sequence < c.below_sequence
+                   ELSE es.origin_stream_version <= c.through_version END
           AND {where}
           AND {DigestRuleSql.EligibleEs}
           AND {DigestRuleSql.SlotCountsEs(schema)}
@@ -4060,6 +4064,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_floors", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
       Value = floors.Select(f => f.ThroughVersion).ToArray()
     });
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_below", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      Value = floors.Select(f => f.BelowSequence).ToArray()
+    });
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)sinceSequence ?? DBNull.Value });
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)untilSequence ?? DBNull.Value });
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
@@ -4073,7 +4080,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) {
     try {
       return await _withCoordinatorCommandAsync<IReadOnlyList<StreamCutFloor>>(async (cmd, schema) => {
-        cmd.CommandText = $"SELECT stream_id, through_version FROM {BuildSchemaQualifiedName(schema, "wh_integrity_uncarried_cut_floors")}(@p_streams, @p_limit)";
+        cmd.CommandText = $"SELECT stream_id, through_version, below_sequence FROM {BuildSchemaQualifiedName(schema, "wh_integrity_uncarried_cut_floors")}(@p_streams, @p_limit)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
           Value = (object?)streamIds?.ToArray() ?? DBNull.Value
         });
@@ -4081,7 +4088,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         var floors = new List<StreamCutFloor>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-          floors.Add(new StreamCutFloor(reader.GetGuid(0), reader.GetInt64(1)));
+          floors.Add(new StreamCutFloor(reader.GetGuid(0), reader.GetInt64(1), await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2)));
         }
         return floors;
       }, cancellationToken).ConfigureAwait(false);
@@ -4092,6 +4099,29 @@ public class EFCoreWorkCoordinator<TDbContext>(
       _log.LogWarning(ex, "Integrity uncarried cut floors could not be read; this answer announces none, and its consumers see the cut history as a surplus.");
 #pragma warning restore CA1848
       return [];
+    }
+  }
+
+  /// <inheritdoc />
+  public async Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) {
+    try {
+      return await _withCoordinatorCommandAsync<IntegrityEpochGrid?>(async (cmd, schema) => {
+        // #2927: the local lane's frontier: its pinned width and the last epoch sealed (-1 or no row: none yet).
+        cmd.CommandText = "SELECT f.epoch_width, (f.closed_through_epoch + 1) * f.epoch_width " +
+          $"FROM {schema}.wh_digest_epoch_frontiers f " +
+          "WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid AND f.epoch_width > 0 AND f.closed_through_epoch >= 0";
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+          ? new IntegrityEpochGrid(reader.GetInt64(0), reader.GetInt64(1))
+          : null;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the answer is over the exact window.
+      _log.LogWarning(ex, "Integrity epoch grid could not be read; this answer is over the exact window asked, and a window over cut history may read short.");
+#pragma warning restore CA1848
+      return null;
     }
   }
 
@@ -6323,8 +6353,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <summary>
   /// The carried part of the stream digest buckets a recomputed fold adds to its live events (#2363): what cuts removed
   /// here, which the bucket's digest still counts. One row per bucket that carries anything, in the recomputed fold's
-  /// columns (tenant, type, stream, the four lanes as lo, hi, ilo, ihi, and the count as n). A bucket whose carried detail
-  /// rolled off (NULL) adds nothing: its digest is no longer the live fold plus a known part.
+  /// columns (tenant, type, stream, the four lanes as lo, hi, ilo, ihi, and the count as n). #2927: a bucket a cut carried
+  /// whose detail rolled off (NULL, carried_at kept) adds its digest without its live events: the bucket is then the only
+  /// record of what the cut removed, so its part is the bucket's digest XOR the fold of every live event it counts, and a
+  /// stream cut here still answers its whole history as it did before the cut, after the resting period as within it.
   /// </summary>
   /// <param name="schema">The validated schema name.</param>
   /// <param name="predicate">The buckets to read, as a condition on <c>d</c>.</param>
@@ -6333,14 +6365,31 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <docs>resilience/stream-integrity#cuts-carry-their-digest</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestCoordinatorTests.cs</tests>
 #pragma warning disable S2077, RCS1158 // Validated schema constant, every value bound; shared by every generic instantiation.
-  internal static string CarriedDigestSql(string schema, string predicate, bool byType) =>
-    "SELECT d.scope_tenant, d.event_type, d.stream_id, d.carried_lo, d.carried_hi, d.carried_count, " +
-    "d.carried_id_lo, d.carried_id_hi " +
-    $"FROM {schema}.wh_stream_digests d " +
-    $"WHERE {predicate} AND d.carried_count <> 0" +
-    (byType
+  internal static string CarriedDigestSql(string schema, string predicate, bool byType) {
+    var types = byType
       ? $" AND ((@p_types::text[]) IS NULL OR d.event_type IN (SELECT {BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION)}(t) FROM unnest(@p_types::text[]) AS t))"
-      : "");
+      : "";
+    var digestId = DigestRuleSql.DigestIdEs(schema);
+    return "SELECT d.scope_tenant, d.event_type, d.stream_id, d.carried_lo, d.carried_hi, d.carried_count, " +
+      "d.carried_id_lo, d.carried_id_hi " +
+      $"FROM {schema}.wh_stream_digests d " +
+      $"WHERE {predicate} AND d.carried_count <> 0" + types +
+      // #2927: the detail rolled off; the bucket without its live events is what the cut removed.
+      " UNION ALL " +
+      "SELECT d.scope_tenant, d.event_type, d.stream_id, d.digest_lo # COALESCE(lv.lo, 0), d.digest_hi # COALESCE(lv.hi, 0), " +
+      "d.event_count - COALESCE(lv.n, 0), COALESCE(d.id_lo, 0) # COALESCE(lv.ilo, 0), COALESCE(d.id_hi, 0) # COALESCE(lv.ihi, 0) " +
+      $"FROM {schema}.wh_stream_digests d " +
+      "LEFT JOIN LATERAL (" +
+      $"SELECT bit_xor({schema}._wh_digest_lane({digestId}, 0)) AS lo, bit_xor({schema}._wh_digest_lane({digestId}, 1)) AS hi, " +
+      $"COUNT(*)::int AS n, bit_xor({schema}._wh_digest_lane({digestId}, 2)) AS ilo, " +
+      $"bit_xor({schema}._wh_digest_lane({digestId}, 3)) AS ihi " +
+      $"FROM {schema}.wh_event_store es " +
+      "WHERE es.stream_id = d.stream_id " +
+      "AND COALESCE(es.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid) = d.origin_service_id " +
+      $"AND COALESCE(es.scope->>'t', '') = d.scope_tenant AND {DigestRuleSql.DIGEST_TYPE_ES} = d.event_type " +
+      $"AND {DigestRuleSql.EligibleEs} AND {DigestRuleSql.SlotCountsEs(schema)}) lv ON true " +
+      $"WHERE {predicate} AND d.carried_at IS NOT NULL AND d.carried_count IS NULL" + types;
+  }
 #pragma warning restore S2077, RCS1158
 
   /// <summary>

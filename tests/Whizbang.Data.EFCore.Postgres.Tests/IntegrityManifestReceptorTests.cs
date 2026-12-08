@@ -3560,8 +3560,16 @@ public partial class IntegrityManifestReceptorTests {
       WindowedUntilSeen = untilSequence;
       WindowedTypesSeen = eventTypes;
       WindowedTypeUntilsSeen.Add(untilSequence);
+      WindowedTypeSincesSeen.Add(sinceSequence);
       return Task.FromResult(WindowedTypeFor is { } answer ? answer(sinceSequence, untilSequence) : WindowedTypeResult);
     }
+
+    /// <summary>#2927: the origin's epoch grid; null keeps none.</summary>
+    public IntegrityEpochGrid? EpochGrid { get; set; }
+    public List<long> WindowedTypeSincesSeen { get; } = [];
+
+    public Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) =>
+      Task.FromResult(EpochGrid);
 
     /// <summary>#2813: when set, the windowed type fold answers per asked window instead of <see cref="WindowedTypeResult"/>.</summary>
     public Func<long, long?, WindowedDigestResult?>? WindowedTypeFor { get; set; }

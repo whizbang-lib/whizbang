@@ -368,6 +368,32 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task GetIntegrityEpochGrid_WithTheFrontiersUnavailable_AnswersTheExactWindowAsync() {
+    await using var ctx = CreateDbContext();
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
+      await conn.OpenAsync();
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = "DROP TABLE wh_digest_epoch_frontiers CASCADE";
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    var grid = await ((IWorkCoordinator)_build(ctx)).GetIntegrityEpochGridAsync();
+
+    await Assert.That(grid).IsNull().Because("an origin that cannot read its epoch grid answers the window asked, as before #2927");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task GetIntegrityEpochGrid_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).GetIntegrityEpochGridAsync(stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityUncarriedCutFloors_WhenTheHostStops_PropagatesTheCancellationAsync() {
     await using var ctx = CreateDbContext();
     using var stopping = new CancellationTokenSource();

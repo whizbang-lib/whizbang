@@ -215,6 +215,15 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
   public long? NarrowingUntil { get; init; }
+
+  /// <summary>
+  /// #2927: on a windowed type-level ask, true when the asker reads an answer whose window the origin aligned to its epoch
+  /// grid (<see cref="IntegrityManifest.EpochWidth"/>): over history the origin has sealed into epochs, a window starting or
+  /// ending inside an epoch would fold that part from the events still stored, without what a cut removed, while the asker
+  /// still holds them. False from an asker that predates the field, which the origin then answers over the exact window.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public bool AlignsToEpochs { get; init; }
 }
 
 /// <summary>
@@ -409,6 +418,22 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
   public long? NarrowingUntil { get; init; }
+
+  /// <summary>
+  /// #2927: the width of the origin's epochs when it aligned this answer's window to them (the ask set
+  /// <see cref="RequestIntegrityManifest.AlignsToEpochs"/>), with <see cref="EpochSealedEnd"/>: a window over sealed epochs
+  /// starts and ends on an epoch boundary, so its fold includes what cuts removed there. Null when the window was not
+  /// aligned, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public long? EpochWidth { get; init; }
+
+  /// <summary>
+  /// #2927: with <see cref="EpochWidth"/>, the end of the history the origin has sealed into epochs (exclusive): within it
+  /// the origin answers no window narrower than one epoch, so an asker narrowing toward a gap stops at the epoch.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public long? EpochSealedEnd { get; init; }
 
   /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its

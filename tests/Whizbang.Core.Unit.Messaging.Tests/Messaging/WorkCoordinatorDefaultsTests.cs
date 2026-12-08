@@ -1199,6 +1199,15 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task GetIntegrityEpochGridAsync_WithoutProviderSupport_IsNullAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var grid = await coordinator.GetIntegrityEpochGridAsync();
+
+    await Assert.That(grid).IsNull().Because("an engine that keeps no epochs answers every window as asked");
+  }
+
+  [Test]
   public async Task IntegrityHealBucketsAbsentOnBothSidesAsync_WithoutProviderSupport_HealsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

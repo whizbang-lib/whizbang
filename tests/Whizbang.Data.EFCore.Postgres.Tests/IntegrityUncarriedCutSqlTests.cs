@@ -86,6 +86,33 @@ public class IntegrityUncarriedCutSqlTests : EFCoreTestBase {
     await Assert.That(every.Any(f => f.StreamId == restored)).IsFalse();
   }
 
+  /// <summary>
+  /// #2927 (1035): each floor also names the lowest position this service still holds of the stream, so a consumer that
+  /// numbers the stream its own way leaves out exactly what the cut removed; a stream cut whole holds none (null).
+  /// </summary>
+  [Test]
+  public async Task Floors_NameTheLowestPositionTheOriginStillHolds_AndNoneForAStreamCutWholeAsync() {
+    var (coordinator, conn) = await _arrangeAsync();
+    var truncated = await _lifecycleAsync(conn, truncatedThrough: 50);
+    var archived = await _lifecycleAsync(conn, state: "Archived", lastVersion: 9);
+    _ = await _recordAsync(conn);
+    // The survivors of the truncated stream, written here (no origin), and one event received from another service.
+    await _execAsync(conn, """
+      INSERT INTO wh_event_store
+        (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at,
+         origin_service_id, origin_commit_sequence)
+      VALUES ($1, $3, $3, 'Upstream', normalize_event_type($4), 51, 7001, 0, NOW(), NULL, NULL),
+             ($2, $3, $3, 'Upstream', normalize_event_type($4), 52, 7002, 0, NOW(), NULL, NULL),
+             ($5, $3, $3, 'Upstream', normalize_event_type($4), 53, 6000, 0, NOW(), $6, 5)
+      """, TrackedGuid.New().Value, TrackedGuid.New().Value, truncated, MESSAGE_TYPE, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    IWorkCoordinator work = coordinator;
+
+    var floors = await work.IntegrityUncarriedCutFloorsAsync([truncated, archived], 10);
+
+    await Assert.That(floors).IsEquivalentTo([new StreamCutFloor(truncated, 50, 7001), new StreamCutFloor(archived, 9, null)])
+      .Because("the lowest of this service's own events still held; an event received from another service is not this lane's");
+  }
+
   [Test]
   public async Task CutPrefix_FoldsOnlyThisServicesEventsAtOrBelowTheFloor_SplitAsTheComparisonCountsThemAsync() {
     var (coordinator, conn) = await _arrangeAsync();

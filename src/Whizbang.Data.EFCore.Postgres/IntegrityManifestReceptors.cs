@@ -215,6 +215,13 @@ public sealed partial class IntegrityManifestRequestReceptor(
         .ConfigureAwait(false);
     }
 
+    // #2927: a type-level window over history this origin sealed into epochs folds whole epochs, which keep what its cuts
+    // removed, for an asker that reads an aligned answer.
+    var grid = message.Windowed && message.Level == ManifestLevel.Types && message.AlignsToEpochs
+      ? await coordinator.GetIntegrityEpochGridAsync(cancellationToken).ConfigureAwait(false)
+      : null;
+    var since = grid?.AlignStart(message.SinceSequence) ?? message.SinceSequence;
+
     if (message.Windowed) {
       // #80-B negotiated scope: answer only [SinceSequence, UntilSequence) — epoch-served, so the
       // cost is the open window, not the store. A null result means the engine cannot window —
@@ -223,10 +230,17 @@ public sealed partial class IntegrityManifestRequestReceptor(
       // #2929: an ask for named streams' whole history is bounded by the streams it names, so the cap does not shorten it.
       var (until, capEnd) = message.WholeStreams && message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 }
         ? (message.UntilSequence ?? long.MaxValue, (long?)null)
-        : AuditWindowCap.Clamp(message.SinceSequence, message.UntilSequence, options.MaxAuditWindowSequences);
+        : AuditWindowCap.Clamp(since, message.UntilSequence, options.MaxAuditWindowSequences);
       // #2813: a walk past a shortened window hints its width, so the first fold is about what one chunk holds.
-      var hintedEnd = _hintedEnd(message, until);
+      var hintedEnd = _hintedEnd(message, since, until);
       until = hintedEnd ?? until;
+      if (grid is not null) {
+        // #2927: the window ends on an epoch boundary too. A shortened end is the end the answer reports.
+        var aligned = grid.AlignEnd(since, until);
+        hintedEnd = hintedEnd is null ? null : aligned;
+        capEnd = capEnd is null ? null : aligned;
+        until = aligned;
+      }
       // #2815: a stream-level ask that names its streams is answered for those alone, in one page, when this engine can.
       var byStream = message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 } named
         ? await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(
@@ -235,13 +249,13 @@ public sealed partial class IntegrityManifestRequestReceptor(
       answeredStreams = byStream is null ? null : message.StreamIds;
       var windowed = byStream ?? (message.Level == ManifestLevel.Types
         ? await coordinator.ComputeTypeDigestsWindowedAsync(
-            null, eventTypes, message.SinceSequence, until, settle,
+            null, eventTypes, since, until, settle,
             cancellationToken).ConfigureAwait(false)
         : await coordinator.ComputeStreamDigestsWindowedAsync(
             null, eventTypes, message.SinceSequence, until,
             message.ResumeAfterStreamId, message.MaxDigests ?? options.MaxDigestsPerManifest, settle,
             cancellationToken).ConfigureAwait(false));
-      if (windowed is { Digests.Count: 0 } && windowed.ComputedThrough <= message.SinceSequence) {
+      if (windowed is { Digests.Count: 0 } && windowed.ComputedThrough <= since) {
         // #2349: nothing settled at or above the asker's start. The engine folds nothing for such a window (it reads the
         // settled head first and returns before the fold), and a type-level ask is answered with exactly that, so the
         // asker can tell an unchanged origin from a lost answer and stop asking it until something moves. A drill-down
@@ -258,7 +272,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
       }
       if (windowed is { Digests.Count: > 0 } && message.Level == ManifestLevel.Types) {
         // #2813: a window seals only from an answer that arrives whole, in one chunk; shorten it until it fits one.
-        var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, message.SinceSequence, windowed, settle,
+        var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, since, windowed, settle, grid,
           cancellationToken).ConfigureAwait(false);
         shortened = !ReferenceEquals(fitted, windowed);
         windowed = fitted;
@@ -352,7 +366,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           Digests = chunk,
           Level = message.Level,
           Recomputed = recomputed,
-          SinceSequence = answeredWindowed ? message.SinceSequence : null,
+          SinceSequence = answeredWindowed ? since : null,
           ComputedThrough = computedThrough,
           ResumeAfterStreamId = resumeAfter,
           ChunkCount = totalChunks,
@@ -377,6 +391,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
           AuditPositionsWalked = message.AuditPositionsWalked,
           // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
           NarrowingUntil = message.NarrowingUntil,
+          EpochWidth = answeredWindowed ? grid?.Width : null,
+          EpochSealedEnd = answeredWindowed ? grid?.SealedEnd : null,
           CutFloors = _floorsFor(cutFloors, message.Level, chunk),
           RuleFingerprint = rules,
           RequestId = message.RequestId,
@@ -554,10 +570,10 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.WalkBudget.cs</tests>
-  private static long? _hintedEnd(RequestIntegrityManifest message, long until) =>
+  private static long? _hintedEnd(RequestIntegrityManifest message, long since, long until) =>
     message.Level == ManifestLevel.Types && message.WindowWidthHint is long hint and > 0
-      && message.SinceSequence <= long.MaxValue - hint && message.SinceSequence + hint < until
-      ? message.SinceSequence + hint
+      && since <= long.MaxValue - hint && since + hint < until
+      ? since + hint
       : null;
 
   /// <summary>
@@ -572,14 +588,20 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.OneChunkWindow.cs</tests>
   [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
-    Justification = "One fold of the asked window: the scope's services, the coordinator, the options, the asked types and start, the fold to shorten, the settle horizon and cancellation.")]
+    Justification = "One fold of the asked window: the scope's services, the coordinator, the options, the asked types and start, the fold to shorten, the settle horizon, the epoch grid it shortens on (#2927) and cancellation.")]
   private static async Task<WindowedDigestResult> _fitOneChunkAsync(
       IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IReadOnlyList<string>? eventTypes,
-      long since, WindowedDigestResult windowed, TimeSpan settle, CancellationToken cancellationToken) {
+      long since, WindowedDigestResult windowed, TimeSpan settle, IntegrityEpochGrid? grid, CancellationToken cancellationToken) {
     var fitted = windowed;
     while (_ownedOnly(services, fitted.Digests).Count > options.MaxDigestsPerManifest && fitted.ComputedThrough - since > 1) {
+      var half = since + ((fitted.ComputedThrough - since) / 2);
+      // #2927: on the epoch grid, a window shortens to an epoch boundary, and no further than one epoch.
+      var end = grid?.AlignEnd(since, half) ?? half;
+      if (end >= fitted.ComputedThrough) {
+        break;
+      }
       var shorter = await coordinator.ComputeTypeDigestsWindowedAsync(
-        null, eventTypes, since, since + ((fitted.ComputedThrough - since) / 2), settle, cancellationToken).ConfigureAwait(false);
+        null, eventTypes, since, end, settle, cancellationToken).ConfigureAwait(false);
       if (shorter is null || shorter.ComputedThrough <= since) {
         break;
       }
@@ -1798,7 +1820,9 @@ public sealed partial class IntegrityManifestReceptor(
       // continuation was in flight). #2814: what this service holds there counts only in the types the origin reports.
       if (windowed && message.ChunkCount == 1 && message.ResumeAfterStreamId is null
           && message.ComputedThrough is long through
-          && (message.Digests.Count > 0 || !local.Any(d => originReports(d.EventType)))
+          // #2927: what this service holds there counts without the cut prefix it left out, so a window wholly inside
+          // history the origin cut is quiet on both sides.
+          && (message.Digests.Count > 0 || !localByBucket.Values.Any(d => originReports(d.EventType)))
           && (message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
@@ -2181,6 +2205,13 @@ public sealed partial class IntegrityManifestReceptor(
         is not (long from, long until)) {
       return;
     }
+    if (message.EpochWidth is long width && message.EpochSealedEnd is long sealedEnd
+        && new IntegrityEpochGrid(width, sealedEnd).IsWithinOneEpoch(from, until)) {
+      // #2927: the origin answers no window narrower than one of its sealed epochs, so this one cannot be narrowed: the seal
+      // stays at the epoch, and the next audit asks again.
+      LogNarrowingStoppedAtEpoch(logger, message.OriginServiceName, from, until, width);
+      return;
+    }
     if (until - from <= 1) {
       // One position left: it is the first unproven one. None: a window that ends at or below the seal re-checked sealed
       // history, and there is nothing in it to narrow.
@@ -2340,6 +2371,8 @@ public sealed partial class IntegrityManifestReceptor(
         EventNamespaces = absorbed.Count > 0 ? absorbed : null,
         Level = ManifestLevel.Types,
         Windowed = true,
+        // #2927: read as asked when the origin aligns it to its epoch grid.
+        AlignsToEpochs = true,
         SinceSequence = ask.Since,
         UntilSequence = ask.Until,
         WindowNumber = ask.Window,
@@ -2585,6 +2618,12 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "Integrity seal vs origin '{OriginServiceName}' holds at sequence {Position}: every position below it is " +
               "proven and it is not; it is repaired or excluded like any other difference (#2865)")]
   static partial void LogFirstUnprovenPinned(ILogger logger, string originServiceName, long position);
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}': the first unproven position lies in [{From}, {Until}), inside " +
+              "one of the origin's sealed epochs ({Width} wide), which no narrower window can compare; the seal stays at the " +
+              "epoch until it matches (#2927)")]
+  static partial void LogNarrowingStoppedAtEpoch(ILogger logger, string originServiceName, long from, long until, long width);
 
   [LoggerMessage(EventId = 88, Level = LogLevel.Information,
     Message = "Integrity vs origin '{OriginServiceName}': stream {StreamId} counted a superseding key of {EventType} twice, " +

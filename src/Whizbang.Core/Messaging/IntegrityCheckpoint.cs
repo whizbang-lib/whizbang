@@ -253,8 +253,11 @@ public sealed record StreamDigest {
 /// </summary>
 /// <param name="StreamId">The stream.</param>
 /// <param name="ThroughVersion">The last stream version the cut removed.</param>
+/// <param name="BelowSequence">#2927: the lowest position of the origin's own events of the stream it still holds; null
+/// when it holds none (the stream was cut whole). A consumer leaves out an event it holds with the origin's position when
+/// that position is below it, so the floor never depends on the stream versions the consumer numbered its events at.</param>
 /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
-public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion);
+public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? BelowSequence = null);
 
 /// <summary>
 /// #2927: this service's own events, from one origin, at or below the floors that origin announced: the part of each
