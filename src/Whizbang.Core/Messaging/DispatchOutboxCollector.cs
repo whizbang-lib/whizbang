@@ -74,7 +74,7 @@ public sealed class DispatchOutboxCollector {
   /// The nearest collector around this one that is still open: a step around this one may end first when this one runs
   /// in work it started (#2944), and what it held is written by then.
   /// </summary>
-  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/StreamModelTests.cs:GetAsync_InAUnitNestedInAReleasedOne_PassesOnlyTheOpenUnitsEventsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/StreamModelComponentTests.cs:GetAsync_InAUnitNestedInAReleasedOne_PassesOnlyTheOpenUnitsEventsAsync</tests>
   internal DispatchOutboxCollector? OpenOuter => _nearestOpen(Outer);
 
   /// <summary>The receptor whose handling opened this collector, or null for any other step.</summary>
@@ -140,7 +140,7 @@ public sealed class DispatchOutboxCollector {
   /// </summary>
   /// <param name="message">The built message, already stamped with the reads of the open handling.</param>
   /// <returns>Whether it was held, and the released collector it passed over first, if any.</returns>
-  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherWriteAfterReleaseTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatcherWriteAfterReleaseTests.cs</tests>
   internal static HeldWrite Hold(OutboxMessage message) => _holdFrom(_current.Value, message);
 
   /// <summary>
@@ -172,6 +172,7 @@ public sealed class DispatchOutboxCollector {
   /// <param name="streamId">The stream id to look for.</param>
   /// <returns><see langword="true"/> when a message on that stream is held.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/Sync/PerspectiveSyncAwaiterHeldWritesComponentTests.cs</tests>
   internal bool HoldsStream(Guid streamId) => _collected.Exists(m => m.StreamId is { } held && held == streamId);
 
   /// <summary>
@@ -307,7 +308,7 @@ public sealed class DispatchOutboxCollector {
     /// that arrives later, from work the step started, goes to the nearest unit still open or through the outbox.
     /// </summary>
     /// <returns>What the collector held, in emission order.</returns>
-    /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesAfterReleaseTests.cs:Release_HandsOverASnapshot_NotTheCollectorsLiveListAsync</tests>
+    /// <tests>tests/Whizbang.Core.Component.Tests/Messaging/HeldWritesAfterReleaseTests.cs:Release_HandsOverASnapshot_NotTheCollectorsLiveListAsync</tests>
     internal IReadOnlyList<OutboxMessage> Release() => Collector._release();
 
     /// <inheritdoc />

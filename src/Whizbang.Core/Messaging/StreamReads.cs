@@ -21,6 +21,7 @@ namespace Whizbang.Core.Messaging;
 /// </remarks>
 /// <docs>fundamentals/event-store/optimistic-concurrency#how-the-version-travels</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamReadsTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Messaging/StreamReadsComponentTests.cs</tests>
 internal sealed class StreamReads {
   private static readonly AsyncLocal<StreamReads?> _current = new();
   private readonly Lock _gate = new();

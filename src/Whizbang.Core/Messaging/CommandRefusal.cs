@@ -125,7 +125,7 @@ internal static class CommandRefusal {
   /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesAfterReleaseTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Messaging/HeldWritesAfterReleaseTests.cs</tests>
   internal static async ValueTask<TResult> HoldingWritesAsync<TState, TResult>(
       TState state, Func<TState, ValueTask<TResult>> body, Func<TState, IReadOnlyList<OutboxMessage>, ValueTask> releaseToOutbox,
       HeldHandling? handling = null) {

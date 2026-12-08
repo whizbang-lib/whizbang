@@ -5737,7 +5737,7 @@ public abstract partial class Dispatcher(
   /// <param name="message">The stamped write.</param>
   /// <returns>Whether an open unit holds it; when not, the caller writes it to the outbox.</returns>
   /// <docs>fundamentals/receptors/command-refusal#work-that-outlives-the-receptor</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherWriteAfterReleaseTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatcherWriteAfterReleaseTests.cs</tests>
   private bool _holdInOpenWork(OutboxMessage message) {
     var (held, released) = DispatchOutboxCollector.Hold(message);
     if (released is not null) {

@@ -14,6 +14,7 @@ namespace Whizbang.Core.Perspectives;
 /// </summary>
 /// <docs>fundamentals/perspectives/fold-on-read#pending-events</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/StreamModelTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/StreamModelComponentTests.cs</tests>
 internal static class PendingStreamEvents {
   /// <summary>
   /// The pending events of <paramref name="streamId"/> whose types are <paramref name="eventTypes"/>, in the order they
