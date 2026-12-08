@@ -3465,6 +3465,16 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(TypeLaneHealAges);
     }
 
+    /// <summary>#2928: each heal of types neither side holds asked for, and the ages it answers.</summary>
+    public List<(Guid Origin, IReadOnlyList<string> Types)> AbsentTypeHeals { get; } = [];
+    public IReadOnlyList<double>? AbsentTypeHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealTypesAbsentOnBothSidesAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+      AbsentTypeHeals.Add((originServiceId, eventTypes));
+      return Task.FromResult(AbsentTypeHealAges);
+    }
+
     /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
     public List<(Guid Origin, long Since, long Through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys)> UndecidedForgets { get; } = [];
     public IReadOnlyList<double>? UndecidedForgetAges { get; set; }
