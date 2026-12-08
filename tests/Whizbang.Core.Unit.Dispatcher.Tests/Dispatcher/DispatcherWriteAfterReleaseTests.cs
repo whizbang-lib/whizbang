@@ -167,6 +167,20 @@ namespace Whizbang.Core.Tests.Dispatcher {
       await Assert.That(harness.Strategy.Queued).Count().IsEqualTo(1);
     }
 
+    [Test]
+    public async Task DetachedStages_StartedInsideAnOpenUnit_RunWithNoCollectorAsync(CancellationToken cancellationToken) {
+      // The detached stages a send starts outlive it, so they are never part of the unit of work around the send.
+      var stageRan = new TaskCompletionSource<DispatchOutboxCollector?>(TaskCreationOptions.RunContinuationsAsynchronously);
+      var harness = new Harness(detachedStage: new RecordingInvoker(stageRan));
+      harness.Handler = _ => ValueTask.FromResult<object?>(null);
+      using var unit = DispatchOutboxCollector.BeginCollecting();
+
+      await harness.Dispatcher.SendAsync(new StartImport("b1"));
+
+      await Assert.That(await stageRan.Task.WaitAsync(cancellationToken)).IsNull()
+        .Because("a detached stage starts with the held-writes collector cleared");
+    }
+
     // ========================================
     // Helpers
     // ========================================
@@ -267,6 +281,14 @@ namespace Whizbang.Core.Tests.Dispatcher {
         throw new NotSupportedException();
       public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage =>
         throw new NotSupportedException();
+    }
+
+    /// <summary>The scoped invoker a detached stage resolves: records the collector the stage runs under.</summary>
+    private sealed class RecordingInvoker(TaskCompletionSource<DispatchOutboxCollector?> ran) : IReceptorInvoker {
+      public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
+        ran.TrySetResult(DispatchOutboxCollector.Current);
+        return ValueTask.CompletedTask;
+      }
     }
 
     private sealed class StubEnvelopeSerializer : IEnvelopeSerializer {
