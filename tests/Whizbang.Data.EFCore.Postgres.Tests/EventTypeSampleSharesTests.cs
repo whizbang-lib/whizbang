@@ -43,11 +43,11 @@ public class EventTypeSampleSharesTests : EFCoreTestBase {
       await analyze.ExecuteNonQueryAsync();
     }
 
-    var shares = await EventTypeSampleShares.ReadAsync(connection, "\"public\"", new EventTypeSampleRequest("probe:shares", 100, 50, 10));
+    var (body, pointer, outbox) = await EventTypeSampleShares.ReadAsync(connection, "\"public\"", new EventTypeSampleRequest("probe:shares", 100, 50, 10));
 
-    await Assert.That(shares.Body).IsEqualTo(25d).Within(1e-9).Because("ten rows of the forty the catalog counts");
-    await Assert.That(shares.Pointer).IsEqualTo(25d).Within(1e-9);
-    await Assert.That(shares.Outbox).IsEqualTo(100d).Within(1e-9)
+    await Assert.That(body).IsEqualTo(25d).Within(1e-9).Because("ten rows of the forty the catalog counts");
+    await Assert.That(pointer).IsEqualTo(25d).Within(1e-9);
+    await Assert.That(outbox).IsEqualTo(100d).Within(1e-9)
       .Because("an empty outbox is read at the share asked for: there is nothing to bound");
   }
 

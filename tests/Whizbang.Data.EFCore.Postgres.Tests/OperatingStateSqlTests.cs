@@ -270,17 +270,17 @@ public class OperatingStateSqlTests : EFCoreTestBase {
       DirectConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "no_such_database" }.ConnectionString,
     });
 
-    var onTheLane = await new PgOperatingStateStore(unreachable, new ConfigurationBuilder().Build()) { DirectPlace = () => direct }
+    var (_, onTheLane) = await new PgOperatingStateStore(unreachable, new ConfigurationBuilder().Build()) { DirectPlace = () => direct }
       .CurrentDatabaseAsync(cancellationToken);
-    var noLane = await new PgOperatingStateStore(options, new ConfigurationBuilder().Build()) { DirectPlace = () => null }
+    var (_, noLane) = await new PgOperatingStateStore(options, new ConfigurationBuilder().Build()) { DirectPlace = () => null }
       .CurrentDatabaseAsync(cancellationToken);
-    var emptyLane = await new PgOperatingStateStore(options, new ConfigurationBuilder().Build()) {
+    var (_, emptyLane) = await new PgOperatingStateStore(options, new ConfigurationBuilder().Build()) {
       DirectPlace = () => new ConnectionLaneDataSource(null, ownsDataSource: false),
     }.CurrentDatabaseAsync(cancellationToken);
 
-    await Assert.That(onTheLane.Database).IsEqualTo(expected);
-    await Assert.That(noLane.Database).IsEqualTo(expected);
-    await Assert.That(emptyLane.Database).IsEqualTo(expected);
+    await Assert.That(onTheLane).IsEqualTo(expected);
+    await Assert.That(noLane).IsEqualTo(expected);
+    await Assert.That(emptyLane).IsEqualTo(expected);
   }
 
   [Test]
