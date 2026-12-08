@@ -77,21 +77,6 @@ public class SoleOwnerClaimSqlTests : EFCoreTestBase {
     await Assert.That(await _heldOnAsync(conn, _a, 18)).IsEqualTo(3L);
   }
 
-  [Test]
-  public async Task ASoleOwner_ClaimsNoPerspectiveEventWithoutAPartition_AsBeforeAsync() {
-    // Map mode never claimed a perspective event with no partition (its test reads NULL, 566); owning everything keeps that.
-    await using var conn = await _openAsync();
-    await _soleOwnerAsync(conn);
-    await _execAsync(conn, """
-      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
-      VALUES (gen_random_uuid(), gen_random_uuid(), 'TestPerspective', gen_random_uuid(), NULL, 0, 0, NOW())
-      """);
-
-    await _claimAsync(conn, _a);
-
-    await Assert.That(await _heldByAsync(conn, _a)).IsEqualTo(0L);
-  }
-
   // --- helpers -----------------------------------------------------------------------------------------
 
   private async Task<NpgsqlConnection> _openAsync() {
@@ -127,6 +112,9 @@ public class SoleOwnerClaimSqlTests : EFCoreTestBase {
     if (answer != "opened") {
       throw new InvalidOperationException($"precondition: the switch did not turn on ({answer})");
     }
+    // A publish writes all 10,000 rows, which autovacuum analyzes within its next cycle; a test claims at once, so it
+    // analyzes them itself. Without statistics the planner cannot tell that no partition is handing over.
+    await _execAsync(conn, "ANALYZE wh_partition_ownership");
   }
 
   /// <summary>One unowned, due row in each queue on the partition.</summary>

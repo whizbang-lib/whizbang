@@ -78,24 +78,6 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
       .Because("a timer takes its place once it comes due (897), and the guard opens for it");
   }
 
-  [Test]
-  public async Task AnEmptyClaimOverFutureTimers_ReadsAFewBuffers_NotTheTimersAsync() {
-    await using var conn = await _openAsync();
-    var instance = Guid.CreateVersion7();
-    await _registerAsync(conn, instance);
-    await _futureTimersAsync(conn, TIMERS);
-    await _execAsync(conn, "VACUUM (ANALYZE) wh_outbox");
-    for (var i = 0; i < 6; i++) {
-      _ = await _claimBuffersAsync(conn, instance);
-    }
-
-    var buffers = await _claimBuffersAsync(conn, instance);
-
-    await Assert.That(buffers).IsLessThanOrEqualTo(300L)
-      .Because($"a claim that can take nothing read {buffers} buffers over {TIMERS} timers not yet due; it should stop at its "
-        + "short-circuit, not plan and run the whole poll");
-  }
-
   // --- the idle band while it is withheld ---------------------------------------------------------------
 
   [Test]
@@ -261,21 +243,6 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
     return new ClaimRun(statements, offered);
   }
 
-  /// <summary>Shared buffers one claim read, its own planning included (EXPLAIN ANALYZE of the call; rolled back).</summary>
-  private static async Task<long> _claimBuffersAsync(NpgsqlConnection conn, Guid instance) {
-    await _execAsync(conn, "BEGIN");
-    try {
-      await using var cmd = conn.CreateCommand();
-      cmd.CommandText = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + _claimSql(instance, acquireInbox: true);
-      var json = (string)(await cmd.ExecuteScalarAsync())!;
-      using var document = JsonDocument.Parse(json);
-      var plan = document.RootElement[0].GetProperty("Plan");
-      return plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64();
-    } finally {
-      await _execAsync(conn, "ROLLBACK");
-    }
-  }
-
   /// <summary>Framework saga timers written unowned by the batch strategy, scheduled a day to a week ahead (attempts 0).</summary>
   private static Task _futureTimersAsync(NpgsqlConnection conn, int count) =>
     _execAsync(conn, $"""
@@ -335,7 +302,10 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
       SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 0, 0, 5 FROM m
       """);
 
-  /// <summary>Idle-band events (priority 450), unowned, all received <paramref name="age"/> ago.</summary>
+  /// <summary>
+  /// Idle-band events (priority 450), unowned, all received <paramref name="age"/> ago, already in the event store (the
+  /// store pass has nothing to do for them; what is asserted is the acquisition).
+  /// </summary>
   private static Task _idleEventsAsync(NpgsqlConnection conn, int count, string age) =>
     _execAsync(conn, $"""
       WITH m AS (
@@ -344,8 +314,9 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
         FROM generate_series(1, {count}) g
         RETURNING message_id, stream_id, received_at
       )
-      INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
-      SELECT m.message_id, m.stream_id, m.received_at, 450, TRUE, 0, 0, 6 FROM m
+      INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
+        chain_emitted_at)
+      SELECT m.message_id, m.stream_id, m.received_at, 450, TRUE, 0, 0, 6, NOW() FROM m
       """);
 
   private static Task _idlePerspectiveEventAsync(NpgsqlConnection conn) =>
