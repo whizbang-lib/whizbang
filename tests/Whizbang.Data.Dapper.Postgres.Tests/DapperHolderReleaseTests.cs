@@ -35,7 +35,7 @@ public class DapperHolderReleaseTests : PostgresTestBase {
     await _heartbeatAsync(conn, _c);
     var inbox = await _holdInboxAsync(conn, _c, leaseAge: TimeSpan.FromMinutes(20));
 
-    var (released, heard) = await _listenAsync(_b, () => _build().ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10)));
+    var (released, heard) = await _listenAsync(_b, () => ((IWorkCoordinator)_build()).ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10)));
 
     await Assert.That(released).IsEqualTo(1);
     await Assert.That(await conn.ExecuteScalarAsync<Guid?>("SELECT instance_id FROM wh_inbox_state WHERE message_id = @inbox", new { inbox }))

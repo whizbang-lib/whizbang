@@ -33,7 +33,7 @@ public class HolderReleaseCoordinatorTests : EFCoreTestBase {
     var stray = await HoldAsync(conn, C, MOVED, leaseAge: TimeSpan.FromMinutes(20));
     var coordinator = _coordinator();
 
-    var (released, heard) = await _listenAsync(B, () => coordinator.ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10)));
+    var (released, heard) = await _listenAsync(B, () => ((IWorkCoordinator)coordinator).ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10)));
 
     await Assert.That(released).IsEqualTo(3);
     await Assert.That((await InboxAsync(conn, stray.Inbox)).Holder).IsNull();
@@ -47,7 +47,7 @@ public class HolderReleaseCoordinatorTests : EFCoreTestBase {
     _ = await SplitMapModeAsync(conn);
     var coordinator = _coordinator();
 
-    var (released, heard) = await _listenAsync(B, () => coordinator.ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10)));
+    var (released, heard) = await _listenAsync(B, () => ((IWorkCoordinator)coordinator).ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10)));
 
     await Assert.That(released).IsEqualTo(0);
     await Assert.That(heard).IsEmpty();
