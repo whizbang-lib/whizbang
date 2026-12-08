@@ -295,7 +295,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
       }
       // #2008: only owned types are this origin's emissions; the rest of the local lane was received from its authors.
       digests = _ownedOnly(services, digests);
-      if (digests.Count == 0) {
+      // #2928: a type-level re-check is answered whatever it finds: an answer naming no digest of a type it was asked about
+      // is what lets the asker close a lane neither side holds anything of.
+      if (digests.Count == 0 && !(message.Recheck && message.Level == ManifestLevel.Types)) {
         // Nothing this origin emitted for those types: silence, not an empty manifest. #2665: but for the proof a re-check
         // asked for, which travels alone.
         await _publishProofAloneAsync(services, coordinator, transport, serializer, options, message, rules, receivedFromRequester,
@@ -356,8 +358,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
           WindowCapped = windowCapped,
           WindowNumber = message.WindowNumber,
           Recheck = message.Recheck,
-          // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held.
-          RequestedEventTypes = message.Level == ManifestLevel.Streams ? eventTypes : null,
+          // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held. #2928: and a
+          // type-level re-check's, so the asker can tell a type this origin holds nothing of from one it was not asked.
+          RequestedEventTypes = message.Level == ManifestLevel.Streams || message.Recheck ? eventTypes : null,
           NothingSettledAbove = nothingSettledAbove,
           ReceivedFromRequester = receivedFromRequester,
           // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
@@ -621,7 +624,7 @@ public sealed partial class IntegrityManifestReceptor(
       await _returnProvenWrittenHereAsync(message, proven, cancellationToken).ConfigureAwait(false);
     }
     if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted
-        && !_isCompleteRecheck(message)) {
+        && !_isCompleteRecheck(message) && !_isCompleteTypeRecheck(message)) {
       return;
     }
     // NON-QUEUEING by design. Waiting here looked free but was not: every queued manifest held
@@ -685,6 +688,14 @@ public sealed partial class IntegrityManifestReceptor(
     message.Recheck && message.Level == ManifestLevel.Streams && message.ChunkCount == 1
     && message.ResumeAfterStreamId is null && message.RequestedEventTypes is { Count: > 0 };
 
+  /// <summary>
+  /// #2928: a type-level re-check answer over the whole history (no window) that is the whole answer (one chunk) and names
+  /// the types it was asked for. A type it names no digest of holds nothing digest-eligible at the origin.
+  /// </summary>
+  private static bool _isCompleteTypeRecheck(IntegrityManifest message) =>
+    message.Recheck && message.Level == ManifestLevel.Types && message.ComputedThrough is null && message.ChunkCount == 1
+    && message.RequestedEventTypes is { Count: > 0 };
+
   /// <summary>Metrics for the gate path, which runs before any scope exists. Root-resolved and
   /// cached — StreamIntegrityMetrics is a singleton wherever it is registered at all.</summary>
   private Whizbang.Core.Observability.StreamIntegrityMetrics? _gateMetrics;
@@ -733,7 +744,8 @@ public sealed partial class IntegrityManifestReceptor(
     var answered = message;
     var kept = message.Digests.Where(d => keeps(d.EventType)).ToList();
     // #2225: a walk page left with nothing to compare still carries the walk's cursor; it is followed below.
-    if (kept.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !_isCompleteRecheck(message)) {
+    if (kept.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !_isCompleteRecheck(message)
+        && !_isCompleteTypeRecheck(message)) {
       return;
     }
     if (kept.Count < message.Digests.Count) {
@@ -770,7 +782,8 @@ public sealed partial class IntegrityManifestReceptor(
       message = message with {
         Digests = [.. message.Digests.Where(d => !ownership.IsNotAuthoritative(d.EventType, message.OriginServiceId, ownDomains))],
       };
-      if (message.Digests.Count == 0 && !_continuesAWalk(message) && !_isCompleteRecheck(message)) {
+      if (message.Digests.Count == 0 && !_continuesAWalk(message) && !_isCompleteRecheck(message)
+          && !_isCompleteTypeRecheck(message)) {
         return;
       }
     }
@@ -797,6 +810,21 @@ public sealed partial class IntegrityManifestReceptor(
       services.GetService<StreamIntegrityMetrics>()?.LedgerRowsRecheckCleared.Add(cleared,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
       if (!_continuesAWalk(message)) {
+        return;
+      }
+    }
+
+    // #2928: a whole-history type-level re-check answer names every type it was asked about; one it names no digest of
+    // holds nothing digest-eligible at the origin, and when this service holds nothing of it either, its rows are closed.
+    if (_isCompleteTypeRecheck(answered)) {
+      var unanswered = answered.RequestedEventTypes!
+        .Where(t => Compares(t) && !answered.Digests.Any(d => string.Equals(d.EventType, t, StringComparison.Ordinal)))
+        .Distinct(StringComparer.Ordinal).ToList();
+      if (unanswered.Count > 0) {
+        _recordHeals(services, await coordinator.IntegrityHealTypesAbsentOnBothSidesAsync(
+          answered.OriginServiceId, unanswered, cancellationToken).ConfigureAwait(false));
+      }
+      if (message.Digests.Count == 0) {
         return;
       }
     }

@@ -1871,6 +1871,32 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>Null on any failure (logged): nothing is forgotten, and the next re-check asks again.</remarks>
+  public async Task<IReadOnlyList<double>?> IntegrityHealTypesAbsentOnBothSidesAsync(
+      Guid originServiceId, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<double>?>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT age_seconds, was_open FROM {BuildSchemaQualifiedName(schema, "wh_integrity_heal_types_absent_on_both_sides")}(@p_origin_service_id,@p_event_types)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = eventTypes.ToArray()
+        });
+        return await _readHealedAgesAsync(cmd, cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next re-check asks again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_heal_types_absent_on_both_sides failed for origin {OriginServiceId}; its rows of types neither side holds stay until the next re-check.",
+        originServiceId);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Null on any failure (logged): nothing is forgotten, and the next re-check asks again.</remarks>
   public async Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
       Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
       CancellationToken cancellationToken = default) {

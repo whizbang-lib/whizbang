@@ -3835,6 +3835,27 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<double>?>(null);
 
   /// <summary>
+  /// #2928: forgets the ledger rows of <paramref name="eventTypes"/> after a complete whole-history type-level re-check
+  /// answer named no digest of those types (the origin holds nothing digest-eligible of them), when this service holds no
+  /// stored digest of them either: a type lane when no stream of its (tenant, type) has one, a per-stream row when its
+  /// stream has none. Both sides fold by the same rule, so a type neither holds anything of agrees; on the census these
+  /// were checkpoint gaps on ephemeral types, which checkpoints count and digests leave out, and nothing else could ever
+  /// close them. Returns each forgotten row's age in seconds (first sighting to heal). Default null (no ledger): nothing is
+  /// forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose answer named no digest of the types.</param>
+  /// <param name="eventTypes">The stored type names the re-check asked about and the answer named no digest of.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-type-neither-side-holds-heals-its-lanes</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:HealTypesAbsentOnBothSides_ForgetsOnlyTheRowsOfTypesThisServiceHoldsNothingOfAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceEphemeralTypeLaneTests.cs:Recheck_ATypeLaneOverEventsBothSidesHoldAlike_HealsWhateverTheTypesFlagsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityHealTypesAbsentOnBothSidesAsync_WithoutProviderSupport_HealsNothingAsync</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealTypesAbsentOnBothSidesAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
   /// #2702: forgets the per-stream ledger rows of <paramref name="eventTypes"/> whose bucket a complete re-check answer
   /// shows absent on both sides: the origin's answer named none of its stream (<paramref name="presentStreams"/> lists
   /// every stream the answer named) and this service holds no digest of it. Only rows the answer covered: with a window

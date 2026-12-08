@@ -143,6 +143,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityResolveDoubleCountedSlotAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityHealTypeLanesThroughAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityHealStreamRowsThroughAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityHealTypesAbsentOnBothSidesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityHealBucketsAbsentOnBothSidesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityStoredDigestsMatchAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityProveRecheckWindowAsync)] = INTEGRITY,

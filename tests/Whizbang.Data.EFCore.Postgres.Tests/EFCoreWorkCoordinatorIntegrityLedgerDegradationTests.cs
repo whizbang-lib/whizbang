@@ -314,6 +314,27 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task IntegrityHealTypesAbsentOnBothSides_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_types_absent_on_both_sides");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypesAbsentOnBothSidesAsync(_originId, ["Contracts.T"]);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypesAbsentOnBothSides_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypesAbsentOnBothSidesAsync(
+      _originId, ["Contracts.T"], stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityStoredDigestsMatch_WithTheLedgerUnavailable_ReturnsNullAsync() {
     await using var ctx = CreateDbContext();
     await _dropFunctionAsync("wh_integrity_stored_digests_match");
