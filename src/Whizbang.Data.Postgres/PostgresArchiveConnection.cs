@@ -42,7 +42,7 @@ public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask
     ArgumentNullException.ThrowIfNull(services);
     var registered = services.GetRequiredService<PostgresArchiveConnection>();
     return LaneConnectionOf(services) is { } lane
-      ? registered with { Open = ct => _openCloneAsync(lane, ct) }
+      ? registered with { Open = ct => OpenCloneAsync(lane, ct) }
       : registered;
   }
 
@@ -67,9 +67,13 @@ public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask
   /// <param name="open">The opener off the lane.</param>
   /// <returns>The lane-aware opener.</returns>
   internal static Func<CancellationToken, ValueTask<NpgsqlConnection>> OnTheAmbientLane(Func<CancellationToken, ValueTask<NpgsqlConnection>> open) =>
-    ct => AmbientLaneConnection() is { } lane ? _openCloneAsync(lane, ct) : open(ct);
+    ct => AmbientLaneConnection() is { } lane ? OpenCloneAsync(lane, ct) : open(ct);
 
-  private static async ValueTask<NpgsqlConnection> _openCloneAsync(NpgsqlConnection lane, CancellationToken cancellationToken) {
+  /// <summary>Opens a clone of a lane slot's connection: named for the slot, unpooled, with its credentials.</summary>
+  /// <param name="lane">The slot's open connection.</param>
+  /// <param name="cancellationToken">Cancels the open.</param>
+  /// <returns>The open clone, which the caller owns and disposes.</returns>
+  internal static async ValueTask<NpgsqlConnection> OpenCloneAsync(NpgsqlConnection lane, CancellationToken cancellationToken) {
     var clone = await lane.CloneWithAsync(lane.ConnectionString, cancellationToken).ConfigureAwait(false);
     await clone.OpenAsync(cancellationToken).ConfigureAwait(false);
     return clone;
