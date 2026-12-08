@@ -6773,6 +6773,71 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection);
   }
 
+  /// <summary>
+  /// #2958: the same store, counting the stored rows that are work the receiving instance could claim now
+  /// (<see cref="Whizbang.Data.Postgres.InboxStoreWorkSql"/>), and reading the redelivery observations in the same
+  /// command when asked. Runs in the caller's transaction when one is open, as <see cref="StoreInboxMessagesAsync"/> does.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxStoreWorkForInstanceSqlTests.cs</tests>
+  public async Task<Whizbang.Core.Messaging.InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (messages.Length == 0) {
+      return new Whizbang.Core.Messaging.InboxStoreReport([], 0);
+    }
+
+    Whizbang.Core.Messaging.EmptyStreamIdGuard.ThrowIfAnyHasEmptyStreamId(messages, _emptyStreamIdPolicy);
+
+    var json = _serializeNewInboxMessages(messages);
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    var prefix = BuildSchemaQualifiedName(schema, string.Empty);
+    var sql = Whizbang.Data.Postgres.InboxStoreWorkSql.StoreCountingWork(prefix);
+    if (readObservations) {
+      sql += "; " + Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix);
+    }
+
+    var observedIds = Array.ConvertAll(messages, static m => m.MessageId);
+    var work = 0;
+    string? projection = null;
+    await PostgresDeadlockRetry.ExecuteAsync(async () => {
+      var connection = (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection();
+      await using var scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(connection, cancellationToken);
+      // #2937: the store says in its own response whether it queued a doorbell.
+      using var doorbells = DoorbellRinger.Watch(scope.Connection);
+      await using var cmd = scope.Connection.CreateCoordinatorCommand();
+      cmd.Transaction = _dbContext.Database.CurrentTransaction?.GetDbTransaction() as Npgsql.NpgsqlTransaction;
+      cmd.CommandText = sql;
+      cmd.Parameters.AddWithValue(nameof(messages), json);
+      cmd.Parameters.AddWithValue("now", DateTime.UtcNow);
+      cmd.Parameters.AddWithValue(nameof(partitionCount), partitionCount);
+      cmd.Parameters.AddWithValue(nameof(instanceId), instanceId);
+      if (readObservations) {
+        cmd.Parameters.AddWithValue(nameof(observedIds), observedIds);
+      }
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(scope.Connection, _metrics, _logger))
+      await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+        // An aggregate with no GROUP BY returns exactly one row, and so does the observation projection.
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        work = reader.GetInt32(0);
+        if (readObservations) {
+          await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+          await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+          projection = reader.GetString(0);
+        }
+      }
+      // #720: ring the doorbells the store queued, after its commit. Inside the caller's transaction they are owed, and
+      // the calls that follow ring them (#2937).
+      await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), cmd.Transaction is not null, _logger, cancellationToken);
+    }, logger: _logger, cancellationToken: cancellationToken);
+
+    return new Whizbang.Core.Messaging.InboxStoreReport(
+      readObservations ? Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection) : [], work);
+  }
+
   public async Task StoreOutboxMessagesAsync(
     OutboxMessage[] messages,
     int partitionCount,
