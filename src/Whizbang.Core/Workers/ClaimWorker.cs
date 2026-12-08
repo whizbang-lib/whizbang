@@ -88,6 +88,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private readonly SignalBusLivenessState? _busLiveness;
   private readonly WorkCompletionMeter? _completionMeter;
   private int _doorbellSinceLastClaim;
+
+  /// <summary>
+  /// Every new-work doorbell ever rung (#2958). Read before and after a claim, it says whether one rang while the claim
+  /// ran: only such a doorbell is kept for the next claim; one that rang before the claim is spent by it.
+  /// </summary>
+  private long _doorbellsRung;
   private bool _lastClaimWasEmpty;
   private ISignalSubscription? _outboxSignalSub;
   private ISignalSubscription? _inboxSignalSub;
@@ -359,6 +365,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// must not sit out the spacing nap either.
   /// </summary>
   public void SignalNewWork() {
+    Interlocked.Increment(ref _doorbellsRung);
     Volatile.Write(ref _doorbellSinceLastClaim, 1);
     _wakeNow();
   }
@@ -484,6 +491,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         using var hold = await RunPermit.EnterAsync(stoppingToken);
         // A wake before this claim is served by it; only one that lands from here on must cut the next nap.
         Interlocked.Exchange(ref _napInterruptPending, 0);
+        // #2958: which doorbells ring while this claim runs. One that rang before it is spent by it, whatever it finds;
+        // only one that rings during it can have raced past it, and only that one is kept for the next claim (below).
+        var doorbellsBeforeClaim = Volatile.Read(ref _doorbellsRung);
         var batch = await _claimOnceAsync(stoppingToken);
         Volatile.Write(ref _lastClaimed, batch);
         // The claim reached the database and came back: whatever run of failures came before has ended.
@@ -538,6 +548,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // resets the streak. Startup catch-up never counts: it requires a previously-observed
         // empty claim, and _lastClaimWasEmpty starts false.
         var doorbellRang = Interlocked.Exchange(ref _doorbellSinceLastClaim, 0) == 1;
+        var rangDuringClaim = Volatile.Read(ref _doorbellsRung) != doorbellsBeforeClaim;
         // A doorbell that lands DURING an empty claim raced past the claim it was meant to cause:
         // an empty batch cannot have served it. Consuming it here would both charge the NEXT
         // discovery as a missed doorbell and let the idle spacing below nap through a genuinely
@@ -549,7 +560,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // it reads the doorbell only on a fresh claim after an empty one, so a doorbell put back here is
         // credited to the next such claim, the one it caused. Completion-feedback wakes
         // (RequestImmediatePoll) never set the flag, so they still cannot shorten the spacing (#635).
-        if ((!hadWork || _lastClaimWasRepeat) && doorbellRang) {
+        // #2958: only a doorbell that rang DURING this claim is put back. One that rang before it brought this claim and
+        // is spent by it: putting it back after every repeat kept one ring alive through a whole streak of repeats, so
+        // none was spaced and a service re-claimed many times a second on its own drains' wakes.
+        if ((!hadWork || _lastClaimWasRepeat) && rangDuringClaim) {
           Volatile.Write(ref _doorbellSinceLastClaim, 1);
         }
         if (_busLiveness is not null && _lastClaimWasEmpty && hadWork && !_lastClaimWasRepeat
