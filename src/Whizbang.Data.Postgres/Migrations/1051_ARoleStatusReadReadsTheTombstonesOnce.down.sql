@@ -7,6 +7,8 @@
 
 SELECT __SCHEMA__.drop_all_overloads('wh_role_assignment_status');
 
+-- <docs>operations/startup/capabilities-and-duties#a-lapse-needs-a-successor</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RoleAssignmentSqlTests.cs:Status_ReportsHeldLapsedAndVacant_WithEpochAndElectionCountAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_role_assignment_status()
 RETURNS TABLE(
   role TEXT,
