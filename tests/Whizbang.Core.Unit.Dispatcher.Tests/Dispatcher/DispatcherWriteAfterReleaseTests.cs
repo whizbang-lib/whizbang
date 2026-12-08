@@ -180,6 +180,27 @@ namespace Whizbang.Core.Tests.Dispatcher {
         .Because("a detached stage starts with the held-writes collector cleared");
     }
 
+    [Test]
+    public async Task PublishAsync_FromAReceptorsLongWorkOnAStreamTheReceptorRead_ExpectsNoVersionFromThatReadAsync(CancellationToken cancellationToken) {
+      // The receptor read the stream at version 4 and returned; its work's later event is not the handling's first event
+      // on the stream, so it must not carry that read to the append, where a stream moved since would refuse it.
+      var harness = new Harness();
+      var rowId = Guid.CreateVersion7();
+      var receptor = new ReceptorInfo(typeof(StartImport), "import-trigger", (_, _, _, _, _) => {
+        StreamVersionExpectation.Expect(rowId, 4);
+        harness.StartLateWork(d => d.PublishAsync(new ImportRowStored(rowId)));
+        return ValueTask.FromResult<object?>(null);
+      });
+      var invoker = new Whizbang.Core.Messaging.ReceptorInvoker(new OneStageRegistry(LifecycleStage.PostInboxDetached, receptor), harness.Services);
+
+      await invoker.InvokeAsync(_envelope(new StartImport("b1")), LifecycleStage.PostInboxDetached, cancellationToken: cancellationToken);
+      await harness.RunLateWorkAsync(cancellationToken);
+
+      var stored = harness.Strategy.Queued.Single(m => m.MessageType == _wireName(typeof(ImportRowStored)));
+      await Assert.That(stored.StreamId).IsEqualTo(rowId).Because("the event is on the stream the receptor read, or this proves nothing");
+      await Assert.That(stored.ExpectedStreamVersion).IsNull();
+    }
+
     // ========================================
     // Helpers
     // ========================================
@@ -254,7 +275,7 @@ namespace Whizbang.Core.Tests.Dispatcher {
 
     private sealed class LateDispatcher(IServiceProvider sp, IReceptorRegistry? registry, Func<object, ValueTask<object?>> handler)
       : Core.Dispatcher(sp, new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
-        envelopeSerializer: new StubEnvelopeSerializer(), receptorRegistry: registry) {
+        envelopeSerializer: new StubEnvelopeSerializer(), streamIdExtractor: new RowStreamIds(), receptorRegistry: registry) {
       protected override ReceptorInvoker<TResult>? GetReceptorInvoker<TResult>(object message, Type messageType) => null;
 
       protected override VoidReceptorInvoker? GetVoidReceptorInvoker(object message, Type messageType) =>
@@ -294,6 +315,11 @@ namespace Whizbang.Core.Tests.Dispatcher {
         ran.TrySetResult(DispatchOutboxCollector.Current);
         return ValueTask.CompletedTask;
       }
+    }
+
+    /// <summary>Names an imported row's stream, as the generated extractor does from its [StreamId].</summary>
+    private sealed class RowStreamIds : IStreamIdExtractor {
+      public Guid? ExtractStreamId(object message, Type messageType) => message is ImportRowStored row ? row.RowId : null;
     }
 
     private sealed class StubEnvelopeSerializer : IEnvelopeSerializer {

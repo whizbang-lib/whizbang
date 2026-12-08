@@ -147,6 +147,47 @@ public class StreamReadsTests {
   }
 
   [Test]
+  public async Task Stamped_InWorkThatOutlivedTheHandling_NamesNoVersionTheHandlingReadAsync(CancellationToken cancellationToken) {
+    // #2944: work a receptor started carries the handling's reads after the handling ended; a write it makes later is
+    // not the handling's first event on the stream, so it must not expect the version the handling read.
+    var handlingEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reads = StreamReads.Begin();
+    StreamReads.Current!.Observe(_stream, 4);
+    var detached = Task.Run(async () => {
+      await handlingEnded.Task;
+      return StreamReads.Stamped(_event(_stream));
+    }, CancellationToken.None);
+    reads.Dispose();
+    handlingEnded.SetResult();
+
+    var stamped = await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(stamped.ExpectedStreamVersion).IsNull();
+  }
+
+  [Test]
+  public async Task Current_InWorkThatOutlivedTheHandling_IsNoneAndBeginOpensItsOwnAsync(CancellationToken cancellationToken) {
+    var handlingEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reads = StreamReads.Begin();
+    var ended = StreamReads.Current;
+    var detached = Task.Run(async () => {
+      await handlingEnded.Task;
+      var current = StreamReads.Current;
+      using (StreamReads.Begin()) {
+        return (Current: current, Opened: StreamReads.Current);
+      }
+    }, CancellationToken.None);
+    reads.Dispose();
+    handlingEnded.SetResult();
+
+    var (current, opened) = await detached.WaitAsync(cancellationToken);
+
+    await Assert.That(current).IsNull().Because("the handling is over, so nothing carries a read to an append");
+    await Assert.That(opened).IsNotNull();
+    await Assert.That(opened).IsNotSameReferenceAs(ended).Because("a handling in that work opens its own reads, never joins the ended ones");
+  }
+
+  [Test]
   public async Task Observe_InAUnitNestedInAReleasedOne_NamesTheOpenUnitsEventNotTheReleasedOneAsync(CancellationToken cancellationToken) {
     // #2944: the released unit's event was already written; only what the open work still holds can name the read
     var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
