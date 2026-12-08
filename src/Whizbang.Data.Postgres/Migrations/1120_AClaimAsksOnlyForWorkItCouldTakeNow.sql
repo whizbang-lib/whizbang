@@ -59,11 +59,19 @@
 --              C6: the guards count another holder's lapsed lease except in map mode while the safety sweep runs
 --              (wh_lapsed_lease_sweep_is_fresh, 1140), when the acquisitions leave those leases to the sweep (1121).
 --
+--              D5: a caller whose drain stores the inbox events it fetches (fetch_inbox_batch_stored, 1142) passes
+--              p_drain_stores = TRUE, a new last parameter defaulting to FALSE (every site that defines claim_work clears its
+--              overloads, as 740's arity change did, so an older caller's argument list resolves here with the default). The
+--              claim then runs no store pass, and its re-offer offers a held stream's unstored events, which the drain stores;
+--              a row the store holds back for its head or predecessor (failure_reason 30 or 32) is offered too, on the
+--              claim's cadence, as the claim's own pass re-tried it on every poll. An older caller keeps the pass, because its
+--              drain's fetch does not store.
+--
 --              Cost: no write added. Over 1,240 timers not yet due the claim now ends at its short-circuit. Rolling
 --              deploys: the signature of claim_work is unchanged; every caller gets the precise guards.
 --
 -- Reversal: reversible (the down file restores 1016's claim_work verbatim and drops the two helpers)
--- Dependencies: 1140 (wh_lapsed_lease_sweep_is_fresh, read at run time), 1016 (claim_work, _wh_claim_idle_oldest), 740 (claim_orphaned_inbox's lanes), 897 (claim_orphaned_outbox's
+-- Dependencies: 1142 (fetch_inbox_batch_stored, the drain-side store p_drain_stores relies on), 1140 (wh_lapsed_lease_sweep_is_fresh, read at run time), 1016 (claim_work, _wh_claim_idle_oldest), 740 (claim_orphaned_inbox's lanes), 897 (claim_orphaned_outbox's
 --               window), 923 (claim_orphaned_perspective_events' window), 115 (coalesce-pending rows)
 -- Objects: _wh_claimable_candidates, _wh_claim_holds_work, claim_work
 
@@ -387,6 +395,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_work');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimPlanCacheTests.cs:ASteadyPoll_PlansItsProbesOnce_AndReadsNoBacklogAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDueAwarenessSqlTests.cs</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimInboxAcquiredNoticeSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDrainStoresSqlTests.cs</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimGuardSoundnessPropertyTests.cs:AGuardThatStaysShut_NeverHidesWorkItsAcquisitionWouldTakeAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_work(
   p_instance_id UUID,
@@ -433,7 +442,11 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.claim_work(
   p_acquire_inbox BOOLEAN DEFAULT TRUE,
   -- 740 (#2633): the calling build's derivation scheme, handed to the inbox acquisition, which stamps it on a row's
   -- first claim. NULL (a build before 740) stamps nothing.
-  p_derivation_scheme SMALLINT DEFAULT NULL
+  p_derivation_scheme SMALLINT DEFAULT NULL,
+  -- 1120 (#2958, D5): TRUE from a caller whose drain stores the inbox events it fetches (fetch_inbox_batch_stored, 1142):
+  -- the claim then runs no store pass, and its re-offer offers a held stream's unstored events too, which the drain
+  -- stores. FALSE, the default, is every caller before it: the claim stores as before, because its drain's fetch does not.
+  p_drain_stores BOOLEAN DEFAULT FALSE
 ) RETURNS TABLE(
   source VARCHAR(20),           -- __CATEGORY_OUTBOX__ | __CATEGORY_INBOX__ | 'perspective_stream'
   work_id UUID,
@@ -898,7 +911,8 @@ BEGIN
     -- on the handler side (composite events) than in the work-pump.
     -- 158: only rows the chain has never read (idx_inbox_chain_pending). A holder in steady state
     -- has none, and the poll skips the chain without touching a held row.
-    IF EXISTS (
+    -- 1120 (#2958, D5): not when the caller's drain stores what it fetches (p_drain_stores); its pass stores these.
+    IF NOT p_drain_stores AND EXISTS (
       SELECT 1 FROM __SCHEMA__.wh_inbox_state i
       WHERE i.instance_id = p_instance_id
         AND i.processed_at IS NULL
@@ -1088,7 +1102,11 @@ BEGIN
                AND (i.lease_expiry > v_now) IS TRUE
                -- 349 (#2117): fetch_inbox_batch never returns an event the store pass left unstored, so the
                -- walk does not land on one; a stream whose held rows are all such events is not offered.
-               AND (NOT i.is_event OR i.chain_emitted_at IS NOT NULL)
+               -- 1120 (#2958, D5): unless the caller's drain stores what it fetches (p_drain_stores), when an unstored
+               -- event is exactly what the drain must be handed. A row the store holds back for its head or its
+               -- predecessor (failure_reason 30 or 32, 551 and 853) is offered too: its drain pass re-tries it, on the
+               -- claim's cadence, as the claim's own pass re-tried it before.
+               AND (NOT i.is_event OR i.chain_emitted_at IS NOT NULL OR p_drain_stores)
                AND i.stream_id > h.stream_id
                AND i.stream_id <= CASE WHEN h.wrapped THEN v_start ELSE __MAX_UUID__::UUID END
              ORDER BY i.stream_id, i.received_at, i.message_id
@@ -1106,7 +1124,11 @@ BEGIN
                AND (i.lease_expiry > v_now) IS TRUE  -- 545: see above
                -- 349 (#2117): fetch_inbox_batch never returns an event the store pass left unstored, so the
                -- walk does not land on one; a stream whose held rows are all such events is not offered.
-               AND (NOT i.is_event OR i.chain_emitted_at IS NOT NULL)
+               -- 1120 (#2958, D5): unless the caller's drain stores what it fetches (p_drain_stores), when an unstored
+               -- event is exactly what the drain must be handed. A row the store holds back for its head or its
+               -- predecessor (failure_reason 30 or 32, 551 and 853) is offered too: its drain pass re-tries it, on the
+               -- claim's cadence, as the claim's own pass re-tried it before.
+               AND (NOT i.is_event OR i.chain_emitted_at IS NOT NULL OR p_drain_stores)
                AND NOT h.wrapped
                AND i.stream_id <= v_start
              ORDER BY i.stream_id, i.received_at, i.message_id
@@ -1382,7 +1404,8 @@ END;
 -- inside the command timeout with the empty-table plans. Planning per call costs milliseconds.
 $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan;
 
-COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, INTEGER, BOOLEAN, INTEGER, BOOLEAN, INTERVAL, INTEGER, INTERVAL, INTEGER, INTEGER, BIGINT, BIGINT, BOOLEAN, TEXT, BOOLEAN, SMALLINT) IS
+COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, INTEGER, BOOLEAN, INTEGER, BOOLEAN, INTERVAL, INTEGER, INTERVAL, INTEGER, INTEGER, BIGINT, BIGINT, BOOLEAN, TEXT, BOOLEAN, SMALLINT, BOOLEAN) IS
+  '1120 (#2958, D5): p_drain_stores = TRUE (a caller whose drain stores what it fetches) runs no store pass and re-offers held unstored events; FALSE stores as before. '
   '1120 (#2958): NOTICE whizbang.inbox_acquired=N when the inbox acquisition leased N > 0 rows. '
   '1120 (#2958, C6): in map mode, while the safety sweep runs, the short-circuit and the guards count only the caller''s own '
   'lapsed leases, as the acquisitions then read. '
