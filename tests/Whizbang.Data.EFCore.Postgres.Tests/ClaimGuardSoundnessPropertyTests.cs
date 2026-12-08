@@ -40,10 +40,12 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
   private static readonly int[] _priorities = [50, 150, 250, 450];
 
   [Test]
-  [Arguments(false)]
-  [Arguments(true)]
+  [Arguments(false, false)]
+  [Arguments(true, false)]
+  [Arguments(true, true)]
   [Timeout(600000)]
-  public async Task AGuardThatStaysShut_NeverHidesWorkItsAcquisitionWouldTakeAsync(bool map, CancellationToken cancellationToken) {
+  public async Task AGuardThatStaysShut_NeverHidesWorkItsAcquisitionWouldTakeAsync(bool map, bool sweepFresh,
+      CancellationToken cancellationToken) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync(cancellationToken);
     if (map) {
@@ -52,7 +54,18 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
       await _heartbeatAsync(conn, _me, "{}");
       await _heartbeatAsync(conn, _peer, "{}");
     }
-    var random = new Random(map ? 29581 : 29580);
+    if (sweepFresh) {
+      // The safety sweep's mark (1140), fresh: in map mode the guards and the acquisitions then leave another holder's
+      // lapsed lease to the sweep (C6), and the property must hold for the narrowed pair as for the full one.
+      await _execAsync(conn, """
+        INSERT INTO wh_settings (setting_key, setting_value, value_type, description)
+        VALUES ('lapsed_lease_sweep_at', NOW()::text, 'string', 'test'),
+               ('lapsed_lease_sweep_grace_seconds', '600', 'integer', 'test')
+        ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+        """);
+    }
+    var seed = 29580 + (map ? 1 : 0) + (sweepFresh ? 1 : 0);
+    var random = new Random(seed);
     var violations = new List<string>();
 
     for (var fixture = 0; fixture < FIXTURES; fixture++) {
@@ -169,7 +182,8 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
 
   /// <summary>
   /// The acquisition of one queue called directly with the arguments claim_work passes it (rank and count as it ranks in
-  /// the legacy mode, the idle band's admission as it decides it), rolled back; returns the rows it leased.
+  /// the legacy mode, the idle band's admission as it decides it, for the inbox and, since Q10, the perspective events),
+  /// rolled back; returns the rows it leased.
   /// </summary>
   private static async Task<long> _acquireDirectlyAsync(NpgsqlConnection conn, short queue, bool idleSettled) {
     var call = queue switch {
@@ -189,7 +203,9 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
         """,
       _ => """
         SELECT count(*) FROM claim_orphaned_perspective_events(@me, NOW() + INTERVAL '300 seconds', NOW(), 100, r.rank_out,
-          r.count_out, 100, TRUE, NULL::SMALLINT[])
+          r.count_out, 100, TRUE, NULL::SMALLINT[],
+          (SELECT a.oldest IS NOT NULL AND (@settled OR a.oldest >= INTERVAL '30 minutes')
+           FROM (SELECT _wh_claim_idle_oldest(@me, NOW()) AS oldest) a))
         """,
     };
     await _execAsync(conn, "BEGIN");

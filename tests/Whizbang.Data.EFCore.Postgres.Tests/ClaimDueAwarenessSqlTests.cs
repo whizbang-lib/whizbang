@@ -78,6 +78,30 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
       .Because("a timer takes its place once it comes due (897), and the guard opens for it");
   }
 
+  [Test]
+  [NotInParallel("claim-plan-cache")] // reads the server's table counters, which other cases' claims would add to
+  public async Task AnEmptyClaimOverFutureTimers_VisitsNoTimerAsync() {
+    // The owner adopted the due index (2026-12-08): without it the guard's candidate read walks every unowned timer to find
+    // none due (the walk only moved from the acquisition to the guard); with it the read starts at the first due entry and
+    // visits nothing. Measured in rows visited, which does not depend on the machine or on the size of the claim's plans.
+    await using var conn = await _openAsync();
+    var instance = Guid.CreateVersion7();
+    await _registerAsync(conn, instance);
+    await _futureTimersAsync(conn, TIMERS);
+    await _execAsync(conn, "VACUUM (ANALYZE) wh_outbox");
+    for (var i = 0; i < 6; i++) {
+      _ = await _claimAsync(conn, instance);
+    }
+    var before = await _outboxTuplesReadAsync(conn);
+
+    _ = await _claimAsync(conn, instance);
+
+    var visited = await _outboxTuplesReadAsync(conn) - before;
+    await Assert.That(visited).IsLessThanOrEqualTo(10L)
+      .Because($"a claim that can take nothing visited {visited} outbox rows over {TIMERS} timers not yet due; the unowned "
+        + "outbox rows' due index answers whether one is due from its first entry");
+  }
+
   // --- the idle band while it is withheld ---------------------------------------------------------------
 
   [Test]
@@ -165,9 +189,10 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task WithTheIdleBandWithheld_ThePerspectiveAcquisition_StillLeasesIdleEventsAsBeforeAsync() {
-    // Characterization of design item 1.8.4: the perspective acquisition has no admission filter, so its guard must open
-    // for a withheld idle event too, or it would hide one the acquisition takes.
+  public async Task WithTheIdleBandWithheld_ThePerspectiveAcquisition_LeasesNoIdleEvent_AndTheClaimEndsAtItsShortCircuitAsync() {
+    // The owner's ruling on design question 10 (2026-12-08): the perspective acquisition withholds the idle band as the
+    // inbox's does (170: a leased idle row can never be held unoffered; the perspective re-offer skips the idle bucket
+    // while it is withheld). Before, its window had no admission filter and leased the event, which then sat unoffered.
     await using var conn = await _openAsync();
     var instance = Guid.CreateVersion7();
     await _registerAsync(conn, instance);
@@ -175,8 +200,23 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
 
     var claim = await _claimAsync(conn, instance, commit: true);
 
+    await Assert.That(claim.Ran(PERSPECTIVE_ACQUISITION)).IsEqualTo(0)
+      .Because("an idle-band event while the band is withheld is no work the claim could take");
+    await Assert.That(claim.Ran(PAST_THE_SHORT_CIRCUIT)).IsEqualTo(0);
+    await Assert.That(await _perspectiveHeldByAsync(conn, instance)).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task WithTheIdleBandAdmitted_ThePerspectiveAcquisition_LeasesTheIdleEventAsync() {
+    await using var conn = await _openAsync();
+    var instance = Guid.CreateVersion7();
+    await _registerAsync(conn, instance);
+    await _idlePerspectiveEventAsync(conn);
+
+    var claim = await _claimAsync(conn, instance, commit: true, idleSettled: true);
+
     await Assert.That(claim.Ran(PERSPECTIVE_ACQUISITION)).IsEqualTo(1);
-    await Assert.That(await _perspectiveHeldByAsync(conn, instance)).IsEqualTo(1L);
+    await Assert.That(await _perspectiveHeldByAsync(conn, instance)).IsEqualTo(1L).Because("a settled service admits the band (167)");
   }
 
   // --- helpers -----------------------------------------------------------------------------------------
@@ -197,15 +237,16 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
       VALUES ('{instance}', 'DueSvc', 'host', 1, NOW(), NOW(), '{"{}"}'::jsonb)
       """);
 
-  private static string _claimSql(Guid instance, bool acquireInbox) => $"""
+  private static string _claimSql(Guid instance, bool acquireInbox, bool idleSettled) => $"""
     SELECT source, work_stream_id FROM claim_work(
       p_instance_id => '{instance}', p_service_name => 'DueSvc', p_host_name => 'host', p_process_id => 1,
       p_max_streams => 100, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => 100,
-      p_acquire_inbox => {(acquireInbox ? "TRUE" : "FALSE")})
+      p_acquire_inbox => {(acquireInbox ? "TRUE" : "FALSE")}, p_idle_settled => {(idleSettled ? "TRUE" : "FALSE")})
     """;
 
   /// <summary>One claim, with the text of every statement it ran (auto_explain, nested statements) and the streams it offered.</summary>
-  private static async Task<ClaimRun> _claimAsync(NpgsqlConnection conn, Guid instance, bool commit = false, bool acquireInbox = true) {
+  private static async Task<ClaimRun> _claimAsync(NpgsqlConnection conn, Guid instance, bool commit = false, bool acquireInbox = true,
+      bool idleSettled = false) {
     var notices = new List<string>();
     void Collect(object? _, NpgsqlNoticeEventArgs e) => notices.Add(e.Notice.MessageText);
     await _execAsync(conn, """
@@ -221,7 +262,7 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
     try {
       await _execAsync(conn, "BEGIN");
       await using (var cmd = conn.CreateCommand()) {
-        cmd.CommandText = _claimSql(instance, acquireInbox);
+        cmd.CommandText = _claimSql(instance, acquireInbox, idleSettled);
         cmd.CommandTimeout = 120;
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
@@ -241,6 +282,18 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
       statements.Add(document.RootElement.GetProperty("Query Text").GetString() ?? string.Empty);
     }
     return new ClaimRun(statements, offered);
+  }
+
+  /// <summary>Rows of wh_outbox read so far (sequential and index), with this session's counters flushed.</summary>
+  private async Task<long> _outboxTuplesReadAsync(NpgsqlConnection conn) {
+    await _execAsync(conn, "SELECT pg_stat_force_next_flush()");
+    await using var observer = await _openAsync();
+    await using var cmd = observer.CreateCommand();
+    cmd.CommandText = """
+      SELECT (SELECT coalesce(seq_tup_read, 0) FROM pg_stat_user_tables WHERE relname = 'wh_outbox')
+           + (SELECT coalesce(sum(idx_tup_read), 0) FROM pg_stat_user_indexes WHERE relname = 'wh_outbox')::bigint
+      """;
+    return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
   /// <summary>Framework saga timers written unowned by the batch strategy, scheduled a day to a week ahead (attempts 0).</summary>
