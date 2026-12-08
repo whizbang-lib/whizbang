@@ -99,7 +99,7 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
     }
 
     var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-    return LensRowReads.DataOf(row, id);
+    return LensRowReads.DataOf(row);
   }
 
   private IScopedLensAccess<TModel> _createScopedAccess(QueryScope scope, ScopeFilterOverride? overrideValues) {
@@ -186,7 +186,7 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
 
     public async Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) {
       var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-      return LensRowReads.DataOf(row, id);
+      return LensRowReads.DataOf(row);
     }
   }
 
@@ -214,7 +214,7 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
 
     public async Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) {
       var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-      return LensRowReads.DataOf(row, id);
+      return LensRowReads.DataOf(row);
     }
   }
 
