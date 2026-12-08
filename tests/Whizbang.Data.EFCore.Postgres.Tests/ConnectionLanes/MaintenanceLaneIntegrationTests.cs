@@ -37,10 +37,9 @@ public class MaintenanceLaneIntegrationTests : EFCoreTestBase {
 
   // The steps that still reach the database through a singleton built on the pooled data source, each with its reason.
   // The list only shrinks: an entry that no longer opens a pooled connection fails the guard.
-  private static readonly Dictionary<string, string> _pooledByDesignForNow = new(StringComparer.Ordinal) {
-    ["stream-disposition"] = "IStreamDispositionLedger is a singleton over the registered archive connection; a singleton needs an ambient lane connection (#2910 follow-up)",
-    ["received-stream-resequence"] = "a singleton step over IReceivedStreamResequencer, a singleton over the pooled data source; same follow-up",
-  };
+  // Empty: the singletons stream-disposition and received-stream-resequence reach the database through now find the
+  // lane ambient to the scope's flow (MaintenanceLaneConnection.Current). Add an entry only with the owner's decision.
+  private static readonly Dictionary<string, string> _pooledByDesignForNow = new(StringComparer.Ordinal);
 
   [Test]
   public async Task TheDriver_RegistersTheLane_FromTheMaintenanceRole_AndBindsItsContextAsync() {
