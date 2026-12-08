@@ -696,7 +696,9 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddSingleton(sp => DbContextMaintenanceLanes.Build(sp, ConfigureMaintenanceLaneSlot));
         selector.Services.TryAddSingleton<Whizbang.Core.Workers.IMaintenanceLane>(sp =>
           sp.GetRequiredService<DbContextMaintenanceLanes>().Registered);
-        if (!selector.Services.Any(d => d.ImplementationInstance is MaintenanceLaneContext registered && registered.DbContextType == dbContextType)) {
+        // The type is checked first: a keyed descriptor throws on ImplementationInstance, and this one is never keyed.
+        if (!selector.Services.Any(d => d.ServiceType == typeof(MaintenanceLaneContext)
+            && ((MaintenanceLaneContext)d.ImplementationInstance!).DbContextType == dbContextType)) {
           selector.Services.AddSingleton(new MaintenanceLaneContext(dbContextType, connectionStringName,
             selector.ConnectionStringName is null
               ? Whizbang.Core.Naming.WhizbangNamingConvention.LegacyConnectionStringName(TypeNameFormatter.SimpleName(selector.DbContextType))

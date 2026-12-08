@@ -370,10 +370,10 @@ public class MaintenanceLaneScopeTests {
     services.AddSingleton<IMaintenanceLaneBinder>(second);
     await using var provider = services.BuildServiceProvider();
 
-    await using (var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None)) {
-      await Assert.That(other.Acquired).Count().IsEqualTo(1);
-      await Assert.That(second.Bound.Single().Connection).IsSameReferenceAs(first.Bound.Single().Connection);
-    }
+    await using var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+
+    await Assert.That(other.Acquired).Count().IsEqualTo(1);
+    await Assert.That(second.Bound.Single().Connection).IsSameReferenceAs(first.Bound.Single().Connection);
   }
 
   [Test]

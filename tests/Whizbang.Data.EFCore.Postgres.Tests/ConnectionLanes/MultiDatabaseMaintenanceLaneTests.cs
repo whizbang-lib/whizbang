@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -18,9 +17,9 @@ using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Startup;
 using Whizbang.Core.Workers;
-using Whizbang.Testing.Containers;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 
@@ -69,14 +68,14 @@ public class MultiDatabaseMaintenanceLaneTests : EFCoreTestBase {
       .Because("every registered context is bound, not only the first");
     await using (var heavy = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Heavy, cancellationToken)) {
       await Assert.That(heavy.OnLane).IsTrue();
-      var first = await _whereAsync(heavy.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>(), cancellationToken);
-      var second = await _whereAsync(heavy.ServiceProvider.GetRequiredService<SecondDatabaseDbContext>(), cancellationToken);
+      var (firstDatabase, firstApplication) = await _whereAsync(heavy.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>(), cancellationToken);
+      var (secondDatabase, secondApplication) = await _whereAsync(heavy.ServiceProvider.GetRequiredService<SecondDatabaseDbContext>(), cancellationToken);
 
-      await Assert.That(first.Database).IsEqualTo(_databaseOf(ConnectionString));
-      await Assert.That(first.Application).StartsWith(ConnectionLaneNames.MaintenanceSlotPrefix(instanceId));
-      await Assert.That(second.Database).IsEqualTo(_secondName)
+      await Assert.That(firstDatabase).IsEqualTo(_databaseOf(ConnectionString));
+      await Assert.That(firstApplication).StartsWith(ConnectionLaneNames.MaintenanceSlotPrefix(instanceId));
+      await Assert.That(secondDatabase).IsEqualTo(_secondName)
         .Because("the second context's lane reaches its own database, never the first's");
-      await Assert.That(second.Application).StartsWith(ConnectionLaneNames.MaintenanceSlotPrefix(instanceId));
+      await Assert.That(secondApplication).StartsWith(ConnectionLaneNames.MaintenanceSlotPrefix(instanceId));
       _ = await heavy.ServiceProvider.GetRequiredService<IWorkCoordinator>().PerformMaintenanceAsync(cancellationToken);
     }
 
@@ -92,8 +91,8 @@ public class MultiDatabaseMaintenanceLaneTests : EFCoreTestBase {
 
     await using (var scope = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Light, cancellationToken)) {
       await Assert.That(scope.OnLane).IsFalse();
-      var second = await _whereAsync(scope.ServiceProvider.GetRequiredService<SecondDatabaseDbContext>(), cancellationToken);
-      await Assert.That(second.Application).IsEqualTo(POOLED_NAME);
+      var (_, secondApplication) = await _whereAsync(scope.ServiceProvider.GetRequiredService<SecondDatabaseDbContext>(), cancellationToken);
+      await Assert.That(secondApplication).IsEqualTo(POOLED_NAME);
     }
 
     await Assert.That(await _laneNamesAsync(ConnectionString, instanceId, cancellationToken)).IsEmpty();
@@ -156,9 +155,9 @@ public class MultiDatabaseMaintenanceLaneTests : EFCoreTestBase {
 
     await using (var scope = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Light, cancellationToken)) {
       await Assert.That(scope.OnLane).IsTrue();
-      var second = await _whereAsync(scope.ServiceProvider.GetRequiredService<SecondDatabaseDbContext>(), cancellationToken);
-      await Assert.That(second.Database).IsEqualTo(_secondName).Because("never bound to a lane on another database");
-      await Assert.That(second.Application).IsEqualTo(POOLED_NAME);
+      var (secondDatabase, secondApplication) = await _whereAsync(scope.ServiceProvider.GetRequiredService<SecondDatabaseDbContext>(), cancellationToken);
+      await Assert.That(secondDatabase).IsEqualTo(_secondName).Because("never bound to a lane on another database");
+      await Assert.That(secondApplication).IsEqualTo(POOLED_NAME);
     }
     await using (var again = await MaintenanceLaneScope.CreateAsync(factory, MaintenanceLaneSlot.Light, cancellationToken)) {
       await Assert.That(again.OnLane).IsTrue();

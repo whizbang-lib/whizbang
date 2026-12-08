@@ -351,8 +351,8 @@ public sealed class PartitionHandoverWorkerLoopTests {
     public void Record(PartitionHandoverPass pass) {
       lock (_gate) {
         _passes.Add(pass);
-        foreach (var wait in _waits.Where(w => w.Count <= _passes.Count)) {
-          wait.Reached.TrySetResult();
+        foreach (var (_, reached) in _waits.Where(w => w.Count <= _passes.Count)) {
+          reached.TrySetResult();
         }
       }
     }
