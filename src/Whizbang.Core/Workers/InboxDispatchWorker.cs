@@ -1427,6 +1427,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         // throughput collapse on a consumer's service (10 msg/min vs target 1000s/min) traced here.
         // If pool starvation comes back, fix it at the host via ThreadPool.SetMinThreads.
         DetachedWork.Track(Task.Run(async () => {
+          // Flows the dispatch's security context, but not its unit of work or its reads (#2944)
+          DispatchOutboxCollector.ClearForDetachedWork();
           var detachedCt = CancellationToken.None;
           try {
             // Fresh DI scope is required (detached body outlives the dispatch scope; needs
