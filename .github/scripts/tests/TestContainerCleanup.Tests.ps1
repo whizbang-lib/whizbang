@@ -29,6 +29,7 @@ BeforeAll {
 Describe 'Invoke-FullTestContainerCleanup' {
   BeforeEach {
     $script:DockerCalls = [System.Collections.Generic.List[object]]::new()
+    Mock Test-DockerAvailable -ModuleName TestContainerCleanup { $true }
   }
 
   Context 'with the shared containers, another run''s emulator pair and two reapers on the machine' {
@@ -59,6 +60,15 @@ Describe 'Invoke-FullTestContainerCleanup' {
         'ps -a --filter name=whizbang-test- --format {{.ID}}',
         'ps -a --filter ancestor=testcontainers/ryuk --format {{.ID}}'
       )
+    }
+  }
+
+  Context 'where there is no docker at all' {
+    It 'calls no docker command' {
+      Mock Test-DockerAvailable -ModuleName TestContainerCleanup { $false }
+      Mock docker -ModuleName TestContainerCleanup { $script:DockerCalls.Add(@($args)) }
+      Invoke-FullTestContainerCleanup
+      $script:DockerCalls | Should -BeNullOrEmpty
     }
   }
 
