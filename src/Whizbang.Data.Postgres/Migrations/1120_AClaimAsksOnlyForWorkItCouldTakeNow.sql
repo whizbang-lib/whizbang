@@ -51,6 +51,11 @@
 --              generated fixtures in both ownership modes). A guard may still open for a row it cannot take (another
 --              instance's partition, a partition handing over): ownership is decided by the acquisition, as before.
 --
+--              The claim also says how many inbox rows its acquisition leased: NOTICE whizbang.inbox_acquired=N, raised only
+--              when N is above zero, as whizbang.outbox_acquisition_full is (171). The claim loop's "took unowned work" line
+--              read whether the claim returned inbox streams, which counts streams merely re-offered; the count is the
+--              acquisition's own rows, which the claim already aggregates for its ledger pass.
+--
 --              Cost: no write added. Over 1,240 timers not yet due the claim now ends at its short-circuit. Rolling
 --              deploys: the signature of claim_work is unchanged; every caller gets the precise guards.
 --
@@ -374,6 +379,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_work');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionMapClaimSqlTests.cs:ClaimWork_HeldInboxLeases_AreRenewedOnlyOnPartitionsTheMapGivesItAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimPlanCacheTests.cs:ASteadyPoll_PlansItsProbesOnce_AndReadsNoBacklogAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDueAwarenessSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimInboxAcquiredNoticeSqlTests.cs</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimGuardSoundnessPropertyTests.cs:AGuardThatStaysShut_NeverHidesWorkItsAcquisitionWouldTakeAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_work(
   p_instance_id UUID,
@@ -524,6 +530,8 @@ BEGIN
     -- 171: the outbox acquisition's row bound and what it actually leased, for the full notice.
     v_outbox_bound INTEGER := COALESCE(p_max_outbox_rows, p_max_streams);
     v_outbox_acquired INTEGER := 0;
+    -- 1120 (#2958): the inbox rows the inbox acquisition leased on this call, for the acquired notice below.
+    v_inbox_acquired INTEGER := 0;
     -- 158: the lane walks that re-offer held inbox and perspective streams.
     v_bucket INTEGER;
     v_is_event BOOLEAN;
@@ -726,9 +734,11 @@ BEGIN
       -- acquisition as a row cap turned fat streams into one row per cycle (#714). The caller passes
       -- the rows it can afford; a caller that does not is bounded by the stream count as before.
       -- 202: the ledger is deferred (the last argument) and collected for the one pass below.
-      SELECT v_ledger_streams || COALESCE(array_agg(a.stream_id), '{}'),
+      -- 1120 (#2958): counted, as the outbox acquisition is (171), for the acquired notice below.
+      SELECT count(*)::INTEGER,
+             v_ledger_streams || COALESCE(array_agg(a.stream_id), '{}'),
              v_ledger_partitions || COALESCE(array_agg(a.partition_number), '{}')
-      INTO v_ledger_streams, v_ledger_partitions
+      INTO v_inbox_acquired, v_ledger_streams, v_ledger_partitions
       FROM __SCHEMA__.claim_orphaned_inbox(
         p_instance_id, v_rank, v_count, v_lease_expiry, v_now, p_partition_count, v_stale_cutoff,
         COALESCE(p_max_rows, p_max_streams), p_allow_steal,
@@ -1338,6 +1348,14 @@ BEGIN
     IF v_outbox_bound > 0 AND v_outbox_acquired >= v_outbox_bound THEN
       RAISE NOTICE 'whizbang.outbox_acquisition_full=true';
     END IF;
+
+    -- 1120 (#2958): how many inbox rows this claim ACQUIRED, raised only when it acquired any. The claim loop's "took
+    -- unowned work" line read whether the claim returned inbox streams, which counts streams it merely re-offered; this
+    -- count is the acquisition's own, from rows the claim already aggregates, so it costs no read or write. A notice, as
+    -- the two above, so it reaches the caller in the claim's own response.
+    IF v_inbox_acquired > 0 THEN
+      RAISE NOTICE 'whizbang.inbox_acquired=%', v_inbox_acquired;
+    END IF;
   END;
 
   RETURN;
@@ -1350,6 +1368,7 @@ END;
 $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan;
 
 COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, INTEGER, BOOLEAN, INTEGER, BOOLEAN, INTERVAL, INTEGER, INTERVAL, INTEGER, INTEGER, BIGINT, BIGINT, BOOLEAN, TEXT, BOOLEAN, SMALLINT) IS
+  '1120 (#2958): NOTICE whizbang.inbox_acquired=N when the inbox acquisition leased N > 0 rows. '
   '1120 (#2958): the short-circuit and the three acquisition guards open only for work the claim could take now '
   '(_wh_claim_holds_work, then one row of _wh_claimable_candidates): a row the caller holds, or a row an acquisition '
   'could lease ownership aside, due, outside the idle band unless admitted, unowned or under a lease that ran out. '
