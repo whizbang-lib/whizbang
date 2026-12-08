@@ -898,6 +898,38 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
       .Because("an asker with no catalog cannot render its types, and an older origin ignores the field anyway");
   }
 
+  /// <summary>
+  /// #2962: the ask carries the version-free type the asker stores each asked event under, grouped by type, with or without a
+  /// catalog: an origin that does not hold an asked id places a composite child the asker derived another id for by its
+  /// composite prefix, ordinal and that type. A stored name with a version is sent without it.
+  /// </summary>
+  [Test]
+  public async Task Step_SendsTheVersionFreeStoredTypeOfEachAskedEvent_GroupedByTypeAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+#pragma warning disable RS0030 // a stored name with its version, as an older writer stored it
+    var versioned = typeof(string).AssemblyQualifiedName!;
+#pragma warning restore RS0030
+    var first = await _seedAsync(conn, origin, null, minutesAgo: 30, type: "System.String, System.Private.CoreLib");
+    var second = await _seedAsync(conn, origin, null, minutesAgo: 29, type: versioned);
+    var third = await _seedAsync(conn, origin, null, minutesAgo: 28);
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "origin-svc", _t0, "origin.requests");
+    await using var bare = _services(new StreamIntegrityOptions(), transport, tracker, metrics: null);
+
+    _ = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(bare, CancellationToken.None);
+
+    var asked = _request(transport.Published.Single()).AskedTypes;
+    await Assert.That(asked).IsNotNull().Because("every ask carries the types, catalog or not");
+    await Assert.That(asked!.Count).IsEqualTo(2);
+    await Assert.That(asked.Single(g => g.EventType == "System.String, System.Private.CoreLib").EventIds).IsEquivalentTo([first, second])
+      .Because("the versioned stored name is sent version-free, under the same type");
+    await Assert.That(asked.Single(g => g.EventType == TYPE).EventIds).IsEquivalentTo([third]);
+    await Assert.That(await new OriginPositionStore(_connection()).TypeRenderingsAsync([first, second], new StringCatalog(), CancellationToken.None))
+      .IsEquivalentTo([versioned]).Because("the renderings come from the same read: each distinct stored name the catalog knows, rendered");
+  }
+
   private static RequestOriginPositions _request((Whizbang.Core.Observability.IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType) published) =>
     (RequestOriginPositions)JsonSerializer.Deserialize(
       ((Whizbang.Core.Observability.MessageEnvelope<JsonElement>)published.Envelope).Payload.GetRawText(),

@@ -40,7 +40,22 @@ public sealed record RequestOriginPositions : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
   public IReadOnlyList<string>? TypeRenderings { get; init; }
+
+  /// <summary>
+  /// #2962: the version-free type the asker stores each asked event under, grouped by type. An origin that does not hold an
+  /// asked id places it at the one event it wrote under the same composite prefix and ordinal with that type: a composite
+  /// child the asker derived another id for before #2266. Null from an asker that predates the field; an origin that
+  /// predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  public IReadOnlyList<AskedEventsOfType>? AskedTypes { get; init; }
 }
+
+/// <summary>#2962: asked events the asker stores under one version-free type (<see cref="RequestOriginPositions.AskedTypes"/>).</summary>
+/// <param name="EventType">The stored type name, version-free (<c>Namespace.Type, Assembly</c>).</param>
+/// <param name="EventIds">The asked events of that type.</param>
+/// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+public sealed record AskedEventsOfType(string EventType, IReadOnlyList<Guid> EventIds);
 
 /// <summary>One event's position at its origin (#2544).</summary>
 /// <param name="EventId">The event.</param>

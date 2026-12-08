@@ -94,6 +94,13 @@ public sealed class OriginPositionStore {
   /// </summary>
   public const int MAX_CANDIDATES_PER_COMPOSITE = 20_000;
 
+  /// <summary>
+  /// #2962: the most events read under one asked id's composite prefix and ordinal, from the store and from the archive table
+  /// each, when placing a child by its type. A read that reaches it leaves the id unknown, since a second event of the type
+  /// may lie past it.
+  /// </summary>
+  public const int MAX_COPIES_PER_ASKED_ID = 16;
+
   private readonly PostgresArchiveConnection _database;
   private readonly string _prefix;
 
@@ -332,6 +339,14 @@ public sealed class OriginPositionStore {
   /// <returns>One lookup per distinct id looked up.</returns>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_ALegacyChildIdIsStillPlaced_AndOnlyAnEventFoundNowhereWaitsAsync</tests>
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
+      IReadOnlyList<string>? askerRenderings, IReadOnlyList<AskedEventsOfType>? askedTypes, PostgresObjectArchiveStore? archive,
+      CancellationToken cancellationToken) {
+    _ = askedTypes;
+    return PositionsOfAsync(eventIds, catalog, askerRenderings, archive, cancellationToken);
+  }
+
+  /// <summary>RED stub.</summary>
   public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
       IReadOnlyList<string>? askerRenderings, PostgresObjectArchiveStore? archive, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);

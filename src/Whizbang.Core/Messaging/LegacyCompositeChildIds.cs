@@ -18,6 +18,16 @@ internal sealed record LegacyChildCandidate(Guid EventId, Guid? CausationId, str
   string? TenantScope, Guid StreamId);
 
 /// <summary>
+/// One event an origin wrote under an asked id's composite prefix and ordinal (#2962), as
+/// <c>wh_legacy_child_copies</c> returns it.
+/// </summary>
+/// <param name="AskedId">The asked id whose prefix and ordinal the event shares.</param>
+/// <param name="Candidate">The event.</param>
+/// <param name="Truncated">True when the read under the asked id stopped at its bound, so more events may share it.</param>
+/// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+internal sealed record LegacyChildCopy(Guid AskedId, LegacyChildCandidate Candidate, bool Truncated);
+
+/// <summary>
 /// Places a composite child a receiver holds under the id it derived before #2266 (#2868). Before #2266 a child id hashed
 /// the child's type name exactly as the deriving path rendered it (<see cref="CompositeChildIdentity.LegacyForChild"/>); a
 /// receiver's typed expansion hashed its assembly-qualified name, version included, while the origin stored the child under
@@ -97,6 +107,19 @@ internal static class LegacyCompositeChildIds {
       }
     }
     return matches;
+  }
+
+  /// <summary>RED stub (#2962).</summary>
+  internal static Dictionary<Guid, LegacyChildCandidate> MatchByOrdinalAndType(
+      IEnumerable<LegacyChildCopy> copies, IReadOnlyDictionary<Guid, string> askedTypes) {
+    _ = (copies, askedTypes);
+    return [];
+  }
+
+  /// <summary>RED stub (#2962).</summary>
+  internal static Dictionary<Guid, string> AskedTypesById(IReadOnlyList<AskedEventsOfType>? groups) {
+    _ = groups;
+    return [];
   }
 
   // Every candidate's recomputed pre-#2266 id, per composite; null where two candidates recompute one id.

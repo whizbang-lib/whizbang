@@ -22,6 +22,9 @@ public class LegacyCompositeChildIdsTests {
   private const string STORED = "System.String, System.Private.CoreLib";
   private static readonly Guid _composite = Guid.Parse("01939a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b");
 
+  // The inbound command whose handling emitted the composite: what a real origin copy's first hop names as its cause.
+  private static readonly Guid _command = Guid.Parse("01939a1a-0000-7000-9000-00000000c0de");
+
   // ── the pre-#2266 derivation ──────────────────────────────────────────
 
   [Test]
@@ -146,6 +149,142 @@ public class LegacyCompositeChildIdsTests {
     await Assert.That(() => LegacyCompositeChildIds.Match([], [], null!)).Throws<ArgumentNullException>();
   }
 
+  // ── #2962: the shape real origins hold ────────────────────────────────
+
+  /// <summary>
+  /// #2962, characterizing the hash path this change keeps: on the shape real origins hold, the origin's copy of a child
+  /// records the inbound command that made its receptor emit the composite as its first hop's cause, never the composite,
+  /// and the receiver hashed a contract version no current build renders. The hash path matches nothing on it.
+  /// </summary>
+  [Test]
+  public async Task Match_TheRealShape_TheHashPathPlacesNothingAsync() {
+    var copy = _candidate(_origin(0), STORED, 31) with { CausationId = _command };
+    var older = _olderBuild(0);
+
+    var matches = LegacyCompositeChildIds.Match([older], [copy], _names);
+
+    await Assert.That(matches).IsEmpty()
+      .Because("the copy's cause is the command, not the composite, and no rendering the origin or asker holds now is 1.65");
+  }
+
+  /// <summary>
+  /// #2962: the origin places the asked id at the one event it wrote under the same composite prefix and ordinal whose
+  /// version-free type is the one the asker stores the event under. No hash, so neither the copy's first hop nor the
+  /// contract version the receiver hashed matters.
+  /// </summary>
+  [Test]
+  public async Task MatchByOrdinalAndType_TheRealShape_NamesTheOneCopyAtThePrefixOrdinalAndTypeAsync() {
+    var copy = _candidate(_origin(0), STORED, 31) with { CausationId = _command };
+    var sibling = _candidate(_origin(1), STORED, 32) with { CausationId = _command };
+    var asked = _olderBuild(0);
+
+    var matches = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(asked, copy), _copy(asked, sibling)],
+      new Dictionary<Guid, string> { [asked] = STORED });
+
+    await Assert.That(matches.Count).IsEqualTo(1);
+    await Assert.That(matches[asked]).IsEqualTo(copy)
+      .Because("the copy shares the asked id's composite prefix, ordinal and version-free type; its sibling sits at another ordinal");
+  }
+
+  /// <summary>
+  /// #2962: under one composite prefix and ordinal the origin can hold more than the child (an event derived from one of
+  /// the composite's children keeps its first 80 bits; a second derivation of the same child; ordinals past the 12-bit
+  /// field). Two of the asked type name neither: an ambiguous answer is no answer.
+  /// </summary>
+  [Test]
+  public async Task MatchByOrdinalAndType_TwoCopiesOfTheAskedType_NameNeitherAsync() {
+    var one = _candidate(_origin(2), STORED, 21);
+    var other = _candidate(DerivedIdentity.FromCanonical(_composite, 2, "an event emitted while handling a child"), STORED, 22);
+    var asked = _olderBuild(2);
+
+    var matches = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(asked, one), _copy(asked, other)],
+      new Dictionary<Guid, string> { [asked] = STORED });
+
+    await Assert.That(matches).IsEmpty().Because("two events of the asked type share the prefix and ordinal");
+  }
+
+  [Test]
+  public async Task MatchByOrdinalAndType_ACopyOfAnotherType_NamesNothing_AndTheAskedTypeDisambiguatesAsync() {
+    var otherType = _candidate(_origin(3), "System.Int32, System.Private.CoreLib", 21);
+    var asked = _olderBuild(3);
+    var copy = _candidate(DerivedIdentity.FromCanonical(_composite, 3, "the child"), STORED, 22);
+
+    var alone = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(asked, otherType)], new Dictionary<Guid, string> { [asked] = STORED });
+    var beside = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(asked, otherType), _copy(asked, copy)],
+      new Dictionary<Guid, string> { [asked] = STORED });
+
+    await Assert.That(alone).IsEmpty().Because("an event of another type at the ordinal is not the asked child");
+    await Assert.That(beside[asked]).IsEqualTo(copy).Because("the type picks the child out among the events at the ordinal");
+  }
+
+  [Test]
+  public async Task MatchByOrdinalAndType_AVersionedRenderingOnEitherSide_ComparesVersionFreeAsync() {
+    var versioned = LegacyCompositeChildIds.LegacyTypeName(typeof(string));
+    var storedVersioned = _candidate(_origin(4), versioned, 41);
+    var askedA = _olderBuild(4);
+    var askedB = _olderBuild(5);
+    var plain = _candidate(_origin(5), STORED, 42);
+
+    var matches = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(askedA, storedVersioned), _copy(askedB, plain)],
+      new Dictionary<Guid, string> { [askedA] = STORED, [askedB] = versioned });
+
+    await Assert.That(matches[askedA]).IsEqualTo(storedVersioned);
+    await Assert.That(matches[askedB]).IsEqualTo(plain);
+  }
+
+  [Test]
+  public async Task MatchByOrdinalAndType_ATruncatedRead_AnUnaskedType_OrAnotherPrefixOrOrdinal_NamesNothingAsync() {
+    var asked = _olderBuild(6);
+    var copy = _candidate(_origin(6), STORED, 61);
+    var noType = _olderBuild(7);
+    var otherOrdinal = _olderBuild(8);
+    var otherPrefix = _olderBuild(9);
+    var foreign = _candidate(DerivedIdentity.FromCanonical(Guid.Parse("01939a1b-2c3d-7e4f-8a5c-6c7d8e9f0a1b"), 9, "x"), STORED, 91);
+    var types = new Dictionary<Guid, string> { [asked] = STORED, [otherOrdinal] = STORED, [otherPrefix] = STORED };
+
+    var truncated = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(asked, copy) with { Truncated = true }], types);
+    var untyped = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(noType, _candidate(_origin(7), STORED, 71))], types);
+    var mismatched = LegacyCompositeChildIds.MatchByOrdinalAndType(
+      [_copy(otherOrdinal, _candidate(_origin(1), STORED, 81)), _copy(otherPrefix, foreign)], types);
+
+    await Assert.That(truncated).IsEmpty().Because("a read that stopped at its bound cannot rule out a second event of the type");
+    await Assert.That(untyped).IsEmpty().Because("an asker that sent no type for the id gives nothing to compare");
+    await Assert.That(mismatched).IsEmpty().Because("only an event under the asked id's own prefix and ordinal can be its child");
+  }
+
+  [Test]
+  public async Task MatchByOrdinalAndType_OneEventReadTwice_IsOneCopyAsync() {
+    var asked = _olderBuild(10);
+    var copy = _candidate(_origin(10), STORED, 101);
+    var archived = copy with { State = "archived" };
+
+    var matches = LegacyCompositeChildIds.MatchByOrdinalAndType([_copy(asked, copy), _copy(asked, archived)],
+      new Dictionary<Guid, string> { [asked] = STORED });
+
+    await Assert.That(matches[asked]).IsEqualTo(copy).Because("the store and the archive table naming one event is still one event");
+  }
+
+  [Test]
+  public async Task AskedTypesById_MapsEachAskedIdToItsGroupsType_FirstGroupWinningAsync() {
+    var a = _olderBuild(11);
+    var b = _olderBuild(12);
+
+    var byId = LegacyCompositeChildIds.AskedTypesById(
+      [new(STORED, [a, b]), new("System.Int32, System.Private.CoreLib", [b]), new("App.Contracts.Empty, App.Contracts", null!)]);
+    var none = LegacyCompositeChildIds.AskedTypesById(null);
+
+    await Assert.That(byId[a]).IsEqualTo(STORED);
+    await Assert.That(byId[b]).IsEqualTo(STORED).Because("an id named under two types keeps the first, as the asker never sends");
+    await Assert.That(byId.Count).IsEqualTo(2).Because("a group read without ids names none");
+    await Assert.That(none).IsEmpty().Because("an asker that predates the field sends none");
+  }
+
+  [Test]
+  public async Task MatchByOrdinalAndType_NullArguments_ThrowAsync() {
+    await Assert.That(() => LegacyCompositeChildIds.MatchByOrdinalAndType(null!, new Dictionary<Guid, string>())).Throws<ArgumentNullException>();
+    await Assert.That(() => LegacyCompositeChildIds.MatchByOrdinalAndType([], null!)).Throws<ArgumentNullException>();
+  }
+
   // ── fixture ───────────────────────────────────────────────────────────
 
   private static IReadOnlyList<string> _names(string stored) =>
@@ -157,6 +296,12 @@ public class LegacyCompositeChildIdsTests {
 
   // The id a receiver's typed expansion derived for the child at the ordinal before #2266.
   private static Guid _legacy(int ordinal) => _byHand(_composite, ordinal, LegacyCompositeChildIds.LegacyTypeName(typeof(string)));
+
+  // The id a receiver derived before #2266 on an older build of the contract assembly than either side renders now.
+  private static Guid _olderBuild(int ordinal) =>
+    _byHand(_composite, ordinal, "System.String, System.Private.CoreLib, Version=1.65.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e");
+
+  private static LegacyChildCopy _copy(Guid asked, LegacyChildCandidate candidate) => new(asked, candidate, Truncated: false);
 
   // An id the origin gave its own copy: the composite's prefix and the ordinal, with hash bits of another derivation.
   private static Guid _origin(int ordinal) => DerivedIdentity.FromCanonical(_composite, ordinal, $"emission {ordinal}");
