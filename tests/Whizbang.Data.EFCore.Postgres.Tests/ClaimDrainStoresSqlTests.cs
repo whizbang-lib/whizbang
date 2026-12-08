@@ -171,7 +171,10 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
     try {
       await _execAsync(conn, "BEGIN");
       await using (var cmd = conn.CreateCommand()) {
-        var drain = drainStores is null ? "" : $", p_drain_stores => {(drainStores.Value ? "TRUE" : "FALSE")}";
+        var drain = string.Empty;
+        if (drainStores is not null) {
+          drain = drainStores.Value ? ", p_drain_stores => TRUE" : ", p_drain_stores => FALSE";
+        }
         cmd.CommandText = $"""
           SELECT source, work_stream_id FROM claim_work(
             p_instance_id => '{instance}', p_service_name => 'DrainSvc', p_host_name => 'host', p_process_id => 1,
