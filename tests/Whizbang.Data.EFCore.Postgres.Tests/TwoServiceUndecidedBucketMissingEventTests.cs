@@ -55,4 +55,31 @@ public class TwoServiceUndecidedBucketMissingEventTests : EFCoreTestBase {
       .Because("the event is genuinely missing (origin 33, consumer 32); a bucket the window cannot decide must still get it "
         + $"asked for (seal {await h.SealAsync()}, repair requests {h.Tally().RepairRequests}, ledger: {ledger})");
   }
+
+  /// <summary>
+  /// The same shape with the consumer's origin-position fill running every cycle, as it does in a real service: the fill
+  /// asks the origin for the positions of the events held without one, which places them, and the window can then
+  /// decide. Records whether the fill alone gets the missing event asked for.
+  /// </summary>
+  [Test]
+  public async Task AnEventMissingFromAnUndecidedBucket_IsAskedForOnceThePositionFillPlacesTheOthersAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE], repairDrainEnabled: true,
+      configure: o => o.MaxAuditWindowSequences = 10);
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await h.EmitAsync([.. Enumerable.Range(0, EVENTS).Select(_ => new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD))]);
+    await h.DeliverAsync([.. ids.Where((_, i) => i != LOST)], withSequence: false);
+    await h.CheckpointAsync();
+
+    for (var cycle = 0; cycle < 8; cycle++) {
+      _ = await h.RunConsumerPositionFillAsync();
+      await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+      await h.RunConsumerDrainAsync();
+    }
+
+    var unpositioned = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s AND origin_commit_sequence IS NULL", ("s", stream));
+    await Assert.That(await h.ConsumerHoldsAsync(ids[LOST])).IsTrue()
+      .Because($"the fill placed the held events ({unpositioned} still without a position), so the window can decide and the "
+        + $"loss is repaired (seal {await h.SealAsync()}, repair requests {h.Tally().RepairRequests})");
+  }
 }
