@@ -49,7 +49,8 @@ public sealed class PerspectiveSubjectIdsStartupStep : IStartupStep {
     public string Prefix { get; } = Schema is null ? string.Empty : SqlText.Identifier(Schema) + ".";
   }
 
-  private Target _here => _resolved ??= _target();
+  /// <summary>Where the step works, resolved once, when it first runs.</summary>
+  internal Target Here => _resolved ??= _target();
 
   /// <summary>The step's name.</summary>
   public const string STEP_NAME = "PerspectiveSubjectIds";
@@ -88,20 +89,20 @@ public sealed class PerspectiveSubjectIdsStartupStep : IStartupStep {
 
   // A table that is already current is only read from the catalog, so a normal start takes no lock.
   private async Task _ensureAsync(string table, IReadOnlyList<string> arguments, CancellationToken cancellationToken) {
-    await using var connection = await _here.OpenForSchema(cancellationToken).ConfigureAwait(false);
-    if (await PerspectiveSubjectIds.IsCurrentAsync(connection, _here.Prefix, table, table, arguments, cancellationToken).ConfigureAwait(false)) {
+    await using var connection = await Here.OpenForSchema(cancellationToken).ConfigureAwait(false);
+    if (await PerspectiveSubjectIds.IsCurrentAsync(connection, Here.Prefix, table, table, arguments, cancellationToken).ConfigureAwait(false)) {
       return;
     }
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await PerspectiveSubjectIds.ApplyAsync(connection, transaction, _here.Prefix, table, table, arguments, cancellationToken).ConfigureAwait(false);
+    await PerspectiveSubjectIds.ApplyAsync(connection, transaction, Here.Prefix, table, table, arguments, cancellationToken).ConfigureAwait(false);
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
   }
 
   // Rows written before the trigger, in id order and batches: rewriting a row's document fires the trigger, the one place
   // that knows where each subject id is stored. A row that names no subject stays NULL and is passed by.
   private async Task _backfillAsync(string table, CancellationToken cancellationToken) {
-    var qualified = _here.Prefix + PgIdentifier.RequireBare(table, nameof(table));
-    await using var connection = await _here.Open(cancellationToken).ConfigureAwait(false);
+    var qualified = Here.Prefix + PgIdentifier.RequireBare(table, nameof(table));
+    await using var connection = await Here.Open(cancellationToken).ConfigureAwait(false);
     var after = Guid.Empty;
     while (true) {
       await using var command = new NpgsqlCommand($"""

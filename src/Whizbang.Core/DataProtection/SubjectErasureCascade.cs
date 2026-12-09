@@ -57,7 +57,7 @@ public sealed partial class SubjectErasureCascade(
     var registry = services.GetService<IPerspectiveRunnerRegistry>();
     foreach (var target in Targets(registry)) {
       // A protected model whose rows record its subjects is found by them too, whatever stream a row is keyed by.
-      var bySubject = ProtectedTypes.IsDocument(target.Model) && ProtectedTypes.SubjectJsonNamesOf(target.Model).Count > 0 ? subjects : null;
+      var bySubject = ProtectedTypes.IsDocument(target.Model) && ProtectedTypes.SubjectSourcesOf(target.Model).Count > 0 ? subjects : null;
       if (streams.Count > 0 || bySubject is not null) {
         var found = await _rows.RowsAmongAsync(target.Table, streams, bySubject, cancellationToken).ConfigureAwait(false);
         if (found.Count > 0) {

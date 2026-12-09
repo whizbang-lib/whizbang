@@ -58,6 +58,40 @@ public class PostgresSubjectErasureStoreTests {
     await Assert.That(async () => await store.RowsAmongAsync("not a table", [], null, cancellationToken)).Throws<ArgumentException>();
   }
 
+  [Test]
+  [Timeout(180_000)]
+  public async Task RedactRows_APlaintextValue_IsRemovedOnlyWhenTheModelNamesItsSubjectAsync(CancellationToken cancellationToken) {
+    await using var databases = await ProtectedDrainDatabases.CreateAsync();
+    var store = new PostgresSubjectErasureStore(_opener(databases.ConnectionString), "public");
+    var subject = Guid.CreateVersion7();
+    var row = Guid.CreateVersion7();
+    await using (var connection = await _opener(databases.ConnectionString)(cancellationToken)) {
+      await using (var table = new NpgsqlCommand(
+          "CREATE TABLE wh_per_unnamed_subject (id uuid PRIMARY KEY, data jsonb NOT NULL, version integer NOT NULL)", connection)) {
+        await table.ExecuteNonQueryAsync(cancellationToken);
+      }
+      await using var seed = new NpgsqlCommand(
+        "INSERT INTO wh_per_unnamed_subject VALUES ($1, jsonb_build_object('ownerId', $2::text, 'email', 'alice@example.test'), 1)",
+        connection);
+      seed.Parameters.Add(new NpgsqlParameter { Value = row });
+      seed.Parameters.Add(new NpgsqlParameter { Value = subject.ToString("D") });
+      await seed.ExecuteNonQueryAsync(cancellationToken);
+    }
+    ProtectedMemberRedaction redaction(string? subjectJsonName) =>
+      new("email", subjectJsonName, DataClass.PersonalData, "Contact", [subject]);
+
+    var unnamed = await store.RedactRowsAsync("wh_per_unnamed_subject", [row], [redaction(null)], cancellationToken);
+    var afterUnnamed = await databases.TextOfAsync("wh_per_unnamed_subject", cancellationToken);
+    var named = await store.RedactRowsAsync("wh_per_unnamed_subject", [row], [redaction("ownerId")], cancellationToken);
+    var afterNamed = await databases.TextOfAsync("wh_per_unnamed_subject", cancellationToken);
+
+    await Assert.That(unnamed).IsEqualTo(0)
+      .Because("a plaintext value whose model names no subject id member cannot be tied to the erased subject");
+    await Assert.That(afterUnnamed).Contains("alice@example.test");
+    await Assert.That(named).IsEqualTo(1);
+    await Assert.That(afterNamed).DoesNotContain("alice@example.test").And.Contains("\"version\":2");
+  }
+
   private static Func<CancellationToken, ValueTask<NpgsqlConnection>> _opener(string connectionString) => async ct => {
     var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(ct);

@@ -282,11 +282,6 @@ public static class ProtectedTypes {
   internal static Guid? SubjectAt(Guid?[] subjects, int index) =>
     index >= 0 && index < subjects.Length ? subjects[index] : null;
 
-  /// <summary>The exception for a protected member whose subject is unset.</summary>
-  /// <summary>The names the subject id members of <paramref name="type"/> are stored under, in order; empty when it has none.</summary>
-  internal static IReadOnlyList<string> SubjectJsonNamesOf(Type type) =>
-    _byType.TryGetValue(type, out var registration) ? registration.SubjectJsonNames : [];
-
   /// <summary>
   /// Where each subject id of a perspective model is stored, in order (#2980): its column, when it is a physical field kept
   /// out of the document, otherwise its name in the document.
@@ -305,6 +300,7 @@ public static class ProtectedTypes {
     return sources;
   }
 
+  /// <summary>The exception for a protected member whose subject is unset.</summary>
   internal static ProtectedDataException SubjectMissing(Type type, string member) =>
     new($"{TypeNameFormatter.DisplayName(type)}.{member} is protected, but its subject id is not set: a protected value is "
       + "sealed under its subject's key, so the subject id must be set before the message is sent or stored.");
