@@ -209,6 +209,50 @@ public class RedeliveryArchiveReadThroughTests {
       .Because("the stream runs across the pages, so no page carries it whole");
   }
 
+  [Test]
+  public async Task Ordinary_AnArchiveHoldingNothingOfTheSelection_AnswersFromTheLiveStoreAsBeforeAsync() {
+    var live = _evt(_s1, version: 1, seq: 1);
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator { Events = [live] }, serializer, new FakeArchive());
+
+    await _receptor(sp).HandleAsync(_request(streams: [_s1]));
+
+    await Assert.That(serializer.Composites.Single().InnerEventIds).IsEquivalentTo([live.EventId]);
+    await Assert.That(serializer.Composites.Single().AnsweredPartialStreamIds).IsNull()
+      .Because("nothing of the stream is archived, so the live bundle carries it whole, as before");
+  }
+
+  [Test]
+  public async Task Ordinary_APageWhoseObjectsAreAllPastTheBudget_PublishesNothingForItAsync() {
+    var archive = new FakeArchive();
+    Guid[] first = [archive.Hold(_s1, 1, 1, firstVersion: 1), archive.Hold(_s1, 2, 2, firstVersion: 1)];
+    _ = archive.Hold(_s2, 1, 3, firstVersion: 1);
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator(), serializer, archive,
+      new RedeliveryPumpOptions { SelectPageSize = 2, MaxArchiveObjectsPerAnswer = 1 });
+
+    await _receptor(sp).HandleAsync(_request(types: [TYPE]));
+
+    await Assert.That(serializer.Composites.SelectMany(c => c.InnerEventIds)).IsEquivalentTo(first)
+      .Because("the second page's only object is past the budget: nothing of it is read or published");
+    await Assert.That(archive.ReadCalls.Count).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task Ordinary_TheBoundSpentOnTheNamedEvents_LeavesTheWindowFallbackNothingToReadAsync() {
+    var archive = new FakeArchive();
+    var named = archive.Hold(_s1, 1, 1, firstVersion: 1);
+    _ = archive.Hold(_s2, 1, 2, firstVersion: 1);
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator(), serializer, archive, new RedeliveryPumpOptions { MaxEventsPerRequest = 1 });
+
+    await _receptor(sp).HandleAsync(_request(streams: [_s1, _s2]) with { EventIds = [named, TrackedGuid.New().Value] });
+
+    await Assert.That(serializer.Composites.SelectMany(c => c.InnerEventIds)).IsEquivalentTo([named]);
+    await Assert.That(archive.Selections).Count().IsEqualTo(1)
+      .Because("the named event took the whole bound, so the stream answered over the window reads nothing more");
+  }
+
   // ── the window ────────────────────────────────────────────────────────────────────────
 
   [Test]

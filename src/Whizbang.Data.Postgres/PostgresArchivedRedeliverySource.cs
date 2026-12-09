@@ -55,7 +55,7 @@ public sealed partial class PostgresArchivedRedeliverySource(
   private const int AT_MOST_ONCE = (int)EventFlags.AtMostOnce;
 
   private readonly PostgresArchiveConnection _database = database ?? throw new ArgumentNullException(nameof(database));
-  private readonly string _prefix = database?.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
+  private readonly string _prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
   private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
 
   /// <inheritdoc />

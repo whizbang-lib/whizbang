@@ -357,7 +357,8 @@ public sealed partial class RedeliveryRequestReceptor(
     tally.ArchivedStreams.UnionWith(perStream.Keys);
     reached.UnionWith(perStream.Keys);
     reached.UnionWith(selection.StreamsAwaitingPositions);
-    if (capped && !tally.Capped) {
+    // The bound was not reached before this selection: it starts only with room left.
+    if (capped) {
       tally.Capped = true;
       serve.Metrics?.RedeliveryAnswersCapped.Add(1, new KeyValuePair<string, object?>("kind", "ordinary"));
       LogOrdinaryAnswerCapped(logger, serve.MaxEvents, message.RequesterService);
@@ -394,9 +395,6 @@ public sealed partial class RedeliveryRequestReceptor(
   /// archived part rides other bundles.
   /// </summary>
   private static List<Guid>? _withArchived(List<Guid>? partial, List<RedeliveryEvent> page, HashSet<Guid> archived) {
-    if (archived.Count == 0) {
-      return partial;
-    }
     List<Guid> all = [.. (partial ?? []).Concat(page.Select(e => e.StreamId).Where(archived.Contains)).Distinct()];
     return all.Count == 0 ? null : all;
   }

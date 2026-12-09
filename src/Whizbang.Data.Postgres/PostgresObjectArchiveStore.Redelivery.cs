@@ -21,9 +21,6 @@ public sealed partial class PostgresObjectArchiveStore {
   internal async Task<Dictionary<(Guid Stream, long FirstVersion), long>> ObjectSizesAsync(
       IReadOnlyCollection<(Guid Stream, long FirstVersion)> objects, CancellationToken cancellationToken) {
     var sizes = new Dictionary<(Guid, long), long>();
-    if (objects.Count == 0) {
-      return sizes;
-    }
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     // One primary-key probe per object.
     await using var command = new NpgsqlCommand(

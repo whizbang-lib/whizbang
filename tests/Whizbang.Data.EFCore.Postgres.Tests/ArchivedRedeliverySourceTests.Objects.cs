@@ -7,6 +7,7 @@ using TUnit.Core;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Messaging;
 using Whizbang.Data.Dapper.Postgres.Tests;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -21,11 +22,71 @@ public partial class ArchivedRedeliverySourceTests {
     var (stream, ids, _, _) = await _archivedToObjectsAsync(5);
 
     var selection = await _source().SelectAsync(_selection(types: [TYPE]));
+    var throughTheCoordinator = await _source(_coordinator(_objects())).SelectAsync(_selection(types: [TYPE]));
 
     await Assert.That(selection.Positions.Select(p => p.EventId)).IsEquivalentTo(ids);
     await Assert.That(selection.Positions.Select(p => p.ObjectFirstVersion)).IsEquivalentTo([(long?)1, 1, 3, 3, 5])
       .Because("each position names the object that holds the event, so a read fetches only those objects");
     await Assert.That(selection.Positions.All(p => p.StreamId == stream && p.Version is null)).IsTrue();
+    await Assert.That(throughTheCoordinator.Positions).Count().IsEqualTo(5);
+    await Assert.That(throughTheCoordinator.StreamsAwaitingPositions).IsEmpty()
+      .Because("a request that names no stream asks about no stream's read-back");
+  }
+
+  [Test]
+  public async Task Read_ObjectLines_FollowTheLiveSelectionsRules_AndAreNotReportedForThemAsync() {
+    var (stream, ids) = await _seedAsync(6);
+    await _executeAsync($"UPDATE wh_event_store SET flags = {(int)EventFlags.AtMostOnce} WHERE event_id = @id", ("id", ids[0]));
+    await _executeAsync("DELETE FROM wh_event_body WHERE event_id = @id", ("id", ids[1]));
+    await _executeAsync("UPDATE wh_event_store SET origin_service_id = @o, origin_commit_sequence = 7 WHERE event_id = @id",
+      ("o", Guid.CreateVersion7()), ("id", ids[2]));
+    await _executeAsync("""
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', 'other-svc'))))
+      WHERE event_id = @id
+      """, ("id", ids[3]));
+    var objects = _objects();
+    var coordinator = _coordinator(objects);
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(stream));
+    // The received event is never indexed (#2701 keeps only events written here); a stray entry stands in for an index
+    // that names it all the same.
+    await _executeAsync("""
+      INSERT INTO wh_archived_event_positions (event_id, stream_id, first_version, commit_sequence, tenant_scope, event_type)
+      VALUES (@id, @s, 3, 999998, 'tenant-1', @t) ON CONFLICT (event_id) DO NOTHING
+      """, ("id", ids[2]), ("s", stream), ("t", TYPE));
+    var source = _source(coordinator);
+    var all = (await source.SelectAsync(_selection(streams: [stream]))).Positions;
+
+    var read = await source.ReadAsync(all, _selection(streams: [stream]), new ArchivedRedeliveryBudget(10, long.MaxValue));
+
+    await Assert.That(read.Events.Select(e => e.EventId)).IsEquivalentTo([ids[4], ids[5]])
+      .Because("no at-most-once event, none without a body, none received, none another service's first hop names");
+    await Assert.That(read.Unreadable).IsEmpty().Because("each was read; it is the selection's rules that leave it out");
+  }
+
+  [Test]
+  public async Task Read_AnObjectRestoredBetweenItsSizeAndItsRead_IsNeitherReadNorReportedAsync() {
+    var (stream, _) = await _seedAsync(2);
+    var objects = _objects();
+    _ = await _coordinator(objects).WriteAsync(ArchiveBatch.WholeStream(stream));
+    var opens = 0;
+    // The coordinator's second connection of the read is the object's own lookup: the stream's archive is gone by then.
+    var racing = new PostgresObjectArchiveStore(new Whizbang.Data.Postgres.PostgresArchiveConnection(async ct => {
+      var connection = new Npgsql.NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync(ct);
+      if (Interlocked.Increment(ref opens) == 2) {
+        await using var delete = new Npgsql.NpgsqlCommand("DELETE FROM wh_archive_manifest WHERE stream_id = @s", connection);
+        delete.Parameters.AddWithValue("s", stream);
+        await delete.ExecuteNonQueryAsync(ct);
+      }
+      return connection;
+    }, Schema: null), objects, logger: null, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(), metrics: null);
+    var all = (await _source().SelectAsync(_selection(streams: [stream]))).Positions;
+
+    var read = await _source(racing).ReadAsync(all, _selection(streams: [stream]), new ArchivedRedeliveryBudget(10, long.MaxValue));
+
+    await Assert.That(opens).IsEqualTo(2).Because("precondition: the object was sized, then looked up again to be read");
+    await Assert.That(read.Events).IsEmpty();
+    await Assert.That(read.Unreadable).IsEmpty().Because("an object no manifest row names was restored or deleted, not lost");
   }
 
   [Test]

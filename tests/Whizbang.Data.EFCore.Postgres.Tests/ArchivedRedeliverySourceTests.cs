@@ -102,9 +102,10 @@ public partial class ArchivedRedeliverySourceTests : EFCoreTestBase {
 
   [Test]
   public async Task Read_ArchiveTableRows_ShipsThemAsStored_LeavingOutAtMostOnce_AnotherServicesFirstHop_AndNoBodyAsync() {
-    var (stream, ids) = await _seedAsync(5);
+    var (stream, ids) = await _seedAsync(6);
     var seq = await _sequencesAsync(stream);
     await _archiveToTableAsync(stream);
+    await _executeAsync("UPDATE wh_event_archive SET metadata = NULL, scope = NULL WHERE event_id = @id", ("id", ids[5]));
     await _executeAsync($"UPDATE wh_event_archive SET flags = {(int)EventFlags.AtMostOnce} WHERE event_id = @id", ("id", ids[0]));
     await _executeAsync("""
       UPDATE wh_event_archive SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', 'other-svc'))))
@@ -117,8 +118,10 @@ public partial class ArchivedRedeliverySourceTests : EFCoreTestBase {
 
     var read = await _source().ReadAsync(selection.Positions, _selection(streams: [stream]), budget);
 
-    await Assert.That(read.Events.Select(e => e.EventId)).IsEquivalentTo([ids[3], ids[4]])
+    await Assert.That(read.Events.Select(e => e.EventId)).IsEquivalentTo([ids[3], ids[4], ids[5]])
       .Because("the live selection's rules hold for archived rows too: no at-most-once event, none another service wrote, none without a body");
+    await Assert.That(read.Events[2].Metadata).IsNull().Because("a row archived without metadata or scope is shipped as it was stored");
+    await Assert.That(read.Events[2].Scope).IsNull();
     var first = read.Events[0];
     await Assert.That(first.Version).IsEqualTo(4L);
     await Assert.That(first.CommitSequence).IsEqualTo(seq[ids[3]]);
@@ -161,6 +164,11 @@ public partial class ArchivedRedeliverySourceTests : EFCoreTestBase {
       .Because("a type's archived history is read in commit order under the limit, never fetched whole and sorted");
     await Assert.That(byStream).Contains("idx_event_archive_written_stream_commit", StringComparison.Ordinal);
     await Assert.That(byStream).Contains("idx_archived_event_positions_stream_commit", StringComparison.Ordinal);
+  }
+
+  [Test]
+  public async Task TheSource_RefusesToBeBuiltWithoutADatabaseAsync() {
+    await Assert.That(() => new PostgresArchivedRedeliverySource(null!)).Throws<ArgumentNullException>();
   }
 
   // ── harness ───────────────────────────────────────────────────────────────────────────
