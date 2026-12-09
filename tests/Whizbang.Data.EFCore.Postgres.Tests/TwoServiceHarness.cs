@@ -384,6 +384,18 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #2979: one maintenance cycle of the consumer's verified placement, pumped until both sides are quiet: the consumer asks
+  /// the origin to prove the streams holding events it answered unknown, or to verify an epoch they belong to, and the
+  /// answers record the proofs and settle the placements.
+  /// </summary>
+  public async Task<VerifiedPlacementCycle> RunConsumerVerifiedPlacementAsync() {
+    await using var scope = _consumerProvider!.CreateAsyncScope();
+    var cycle = await new VerifiedPlacementStep(NullLogger.Instance).PlaceAsync(scope.ServiceProvider, CancellationToken.None);
+    await _pumpUntilQuietAsync();
+    return cycle;
+  }
+
+  /// <summary>
   /// One pass of the consumer's paced repair drain (#2365), pumped until both sides are quiet: the deficits an audit
   /// recorded are requested of the origin, and its answers applied. <paramref name="at"/> is the drain's clock (#2664);
   /// null runs it on the system clock.

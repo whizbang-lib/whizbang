@@ -875,6 +875,11 @@ public sealed partial class IntegrityManifestReceptor(
       return;
     }
 
+    // #2979: the answer to a verification ask settles a placement; it is not an audit window, and is compared no further.
+    if (await VerifiedPlacementSettlement.TrySettleAsync(services, options, message, logger, cancellationToken).ConfigureAwait(false)) {
+      return;
+    }
+
     // #2058: compare only what the receive boundary keeps (what this service consumes, or a namespace it absorbs). An
     // origin answering an older, wider request still names other types; a divergence in one of them can never heal,
     // because its redelivery is discarded on receive.
@@ -1078,6 +1083,7 @@ public sealed partial class IntegrityManifestReceptor(
     var healedKeys = new List<IntegrityRepairLedger.DivergenceKey>();
     var undecidedKeys = new List<IntegrityRepairLedger.DivergenceKey>();
     var heldUndecided = new List<StreamDigest>();
+    var matchedBuckets = new List<StreamDigest>();
     var divergent = new List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>();
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
@@ -1089,6 +1095,7 @@ public sealed partial class IntegrityManifestReceptor(
       if (placement.Verdict == HeldWindowVerdict.Matches) {
         // provably complete — a later divergence is a fresh incident.
         healedKeys.Add(key);
+        matchedBuckets.Add(origin);
         continue;
       }
       if (exclusions.Pending.Contains(new IntegrityBucket(origin.TenantScope, origin.EventType, origin.StreamId))) {
@@ -1131,6 +1138,12 @@ public sealed partial class IntegrityManifestReceptor(
         _ => "local_extra",
       };
       divergent.Add((origin, mine, isDeficit, reason));
+    }
+
+    if (message.ComputedThrough is null && !message.Recomputed) {
+      // #2979: a table-level compare matched the origin's stored bucket with this service's: a bucket holding events the
+      // origin answered unknown is proven, for verified placement.
+      await VerifiedPlacementSettlement.RecordProofsAsync(services, message, matchedBuckets, logger, cancellationToken).ConfigureAwait(false);
     }
 
     // #2259: a re-check also heals a divergent bucket whose fold matches once the events stored inside the settle window
