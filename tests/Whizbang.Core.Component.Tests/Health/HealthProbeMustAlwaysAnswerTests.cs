@@ -66,18 +66,23 @@ public class HealthProbeMustAlwaysAnswerTests {
   }
 
   [Test]
-  public async Task ATimedOutSourceIsReportedAsFaultedAndNamedAsync() {
+  public async Task ATimedOutSourceIsNamed_DegradedInsideTheFaultWindow_AndFaultedAfterItAsync() {
     var clock = new DeadlineClock();
     var aggregator = _aggregator(clock, new HangingSource("transport"));
+    var faultAfter = new WhizbangHealthOptions().FaultAfter;
 
-    var evaluation = aggregator.EvaluateAsync(HealthProbe.Readiness, CancellationToken.None).AsTask();
-    clock.Advance(_sourceTimeout);
-    var result = await evaluation;
+    var inside = await _transportAtTheDeadlineAsync(aggregator, clock);
+    clock.Advance(faultAfter);
+    var past = await _transportAtTheDeadlineAsync(aggregator, clock);
 
-    var report = result.Components.Single(c => c.Component == "transport");
-    // Silently reporting Healthy would hide the very thing that needs looking at.
-    await Assert.That(report.State).IsEqualTo(ComponentState.Faulted);
-    await Assert.That(report.Detail).IsNotNull();
+    // Silently reporting Healthy would hide the very thing that needs looking at, so a silent source is never Healthy and
+    // is always named. #2960: it is Degraded while it has been silent for less than the fault window, because every
+    // instance shares the dependency and a brief slowdown must not take them all out of rotation at once; and Faulted
+    // once the window has passed, because a dependency that stays silent is down and must turn the instance not-ready.
+    await Assert.That(inside.State).IsEqualTo(ComponentState.Degraded);
+    await Assert.That(inside.Detail).IsNotNull();
+    await Assert.That(past.State).IsEqualTo(ComponentState.Faulted);
+    await Assert.That(past.Detail).IsNotNull();
   }
 
   [Test]
@@ -122,8 +127,8 @@ public class HealthProbeMustAlwaysAnswerTests {
 
     await Assert.That(clock.GetUtcNow() - started).IsEqualTo(_sourceTimeout);
     await Assert.That(result.Components.Count).IsEqualTo(5);
-    await Assert.That(result.Components.All(c => c.State == ComponentState.Faulted)).IsTrue()
-      .Because("each unresponsive source is reported as faulted once its own deadline elapses");
+    await Assert.That(result.Components.All(c => c.State == ComponentState.Degraded)).IsTrue()
+      .Because("each unresponsive source is reported, inside its fault window, once its own deadline elapses");
   }
 
   [Test]
@@ -157,13 +162,22 @@ public class HealthProbeMustAlwaysAnswerTests {
       var result = await evaluation;
 
       await Assert.That(result.Components.Single(c => c.Component == "transport").State)
-        .IsEqualTo(ComponentState.Faulted)
+        .IsEqualTo(ComponentState.Degraded)
         .Because("a source blocked before it returns is unresponsive like any other, and is reported so");
       await Assert.That(result.Components.Single(c => c.Component == "schema").State)
         .IsEqualTo(ComponentState.Operational);
     } finally {
       blocking.Release();
     }
+  }
+
+  /// <summary>Asks for readiness, lets the deadline elapse, and returns the transport component's report.</summary>
+  private static async Task<ComponentReport> _transportAtTheDeadlineAsync(
+      WhizbangHealthAggregator aggregator, DeadlineClock clock) {
+    var evaluation = aggregator.EvaluateAsync(HealthProbe.Readiness, CancellationToken.None).AsTask();
+    clock.Advance(_sourceTimeout);
+    var result = await evaluation;
+    return result.Components.Single(c => c.Component == "transport");
   }
 
   private static WhizbangHealthAggregator _aggregator(TimeProvider clock, params IWhizbangHealthSource[] sources)

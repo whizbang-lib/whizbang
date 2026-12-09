@@ -17,7 +17,8 @@ public sealed class WhizbangHealthOptions {
   public HealthPolicy Default { get; set; } = HealthPolicy.Lenient;
 
   /// <summary>
-  /// How long a single health source may take before it is reported as faulted. Default 2 seconds.
+  /// How long a single health source may take before the probe stops waiting for it and reports it as not answering.
+  /// Default 2 seconds. A source that does not answer is Degraded until <see cref="FaultAfter"/> has passed, then Faulted.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -33,10 +34,36 @@ public sealed class WhizbangHealthOptions {
   /// </para>
   /// <para>
   /// Keep this comfortably under the probe's own timeout. A source that cannot answer in two
-  /// seconds is not healthy, and saying so is more useful than waiting longer to find out.
+  /// seconds is not healthy, and saying so (as Degraded, inside the fault window) is more useful than
+  /// waiting longer to find out. The source is handed a token canceled at this deadline.
   /// </para>
   /// </remarks>
+  /// <docs>resilience/managed-resource-health#slow-sources</docs>
   public TimeSpan SourceTimeout { get; set; } = TimeSpan.FromSeconds(2);
+
+  /// <summary>
+  /// How long an observed dependency failure is reported as Degraded before it is reported as Faulted: a source that does
+  /// not answer, throws or is canceled, and a connectivity probe that fails. Measured on the clock from the first failure
+  /// since the last success; one success resets it. Default 30 seconds. Bindable as <c>Whizbang:Health:FaultAfter</c>.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// Every instance of a service shares its database, so when the database is slow every instance sees it at the same
+  /// moment. Faulting readiness on the first failure took the whole fleet out of rotation together, which moves no
+  /// traffic anywhere. Inside the window the failure is visible (Degraded, HTTP 200) and the instance stays in rotation; a
+  /// dependency that stays down past it is Faulted and turns the instance not-ready, so a real outage is never masked.
+  /// </para>
+  /// <para>
+  /// Measured in time, not in a count of failed probes: liveness, readiness and any other mapping share one aggregator,
+  /// so a count would advance at whatever rate probes arrive. A Faulted state that is this instance's own (a halted
+  /// lifecycle, a failed blocking startup step) is not windowed. <see cref="TimeSpan.Zero"/> reports the first failure as
+  /// Faulted; a negative value is rejected. The orchestrator's own failure threshold adds to the window.
+  /// </para>
+  /// </remarks>
+  /// <docs>resilience/managed-resource-health#slow-sources</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:FaultAfter_DefaultsTo30SecondsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourceThatHasNotAnsweredForTheFaultWindow_IsFaultedAsync</tests>
+  public TimeSpan FaultAfter { get; set; } = TimeSpan.FromSeconds(30);
 
   /// <summary>
   /// Per-component policy overrides keyed by <see cref="IWhizbangHealthSource.Component"/> — e.g. keep

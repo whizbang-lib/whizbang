@@ -43,7 +43,23 @@ public enum ComponentState {
 /// human-readable detail (e.g. "migrating: step 7/12, 420k/1.35M rows").
 /// </summary>
 /// <docs>resilience/managed-resource-health</docs>
-public readonly record struct ComponentHealth(ComponentState State, string? Detail = null);
+public readonly record struct ComponentHealth(ComponentState State, string? Detail = null) {
+  /// <summary>
+  /// Whether a <see cref="ComponentState.Faulted"/> state is an observation of a dependency (a reachability probe that
+  /// failed) rather than this instance's own state (a halted lifecycle, a failed startup step). Default
+  /// <see langword="false"/>.
+  /// </summary>
+  /// <remarks>
+  /// Every instance of a service observes a shared dependency at the same moment, so the aggregator holds an observed
+  /// fault at <see cref="ComponentState.Degraded"/> until the dependency has had no success for
+  /// <see cref="WhizbangHealthOptions.FaultAfter"/>, and only then reports it Faulted (#2960). A Faulted state that is not
+  /// an observation is reported at once. The flag means nothing on any other state.
+  /// </remarks>
+  /// <docs>resilience/managed-resource-health#slow-sources</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AnObservedConnectivityFailure_IsWindowedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AFaultedAnswerThatIsNotAnObservation_IsFaultedAtOnceAsync</tests>
+  public bool IsObservation { get; init; }
+}
 
 /// <summary>
 /// Which Kubernetes-style probe a health evaluation is answering. The mapping from
