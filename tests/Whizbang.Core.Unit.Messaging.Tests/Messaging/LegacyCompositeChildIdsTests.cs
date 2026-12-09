@@ -22,6 +22,9 @@ public class LegacyCompositeChildIdsTests {
   private const string STORED = "System.String, System.Private.CoreLib";
   private static readonly Guid _composite = Guid.Parse("01939a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b");
 
+  // The inbound command whose handling emitted the composite: what a real origin copy's first hop names as its cause.
+  private static readonly Guid _command = Guid.Parse("01939a1a-0000-7000-9000-00000000c0de");
+
   // ── the pre-#2266 derivation ──────────────────────────────────────────
 
   [Test]
@@ -146,6 +149,123 @@ public class LegacyCompositeChildIdsTests {
     await Assert.That(() => LegacyCompositeChildIds.Match([], [], null!)).Throws<ArgumentNullException>();
   }
 
+  // ── #2962: the shape real origins hold ────────────────────────────────
+
+  /// <summary>
+  /// #2962, characterizing the hash path this change keeps: on the shape real origins hold, the origin's copy of a child
+  /// records the inbound command that made its receptor emit the composite as its first hop's cause, never the composite,
+  /// and the receiver hashed a contract version no current build renders. The hash path matches nothing on it.
+  /// </summary>
+  [Test]
+  public async Task Match_TheRealShape_TheHashPathPlacesNothingAsync() {
+    var copy = _candidate(_origin(0), STORED, 31) with { CausationId = _command };
+    var older = _olderBuild(0);
+
+    var matches = LegacyCompositeChildIds.Match([older], [copy], _names);
+
+    await Assert.That(matches).IsEmpty()
+      .Because("the copy's cause is the command, not the composite, and no rendering the origin or asker holds now is 1.65");
+  }
+
+  // ── #2962: placing by correspondence ─────────────────────────────────
+
+  /// <summary>
+  /// #2962, the shape real origins hold, with a null inner event: the composite was [A, null, B, C], all of one type. The
+  /// origin numbered its copies over the non-null children (0, 1, 2); the receiver numbered its children by their place in
+  /// the composite (0, 2, 3) and hashed an older contract version. The two sets correspond exactly (same count, same types in
+  /// ordinal order, the receiver's ordinal never behind the origin's and never falling back), so each child is placed at
+  /// its own copy by rank: B at B, not at C.
+  /// </summary>
+  [Test]
+  public async Task MatchByCorrespondence_TheNullGapShape_PlacesEachChildAtItsOwnCopy_ByRankAsync() {
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12), _copyAt(2, 13)];
+    Guid[] held = [_olderBuild(0), _olderBuild(2), _olderBuild(3)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(held, [.. held.Select(h => _heldOf(h))], _read(copies));
+
+    await Assert.That(matches.Count).IsEqualTo(3);
+    await Assert.That(matches[held[0]]).IsEqualTo(copies[0]);
+    await Assert.That(matches[held[1]]).IsEqualTo(copies[1]).Because("B is the receiver's second child and the origin's second copy");
+    await Assert.That(matches[held[2]]).IsEqualTo(copies[2]);
+  }
+
+  [Test]
+  public async Task MatchByCorrespondence_OnlyTheAskedUnknownIdsAreAnswered_AndAnUnheldTypeIsLeftOutOfTheComparisonAsync() {
+    // The origin also wrote a child of a type this receiver does not keep, between its two kept children.
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12, INT), _copyAt(2, 13)];
+    Guid[] held = [_olderBuild(0), _olderBuild(2)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence([held[1]], [.. held.Select(h => _heldOf(h))], _read(copies));
+
+    await Assert.That(matches.Count).IsEqualTo(1).Because("only the asked unknown id is answered, though both correspond");
+    await Assert.That(matches[held[1]]).IsEqualTo(copies[2]).Because("the other type's copy is not compared: the receiver keeps none of it");
+  }
+
+  [Test]
+  public async Task MatchByCorrespondence_AnEventTheReceiverHoldsUnderTheOriginsOwnId_IsLeftOutOfBothSidesAsync() {
+    // An event the origin emitted while handling a child keeps the prefix; the receiver holds it under the origin's id.
+    var emitted = _candidate(DerivedIdentity.FromCanonical(_composite, 1, "emitted while handling child 0"), STORED, 20);
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), emitted, _copyAt(1, 12)];
+    Guid[] held = [_olderBuild(0), _olderBuild(1)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(held, [.. held.Select(h => _heldOf(h)), _heldOf(emitted.EventId)],
+      _read(copies));
+
+    await Assert.That(matches[held[0]]).IsEqualTo(copies[0]);
+    await Assert.That(matches[held[1]]).IsEqualTo(copies[2]).Because("an event both sides hold under one id is placed by that id, not by rank");
+  }
+
+  [Test]
+  public async Task MatchByCorrespondence_AVersionedNameOnEitherSide_ComparesVersionFreeAsync() {
+    var versioned = LegacyCompositeChildIds.LegacyTypeName(typeof(string));
+    LegacyChildCandidate[] copies = [_copyAt(0, 11, versioned), _copyAt(1, 12)];
+    Guid[] held = [_olderBuild(0), _olderBuild(1)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(held, [_heldOf(held[0]), new HeldEvent(held[1], versioned)], _read(copies));
+
+    await Assert.That(matches.Count).IsEqualTo(2);
+  }
+
+  /// <summary>#2962: every way the two sets can fail to correspond exactly leaves the whole prefix unknown.</summary>
+  [Test]
+  [Arguments("a child the receiver lacks: the counts differ")]
+  [Arguments("a type mismatch at one rank")]
+  [Arguments("two of the receiver's children at one ordinal")]
+  [Arguments("two origin events of the type at one ordinal")]
+  [Arguments("an event the origin emitted while handling a child, of a type the receiver keeps, which it does not hold")]
+  [Arguments("an event at the same position as one of the children, of a type the receiver keeps")]
+  [Arguments("ordinals past the 12-bit field, which cannot be ordered")]
+  [Arguments("the receiver's ordinal behind the origin's")]
+  [Arguments("the receiver's lead over the origin falling back")]
+  [Arguments("the origin's read cut off at its bound")]
+  public async Task MatchByCorrespondence_AnythingButAnExactCorrespondence_LeavesThePrefixUnknownAsync(string shape) {
+    var (held, copies) = _inexact(shape);
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence([.. held.Select(h => h.EventId)], held, copies);
+
+    await Assert.That(matches).IsEmpty().Because(shape);
+  }
+
+  [Test]
+  public async Task MatchByCorrespondence_APrefixWithNoUnknownIdOrNoCopiesRead_NamesNothingAsync() {
+    LegacyChildCandidate[] copies = [_copyAt(0, 11)];
+    var held = _olderBuild(0);
+    var otherPrefix = _byHand(Guid.Parse("01939a1b-2c3d-7e4f-8a5c-6c7d8e9f0a1b"), 0, OLDER);
+
+    var notAsked = LegacyCompositeChildIds.MatchByCorrespondence([], [_heldOf(held)], _read(copies));
+    var noCopies = LegacyCompositeChildIds.MatchByCorrespondence([otherPrefix], [_heldOf(otherPrefix)], _read(copies));
+
+    await Assert.That(notAsked).IsEmpty();
+    await Assert.That(noCopies).IsEmpty().Because("nothing was read under that prefix, so nothing corresponds");
+  }
+
+  [Test]
+  public async Task MatchByCorrespondence_NullArguments_ThrowAsync() {
+    await Assert.That(() => LegacyCompositeChildIds.MatchByCorrespondence(null!, [], [])).Throws<ArgumentNullException>();
+    await Assert.That(() => LegacyCompositeChildIds.MatchByCorrespondence([], null!, [])).Throws<ArgumentNullException>();
+    await Assert.That(() => LegacyCompositeChildIds.MatchByCorrespondence([], [], null!)).Throws<ArgumentNullException>();
+  }
+
   // ── fixture ───────────────────────────────────────────────────────────
 
   private static IReadOnlyList<string> _names(string stored) =>
@@ -157,6 +277,45 @@ public class LegacyCompositeChildIdsTests {
 
   // The id a receiver's typed expansion derived for the child at the ordinal before #2266.
   private static Guid _legacy(int ordinal) => _byHand(_composite, ordinal, LegacyCompositeChildIds.LegacyTypeName(typeof(string)));
+
+  // The id a receiver derived before #2266 on an older build of the contract assembly than either side renders now.
+  private static Guid _olderBuild(int ordinal) => _byHand(_composite, ordinal, OLDER);
+
+  private const string INT = "System.Int32, System.Private.CoreLib";
+  private const string OLDER = "System.String, System.Private.CoreLib, Version=1.65.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e";
+
+  // The origin's copy at its own ordinal, its first hop naming the command.
+  private static LegacyChildCandidate _copyAt(int ordinal, long sequence, string type = STORED) =>
+    _candidate(_origin(ordinal), type, sequence) with { CausationId = _command };
+
+  private static HeldEvent _heldOf(Guid id, string type = STORED) => new(id, type);
+
+  private static LegacyChildCopy[] _read(IEnumerable<LegacyChildCandidate> copies, bool truncated = false) =>
+    [.. copies.Select(c => new LegacyChildCopy(c.EventId, c, truncated))];
+
+  // The held set and the origin's read for each shape that does not correspond exactly.
+  private static (HeldEvent[] Held, LegacyChildCopy[] Copies) _inexact(string shape) {
+    HeldEvent[] three = [_heldOf(_olderBuild(0)), _heldOf(_olderBuild(1)), _heldOf(_olderBuild(2))];
+    LegacyChildCandidate[] threeCopies = [_copyAt(0, 11), _copyAt(1, 12), _copyAt(2, 13)];
+    return shape switch {
+      "a child the receiver lacks: the counts differ" => ([three[0], three[2]], _read(threeCopies)),
+      "a type mismatch at one rank" => ([three[0], three[1] with { EventType = INT }, three[2]], _read([_copyAt(0, 11), _copyAt(1, 12), _copyAt(2, 13, INT)])),
+      "two of the receiver's children at one ordinal" => ([three[0], three[1], _heldOf(_byHand(_composite, 1, OLDER + " "))], _read(threeCopies)),
+      "two origin events of the type at one ordinal" =>
+        (three, _read([_copyAt(0, 11), _copyAt(1, 12), _candidate(DerivedIdentity.FromCanonical(_composite, 1, "again"), STORED, 14)])),
+      "an event the origin emitted while handling a child, of a type the receiver keeps, which it does not hold" =>
+        (three, _read([.. threeCopies, _candidate(DerivedIdentity.FromCanonical(_composite, 0, "emitted while handling child 0"), STORED, 15)])),
+      "an event at the same position as one of the children, of a type the receiver keeps" =>
+        (three, _read([.. threeCopies, _candidate(DerivedIdentity.AtTheSamePosition(_origin(2), "redelivered"), STORED, 16)])),
+      "ordinals past the 12-bit field, which cannot be ordered" =>
+        ([_heldOf(_olderBuild(4095)), _heldOf(_olderBuild(4096))], _read([_copyAt(4095, 11), _copyAt(4096, 12)])),
+      "the receiver's ordinal behind the origin's" => ([three[0], three[1]], _read([_copyAt(0, 11), _copyAt(2, 13)])),
+      "the receiver's lead over the origin falling back" =>
+        ([three[0], _heldOf(_olderBuild(3)), _heldOf(_olderBuild(4))], _read([_copyAt(0, 11), _copyAt(1, 12), _copyAt(3, 13)])),
+      "the origin's read cut off at its bound" => (three, _read(threeCopies, truncated: true)),
+      _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+    };
+  }
 
   // An id the origin gave its own copy: the composite's prefix and the ordinal, with hash bits of another derivation.
   private static Guid _origin(int ordinal) => DerivedIdentity.FromCanonical(_composite, ordinal, $"emission {ordinal}");

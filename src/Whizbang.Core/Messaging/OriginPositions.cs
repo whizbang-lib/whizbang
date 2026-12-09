@@ -40,7 +40,26 @@ public sealed record RequestOriginPositions : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
   public IReadOnlyList<string>? TypeRenderings { get; init; }
+
+  /// <summary>
+  /// #2962: for each composite prefix (the first 80 bits) of an asked event the origin already answered unknown, every event
+  /// the asker holds from that origin under the prefix, with the version-free type it stores each under. A composite's
+  /// children keep its prefix, so this is the asker's whole set of the composite's children of the types it keeps. An
+  /// origin places them only when its own copies of those types correspond exactly, by count and by type in ordinal order,
+  /// and then by rank: a child the asker derived another id for before #2266 is placed at the origin's copy of it, even
+  /// where the two sides numbered the children differently. A prefix holding more than the asker's bound is left out, and
+  /// its children stay unknown. Null from an asker that predates the field (the origin answers as before); an origin that
+  /// predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  public IReadOnlyList<HeldEvent>? HeldUnderAskedPrefixes { get; init; }
 }
+
+/// <summary>#2962: an event the asker holds under an asked composite prefix (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>).</summary>
+/// <param name="EventId">The asker's id for it.</param>
+/// <param name="EventType">The type it is stored under, version-free (<c>Namespace.Type, Assembly</c>).</param>
+/// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+public sealed record HeldEvent(Guid EventId, string EventType);
 
 /// <summary>One event's position at its origin (#2544).</summary>
 /// <param name="EventId">The event.</param>

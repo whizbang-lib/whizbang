@@ -48,8 +48,10 @@ public sealed partial class RequestOriginPositionsReceptor(
     // cover a receiver on another build of the contract assembly, so a child the receiver holds under that id is placed too.
     // #2863: while the object archive still reads back positions it archived before it kept them, an event found nowhere
     // is answered not placed yet rather than unknown.
+    // #2962: what the asker holds under the prefixes of the ids it asks again places a composite's children by an exact
+    // correspondence with this service's copies, however the two sides numbered them.
     var lookups = await new OriginPositionStore(database)
-      .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), message.TypeRenderings,
+      .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), message.TypeRenderings, message.HeldUnderAskedPrefixes,
         services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
       .ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
