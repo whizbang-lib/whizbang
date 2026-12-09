@@ -46,13 +46,16 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
 
   private readonly PerTestDatabase _service;
   private readonly PerTestDatabase _keys;
-  private readonly string _keyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+  private readonly string _keyEncryptionKey;
+  private readonly bool _ownsKeys;
   private readonly List<ServiceProvider> _providers = [];
   private readonly List<NpgsqlDataSource> _dataSources = [];
 
-  private ProtectedDrainDatabases(PerTestDatabase service, PerTestDatabase keys) {
+  private ProtectedDrainDatabases(PerTestDatabase service, PerTestDatabase keys, string? keyEncryptionKey = null) {
     _service = service;
     _keys = keys;
+    _ownsKeys = keyEncryptionKey is null;
+    _keyEncryptionKey = keyEncryptionKey ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
   }
 
   /// <summary>The service database's connection string.</summary>
@@ -63,11 +66,27 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     await SharedPostgresContainer.InitializeAsync();
     var databases = new ProtectedDrainDatabases(
       await PerTestDatabaseFactory.CreateAsync("pdrain"), await PerTestDatabaseFactory.CreateAsync("pdkeys"));
-    var options = databases._contextOptions();
-    await using var context = new ProtectedDrainDbContext(options);
-    await context.EnsureWhizbangDatabaseInitializedAsync();
+    await databases._initializeAsync();
     return databases;
   }
+
+  /// <summary>
+  /// A second service: a database of its own, sharing <paramref name="keys"/>'s subject key database and key encryption
+  /// key, as every service of a deployment shares one key store (#2980). The owner drops the key database.
+  /// </summary>
+  public static async Task<ProtectedDrainDatabases> CreateSharingKeysAsync(ProtectedDrainDatabases keys) {
+    var databases = new ProtectedDrainDatabases(await PerTestDatabaseFactory.CreateAsync("pdrain"), keys._keys, keys._keyEncryptionKey);
+    await databases._initializeAsync();
+    return databases;
+  }
+
+  private async Task _initializeAsync() {
+    await using var context = new ProtectedDrainDbContext(_contextOptions());
+    await context.EnsureWhizbangDatabaseInitializedAsync();
+  }
+
+  /// <summary>The subject key database's connection string.</summary>
+  public string KeyConnectionString => _keys.ConnectionString;
 
   private DbContextOptions<ProtectedDrainDbContext> _contextOptions(IServiceProvider? applicationServices = null) {
     var builder = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder(_service.ConnectionString) { Timezone = "UTC" }.ConnectionString);
@@ -85,16 +104,19 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
   }
 
   /// <summary>The model's table.</summary>
-  public async Task<string> TableAsync() {
+  public async Task<string> TableAsync() => await TableAsync<EnrollmentModel>();
+
+  /// <summary>The table of <typeparamref name="TModel"/>.</summary>
+  public async Task<string> TableAsync<TModel>() where TModel : class {
     await using var probe = new ProtectedDrainDbContext(_contextOptions());
-    return probe.Model.FindEntityType(typeof(PerspectiveRow<EnrollmentModel>))!.GetTableName()!;
+    return probe.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetTableName()!;
   }
 
   /// <summary>
   /// A service provider of its own: a key cache that holds nothing yet, the stores, the generated runners, and a snapshot
   /// taken at every event.
   /// </summary>
-  public async Task<ServiceProvider> ServicesAsync() {
+  public async Task<ServiceProvider> ServicesAsync(Func<ISubjectKeyStore, ISubjectKeyStore>? wrapKeyStore = null) {
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
     var table = await TableAsync();
     var snapshotSource = new NpgsqlDataSourceBuilder(_service.ConnectionString).Build();
@@ -115,10 +137,28 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     services.AddPerspectiveRunners();
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
       services, typeof(ProtectedDrainDbContext), typeof(EnrollmentModel), table, new PostgresUpsertStrategy());
+    EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
+      services, typeof(ProtectedDrainDbContext), typeof(ContactCardModel), await TableAsync<ContactCardModel>(), new PostgresUpsertStrategy());
+    EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
+      services, typeof(ProtectedDrainDbContext), typeof(DirectoryEntryModel), await TableAsync<DirectoryEntryModel>(), new PostgresUpsertStrategy());
+    services.TryAddSingleton<IPerspectiveRebuilder, PerspectiveRebuilder>();
+    // The erasure cascade's work in this service's database (#2980), as both drivers register it.
+    var erasureStore = new PostgresSubjectErasureStore(async ct => {
+      var connection = new NpgsqlConnection(_service.ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    });
+    services.AddSingleton(erasureStore);
+    services.AddSingleton<ISubjectStreamLocator>(erasureStore);
+    services.AddSingleton<ISubjectErasureLedger>(erasureStore);
+    services.AddSingleton<ISubjectErasureRows>(erasureStore);
     services.AddWhizbangSubjectKeyDatabase(options => {
       options.ConnectionString = _keys.ConnectionString;
       options.KeyEncryptionKey = _keyEncryptionKey;
     });
+    if (wrapKeyStore is not null) {
+      services.AddWhizbangSubjectKeyStore(sp => wrapKeyStore(sp.GetRequiredService<PostgresSubjectKeyStore>()));
+    }
     services.AddMetrics();
     var provider = services.BuildServiceProvider();
     _providers.Add(provider);
@@ -139,7 +179,10 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
       reg.Parameters.AddWithValue("id", instance.InstanceId);
       await reg.ExecuteNonQueryAsync(ct);
     }
-    foreach (var eventType in new[] { typeof(EnrollmentOpened), typeof(EnrollmentRestated) }) {
+    foreach (var (eventType, perspective) in new[] {
+        (typeof(EnrollmentOpened), PerspectiveName), (typeof(EnrollmentRestated), PerspectiveName),
+        (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(ContactCardPerspective))),
+        (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(DirectoryEntryPerspective))) }) {
       await using var assoc = conn.CreateCommand();
       assoc.CommandText = $"""
         INSERT INTO wh_message_associations
@@ -148,7 +191,7 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
         ON CONFLICT DO NOTHING
         """;
       assoc.Parameters.AddWithValue("eventType", TypeNameFormatter.Format(eventType));
-      assoc.Parameters.AddWithValue("target", PerspectiveName);
+      assoc.Parameters.AddWithValue("target", perspective);
       await assoc.ExecuteNonQueryAsync(ct);
     }
   }
@@ -224,7 +267,9 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     }
     NpgsqlConnection.ClearAllPools();
     await PerTestDatabaseFactory.DropAsync(_service.Name);
-    await PerTestDatabaseFactory.DropAsync(_keys.Name);
+    if (_ownsKeys) {
+      await PerTestDatabaseFactory.DropAsync(_keys.Name);
+    }
   }
 }
 

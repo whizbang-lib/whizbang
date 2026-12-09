@@ -298,6 +298,11 @@ public class StreamPurgeTests : EFCoreTestBase {
       .Because("the driver registers the composite-child repair (#1798) over the same data source");
     await Assert.That(sp.GetRequiredService<IReceivedStreamResequencer>()).IsTypeOf<PostgresReceivedStreamResequencer>()
       .Because("the driver registers the received-stream re-sequence (#1629) over the same data source");
+    var erasure = sp.GetRequiredService<Whizbang.Data.Postgres.DataProtection.PostgresSubjectErasureStore>();
+    await Assert.That(sp.GetRequiredService<Whizbang.Core.DataProtection.ISubjectStreamLocator>()).IsSameReferenceAs(erasure)
+      .Because("the driver registers the erasure cascade's work in this database (#2980)");
+    await Assert.That(sp.GetRequiredService<Whizbang.Core.DataProtection.ISubjectErasureLedger>()).IsSameReferenceAs(erasure);
+    await Assert.That(sp.GetRequiredService<Whizbang.Core.DataProtection.ISubjectErasureRows>()).IsSameReferenceAs(erasure);
     await Assert.That(sp.GetServices<Whizbang.Core.Workers.IMaintenanceStep>().OfType<Whizbang.Core.Workers.ReceivedStreamResequenceStep>().Count())
       .IsEqualTo(1).Because("the driver runs the re-sequence on a schedule by default (#1627)");
     await Assert.That(sp.GetService<IPerspectiveTableSwapper>()).IsTypeOf<Whizbang.Data.Postgres.Perspectives.PostgresPerspectiveTableSwapper>()
