@@ -35,7 +35,7 @@ public class ReceivedStreamOrderTests {
   }
 
   private static async Task _assertStoredOrderAsync(IReadOnlyList<StoredStreamEvent> stream, params int[] ids) {
-    var moves = ReceivedStreamOrder.Resequence(stream);
+    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
     await Assert.That(_storedOrderAfter(stream, moves))
       .IsEquivalentTo(ids.Select(_id).ToArray(), TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
@@ -53,7 +53,7 @@ public class ReceivedStreamOrderTests {
     // #1607's shape: the stream's initializer (the lowest id, minted first) was stored after the field events.
     StoredStreamEvent[] stream = [_from(_originA, 2, version: 1), _from(_originA, 3, version: 2), _from(_originA, 1, version: 3)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream);
+    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
 
     await Assert.That(moves).IsEquivalentTo([
       new ResequencedEvent(_id(1), 3, 1), new ResequencedEvent(_id(2), 1, 2), new ResequencedEvent(_id(3), 2, 3)],
@@ -65,7 +65,7 @@ public class ReceivedStreamOrderTests {
     // Versions: 1 local, 2 origin(seq 20), 3 local, 4 origin(seq 10). The origin's slots are 2 and 4.
     StoredStreamEvent[] stream = [_local(5, 1), _from(_originA, 2, version: 2, sequence: 20), _local(6, 3), _from(_originA, 1, version: 4, sequence: 10)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream);
+    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
 
     await Assert.That(moves.Select(m => m.EventId)).DoesNotContain(_id(5)).And.DoesNotContain(_id(6));
     await _assertStoredOrderAsync(stream, 5, 1, 6, 2);
@@ -85,7 +85,7 @@ public class ReceivedStreamOrderTests {
   public async Task Resequence_AStreamAlreadyInItsOriginsOrder_MovesNothingAsync() {
     StoredStreamEvent[] stream = [_local(9, 1), _from(_originA, 1, version: 2, sequence: 1), _from(_originB, 2, version: 3), _from(_originA, 3, version: 4, sequence: 2)];
 
-    await Assert.That(ReceivedStreamOrder.Resequence(stream)).IsEmpty();
+    await Assert.That(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
   }
 
   [Test]
@@ -93,7 +93,7 @@ public class ReceivedStreamOrderTests {
     // Versions 3, 7, 9 (a stream whose earlier events were removed), handed over unsorted.
     StoredStreamEvent[] stream = [_from(_originA, 1, version: 9, sequence: 1), _from(_originA, 3, version: 3, sequence: 3), _from(_originA, 2, version: 7, sequence: 2)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream);
+    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
 
     await Assert.That(moves.Select(m => m.ToVersion).Order()).IsEquivalentTo(moves.Select(m => m.FromVersion).Order(),
       TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("versions are only permuted among the events that move");
@@ -120,7 +120,7 @@ public class ReceivedStreamOrderTests {
       _from(_originA, 2, version: 2) with { OriginStreamVersion = 2 },
       _from(_originA, 5, version: 3) with { OriginStreamVersion = 3 }];
 
-    await Assert.That(ReceivedStreamOrder.Resequence(stream)).IsEmpty();
+    await Assert.That(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
   }
 
   [Test]
@@ -141,13 +141,13 @@ public class ReceivedStreamOrderTests {
       _from(_originA, 1, version: 2) with { OriginStreamVersion = 2 },
       _from(_originA, 5, version: 3, sequence: 30) with { OriginStreamVersion = 3 }];
 
-    await Assert.That(ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(1)] = 20 })).IsFalse()
+    await Assert.That(ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(1)] = 20 }, StreamOrderRule.SequenceFirst)).IsFalse()
       .Because("the version already placed it between the two; by id it would have gone first");
   }
 
   [Test]
   public async Task Resequence_ANullStream_IsRefusedAsync() {
-    await Assert.That(() => ReceivedStreamOrder.Resequence(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => ReceivedStreamOrder.Resequence(null!, StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
   }
 
   [Test]
@@ -161,16 +161,16 @@ public class ReceivedStreamOrderTests {
     var checkedArrangements = 0;
     foreach (var versions in _permutations([1, 2, 3, 4, 5, 6])) {
       var stream = events.Select((e, i) => e with { Version = versions[i] }).ToArray();
-      var moves = ReceivedStreamOrder.Resequence(stream);
+      var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
       var to = moves.ToDictionary(m => m.EventId, m => m.ToVersion);
       var stored = stream.Select(e => e with { Version = to.TryGetValue(e.EventId, out var v) ? v : e.Version }).ToArray();
 
-      var replayed = ReplayEventOrder.Order([.. stored.Select(_envelope)]).Select(e => e.MessageId.Value).ToArray();
+      var replayed = ReplayEventOrder.Order([.. stored.Select(_envelope)], StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value).ToArray();
       var byVersion = stored.OrderBy(e => e.Version).Select(e => e.EventId).ToArray();
       if (!replayed.SequenceEqual(byVersion)) {
         Assert.Fail($"arrangement {string.Join(",", versions)}: version order differs from replay order");
       }
-      if (ReceivedStreamOrder.Resequence(stored).Count != 0) {
+      if (ReceivedStreamOrder.Resequence(stored, StreamOrderRule.SequenceFirst).Count != 0) {
         Assert.Fail($"arrangement {string.Join(",", versions)}: a second re-sequence moved events");
       }
       checkedArrangements++;
@@ -206,7 +206,7 @@ public class ReceivedStreamOrderTests {
   public async Task FillChangesTheOrder_AFillThatLandsWhereTheIdPlacedTheEvent_ChangesNothingAsync() {
     IReadOnlyList<StoredStreamEvent> stream = [_from(_originA, 1, 1, 10), _from(_originA, 2, 2), _from(_originA, 3, 3, 30)];
 
-    var changed = ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(2)] = 20 });
+    var changed = ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(2)] = 20 }, StreamOrderRule.SequenceFirst);
 
     await Assert.That(changed).IsFalse().Because("placed by its id between 10 and 30, and its position 20 puts it there too");
   }
@@ -215,7 +215,7 @@ public class ReceivedStreamOrderTests {
   public async Task FillChangesTheOrder_AFillThatMovesTheEventPastAnother_ChangesTheOrderAsync() {
     IReadOnlyList<StoredStreamEvent> stream = [_from(_originA, 1, 1, 10), _from(_originA, 2, 2), _from(_originA, 3, 3, 30)];
 
-    var changed = ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(2)] = 40 });
+    var changed = ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(2)] = 40 }, StreamOrderRule.SequenceFirst);
 
     await Assert.That(changed).IsTrue().Because("its position 40 is after the event at 30, where its id had placed it before");
   }
@@ -225,7 +225,7 @@ public class ReceivedStreamOrderTests {
     IReadOnlyList<StoredStreamEvent> stream = [_from(_originA, 1, 1, 10), _from(_originA, 2, 2), _from(_originA, 3, 3, 30)];
 
     var changed = ReceivedStreamOrder.FillChangesTheOrder(stream,
-      new Dictionary<Guid, long> { [_id(1)] = 99, [_id(2)] = 0, [_id(4)] = 5 });
+      new Dictionary<Guid, long> { [_id(1)] = 99, [_id(2)] = 0, [_id(4)] = 5 }, StreamOrderRule.SequenceFirst);
 
     await Assert.That(changed).IsFalse().Because("a position held is kept, a zero is no position, and an absent event is ignored");
   }
@@ -234,9 +234,9 @@ public class ReceivedStreamOrderTests {
   public async Task FillChangesTheOrder_ReadsTheStreamByVersion_AndRefusesNullAsync() {
     IReadOnlyList<StoredStreamEvent> stream = [_from(_originA, 3, 3, 30), _from(_originA, 2, 2), _from(_originA, 1, 1, 10)];
 
-    await Assert.That(ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(2)] = 40 })).IsTrue();
-    await Assert.That(() => ReceivedStreamOrder.FillChangesTheOrder(null!, new Dictionary<Guid, long>())).Throws<ArgumentNullException>();
-    await Assert.That(() => ReceivedStreamOrder.FillChangesTheOrder(stream, null!)).Throws<ArgumentNullException>();
+    await Assert.That(ReceivedStreamOrder.FillChangesTheOrder(stream, new Dictionary<Guid, long> { [_id(2)] = 40 }, StreamOrderRule.SequenceFirst)).IsTrue();
+    await Assert.That(() => ReceivedStreamOrder.FillChangesTheOrder(null!, new Dictionary<Guid, long>(), StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
+    await Assert.That(() => ReceivedStreamOrder.FillChangesTheOrder(stream, null!, StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
   }
 
   // ----- #2571: where a fill first changes one perspective's replay order -----
@@ -251,8 +251,8 @@ public class ReceivedStreamOrderTests {
     var u = _from(_originA, 5, 3);
     var fills = new Dictionary<Guid, long> { [u.EventId] = 3 };
 
-    var wholeStream = ReceivedStreamOrder.FirstSlotTheFillChanges([p1, p2, u], fills);
-    var perspective = ReceivedStreamOrder.FirstSlotTheFillChanges([p2, u], fills);
+    var wholeStream = ReceivedStreamOrder.FirstSlotTheFillChanges([p1, p2, u], fills, StreamOrderRule.SequenceFirst);
+    var perspective = ReceivedStreamOrder.FirstSlotTheFillChanges([p2, u], fills, StreamOrderRule.SequenceFirst);
 
     await Assert.That(wholeStream).IsEqualTo(p1).Because("the whole stream's first slot folds U before the fill and P1 after it");
     await Assert.That(perspective).IsNull().Because("a perspective reading only P2 and U folds P2, U both before and after");
@@ -267,8 +267,8 @@ public class ReceivedStreamOrderTests {
     var p2 = _from(_originA, 2, 3, 3);
     var fills = new Dictionary<Guid, long> { [u.EventId] = 1 };
 
-    var wholeStream = ReceivedStreamOrder.FirstSlotTheFillChanges([p1, u, p2], fills);
-    var perspective = ReceivedStreamOrder.FirstSlotTheFillChanges([p2, u], fills);
+    var wholeStream = ReceivedStreamOrder.FirstSlotTheFillChanges([p1, u, p2], fills, StreamOrderRule.SequenceFirst);
+    var perspective = ReceivedStreamOrder.FirstSlotTheFillChanges([p2, u], fills, StreamOrderRule.SequenceFirst);
 
     await Assert.That(wholeStream).IsNull().Because("the whole stream's replay order is the same before and after");
     await Assert.That(perspective).IsEqualTo(u)
@@ -281,14 +281,14 @@ public class ReceivedStreamOrderTests {
     var fills = new Dictionary<Guid, long> { [_id(3)] = 40 };
     StoredStreamEvent[] after = [.. before.Select(e => fills.TryGetValue(e.EventId, out var position) ? e with { OriginCommitSequence = position } : e)];
 
-    var first = ReceivedStreamOrder.FirstSlotTheFillChanges(before, fills);
+    var first = ReceivedStreamOrder.FirstSlotTheFillChanges(before, fills, StreamOrderRule.SequenceFirst);
 
     await Assert.That(first).IsEqualTo(before[2]).Because("versions 1 and 2 fold the same events either way; version 3 does not");
-    var replayedAfter = ReplayEventOrder.Order([.. after.Select(_envelope)]);
-    await Assert.That(ReplayFloor.Qualifies(replayedAfter, 2, first!.Value.EventId)).IsTrue()
+    var replayedAfter = ReplayEventOrder.Order([.. after.Select(_envelope)], StreamOrderRule.SequenceFirst);
+    await Assert.That(ReplayFloor.Qualifies(replayedAfter, 2, first!.Value.EventId, StreamOrderRule.SequenceFirst)).IsTrue()
       .Because("the snapshot at version 2 is kept, and it is still a floor for the rewind from version 3");
-    var snapshotHolds = ReplayEventOrder.Order([.. before.Select(_envelope)]).Take(2).Select(e => e.MessageId.Value);
-    var replayedAboveIt = ReplayEventOrder.Order([.. after.Where(e => e.Version > 2).Select(_envelope)]).Select(e => e.MessageId.Value);
+    var snapshotHolds = ReplayEventOrder.Order([.. before.Select(_envelope)], StreamOrderRule.SequenceFirst).Take(2).Select(e => e.MessageId.Value);
+    var replayedAboveIt = ReplayEventOrder.Order([.. after.Where(e => e.Version > 2).Select(_envelope)], StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value);
     await Assert.That(snapshotHolds.Concat(replayedAboveIt).ToArray())
       .IsEquivalentTo(replayedAfter.Select(e => e.MessageId.Value).ToArray(), TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("restoring the kept snapshot and replaying above it folds what a rebuild in the new order folds");
@@ -299,11 +299,11 @@ public class ReceivedStreamOrderTests {
     StoredStreamEvent[] stream = [_from(_originA, 1, 1, 10), _from(_originA, 2, 2), _from(_originA, 3, 3, 30)];
 
     await Assert.That(ReceivedStreamOrder.FirstSlotTheFillChanges(stream,
-      new Dictionary<Guid, long> { [_id(1)] = 99, [_id(2)] = 0, [_id(4)] = 5 })).IsNull();
-    await Assert.That(ReceivedStreamOrder.FirstSlotTheFillChanges(stream, _noFills)).IsNull();
-    await Assert.That(ReceivedStreamOrder.FirstSlotTheFillChanges([], _noFills)).IsNull();
-    await Assert.That(() => ReceivedStreamOrder.FirstSlotTheFillChanges(null!, _noFills)).Throws<ArgumentNullException>();
-    await Assert.That(() => ReceivedStreamOrder.FirstSlotTheFillChanges(stream, null!)).Throws<ArgumentNullException>();
+      new Dictionary<Guid, long> { [_id(1)] = 99, [_id(2)] = 0, [_id(4)] = 5 }, StreamOrderRule.SequenceFirst)).IsNull();
+    await Assert.That(ReceivedStreamOrder.FirstSlotTheFillChanges(stream, _noFills, StreamOrderRule.SequenceFirst)).IsNull();
+    await Assert.That(ReceivedStreamOrder.FirstSlotTheFillChanges([], _noFills, StreamOrderRule.SequenceFirst)).IsNull();
+    await Assert.That(() => ReceivedStreamOrder.FirstSlotTheFillChanges(null!, _noFills, StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
+    await Assert.That(() => ReceivedStreamOrder.FirstSlotTheFillChanges(stream, null!, StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
   }
 
   [Test]
@@ -326,10 +326,10 @@ public class ReceivedStreamOrderTests {
       foreach (var fillFirst in fillValues) {
         foreach (var fillThird in fillValues) {
           var fills = new Dictionary<Guid, long> { [_id(5)] = fillFirst, [_id(7)] = fillThird };
-          var wholeStream = ReceivedStreamOrder.FirstSlotTheFillChanges([.. stream.Where(e => e.OriginServiceId == _originA)], fills);
+          var wholeStream = ReceivedStreamOrder.FirstSlotTheFillChanges([.. stream.Where(e => e.OriginServiceId == _originA)], fills, StreamOrderRule.SequenceFirst);
           foreach (var subset in typeSubsets) {
             var reads = stream.Where(e => typeX.Contains(e.EventId) ? subset[0] : subset[1]).ToArray();
-            var first = ReceivedStreamOrder.FirstSlotTheFillChanges([.. reads.Where(e => e.OriginServiceId == _originA)], fills);
+            var first = ReceivedStreamOrder.FirstSlotTheFillChanges([.. reads.Where(e => e.OriginServiceId == _originA)], fills, StreamOrderRule.SequenceFirst);
             var failure = _replayDisagrees(reads, fills, first);
             if (failure is not null) {
               Assert.Fail($"versions {string.Join(",", versions)}, fills {fillFirst}/{fillThird}, types {subset[0]}/{subset[1]}: {failure}");
@@ -356,8 +356,8 @@ public class ReceivedStreamOrderTests {
     var filled = reads.Select(e => e.OriginCommitSequence <= 0 && fills.TryGetValue(e.EventId, out var position) && position > 0
       ? e with { OriginCommitSequence = position }
       : e).ToArray();
-    var before = ReplayEventOrder.Order([.. reads.Select(_envelope)]).Select(e => e.MessageId.Value).ToArray();
-    var after = ReplayEventOrder.Order([.. filled.Select(_envelope)]).Select(e => e.MessageId.Value).ToArray();
+    var before = ReplayEventOrder.Order([.. reads.Select(_envelope)], StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value).ToArray();
+    var after = ReplayEventOrder.Order([.. filled.Select(_envelope)], StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value).ToArray();
     if (first is not StoredStreamEvent slot) {
       return before.SequenceEqual(after) ? null : "the replay order changed and no rewind was named";
     }

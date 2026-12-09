@@ -78,6 +78,9 @@ public partial class StreamOrderNeverByIdGuardTests {
     ("_wh_emit_received_events", "p.message_id > k.message_id",
       "the replay's rule for an event that carries no origin position (#2379), after its origin stream version (#2800): "
       + "it goes before the first of its origin's positioned events it precedes, by id only when either carries no version"),
+    ("_wh_emit_received_events", "p.message_id > r.message_id",
+      "1201 (#2994): stream order rule 2 places an event without an origin version before the first versioned event it "
+      + "precedes: by the commit sequences when both carry one, by id only otherwise (ReplayEventOrder)"),
     ("_wh_emit_received_events", "o.event_id > se.event_id",
       "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
       + "#2800), the replay places the event by id among all of its origin's events"),

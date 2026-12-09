@@ -150,6 +150,151 @@ public class ReceivedStreamResequenceStepTests {
     await Assert.That(entries.Count(e => e.Level == LogLevel.Debug && e.Message.Contains("Re-sequenced 0 stream(s)"))).IsEqualTo(1);
   }
 
+  // #2994: answers each request with what the test scripted for it.
+  private sealed class ScriptedResequencer(Func<ReceivedStreamResequenceRequest, ReceivedStreamResequenceReport> answer)
+      : IReceivedStreamResequencer {
+    public List<ReceivedStreamResequenceRequest> Requests { get; } = [];
+
+    public Task<ReceivedStreamResequenceReport> ResequenceAsync(
+        ReceivedStreamResequenceRequest request, CancellationToken cancellationToken = default) {
+      Requests.Add(request);
+      return Task.FromResult(answer(request));
+    }
+  }
+
+  private static StreamResequence _resequenced(int rewinds) => new(
+    Guid.Parse("00000000-0000-0000-0000-0000000000a1"),
+    [new ResequencedEvent(Guid.Parse("00000000-0000-0000-0000-0000000000e1"), 2, 1)], rewinds, 0);
+
+  [Test]
+  public async Task TheDefaults_DeclareTheRewinds_CappedPerPassAsync() {
+    var options = new ReceivedStreamResequenceOptions();
+
+    await Assert.That(options.Mode).IsEqualTo(ReceivedStreamResequenceMode.Declare)
+      .Because("the first deploy repairs every environment with no configuration (#2994)");
+    await Assert.That(options.MaxRewindsPerPass).IsEqualTo(100);
+    await Assert.That(ReceivedStreamResequenceOptions.DEFAULT_MAX_REWINDS_PER_PASS).IsEqualTo(100);
+  }
+
+  [Test]
+  public async Task ADeclareMode_PassesTheCapOnRewinds_AndResumesWhereItStoppedAsync() {
+    var resume = Guid.Parse("00000000-0000-0000-0000-00000000beef");
+    var resequencer = new ScriptedResequencer(request => new ReceivedStreamResequenceReport(
+      request.RunId, request.DryRun, 5, [_resequenced(rewinds: 3)], [], request.StartAfterStreamId is null ? resume : null) {
+      RewindCapReached = request.StartAfterStreamId is null,
+    });
+    var logger = new CapturingLogger();
+    var clock = new FakeTimeProvider(_t0);
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var (outOfOrder, declared) = (new List<(long Value, string? Mode)>(), new List<long>());
+    using var listener = _listen(meters, outOfOrder, declared);
+    var services = new ServiceCollection()
+      .AddSingleton<IReceivedStreamResequencer>(resequencer)
+      .AddSingleton<TimeProvider>(clock)
+      .AddSingleton(new Whizbang.Core.Observability.PerspectiveMetrics(
+        new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())))
+      .AddSingleton<IOptions<ReceivedStreamResequenceOptions>>(Options.Create(new ReceivedStreamResequenceOptions { MaxRewindsPerPass = 3 }))
+      .BuildServiceProvider();
+    var step = new ReceivedStreamResequenceStep(logger);
+
+    var capped = await step.ResequenceAsync(services, CancellationToken.None);
+    var resumed = await step.ResequenceAsync(services, CancellationToken.None);
+
+    await Assert.That(resequencer.Requests[0].DryRun).IsFalse();
+    await Assert.That(resequencer.Requests[0].MaxRewinds).IsEqualTo(3);
+    await Assert.That(capped!.RewindCapReached).IsTrue();
+    await Assert.That(resequencer.Requests[1].StartAfterStreamId).IsEqualTo(resume)
+      .Because("a pass that stopped at its cap continues there on the next cycle, without waiting the interval");
+    await Assert.That(resumed!.RewindCapReached).IsFalse();
+    var passes = logger.Entries.Where(e => e.Level == LogLevel.Information
+      && e.Message.StartsWith("Received stream re-sequence (Declare): 1 stream(s) out of their origins' order, 3 perspective rewind(s)", StringComparison.Ordinal)).ToList();
+    await Assert.That(passes.Count).IsEqualTo(2);
+    await Assert.That(passes[0].Message).Contains("stopped at the cap of 3 rewind(s) a pass");
+    await Assert.That(passes[1].Message).Contains("under the cap");
+    await Assert.That(outOfOrder).IsEquivalentTo([(1L, "declare"), (1L, "declare")]);
+    await Assert.That(declared).IsEquivalentTo([3L, 3L]);
+  }
+
+  [Test]
+  public async Task ADryRunMode_AsksForADryRun_AndCountsWhatItWouldDeclareAsync() {
+    var resequencer = new ScriptedResequencer(request => new ReceivedStreamResequenceReport(
+      request.RunId, request.DryRun, 5, [_resequenced(rewinds: 2)], [], null));
+    var logger = new CapturingLogger();
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var (outOfOrder, declared) = (new List<(long Value, string? Mode)>(), new List<long>());
+    using var listener = _listen(meters, outOfOrder, declared);
+    var services = new ServiceCollection()
+      .AddSingleton<IReceivedStreamResequencer>(resequencer)
+      .AddSingleton<TimeProvider>(new FakeTimeProvider(_t0))
+      .AddSingleton(new Whizbang.Core.Observability.PerspectiveMetrics(
+        new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())))
+      .AddSingleton<IOptions<ReceivedStreamResequenceOptions>>(Options.Create(new ReceivedStreamResequenceOptions {
+        Mode = ReceivedStreamResequenceMode.DryRun, MaxRewindsPerPass = 1,
+      }))
+      .BuildServiceProvider();
+
+    var report = await new ReceivedStreamResequenceStep(logger).ResequenceAsync(services, CancellationToken.None);
+
+    await Assert.That(resequencer.Requests.Single().DryRun).IsTrue();
+    await Assert.That(resequencer.Requests.Single().MaxRewinds).IsNull().Because("a dry run declares nothing, so no cap bounds it");
+    await Assert.That(report!.Rewinds).IsEqualTo(2);
+    await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information
+      && e.Message.StartsWith("Received stream re-sequence (DryRun): 1 stream(s) out of their origins' order, 2 perspective rewind(s), under the cap", StringComparison.Ordinal)))
+      .IsEqualTo(1);
+    await Assert.That(outOfOrder).IsEquivalentTo([(1L, "dry_run")]);
+    await Assert.That(declared).IsEmpty().Because("a dry run declares no rewind");
+  }
+
+  [Test]
+  public async Task APassThatDeclaresNothingAtItsCap_SaysSo_AndCountsNothingAsync() {
+    // A cap of zero: the walk waits where it is.
+    var resequencer = new ScriptedResequencer(request => new ReceivedStreamResequenceReport(
+      request.RunId, request.DryRun, 5, [], [], Guid.Empty) { RewindCapReached = true });
+    var logger = new CapturingLogger();
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var (outOfOrder, declared) = (new List<(long Value, string? Mode)>(), new List<long>());
+    using var listener = _listen(meters, outOfOrder, declared);
+    var services = new ServiceCollection()
+      .AddSingleton<IReceivedStreamResequencer>(resequencer)
+      .AddSingleton<TimeProvider>(new FakeTimeProvider(_t0))
+      .AddSingleton(new Whizbang.Core.Observability.PerspectiveMetrics(
+        new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())))
+      .AddSingleton<IOptions<ReceivedStreamResequenceOptions>>(Options.Create(new ReceivedStreamResequenceOptions { MaxRewindsPerPass = 0 }))
+      .BuildServiceProvider();
+
+    _ = await new ReceivedStreamResequenceStep(logger).ResequenceAsync(services, CancellationToken.None);
+
+    await Assert.That(logger.Entries.Count(e => e.Message.Contains("0 stream(s) out of their origins' order, 0 perspective rewind(s); stopped at the cap of 0 rewind(s) a pass", StringComparison.Ordinal)))
+      .IsEqualTo(1);
+    await Assert.That(outOfOrder).IsEmpty();
+    await Assert.That(declared).IsEmpty();
+  }
+
+  private static System.Diagnostics.Metrics.MeterListener _listen(
+      ServiceProvider meters, List<(long Value, string? Mode)> outOfOrder, List<long> declared) {
+    var factory = meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>();
+    var listener = new System.Diagnostics.Metrics.MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (instrument.Meter.Scope == factory && instrument.Name.StartsWith("whizbang.perspective.received_stream_resequence.", StringComparison.Ordinal)) {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => {
+      if (instrument.Name.EndsWith(".out_of_order", StringComparison.Ordinal)) {
+        string? mode = null;
+        foreach (var tag in tags) {
+          mode = tag.Key == "mode" ? tag.Value as string : mode;
+        }
+        outOfOrder.Add((value, mode));
+      } else {
+        declared.Add(value);
+      }
+    });
+    listener.Start();
+    return listener;
+  }
+
   [Test]
   public async Task Disabled_OrWithoutARepairRegistered_DoesNothingAsync() {
     var clock = new FakeTimeProvider(_t0);
@@ -207,6 +352,8 @@ public class ReceivedStreamResequenceStepTests {
       ["Whizbang:ReceivedStreamResequence:Interval"] = "00:10:00",
       ["Whizbang:ReceivedStreamResequence:BatchSize"] = "7",
       ["Whizbang:ReceivedStreamResequence:MaxStreamsPerCycle"] = "70",
+      ["Whizbang:ReceivedStreamResequence:Mode"] = "DryRun",
+      ["Whizbang:ReceivedStreamResequence:MaxRewindsPerPass"] = "12",
     }).Build();
     var services = new ServiceCollection();
     services.AddSingleton<IConfiguration>(configuration);
@@ -219,6 +366,8 @@ public class ReceivedStreamResequenceStepTests {
     await Assert.That(bound.Interval).IsEqualTo(TimeSpan.FromMinutes(10));
     await Assert.That(bound.BatchSize).IsEqualTo(7);
     await Assert.That(bound.MaxStreamsPerCycle).IsEqualTo(70);
+    await Assert.That(bound.Mode).IsEqualTo(ReceivedStreamResequenceMode.DryRun);
+    await Assert.That(bound.MaxRewindsPerPass).IsEqualTo(12);
     await Assert.That(provider.GetServices<IValidateOptions<ReceivedStreamResequenceOptions>>().Count()).IsEqualTo(1);
   }
 

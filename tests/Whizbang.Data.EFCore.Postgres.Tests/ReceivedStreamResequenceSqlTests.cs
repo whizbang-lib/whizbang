@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/PostgresReceivedStreamResequencer.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard4")]
-public class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
+public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
   private const string P1 = "Test.ResequencedPerspectiveOne";
   private const string P2 = "Test.ResequencedPerspectiveTwo";
   private const string COLLECTIVE_SINK = "__collective__";
@@ -466,7 +466,7 @@ public class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
       var fresh = _ids(5);
       var seeds = events.Select((e, i) => e with { Id = fresh[i], Version = versions[i] }).ToArray();
       await _seedAsync(conn, stream, seeds);
-      var planned = ReceivedStreamOrder.Resequence([.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, s.Origin ?? Guid.Empty, s.Sequence ?? 0))]);
+      var planned = ReceivedStreamOrder.Resequence([.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, s.Origin ?? Guid.Empty, s.Sequence ?? 0))], StreamOrderRule.SequenceFirst);
       expected[stream] = planned.Count > 0;
     }
 

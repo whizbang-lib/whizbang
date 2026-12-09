@@ -40,6 +40,8 @@ public class OriginPositionFillOptionsTests {
       .Because("a large backlog drains in hours, not days (#2862)");
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(2_000)
       .Because("a batch reads past held rows it does not ask about, four times its size at most (#2862)");
+    await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(10)
+      .Because("the requests for origin stream versions have a budget of their own, the size of the positions' (#2994)");
   }
 
   [Test]
@@ -55,6 +57,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle"] = "7",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget"] = "06:00:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch"] = "900",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -74,6 +77,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(7);
     await Assert.That(fill.CatchUpTarget).IsEqualTo(TimeSpan.FromHours(6));
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(900);
+    await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
   }
 
   [Test]
