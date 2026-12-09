@@ -413,6 +413,21 @@ public class VerifiedPlacementSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Step_RunsInTheMaintenanceCycle_OnTheSystemClockWhenTheHostRegistersNoneAsync() {
+    var transport = new IntegrityWireTransport();
+    await using var services = _services(new StreamIntegrityOptions(), transport, new IntegrityGapTracker(), clock: false);
+
+    await new VerifiedPlacementStep(NullLogger.Instance).RunAsync(new MaintenanceRunContext {
+      Services = services,
+      Trigger = MaintenanceRunTrigger.Interval,
+      Admission = MaintenanceRunAdmission.Settled,
+      StartedAt = _now,
+    });
+
+    await Assert.That(transport.Published).IsEmpty().Because("no origin is audited, so nothing is asked");
+  }
+
+  [Test]
   public async Task ThePostgresDriver_RegistersTheStepAsync() {
     var services = new ServiceCollection();
     services.AddLogging();
@@ -448,6 +463,13 @@ public class VerifiedPlacementSqlTests : EFCoreTestBase {
     await VerifiedPlacementSettlement.RecordProofsAsync(none, verification, [new StreamDigest { EventType = TYPE, StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }], NullLogger.Instance,
       CancellationToken.None);
     await VerifiedPlacementSettlement.RecordProofsAsync(withStore, verification, [], NullLogger.Instance, CancellationToken.None);
+    // On the system clock, an answer to no ask is dropped, and a bucket holding no event answered unknown proves nothing.
+    await using var systemClock = _services(new StreamIntegrityOptions(), null, null, clock: false);
+    await Assert.That(await VerifiedPlacementSettlement.TrySettleAsync(systemClock, new StreamIntegrityOptions(), verification,
+      NullLogger.Instance, CancellationToken.None)).IsTrue();
+    await VerifiedPlacementSettlement.RecordProofsAsync(systemClock, verification,
+      [new StreamDigest { EventType = TYPE, StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }], NullLogger.Instance,
+      CancellationToken.None);
   }
 
   [Test]
@@ -535,11 +557,15 @@ public class VerifiedPlacementSqlTests : EFCoreTestBase {
       return connection;
     }, "public");
 
-  private ServiceProvider _services(StreamIntegrityOptions options, IntegrityWireTransport? transport, IntegrityGapTracker? tracker) {
+  /// <summary>A step's or a comparison's services; <paramref name="clock"/> false leaves the system clock.</summary>
+  private ServiceProvider _services(StreamIntegrityOptions options, IntegrityWireTransport? transport, IntegrityGapTracker? tracker,
+      bool clock = true) {
     var services = new ServiceCollection()
       .AddSingleton(_connection())
-      .AddSingleton(Options.Create(options))
-      .AddSingleton<TimeProvider>(new IntegrityServiceNode.FixedClock(_now));
+      .AddSingleton(Options.Create(options));
+    if (clock) {
+      services.AddSingleton<TimeProvider>(new IntegrityServiceNode.FixedClock(_now));
+    }
     if (transport is not null) {
       services.AddSingleton<ITransport>(transport);
       services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()));
