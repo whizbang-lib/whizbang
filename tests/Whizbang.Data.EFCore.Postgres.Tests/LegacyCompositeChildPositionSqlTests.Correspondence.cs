@@ -154,8 +154,12 @@ public partial class LegacyCompositeChildPositionSqlTests {
 
     var answer = await _positionsAsync(held, [.. held.Select(h => new HeldEvent(h, STORED))]);
 
-    await Assert.That(answer.Single(l => l.EventId == held[0])).IsEqualTo(new OriginPositionLookup(held[0], "archived", 4242, "tenant-a", STORED, stream));
-    await Assert.That(answer.Single(l => l.EventId == held[1])).IsEqualTo(new OriginPositionLookup(held[1], "unstamped", null, null, STORED, stream))
+    await Assert.That(answer.Single(l => l.EventId == held[0])).IsEqualTo(new OriginPositionLookup(held[0], "archived", 4242, "tenant-a", STORED, stream) {
+      OriginEventId = _originCopy(composite, 0),
+    });
+    await Assert.That(answer.Single(l => l.EventId == held[1])).IsEqualTo(new OriginPositionLookup(held[1], "unstamped", null, null, STORED, stream) {
+      OriginEventId = _originCopy(composite, 1),
+    })
       .Because("the origin holds the child but has not stamped it yet: the asker asks again next lap");
   }
 

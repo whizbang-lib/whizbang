@@ -45,7 +45,11 @@ public sealed record OriginPositionHeldSet(IReadOnlyList<HeldEvent> Held, int Pr
 /// <param name="SlotPlace">#2865: for a superseding event it holds, where it counts the key in its own lane.</param>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 public sealed record OriginPositionLookup(Guid EventId, string State, long? CommitSequence, string? TenantScope = null,
-  string? EventType = null, Guid? StreamId = null, long? SlotPlace = null);
+  string? EventType = null, Guid? StreamId = null, long? SlotPlace = null) {
+  /// <summary>#2991: for a child placed by correspondence, its copy's own id (<see cref="OriginPosition.OriginEventId"/>).</summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  public Guid? OriginEventId { get; init; }
+}
 
 /// <summary>What applying one origin's position answer did (#2544).</summary>
 /// <param name="Filled">Positions filled (only ever NULL ones).</param>
@@ -464,7 +468,10 @@ public sealed class OriginPositionStore {
       .ConfigureAwait(false)).ToDictionary(l => l.EventId, l => l.SlotPlace);
     return lookups.ConvertAll(l => matches.TryGetValue(l.EventId, out var child)
       ? new OriginPositionLookup(l.EventId, child.State, child.CommitSequence, child.TenantScope, child.EventType, child.StreamId,
-          places[child.EventId])
+          places[child.EventId]) {
+        // #2991: the id this service folds at that position, for the asker to fold the child under.
+        OriginEventId = child.EventId,
+      }
       : l);
   }
 

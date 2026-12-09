@@ -67,6 +67,8 @@ public sealed partial class RequestOriginPositionsReceptor(
           TenantScope = l.TenantScope, EventType = l.EventType, StreamId = l.StreamId,
           // #2865: where it counts a superseding event's key in its own lane.
           SlotPlace = l.SlotPlace,
+          // #2991: for a child placed by correspondence, the id this service folds at that position.
+          OriginEventId = l.OriginEventId,
         })],
       NotYetStamped = [.. lookups.Where(l => l.State == "unstamped").Select(l => l.EventId)],
       Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
