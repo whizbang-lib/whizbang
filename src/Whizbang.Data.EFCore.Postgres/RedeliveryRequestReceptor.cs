@@ -27,6 +27,8 @@ namespace Whizbang.Data.EFCore.Postgres;
 public sealed partial class RedeliveryRequestReceptor(
     IServiceScopeFactory scopeFactory,
     ILogger<RedeliveryRequestReceptor> logger) : IReceptor<RequestRedeliveryCommand> {
+  /// <summary>The tag naming why a request was ignored or an event refused.</summary>
+  private const string REASON_TAG = "reason";
 
   /// <inheritdoc />
   public async ValueTask HandleAsync(RequestRedeliveryCommand message, CancellationToken cancellationToken = default) {
@@ -52,7 +54,7 @@ public sealed partial class RedeliveryRequestReceptor(
     var instanceProvider = services.GetService<IServiceInstanceProvider>()
       ?? Whizbang.Core.Observability.UnknownServiceInstanceProvider.Instance;
     if (string.Equals(message.RequesterService, instanceProvider.ServiceName, StringComparison.OrdinalIgnoreCase)) {
-      metrics?.RedeliveryRequestsIgnored.Add(1, new KeyValuePair<string, object?>("reason", "own_request"));
+      metrics?.RedeliveryRequestsIgnored.Add(1, new KeyValuePair<string, object?>(REASON_TAG, "own_request"));
       LogOwnRequestIgnored(logger, message.RequesterService);
       return;
     }
@@ -75,7 +77,7 @@ public sealed partial class RedeliveryRequestReceptor(
         && !(await IntegrityPairGuard.Resolve(services)
           .AdmitAsync(coordinator, message.RequesterService, IntegrityPairSide.Origin, message.RuleFingerprint, cancellationToken)
           .ConfigureAwait(false)).IsAgreed) {
-      metrics?.RedeliveryRequestsIgnored.Add(1, new KeyValuePair<string, object?>("reason", "pair_halted"));
+      metrics?.RedeliveryRequestsIgnored.Add(1, new KeyValuePair<string, object?>(REASON_TAG, "pair_halted"));
       IntegrityTracing.SetOutcome(span, IntegrityTracing.OUTCOME_PAIR_HALTED);
       return;
     }
@@ -165,7 +167,7 @@ public sealed partial class RedeliveryRequestReceptor(
       return;
     }
     metrics?.RedeliveryEventsRefused.Add(pump.RefusedEventIds.Count,
-      new KeyValuePair<string, object?>("reason", Whizbang.Core.Observability.StreamIntegrityMetrics.REFUSED_TOO_LARGE));
+      new KeyValuePair<string, object?>(REASON_TAG, Whizbang.Core.Observability.StreamIntegrityMetrics.REFUSED_TOO_LARGE));
     LogEventsRefused(logger, pump.RefusedEventIds.Count, requester, pump.RefusedEventIds[0]);
   }
 
@@ -215,7 +217,7 @@ public sealed partial class RedeliveryRequestReceptor(
       return;
     }
     serve.Metrics?.RedeliveryEventsRefused.Add(read.Unreadable.Count,
-      new KeyValuePair<string, object?>("reason", Whizbang.Core.Observability.StreamIntegrityMetrics.REFUSED_ARCHIVE_UNREADABLE));
+      new KeyValuePair<string, object?>(REASON_TAG, Whizbang.Core.Observability.StreamIntegrityMetrics.REFUSED_ARCHIVE_UNREADABLE));
     LogArchivedEventsUnreadable(logger, read.Unreadable.Count, requester, read.FailedObjects.Count);
   }
 
