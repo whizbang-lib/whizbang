@@ -278,6 +278,13 @@ public static class OperationalTableRegistry {
       "work in flight: each change is deleted by the fold that takes it in, and the maintenance fold runs whoever asks (#2351)"),
     _state("wh_unsequenced_digest_totals", "origins, tenants and types: one row each (#2351)"),
     _state("wh_vector_unpack_request", "configuration: an operator's unpack request before a downgrade, at most one row (#2627)"),
+    _state("wh_verified_placement_asks",
+      "epochs: one verification ask per (origin, tenant, type, epoch) of the events placed by verification; removed once verified (#2979)"),
+    _state("wh_verified_placement_proof_asks", "origins and types: when each was last asked to prove its streams (#2979)"),
+    _state("wh_verified_placement_proofs",
+      "stream buckets holding events their origin answered unknown, one row each, bounded by the events purged before positions were kept (#2979)"),
+    _state("wh_verified_placements",
+      "received events placed by verification: one row each, a row leaves with its event, bounded by the events purged before positions were kept (#2979)"),
     _state("wh_work_table_vacuums", "work tables: one row per work table the framework vacuums (#2914)"),
     _state("wh_written_here_restoration", "one cursor: the one-off return of events written here to the local lane (#2573)"),
   ];

@@ -40,6 +40,10 @@ public class OriginPositionFillOptionsTests {
       .Because("a large backlog drains in hours, not days (#2862)");
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(2_000)
       .Because("a batch reads past held rows it does not ask about, four times its size at most (#2862)");
+    await Assert.That(fill.PlaceVerified).IsTrue()
+      .Because("events an origin purged before it kept positions settle by verified placement without an operator (#2979)");
+    await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(10)
+      .Because("a cycle sends at most ten proof or verification asks (#2979)");
   }
 
   [Test]
@@ -55,6 +59,8 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle"] = "7",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget"] = "06:00:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch"] = "900",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified"] = "false",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle"] = "4",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -74,6 +80,8 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(7);
     await Assert.That(fill.CatchUpTarget).IsEqualTo(TimeSpan.FromHours(6));
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(900);
+    await Assert.That(fill.PlaceVerified).IsFalse();
+    await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(4);
   }
 
   [Test]
@@ -82,7 +90,7 @@ public class OriginPositionFillOptionsTests {
       OriginPositionFill = {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
-        CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0,
+        CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0,
       },
     };
 
@@ -98,6 +106,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle");
   }
 
   [Test]

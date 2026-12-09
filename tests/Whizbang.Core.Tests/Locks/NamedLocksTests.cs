@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -222,21 +223,66 @@ public sealed class NamedLocksTests {
 
   [Test]
   public async Task Wait_ForSeveralKeys_WaitsKeyByKey_AndGivesBackWhatItWaitedForWhenItFailsAsync() {
-    var kit = new LockTestKit();
+    var faulting = new FaultingLockStore(new InMemoryNamedLockStore(new FakeTimeProvider(DateTimeOffset.UnixEpoch)));
+    var kit = new LockTestKit(store: faulting);
     var holder = (Guid)TrackedGuid.New();
     var op = (Guid)TrackedGuid.New();
     _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", holder);
     _ = await kit.Locks.AcquireAsync<TestSlotsLock>("s", holder, new LockAcquireOptions { Permits = 3 });
     LockUse[] uses = [new(TestExclusiveLock.Definition, "k"), new(TestSlotsLock.Definition, "s", Weight: 3)];
+    // #2999: the deadline passes as the wait for the second key is queued, on the waiter's own flow: the clock never moves
+    // from the test's thread while the waiter runs, so where the wait stands when the deadline passes is fixed.
+    faulting.BeforeEnqueue = () => {
+      if (faulting.Waits.Count == 2) {
+        kit.Time.Advance(TimeSpan.FromSeconds(5));
+      }
+      return Task.CompletedTask;
+    };
 
     var waiting = kit.Locks.AcquireAsync(uses, op, _wait with { WaitTimeout = TimeSpan.FromSeconds(5) });
     _ = await kit.Store.ReleaseTokensAsync([.. (await kit.Store.HoldingsAsync(new LockFilter("test-exclusive"), default)).Select(h => h.Token)],
       LockReasons.RELEASED, "test", default);
     kit.Locks.WakeWaiters();
-    kit.Time.Advance(TimeSpan.FromSeconds(5));
 
     await Assert.That(async () => await waiting).Throws<LockContendedException>();
     await Assert.That(await kit.Store.HoldingsAsync(new LockFilter(OperationId: op), default)).IsEmpty();
+    await Assert.That(faulting.Waits).IsEquivalentTo([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)])
+      .Because("each key's wait was queued before the clock moved, with the whole of the time that remained");
+  }
+
+  // #2999: the time a wait asks the store for is what remains of its deadline when it is queued, and never less than one
+  // millisecond. Both outcomes are taken by construction on the injected clock: the clock moves inside the store's answer
+  // to the acquire, after the engine set the deadline and before it queues the wait, or not at all.
+  [Test]
+  public async Task Wait_QueuedBeforeItsDeadline_AsksTheStoreForTheTimeThatRemainsAsync() {
+    var faulting = new FaultingLockStore(new InMemoryNamedLockStore(new FakeTimeProvider(DateTimeOffset.UnixEpoch)));
+    var kit = new LockTestKit(store: faulting);
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
+    faulting.OnAcquire = () => kit.Time.Advance(TimeSpan.FromSeconds(4));
+    using var cts = new CancellationTokenSource();
+
+    var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New(), _wait, cts.Token);
+    await cts.CancelAsync();
+
+    await Assert.That(async () => await waiting).Throws<OperationCanceledException>();
+    await Assert.That(faulting.Waits).IsEquivalentTo([TimeSpan.FromSeconds(6)])
+      .Because("the deadline was ten seconds out and four had passed when the wait was queued");
+  }
+
+  [Test]
+  public async Task Wait_WhoseDeadlinePassedBeforeItIsQueued_AsksTheStoreForOneMillisecond_AndTimesOutAsync() {
+    var faulting = new FaultingLockStore(new InMemoryNamedLockStore(new FakeTimeProvider(DateTimeOffset.UnixEpoch)));
+    var kit = new LockTestKit(store: faulting);
+    _ = await kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New());
+    faulting.OnAcquire = () => kit.Time.Advance(TimeSpan.FromSeconds(11));
+
+    var waiting = kit.Locks.AcquireAsync<TestExclusiveLock>("k", (Guid)TrackedGuid.New(), _wait);
+
+    var timedOut = await Assert.That(async () => await waiting).Throws<LockContendedException>();
+    await Assert.That(faulting.Waits).IsEquivalentTo([TimeSpan.FromMilliseconds(1)])
+      .Because("a store is never asked to wait no time or less: the deadline had passed, so it is asked for the floor");
+    await Assert.That(timedOut!.Refused.Code).IsEqualTo("lock-" + LockReasons.TIMEOUT);
+    await Assert.That(await faulting.WaitersAsync(LockFilter.All, default)).IsEmpty();
   }
 
   [Test]
