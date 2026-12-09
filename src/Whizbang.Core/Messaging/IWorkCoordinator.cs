@@ -2618,6 +2618,26 @@ public interface IWorkCoordinator {
     Task.FromResult<Guid?>(null);
 
   /// <summary>
+  /// #2966: takes (reads and forgets) the cursors kept for the given event types of one audit window of an origin, and
+  /// answers where a walk of exactly those types resumes: after the smallest of them, or null (from the window's first
+  /// stream) when one of the types has none. The types a drill-down walks rotate across audits, so a cursor kept for the
+  /// window alone would hand one set of types the point another set stopped at, past streams it never compared. The
+  /// default reads the window's cursor (<see cref="IntegrityTakeDrillCursorAsync(Guid, long, CancellationToken)"/>), as
+  /// an engine without per-type cursors did.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose window is drilled.</param>
+  /// <param name="windowSince">The window's first commit sequence.</param>
+  /// <param name="eventTypes">The types the walk compares.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The stream to resume after, or null.</returns>
+  /// <docs>resilience/stream-integrity#each-types-walk-resumes-where-its-own-stopped</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityDrillTypeCursorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityTakeDrillCursorAsync_ForTypes_WithoutProviderSupport_ReadsTheWindowsCursorAsync</tests>
+  Task<Guid?> IntegrityTakeDrillCursorAsync(
+    Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) =>
+    IntegrityTakeDrillCursorAsync(originServiceId, windowSince, cancellationToken);
+
+  /// <summary>
   /// #2211: keeps where a stream-level walk of one audit window of an origin stopped at the consumer's page budget
   /// (<see cref="StreamIntegrityOptions.MaxManifestPagesPerAudit"/>), replacing any cursor kept for that window, so the
   /// next drill-down resumes after it (<see cref="IntegrityTakeDrillCursorAsync"/>). No-op = unsupported.
@@ -2634,6 +2654,27 @@ public interface IWorkCoordinator {
     Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now,
     CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
+
+  /// <summary>
+  /// #2966: keeps where a stream-level walk of the given event types over one audit window of an origin stopped at the
+  /// consumer's page budget, once per type, replacing the cursor kept for each, so the next walk of those types resumes
+  /// after it (<see cref="IntegrityTakeDrillCursorAsync(Guid, long, IReadOnlyList{string}, CancellationToken)"/>). The
+  /// default keeps the window's cursor, as an engine without per-type cursors did.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose window was walked.</param>
+  /// <param name="windowSince">The window's first commit sequence.</param>
+  /// <param name="eventTypes">The types the walk compared.</param>
+  /// <param name="resumeAfterStreamId">The last stream the walk compared.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the cursors are kept.</returns>
+  /// <docs>resilience/stream-integrity#each-types-walk-resumes-where-its-own-stopped</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityDrillTypeCursorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegritySaveDrillCursorAsync_ForTypes_WithoutProviderSupport_KeepsTheWindowsCursorAsync</tests>
+  Task IntegritySaveDrillCursorAsync(
+    Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, Guid resumeAfterStreamId, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    IntegritySaveDrillCursorAsync(originServiceId, windowSince, resumeAfterStreamId, now, cancellationToken);
 
   /// <summary>
   /// #2103: records, per keyed ledger row, the one event its bucket is missing (or null when the comparison could not

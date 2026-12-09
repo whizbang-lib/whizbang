@@ -133,6 +133,7 @@ public static class OperationalTableRegistry {
     _state("wh_integrity_deliveries", "work in flight: removed when handled or dropped"),
     _state("wh_integrity_domain_claims", "domain owners"),
     _state("wh_integrity_drill_cursors", "origins and windows: one resume point each, taken once"),
+    _state("wh_integrity_drill_type_cursors", "origins, windows and types: one resume point each, taken once"),
     _rolling("wh_integrity_exclusion_log", OperationalCategory.Reports,
       "own retention: rows older than StreamIntegrity:Exclusions:LogRetention (365 days) are removed by the exclusion step (#2588)"),
     _state("wh_integrity_exclusion_origins", "origins with an exclusion: one row each, removed with its last mark (#2588)"),

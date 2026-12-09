@@ -1338,6 +1338,86 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>#2966 (migration 1174): the cursors of the walk's types, taken in one statement; a walk resumes after the
+  /// smallest, in the store's uuid order, which is the order the origin pages streams in. Null on any failure (logged):
+  /// the walk starts from the window's first stream.</remarks>
+  public async Task<Guid?> IntegrityTakeDrillCursorAsync(
+      Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    var types = eventTypes.Distinct(StringComparer.Ordinal).ToArray();
+    try {
+      return await _withCoordinatorCommandAsync<Guid?>(async (cmd, schema) => {
+        cmd.CommandText = $"""
+          WITH taken AS (
+            DELETE FROM {schema}.wh_integrity_drill_type_cursors c
+            WHERE c.origin_service_id = @p_origin AND c.window_since = @p_since AND c.event_type = ANY(@p_types)
+            RETURNING c.event_type, c.resume_after_stream_id
+          )
+          SELECT CASE WHEN count(*) = cardinality(@p_types)
+                      THEN (array_agg(t.resume_after_stream_id ORDER BY t.resume_after_stream_id))[1] END
+          FROM taken t
+          """;
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is Guid cursor ? cursor : null;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the walk starts from the first stream.
+      _log.LogWarning(ex,
+        "Integrity drill cursors for origin {OriginServiceId}, window from {WindowSince}, could not be read; the walk starts from the window's first stream.",
+        originServiceId, windowSince);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>#2966 (migration 1174): one row per type, replacing each type's cursor of the window; the origin's cursors of
+  /// windows below its seal go in the same statement, as 382's do. A failure is logged and keeps nothing: the next walk of
+  /// those types starts from the window's first stream.</remarks>
+  public async Task IntegritySaveDrillCursorAsync(
+      Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, Guid resumeAfterStreamId, DateTimeOffset now,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    var types = eventTypes.Distinct(StringComparer.Ordinal).ToArray();
+    try {
+      _ = await _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
+        cmd.CommandText = $"""
+          WITH dead AS (
+            DELETE FROM {schema}.wh_integrity_drill_type_cursors c
+            USING {schema}.wh_integrity_seals s
+            WHERE c.origin_service_id = @p_origin AND s.origin_service_id = @p_origin AND c.window_since < s.sealed_through
+              AND c.window_since <> @p_since
+          )
+          INSERT INTO {schema}.wh_integrity_drill_type_cursors
+            (origin_service_id, window_since, event_type, resume_after_stream_id, saved_at)
+          SELECT @p_origin, @p_since, t, @p_resume, @p_now FROM unnest(@p_types) AS t
+          ON CONFLICT (origin_service_id, window_since, event_type) DO UPDATE SET
+            resume_after_stream_id = EXCLUDED.resume_after_stream_id,
+            saved_at = EXCLUDED.saved_at
+          """;
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next walk starts from the first stream.
+      _log.LogWarning(ex,
+        "Integrity drill cursors for origin {OriginServiceId}, window from {WindowSince}, could not be kept; the next walk of its types starts from the window's first stream.",
+        originServiceId, windowSince);
+#pragma warning restore CA1848
+    }
+  }
+
+  /// <inheritdoc />
   /// <remarks>A failure is logged and keeps nothing: the next drill-down starts from the window's first stream.</remarks>
   public async Task IntegritySaveDrillCursorAsync(
       Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now, CancellationToken cancellationToken = default) {

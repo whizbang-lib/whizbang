@@ -1673,9 +1673,11 @@ public sealed partial class IntegrityManifestReceptor(
       // #2211: the next drill-down of this window resumes here. Dropping the cursor restarted every audit's walk at the
       // window's first stream, so a window wider than the budget had the same leading streams compared and repaired at
       // every audit and the streams after them never. A re-check walks the window of its own rows and keeps none.
+      // #2966: kept per type of the walk: the drilled types rotate, and another set of types must not resume past streams
+      // it never compared.
       if (!message.Recheck) {
         await services.GetRequiredService<IWorkCoordinator>().IntegritySaveDrillCursorAsync(
-          message.OriginServiceId, message.SinceSequence ?? 0, cursor, now, cancellationToken).ConfigureAwait(false);
+          message.OriginServiceId, message.SinceSequence ?? 0, types, cursor, now, cancellationToken).ConfigureAwait(false);
       }
       return;
     }
@@ -2091,9 +2093,10 @@ public sealed partial class IntegrityManifestReceptor(
     Guid? resumeAfter = null;
     if (message.ComputedThrough is long walkUntil) {
       // #2211: a drill-down starts a new walk of its window, with a fresh page budget, from where the last walk the
-      // budget stopped left off (the cursor is taken, so it is used once).
+      // budget stopped left off (the cursor is taken, so it is used once). #2966: the last walk of these types: after the
+      // smallest of their cursors, or from the first stream when one of them has none.
       _pagesFollowed.TryRemove((message.OriginServiceId, since, walkUntil), out _);
-      resumeAfter = await coordinator.IntegrityTakeDrillCursorAsync(message.OriginServiceId, since, cancellationToken)
+      resumeAfter = await coordinator.IntegrityTakeDrillCursorAsync(message.OriginServiceId, since, drillDown, cancellationToken)
         .ConfigureAwait(false);
     }
     var envelope = new MessageEnvelope<RequestIntegrityManifest> {
