@@ -51,6 +51,29 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task AnArchivedEventTheOriginCanNoLongerRead_StaysADeficit_AndTheSealNeverPassesItAsync() {
+    await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE], configure: _scaled);
+    var (_, lost) = await _archivedStreamAsync(h);
+    var lostAt = await _commitSequenceAsync(h, lost[0]);
+    // Its archived copy is gone (storage lost it): A still counts it, and can no longer send it.
+    await ThreeServiceHarness.ExecuteAsync(h.A.Store, "DELETE FROM wh_event_archive WHERE event_id = @id", ("id", lost[0]));
+
+    for (var cycle = 0; cycle < 4; cycle++) {
+      await h.AuditAsync(h.C, h.A, TwoServiceAudit.TypesWindowed, TYPE);
+    }
+
+    var ledger = await ThreeServiceHarness.LedgerAsync(h.C);
+    await Assert.That(await ThreeServiceHarness.OriginsAsync(h.C, lost[1..]))
+      .IsEqualTo(ThreeServiceHarness.Expected(lost[1..], h.A.Id.ToString()))
+      .Because($"every lost event A can still read reaches C; C's ledger: {ledger}");
+    await Assert.That(await ThreeServiceHarness.OriginsAsync(h.C, [lost[0]])).IsEqualTo(ThreeServiceHarness.Expected([lost[0]], "missing"))
+      .Because("the event whose archived copy is gone is never invented");
+    await Assert.That(await ThreeServiceHarness.SealAsync(h.C, h.A)).IsLessThan(lostAt)
+      .Because($"C still misses an event A counts, so its seal for A never passes it: the deficit stays; C's ledger: {ledger}");
+    await Assert.That(ledger).IsNotEmpty().Because("the deficit stays recorded");
+  }
+
+  [Test]
   public async Task TheRepairedEvents_CarryThePositionsAndVersionsTheOriginRecordedAtArchiveTime_AsLiveRedeliveryWouldAsync() {
     await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE],
       configure: _scaled);
@@ -107,6 +130,10 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
     await h.CheckpointAsync(h.A, h.C);
     return (ids, lost);
   }
+
+  /// <summary>The commit sequence A recorded for an event it archived.</summary>
+  private static Task<long> _commitSequenceAsync(ThreeServiceHarness h, Guid id) =>
+    ThreeServiceHarness.CountAsync(h.A.Store, "SELECT commit_sequence FROM wh_event_archive WHERE event_id = @id", ("id", id));
 
   /// <summary>Each event's two columns, as text ordered by id, from <paramref name="table"/> of the node's store.</summary>
   private static async Task<string> _positionsAsync(IntegrityServiceNode node, Guid[] ids, string columns, string table = "wh_event_store") {
