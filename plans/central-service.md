@@ -1,6 +1,6 @@
 # Central service, minimal 1.0 version: the shared subject key store
 
-Status: **reviewed** (owner answers 2026-12-06; no open questions). C1 built except the erasure feed (see C1 status). Prerequisite S0 of `plans/subject-data-protection.md`.
+Status: **reviewed** (owner answers 2026-12-06; no open questions). C1 complete (see C1 status). Prerequisite S0 of `plans/subject-data-protection.md`.
 Issues: #2852 (this work), #2850 (subject-scoped data protection), #1474 (the central service in general).
 
 ## Goal
@@ -145,10 +145,12 @@ whether the client is registered.
   was down during an erasure.
 ### C1 status (2026-12-09, `feat/2852-central-service`)
 
-Built, minus the erasure feed, which #2980 owns (it adds `SubjectErasure`, `GetErasureSequenceAsync` and
-`ReadErasuresAsync` to `ISubjectKeyStore` and the key database). Still to add once #2980 merges: the feed endpoints, the
-client's two members, the sequence piggybacked on every key response, and the integration test with a service that was
-down during an erasure.
+Complete. The erasure feed came with #2980 (`SubjectErasure`, `GetErasureSequenceAsync`, `ReadErasuresAsync`, the
+follower and the cascade); C1 serves it through the central service: `GET /whizbang/central/keys/erasures/sequence` and
+`GET /whizbang/central/keys/erasures?after=&max=`, the client's two members over them, and the feed's head on every key
+response, which the client hands to the service's follower (`SubjectErasureFollower.SequenceSeen`). Integration tests run
+two services and a central service against real Postgres, including a service that was down during an erasure, in both
+hosting shapes.
 
 Decisions made while building C1:
 - **The separate-database backend stays where it is** (`Whizbang.Data.Postgres.DataProtection.PostgresSubjectKeyStore`);
@@ -180,6 +182,17 @@ Decisions made while building C1:
 - **Operating mode:** the client's HTTP client is marked with the new `AsWhizbangInfrastructure()`, which the egress
   filter skips; a real destroy checks `whizbang.commands.accept` and is answered 503 with the mode header (dry runs,
   reads and creates go on).
+- **The feed needs `keys:read`.** Every service that reads protected data must follow the feed to drop and cascade what
+  was erased, and the feed holds references, never key material, so it takes the grant those services already hold.
+- **The head is piggybacked, the poll is the fallback.** Every key response carries the head; a head above any the
+  follower knows wakes it at once (`SequenceSeen`, new in Core), the same head on every later answer wakes nothing. The
+  head is one primary-key read per key request on the central service. A service that makes no key calls still follows
+  the feed on its poll interval.
+- **The destroy audit and the feed cannot disagree.** The central destroy goes through the key database's store with the
+  audit record's id (`PostgresSubjectKeyStore.DestroyManyAsync(selector, requestedBy)`, recorded in the feed's new
+  `requested_by` column) in the same statement that removes the keys and appends the erasure. Reading the audit joins each
+  record to its erasure, so a record whose completion was lost still reads what it removed, when, and the sequence.
+- **The directory takes its times from its clock** (`TimeProvider`), never the database server's, like the key store.
 - **The health check is not a readiness check** (tags `whizbang`, `central`): a central outage must not take every
   service out of its load balancer while cached keys still work. Readiness at startup is the `CentralKeyStore` step,
   which gets a token.
