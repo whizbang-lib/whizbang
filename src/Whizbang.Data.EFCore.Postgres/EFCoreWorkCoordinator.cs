@@ -80,6 +80,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_STREAM_ID = "p_stream_id";
   private const string P_STREAM_IDS = "p_stream_ids";
   private const string P_TYPES = "p_types";
+  private const string P_RESUME = "p_resume";
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
   private const string P_UNTIL = "p_until";
@@ -1359,7 +1360,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           """;
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
         return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is Guid cursor ? cursor : null;
       }, cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
@@ -1401,8 +1402,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           """;
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_RESUME, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }, cancellationToken).ConfigureAwait(false);
@@ -1440,7 +1441,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           """;
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_RESUME, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }, cancellationToken).ConfigureAwait(false);
@@ -4686,7 +4687,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_RESUME, NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = (object?)resumeAfterStreamId ?? DBNull.Value
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LIMIT, pageBound + 1));

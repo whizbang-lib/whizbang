@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
@@ -126,8 +127,20 @@ public class OriginRewriteTypeScopeSqlTests : EFCoreTestBase {
 
   // ── helpers ──────────────────────────────────────────────────────────
 
-  private EFCoreWorkCoordinator<WorkCoordinationDbContext> _coordinator() =>
-    new(CreateDbContext(), JsonContextRegistry.CreateCombinedOptions());
+  private readonly List<WorkCoordinationDbContext> _contexts = [];
+
+  private EFCoreWorkCoordinator<WorkCoordinationDbContext> _coordinator() {
+    var ctx = CreateDbContext();
+    _contexts.Add(ctx);
+    return new(ctx, JsonContextRegistry.CreateCombinedOptions());
+  }
+
+  [After(Test)]
+  public async Task DisposeContextsAsync() {
+    foreach (var ctx in _contexts) {
+      await ctx.DisposeAsync();
+    }
+  }
 
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
