@@ -51,7 +51,7 @@ public sealed partial class SubjectErasureCascade(
     ArgumentNullException.ThrowIfNull(erasure);
     var subjects = erasure.Removed.Select(static k => k.Subject).Distinct().ToArray();
     var streams = await _locator.FindStreamsAsync(subjects, cancellationToken).ConfigureAwait(false);
-    var tally = new Tally(streams.ToHashSet(), erasure.Removed.Select(static k => new ProtectedIndexSlice(k.DataClass, k.Purpose)).ToHashSet());
+    var tally = new Tally([.. streams], [.. erasure.Removed.Select(static k => new ProtectedIndexSlice(k.DataClass, k.Purpose))]);
     await using var scope = _scopes.CreateAsyncScope();
     var services = scope.ServiceProvider;
     var registry = services.GetService<IPerspectiveRunnerRegistry>();

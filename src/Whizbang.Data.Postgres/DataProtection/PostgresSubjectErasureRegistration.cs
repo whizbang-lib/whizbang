@@ -19,7 +19,10 @@ namespace Whizbang.Data.Postgres.DataProtection;
 internal static class PostgresSubjectErasureRegistration {
   /// <summary>Registers the store and its three roles; a host's own registration wins.</summary>
   /// <param name="services">The driver's service collection.</param>
-  internal static void Register(IServiceCollection services) {
+  /// <param name="openForSchema">How the step that adds each read model's subject column reaches the database to change
+  /// its tables: the schema role's connection when the driver has one; null uses the service's own.</param>
+  internal static void Register(
+      IServiceCollection services, Func<IServiceProvider, Func<CancellationToken, ValueTask<Npgsql.NpgsqlConnection>>?>? openForSchema = null) {
     services.TryAddSingleton(static sp => {
       var connection = sp.GetRequiredService<PostgresArchiveConnection>();
       return new PostgresSubjectErasureStore(connection.Open, connection.Schema, sp.GetService<TimeProvider>());
@@ -29,9 +32,9 @@ internal static class PostgresSubjectErasureRegistration {
     services.TryAddSingleton<ISubjectErasureRows>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     // The read models record their subjects in their own rows, so the cascade finds a row keyed by any stream.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, PerspectiveSubjectIdsStartupStep>(
-      static sp => {
+      sp => new PerspectiveSubjectIdsStartupStep(() => {
         var connection = sp.GetRequiredService<PostgresArchiveConnection>();
-        return new PerspectiveSubjectIdsStartupStep(connection.Open, connection.Schema);
-      }));
+        return new PerspectiveSubjectIdsStartupStep.Target(openForSchema?.Invoke(sp) ?? connection.Open, connection.Open, connection.Schema);
+      })));
   }
 }

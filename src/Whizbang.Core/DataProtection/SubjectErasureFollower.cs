@@ -42,7 +42,7 @@ namespace Whizbang.Core.DataProtection;
 public sealed partial class SubjectErasureFollower(
     ISubjectKeyStore store, ISubjectKeyCache cache, IOptions<SubjectErasureFollowerOptions> options,
     ISubjectErasureLedger? ledger, ISubjectErasureCascade? cascade, ISignalBus? signals, TimeProvider? timeProvider,
-    ILogger<SubjectErasureFollower>? logger) : BackgroundService {
+    ILogger<SubjectErasureFollower>? logger) : BackgroundService, RunControl.IObeysRunPermit {
   private readonly ISubjectKeyStore _store = store ?? throw new ArgumentNullException(nameof(store));
   private readonly ISubjectKeyCache _cache = cache ?? throw new ArgumentNullException(nameof(cache));
   private readonly SubjectErasureFollowerOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
@@ -56,6 +56,12 @@ public sealed partial class SubjectErasureFollower(
   private long _evictedThrough = -1;
   private SubjectErasureFollowerFault? _fault;
   private long? _cascading;
+
+  /// <summary>
+  /// The run permit the cascade obeys: an instance standing down, paused or stopping cascades nothing (it still drops
+  /// cached keys, which takes no work).
+  /// </summary>
+  public RunControl.WhizbangRunPermit RunPermit { get; } = new();
 
   /// <summary>The last feed sequence whose keys this instance has dropped from its cache; -1 before the first poll.</summary>
   public long EvictedThrough => Interlocked.Read(ref _evictedThrough);
@@ -151,6 +157,8 @@ public sealed partial class SubjectErasureFollower(
 
   // Cascades each erasure after the service's cursor, one claim per erasure, while this instance wins the claim.
   private async Task<long> _cascadeAsync(ISubjectErasureLedger ledger, ISubjectErasureCascade cascade, long head, CancellationToken cancellationToken) {
+    // #2045: the claim is taken inside a hold of the run permit, so a stand-down, pause or stop takes no erasure's work.
+    using var hold = await RunPermit.EnterAsync(cancellationToken).ConfigureAwait(false);
     while (true) {
       var claim = await ledger.TryClaimAsync(cancellationToken).ConfigureAwait(false);
       if (claim is null) {

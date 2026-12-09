@@ -23,9 +23,6 @@ internal static class RestoredSubjectIds {
   internal static async Task<int> FillAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string prefix, Guid streamId, CancellationToken cancellationToken) {
     List<Type> protectedEvents = [.. ProtectedTypes.Types().Where(static t => !ProtectedTypes.IsDocument(t))];
-    if (protectedEvents.Count == 0) {
-      return 0;
-    }
     var lookup = EventTypeMatchingHelper.BuildTypeLookup(protectedEvents);
     List<(Guid EventId, Guid[] Subjects)> named = [];
     await using (var read = new NpgsqlCommand($"""

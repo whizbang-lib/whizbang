@@ -50,6 +50,9 @@ public class PostgresSubjectErasureStoreTests {
         .Because("the tombstone is dated by the erasure and by the service's clock");
     }
     await Assert.That(() => new PostgresSubjectErasureStore(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => new PerspectiveSubjectIdsStartupStep(null!, null)).Throws<ArgumentNullException>();
+    await Assert.That(new PerspectiveSubjectIdsStartupStep(_opener(databases.ConnectionString), null).Descriptor.RequiredCapability)
+      .IsEqualTo(Whizbang.Core.Startup.StartupDuties.MIGRATOR).Because("the migrator alone changes the tables");
     await Assert.That(async () => await store.FindStreamsAsync(null!, cancellationToken)).Throws<ArgumentNullException>();
     await Assert.That(async () => await store.ClearIndexHashesAsync("t", null!, [], cancellationToken)).Throws<ArgumentNullException>();
     await Assert.That(async () => await store.RowsAmongAsync("not a table", [], null, cancellationToken)).Throws<ArgumentException>();

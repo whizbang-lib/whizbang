@@ -112,6 +112,36 @@ public class ErasureCascadeTests {
 
   [Test]
   [Timeout(300_000)]
+  public async Task RowsWrittenBeforeTheColumn_AreFilledInBatches_WhenTheStepRunsAsync(CancellationToken cancellationToken) {
+    await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
+    var holders = new List<Guid>();
+    for (var i = 0; i < 3; i++) {
+      var card = (Guid)TrackedGuid.New();
+      var holder = (Guid)TrackedGuid.New();
+      holders.Add(holder);
+      await pair.First.CommitAndDrainAsync(card, new CardIssued { CardId = card, HolderId = holder, HolderEmail = EMAIL, Tier = "silver" },
+        applications: 1, cancellationToken);
+    }
+    var table = await pair.First.Databases.TableAsync<MembershipCardModel>();
+    // As a row written before the column existed: no subjects recorded (the trigger fires on writes of the document only).
+    await pair.First.ExecuteAsync($"UPDATE \"{table}\" SET subject_ids = NULL", cancellationToken);
+    var cleared = await pair.First.ScalarAsync<long>($"SELECT count(*) FROM \"{table}\" WHERE subject_ids IS NULL", cancellationToken);
+
+    var report = await new PerspectiveSubjectIdsStartupStep(async ct => {
+      var connection = new NpgsqlConnection(pair.First.Databases.ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }, schema: null).ExecuteAsync(cancellationToken);
+    var recorded = await pair.First.ScalarAsync<Guid[]>(
+      $"SELECT array_agg(s ORDER BY s) FROM \"{table}\", unnest(subject_ids) AS s", cancellationToken);
+
+    await Assert.That(cleared).IsEqualTo(3L);
+    await Assert.That(report.Outcome).IsEqualTo(Whizbang.Core.Startup.StartupStepOutcome.Completed);
+    await Assert.That(recorded).IsEquivalentTo(holders.Order());
+  }
+
+  [Test]
+  [Timeout(300_000)]
   public async Task ARestoredArchivedStream_NamesItsSubjectsAgain_SoTheCascadeReachesItAsync(CancellationToken cancellationToken) {
     await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
     var member = (Guid)TrackedGuid.New();
@@ -129,6 +159,10 @@ public class ErasureCascadeTests {
     var erased = await pair.First.Eraser.EraseSubjectAsync(member, cancellationToken: cancellationToken);
     await pair.First.Follower.PollAsync(cancellationToken);
 
+    var again = await archive.RestoreAsync(member, cancellationToken);
+
+    await Assert.That(again.Status).IsNotEqualTo(Whizbang.Core.Archival.ArchiveStatus.RESTORED)
+      .Because("a stream with nothing archived restores nothing and names nothing");
     await Assert.That(archived.Archived).IsTrue();
     await Assert.That(restored.Status).IsEqualTo(Whizbang.Core.Archival.ArchiveStatus.RESTORED);
     await Assert.That(subjects).IsEquivalentTo([member]).Because("a restore takes the subjects back out of the events' metadata (ds)");
