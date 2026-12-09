@@ -18,7 +18,8 @@ namespace Whizbang.Data.Postgres.DataProtection.Integration.Tests;
 /// log still replays; (b) an ephemeral projection is purged; (c) a protected member reads back unreadable in both
 /// services; (d) a scoped erasure leaves the subject's other slices readable; (e) a dry run changes nothing and previews
 /// exactly the effect. Also: a service that was down catches up when it starts; an unreachable key store never redacts;
-/// hashed lookups are cleared; snapshots are invalidated; each service cascades an erasure once; and the tombstone holds no
+/// hashed lookups are cleared; snapshots are redacted, never deleted; a row keyed by another stream is found by the subjects
+/// its model names; a restored archived stream is found again; each service cascades an erasure once; and the tombstone holds no
 /// personal data.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/DataProtection/SubjectEraser.cs</code-under-test>
@@ -51,6 +52,7 @@ public class ErasureCascadeTests {
     var cardBefore = await pair.First.TextOfAsync<ContactCardModel>(cancellationToken);
     var entryBefore = await pair.First.TextOfAsync<DirectoryEntryModel>(cancellationToken);
     var snapshotsBefore = await pair.First.Databases.TextOfAsync("wh_perspective_snapshots", cancellationToken);
+    var snapshotCountBefore = await pair.First.ScalarAsync<long>("SELECT count(*) FROM wh_perspective_snapshots", cancellationToken);
 
     var erased = await pair.First.Eraser.EraseSubjectAsync(member, cancellationToken: cancellationToken);
     var first = await pair.First.Follower.PollAsync(cancellationToken);
@@ -59,6 +61,8 @@ public class ErasureCascadeTests {
     await Assert.That(cardBefore).Contains(EMAIL).And.Contains(IBAN).Because("the contact card stores its members as plaintext");
     await Assert.That(entryBefore).Contains("\"h\"").Because("the directory entry keeps a hashed lookup");
     await Assert.That(snapshotsBefore).Contains(EMAIL).Because("a snapshot is taken at every event");
+    await Assert.That(await pair.First.ScalarAsync<long>("SELECT count(*) FROM wh_perspective_snapshots", cancellationToken))
+      .IsGreaterThanOrEqualTo(snapshotCountBefore).Because("no snapshot is deleted");
     await Assert.That(erased.Keys.Select(k => k.Subject).Distinct()).IsEquivalentTo([member]);
     await Assert.That(first.Cursor).IsEqualTo(1L);
     await Assert.That(second.Cursor).IsEqualTo(1L);
@@ -67,7 +71,9 @@ public class ErasureCascadeTests {
       var entry = await service.TextOfAsync<DirectoryEntryModel>(cancellationToken);
       await Assert.That(card).DoesNotContain(EMAIL).And.DoesNotContain(INTERESTS).And.DoesNotContain(IBAN).And.Contains("EU");
       await Assert.That(entry).DoesNotContain("\"h\"").And.Contains("\"ct\"").And.Contains("EU");
-      await Assert.That(await service.Databases.TextOfAsync("wh_perspective_snapshots", cancellationToken)).DoesNotContain(EMAIL);
+      var snapshots = await service.Databases.TextOfAsync("wh_perspective_snapshots", cancellationToken);
+      await Assert.That(snapshots).DoesNotContain(EMAIL).And.DoesNotContain(IBAN).And.DoesNotContain("\"h\"").And.Contains("EU")
+        .Because("a snapshot is redacted, never deleted: what is not the subject's stays, since it may be all a truncated stream has left");
       await Assert.That(await service.ReadPhoneAsync(member, cancellationToken)).IsNull().Because("(c) the key is gone in both services");
       var tombstone = await service.Databases.TextOfAsync("wh_subject_erasure_tombstones", cancellationToken);
       await Assert.That(tombstone).DoesNotContain(member.ToString()).And.DoesNotContain(EMAIL)
@@ -76,6 +82,58 @@ public class ErasureCascadeTests {
         .RebuildStreamsAsync(_contactCardName, [member], cancellationToken);
       await Assert.That(replay.Success).IsTrue().Because("(a) the log still replays structurally");
     }
+  }
+
+  [Test]
+  [Timeout(300_000)]
+  public async Task ARowKeyedByAnotherStream_IsFoundByTheSubjectsItsModelNames_AndItsPlaintextIsGoneAsync(CancellationToken cancellationToken) {
+    await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
+    var card = (Guid)TrackedGuid.New();
+    var holder = (Guid)TrackedGuid.New();
+    // The holder has data elsewhere, so has a key to erase; no event of this service names the holder.
+    await pair.First.Services.GetRequiredService<ISubjectKeyStore>()
+      .GetOrCreateManyAsync([new SubjectKeyRef(holder, Whizbang.Core.Attributes.DataClass.PersonalData)], cancellationToken);
+    await pair.First.CommitAndDrainAsync(card, new CardIssued { CardId = card, HolderId = holder, HolderEmail = EMAIL, Tier = "gold" },
+      applications: 1, cancellationToken);
+    var table = await pair.First.Databases.TableAsync<MembershipCardModel>();
+    var before = await pair.First.TextOfAsync<MembershipCardModel>(cancellationToken);
+    var recorded = await pair.First.ScalarAsync<Guid[]>($"SELECT subject_ids FROM \"{table}\" WHERE id = '{card}'", cancellationToken);
+
+    var erased = await pair.First.Eraser.EraseSubjectAsync(holder, cancellationToken: cancellationToken);
+    await pair.First.Follower.PollAsync(cancellationToken);
+    var redacted = await pair.First.ScalarAsync<int>("SELECT rows_redacted FROM wh_subject_erasure_tombstones", cancellationToken);
+
+    await Assert.That(before).Contains(EMAIL).Because("the card stores the holder's email as plaintext");
+    await Assert.That(recorded).IsEquivalentTo([holder]).Because("every save records the subjects the model names, in the row");
+    await Assert.That(erased.Streams).IsEmpty().Because("no event of this service names the holder");
+    await Assert.That(redacted).IsEqualTo(1);
+    await Assert.That(await pair.First.TextOfAsync<MembershipCardModel>(cancellationToken)).DoesNotContain(EMAIL).And.Contains("gold");
+  }
+
+  [Test]
+  [Timeout(300_000)]
+  public async Task ARestoredArchivedStream_NamesItsSubjectsAgain_SoTheCascadeReachesItAsync(CancellationToken cancellationToken) {
+    await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
+    var member = (Guid)TrackedGuid.New();
+    await pair.First.CommitAndDrainAsync(member, _registration(member), cancellationToken);
+    var archive = new PostgresTableArchiveStore(async ct => {
+      var connection = new NpgsqlConnection(pair.First.Databases.ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    });
+    var archived = await archive.WriteAsync(Whizbang.Core.Archival.ArchiveBatch.WholeStream(member), cancellationToken);
+    var restored = await archive.RestoreAsync(member, cancellationToken);
+    var subjects = await pair.First.ScalarAsync<Guid[]>(
+      $"SELECT subject_ids FROM wh_event_store WHERE stream_id = '{member}' LIMIT 1", cancellationToken);
+
+    var erased = await pair.First.Eraser.EraseSubjectAsync(member, cancellationToken: cancellationToken);
+    await pair.First.Follower.PollAsync(cancellationToken);
+
+    await Assert.That(archived.Archived).IsTrue();
+    await Assert.That(restored.Status).IsEqualTo(Whizbang.Core.Archival.ArchiveStatus.RESTORED);
+    await Assert.That(subjects).IsEquivalentTo([member]).Because("a restore takes the subjects back out of the events' metadata (ds)");
+    await Assert.That(erased.Streams).IsEquivalentTo([member]);
+    await Assert.That(await pair.First.TextOfAsync<ContactCardModel>(cancellationToken)).DoesNotContain(EMAIL);
   }
 
   [Test]

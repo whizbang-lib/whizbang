@@ -61,7 +61,7 @@ internal sealed class FakeErasureCascade : ISubjectErasureCascade {
       return ValueTask.FromException<SubjectErasureOutcome>(failure);
     }
     Cascaded.Add(erasure);
-    return ValueTask.FromResult(new SubjectErasureOutcome(erasure.Removed.Count, 0, 0, 0, 0));
+    return ValueTask.FromResult(new SubjectErasureOutcome(erasure.Removed.Count, 0, 0, 0, 0, 0));
   }
 }
 

@@ -19,15 +19,18 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// </remarks>
 /// <param name="openConnection">Opens a connection to the service's database.</param>
 /// <param name="schema">The schema, unquoted; null resolves names through the connection's search path.</param>
+/// <param name="timeProvider">The clock a tombstone is dated on; the system clock when <see langword="null"/>.</param>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
   Justification = "Only identifiers are formatted in: the schema prefix, quoted, and perspective table names read from the generated registry and checked as bare identifiers. Every value is a bound parameter.")]
-public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, string? schema = null)
+public sealed class PostgresSubjectErasureStore(
+    Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, string? schema = null, TimeProvider? timeProvider = null)
   : ISubjectStreamLocator, ISubjectErasureLedger, ISubjectErasureRows {
   private readonly Func<CancellationToken, ValueTask<NpgsqlConnection>> _open =
     openConnection ?? throw new ArgumentNullException(nameof(openConnection));
   private readonly string _prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
+  private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
   /// <inheritdoc />
   public async ValueTask<IReadOnlyList<Guid>> FindStreamsAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) {
@@ -43,6 +46,7 @@ public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTas
 
   /// <inheritdoc />
   public async ValueTask<long> GetCursorAsync(CancellationToken cancellationToken = default) {
+    _ = _time;
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id", connection);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -57,7 +61,7 @@ public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTas
       await using var command = new NpgsqlCommand(
         $"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id FOR UPDATE SKIP LOCKED", connection, transaction);
       if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long cursor) {
-        return new Claim(connection, transaction, cursor, _prefix);
+        return new Claim(connection, transaction, cursor, _prefix, TimeProvider.System);
       }
     } catch {
       await _closeAsync(connection, transaction).ConfigureAwait(false);
@@ -68,17 +72,18 @@ public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTas
   }
 
   /// <inheritdoc />
-  public async ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(string table, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
+  public async ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(
+      string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid>? subjects, CancellationToken cancellationToken = default) =>
     await _guidsAsync($"SELECT id FROM {_table(table)} WHERE id = ANY($1) ORDER BY id", [_uuids(streams)], cancellationToken)
       .ConfigureAwait(false);
 
   /// <inheritdoc />
-  public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
-    _executeAsync($"DELETE FROM {_table(table)} WHERE id = ANY($1)", [_uuids(streams)], cancellationToken);
+  public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) =>
+    _executeAsync($"DELETE FROM {_table(table)} WHERE id = ANY($1)", [_uuids(rows)], cancellationToken);
 
   /// <inheritdoc />
   public ValueTask<int> ClearIndexHashesAsync(
-      string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) {
+      string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(keys);
     // A sealed document member names its key ("sub", "cls", "pur") beside its hash ("h"): every top-level member whose
     // key is erased loses the hash, so no lookup can match the erased value; the sealed value stays, unreadable.
@@ -93,14 +98,21 @@ public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTas
       SET data = (SELECT jsonb_object_agg(e.key, CASE WHEN {ERASED} THEN e.value - 'h' ELSE e.value END) FROM jsonb_each(t.data) e)
       WHERE t.id = ANY($1) AND EXISTS (SELECT 1 FROM jsonb_each(t.data) e WHERE {ERASED})
       """,
-      [_uuids(streams), _uuids([.. keys.Select(static k => k.Subject)]), _texts([.. keys.Select(static k => k.DataClass)]),
+      [_uuids(rows), _uuids([.. keys.Select(static k => k.Subject)]), _texts([.. keys.Select(static k => k.DataClass)]),
         _texts([.. keys.Select(static k => k.Purpose ?? string.Empty)])],
       cancellationToken);
   }
 
   /// <inheritdoc />
-  public ValueTask<int> InvalidateSnapshotsAsync(IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
-    _executeAsync($"DELETE FROM {_prefix}wh_perspective_snapshots WHERE stream_id = ANY($1)", [_uuids(streams)], cancellationToken);
+  public ValueTask<int> RedactRowsAsync(
+      string table, IReadOnlyCollection<Guid> rows, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
+
+  /// <inheritdoc />
+  public ValueTask<int> RedactSnapshotsAsync(
+      string perspectiveName, IReadOnlyCollection<Guid> streams, IReadOnlyList<ProtectedMemberRedaction> redactions,
+      CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
 
   private string _table(string table) => _prefix + PgIdentifier.RequireBare(table, nameof(table));
 
@@ -137,19 +149,21 @@ public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTas
   }
 
   /// <summary>The claim: the open transaction holding the cursor row.</summary>
-  private sealed class Claim(NpgsqlConnection connection, NpgsqlTransaction transaction, long cursor, string prefix) : ISubjectErasureClaim {
+  private sealed class Claim(NpgsqlConnection connection, NpgsqlTransaction transaction, long cursor, string prefix, TimeProvider time)
+    : ISubjectErasureClaim {
     public long Cursor { get; } = cursor;
 
     public async ValueTask CompleteAsync(SubjectErasure erasure, SubjectErasureOutcome outcome, CancellationToken cancellationToken = default) {
       ArgumentNullException.ThrowIfNull(erasure);
       ArgumentNullException.ThrowIfNull(outcome);
+      var cascadedAt = time.GetUtcNow();
       // The tombstone records no personal data: how many subjects the selector named (never which), the classes and
       // purposes (labels, not data), the counts and the times.
       await using (var tombstone = new NpgsqlCommand($"""
         INSERT INTO {prefix}wh_subject_erasure_tombstones
           (sequence, selector_subject_count, selector_classes, selector_purposes, keys_removed, subjects_removed,
-           streams_located, streams_rebuilt, rows_purged, hashes_cleared, snapshots_invalidated, erased_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           streams_located, streams_rebuilt, rows_purged, rows_redacted, hashes_cleared, snapshots_redacted, erased_at, cascaded_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         ON CONFLICT (sequence) DO NOTHING
         """, connection, transaction)) {
         var selector = erasure.Selector;
@@ -165,9 +179,11 @@ public sealed class PostgresSubjectErasureStore(Func<CancellationToken, ValueTas
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.StreamsLocated });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.StreamsRebuilt });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.RowsPurged });
+        tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.RowsRedacted });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.HashesCleared });
-        tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.SnapshotsInvalidated });
+        tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.SnapshotsRedacted });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = erasure.ErasedAt.UtcDateTime });
+        tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = cascadedAt.UtcDateTime });
         await tombstone.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
       await using (var advance = new NpgsqlCommand(

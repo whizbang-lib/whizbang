@@ -93,6 +93,8 @@ public class DataProtectionServiceCollectionExtensionsTests {
     await using var host = hostOnly.BuildServiceProvider();
     await Assert.That(host.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
       .OfType<Startup.StartupStageGatedService<SubjectErasureFollower>>().Single().Stage).IsEqualTo(Startup.StartupStage.Coordinate);
+    await Assert.That(provider.GetServices<Whizbang.Core.Health.IWhizbangHealthSource>().OfType<SubjectErasureHealthSource>().Count())
+      .IsEqualTo(1).Because("a stalled cascade shows in the service's health");
     await Assert.That(provider.GetRequiredService<IOptions<SubjectErasureFollowerOptions>>().Value.PollInterval)
       .IsEqualTo(TimeSpan.FromSeconds(30));
   }
@@ -123,16 +125,19 @@ public class DataProtectionServiceCollectionExtensionsTests {
 
   /// <summary>A service database with no perspective rows.</summary>
   private sealed class NoRows : ISubjectErasureRows {
-    public ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(string table, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
+    public ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid>? subjects, CancellationToken cancellationToken = default) =>
       ValueTask.FromResult<IReadOnlyList<Guid>>([]);
 
-    public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
+    public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) =>
       ValueTask.FromResult(0);
 
-    public ValueTask<int> ClearIndexHashesAsync(string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
+    public ValueTask<int> ClearIndexHashesAsync(string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) =>
       ValueTask.FromResult(0);
 
-    public ValueTask<int> InvalidateSnapshotsAsync(IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
+    public ValueTask<int> RedactRowsAsync(string table, IReadOnlyCollection<Guid> rows, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult(0);
+
+    public ValueTask<int> RedactSnapshotsAsync(string perspectiveName, IReadOnlyCollection<Guid> streams, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
       ValueTask.FromResult(0);
   }
 

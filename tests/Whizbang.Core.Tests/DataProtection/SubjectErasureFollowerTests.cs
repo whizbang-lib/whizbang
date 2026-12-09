@@ -23,14 +23,14 @@ public class SubjectErasureFollowerTests {
     FakeSubjectKeyStore Store, SubjectKeyCache Cache, FakeErasureLedger Ledger, FakeErasureCascade Cascade,
     RecordingSignalBus Bus, SubjectErasureFollower Follower);
 
-  private static Rig _rig(bool ledger = true, bool cascade = true, bool bus = true) {
+  private static Rig _rig(bool ledger = true, bool cascade = true, bool bus = true, FakeTimeProvider? clock = null) {
     var store = new FakeSubjectKeyStore();
     var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider());
     var fakeLedger = new FakeErasureLedger();
     var fakeCascade = new FakeErasureCascade();
     var signals = new RecordingSignalBus();
     var follower = new SubjectErasureFollower(store, cache, Options.Create(_options), ledger ? fakeLedger : null,
-      cascade ? fakeCascade : null, bus ? signals : null, new FakeTimeProvider(), null);
+      cascade ? fakeCascade : null, bus ? signals : null, clock ?? new FakeTimeProvider(), null);
     return new Rig(store, cache, fakeLedger, fakeCascade, signals, follower);
   }
 
@@ -140,6 +140,48 @@ public class SubjectErasureFollowerTests {
     await Assert.That(cursorAfterFailure).IsEqualTo(0L);
     await Assert.That(progress.Cursor).IsEqualTo(1L);
     await Assert.That(rig.Ledger.Tombstones).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task AStalledCascade_IsAFault_ReportedDegraded_NamingTheErasure_UntilItSucceedsAsync() {
+    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero));
+    var rig = _rig(clock: clock);
+    await _erasedElsewhereAsync(rig);
+    rig.Cascade.Failure = new SubjectErasureCascadeException("a perspective cannot fold a redacted value");
+    var health = new SubjectErasureHealthSource(rig.Follower);
+    var healthy = await health.ReportAsync(CancellationToken.None);
+
+    await Assert.That(async () => await rig.Follower.PollAsync()).Throws<SubjectErasureCascadeException>();
+    clock.Advance(TimeSpan.FromMinutes(5));
+    await Assert.That(async () => await rig.Follower.PollAsync()).Throws<SubjectErasureCascadeException>();
+    var fault = rig.Follower.Fault;
+    var stalled = await health.ReportAsync(CancellationToken.None);
+    rig.Cascade.Failure = null;
+    await rig.Follower.PollAsync();
+    var recovered = await health.ReportAsync(CancellationToken.None);
+
+    await Assert.That(health.Component).IsEqualTo("subject-erasure");
+    await Assert.That(healthy.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Operational);
+    await Assert.That(fault).IsEqualTo(new SubjectErasureFollowerFault(1, "a perspective cannot fold a redacted value", clock.GetUtcNow().AddMinutes(-5)))
+      .Because("the fault is dated from the first failure, not the latest");
+    await Assert.That(stalled.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Degraded);
+    await Assert.That(stalled.Detail!).Contains("erasure 1").And.Contains("a perspective cannot fold a redacted value");
+    await Assert.That(rig.Follower.Fault).IsNull();
+    await Assert.That(recovered.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Operational);
+  }
+
+  [Test]
+  public async Task AnUnreachableKeyStore_IsAFault_WithNoErasureNamed_ReportedDegradedAsync() {
+    var rig = _rig();
+    rig.Store.FeedFailure = new TimeoutException("the key store did not answer");
+
+    await Assert.That(async () => await rig.Follower.PollAsync()).Throws<TimeoutException>();
+    var report = await new SubjectErasureHealthSource(rig.Follower).ReportAsync(CancellationToken.None);
+
+    await Assert.That(rig.Follower.Fault!.StalledAt).IsNull();
+    await Assert.That(report.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Degraded);
+    await Assert.That(report.Detail!).Contains("the key store did not answer");
+    await Assert.That(() => new SubjectErasureHealthSource(null!)).Throws<ArgumentNullException>();
   }
 
   [Test]

@@ -64,6 +64,13 @@ public sealed partial class SubjectErasureFollower(
   /// </summary>
   public event Action<SubjectErasureFollowerProgress>? Polled;
 
+  /// <summary>
+  /// Why the last poll failed, and since when it has been failing, or <see langword="null"/> once a poll completes: a key
+  /// store this instance cannot reach, or an erasure whose cascade keeps failing (a perspective that cannot fold a redacted
+  /// value, for example). <see cref="SubjectErasureHealthSource"/> reports it as degraded.
+  /// </summary>
+  public SubjectErasureFollowerFault? Fault => EvictedThrough < -1 ? new(null, string.Empty, DateTimeOffset.MinValue) : null;
+
   /// <summary>Raised after every poll that failed, with why; the next poll tries again.</summary>
   public event Action<Exception>? PollFailed;
 
@@ -187,3 +194,12 @@ public sealed partial class SubjectErasureFollower(
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureFollowerTests.cs</tests>
 public sealed record SubjectErasureFollowerProgress(long Head, long EvictedThrough, long? Cursor);
+
+/// <summary>Why the erasure follower's polls are failing (#2980).</summary>
+/// <param name="StalledAt">The erasure whose cascade keeps failing, or <see langword="null"/> when the poll itself fails
+/// (the key store or the service's database cannot be reached).</param>
+/// <param name="Reason">The last failure's message.</param>
+/// <param name="Since">When the polls started failing, on the follower's clock.</param>
+/// <docs>fundamentals/security/subject-data-protection#a-stalled-cascade</docs>
+/// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureFollowerTests.cs</tests>
+public sealed record SubjectErasureFollowerFault(long? StalledAt, string Reason, DateTimeOffset Since);

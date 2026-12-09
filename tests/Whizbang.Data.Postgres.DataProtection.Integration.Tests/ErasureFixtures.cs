@@ -93,3 +93,52 @@ public sealed class DirectoryEntryPerspective : IPerspectiveFor<DirectoryEntryMo
     Region = @event.Region,
   };
 }
+
+/// <summary>
+/// A membership card, keyed by the card's stream, whose holder is the data subject (#2980): the read model names its own
+/// subject, which no event of its stream names, so only the row's recorded subjects find it when the holder is erased.
+/// </summary>
+public sealed record MembershipCardModel {
+  /// <summary>The card: the stream the row is keyed by.</summary>
+  [StreamId]
+  public Guid CardId { get; init; }
+
+  /// <summary>The holder, and the subject the card's protected members belong to.</summary>
+  [DataSubjectId]
+  public Guid HolderId { get; init; }
+
+  /// <summary>The holder's email, stored as plaintext.</summary>
+  [Protected(DataClass.PersonalData, Storage = ProtectedStorage.Plaintext)]
+  public string? HolderEmail { get; init; }
+
+  /// <summary>Not protected.</summary>
+  public string Tier { get; init; } = "";
+}
+
+/// <summary>A card was issued. The card is the event's subject; the holder is named, not protected.</summary>
+public sealed record CardIssued : IEvent {
+  /// <summary>The card, and the event's subject.</summary>
+  [StreamId, DataSubjectId]
+  public required Guid CardId { get; init; }
+
+  /// <summary>The holder.</summary>
+  public Guid HolderId { get; init; }
+
+  /// <summary>The holder's email, sealed under the card's key.</summary>
+  [Protected(DataClass.PersonalData)]
+  public string? HolderEmail { get; init; }
+
+  /// <summary>Not protected.</summary>
+  public string Tier { get; init; } = "";
+}
+
+/// <summary>Projects an issued card.</summary>
+public sealed class MembershipCardPerspective : IPerspectiveFor<MembershipCardModel, CardIssued> {
+  /// <inheritdoc />
+  public MembershipCardModel Apply(MembershipCardModel currentData, CardIssued @event) => new() {
+    CardId = @event.CardId,
+    HolderId = @event.HolderId,
+    HolderEmail = @event.HolderEmail,
+    Tier = @event.Tier,
+  };
+}

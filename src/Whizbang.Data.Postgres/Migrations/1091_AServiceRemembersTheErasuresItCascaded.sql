@@ -17,7 +17,7 @@
 --                 commit in that transaction.
 --              2. wh_subject_erasure_tombstones (new): one row per erasure cascaded, with no personal data: how many
 --                 subjects the selector named (never which), the classes and purposes it named (labels), the counts of
---                 keys, subjects, streams, rebuilds, purged rows, cleared hashes and invalidated snapshots, and the
+--                 keys, subjects, streams, rebuilds, purged and redacted rows, cleared hashes and redacted snapshots, and the
 --                 times. Kept: it is the service's record that the erasure reached it.
 --
 --              Rolling deploys: new tables only; an instance of an earlier release neither reads nor writes them.
@@ -53,10 +53,11 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_subject_erasure_tombstones (
   streams_located        INTEGER     NOT NULL,
   streams_rebuilt        INTEGER     NOT NULL,
   rows_purged            INTEGER     NOT NULL,
+  rows_redacted          INTEGER     NOT NULL,
   hashes_cleared         INTEGER     NOT NULL,
-  snapshots_invalidated  INTEGER     NOT NULL,
+  snapshots_redacted     INTEGER     NOT NULL,
   erased_at              TIMESTAMPTZ NOT NULL,
-  cascaded_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  cascaded_at            TIMESTAMPTZ NOT NULL
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_subject_erasure_tombstones IS

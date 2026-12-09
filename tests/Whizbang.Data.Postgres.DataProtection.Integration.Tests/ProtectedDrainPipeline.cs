@@ -81,8 +81,17 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
   }
 
   private async Task _initializeAsync() {
-    await using var context = new ProtectedDrainDbContext(_contextOptions());
-    await context.EnsureWhizbangDatabaseInitializedAsync();
+    await using (var context = new ProtectedDrainDbContext(_contextOptions())) {
+      await context.EnsureWhizbangDatabaseInitializedAsync();
+    }
+    // The read models' own erasure locator (#2980), as the drivers' startup step adds it.
+    await new PerspectiveSubjectIdsStartupStep(_openService, schema: null).ExecuteAsync(CancellationToken.None);
+  }
+
+  private async ValueTask<NpgsqlConnection> _openService(CancellationToken ct) {
+    var connection = new NpgsqlConnection(_service.ConnectionString);
+    await connection.OpenAsync(ct);
+    return connection;
   }
 
   /// <summary>The subject key database's connection string.</summary>
@@ -141,6 +150,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
       services, typeof(ProtectedDrainDbContext), typeof(ContactCardModel), await TableAsync<ContactCardModel>(), new PostgresUpsertStrategy());
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
       services, typeof(ProtectedDrainDbContext), typeof(DirectoryEntryModel), await TableAsync<DirectoryEntryModel>(), new PostgresUpsertStrategy());
+    EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
+      services, typeof(ProtectedDrainDbContext), typeof(MembershipCardModel), await TableAsync<MembershipCardModel>(), new PostgresUpsertStrategy());
     services.TryAddSingleton<IPerspectiveRebuilder, PerspectiveRebuilder>();
     // A rebuild flushes the write-behind models of the perspective worker the container registers; this harness builds its
     // workers by hand (ProtectedDrainWorkers), so the container's own, never started, is not registered.
@@ -185,7 +196,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     foreach (var (eventType, perspective) in new[] {
         (typeof(EnrollmentOpened), PerspectiveName), (typeof(EnrollmentRestated), PerspectiveName),
         (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(ContactCardPerspective))),
-        (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(DirectoryEntryPerspective))) }) {
+        (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(DirectoryEntryPerspective))),
+        (typeof(CardIssued), TypeNameFormatter.GetPerspectiveName(typeof(MembershipCardPerspective))) }) {
       await using var assoc = conn.CreateCommand();
       assoc.CommandText = $"""
         INSERT INTO wh_message_associations

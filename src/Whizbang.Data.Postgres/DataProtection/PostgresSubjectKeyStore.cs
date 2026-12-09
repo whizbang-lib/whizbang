@@ -31,12 +31,15 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   private readonly string _indexTable;
   private readonly string _erasureTable;
   private readonly string _erasureHeadTable;
+  private readonly TimeProvider _time;
 
   /// <summary>Creates the store over its own data source.</summary>
   /// <param name="options">The key database settings.</param>
   /// <exception cref="InvalidOperationException">No connection string, or no key encryption key, is configured.</exception>
-  public PostgresSubjectKeyStore(SubjectKeyDatabaseOptions options) {
+  /// <param name="timeProvider">The clock each erasure is dated on; the system clock when <see langword="null"/>.</param>
+  public PostgresSubjectKeyStore(SubjectKeyDatabaseOptions options, TimeProvider? timeProvider = null) {
     ArgumentNullException.ThrowIfNull(options);
+    _time = timeProvider ?? TimeProvider.System;
     if (string.IsNullOrWhiteSpace(options.ConnectionString?.Reveal())) {
       throw new InvalidOperationException(
         $"The subject key database has no connection string: set {SubjectKeyDatabaseOptions.SECTION}:ConnectionString.");
@@ -294,6 +297,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
 
   /// <inheritdoc />
   public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
+    _ = _time;
     await using var command = _dataSource.CreateCommand($"SELECT sequence FROM {_erasureHeadTable} WHERE id");
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }

@@ -100,9 +100,13 @@ internal sealed class ErasureService : IAsyncDisposable {
   }
 
   /// <summary>Commits the registration and waits until both of its projections applied it.</summary>
-  public async Task CommitAndDrainAsync(Guid member, MemberRegistered registration, CancellationToken ct) {
-    var applied = _workers!.Applied.WaitAsync(streams => streams.Count(s => s == member) >= 2, ct);
-    await ProtectedDrainDatabases.CommitAsync(Services, _connection, ProtectedDrainWorkers.Instance, member, registration, ct);
+  public Task CommitAndDrainAsync(Guid member, MemberRegistered registration, CancellationToken ct) =>
+    CommitAndDrainAsync(member, registration, applications: 2, ct);
+
+  /// <summary>Commits <paramref name="payload"/> on <paramref name="stream"/> and waits until it is applied that many times.</summary>
+  public async Task CommitAndDrainAsync<TEvent>(Guid stream, TEvent payload, int applications, CancellationToken ct) where TEvent : notnull {
+    var applied = _workers!.Applied.WaitAsync(streams => streams.Count(s => s == stream) >= applications, ct);
+    await ProtectedDrainDatabases.CommitAsync(Services, _connection, ProtectedDrainWorkers.Instance, stream, payload, ct);
     await applied;
   }
 

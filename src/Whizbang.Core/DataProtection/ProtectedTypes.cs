@@ -252,6 +252,10 @@ public static class ProtectedTypes {
     index >= 0 && index < subjects.Length ? subjects[index] : null;
 
   /// <summary>The exception for a protected member whose subject is unset.</summary>
+  /// <summary>The names the subject id members of <paramref name="type"/> are stored under, in order; empty when it has none.</summary>
+  internal static IReadOnlyList<string> SubjectJsonNamesOf(Type type) =>
+    _byType.TryGetValue(type, out var registration) ? registration.SubjectJsonNames : [];
+
   internal static ProtectedDataException SubjectMissing(Type type, string member) =>
     new($"{TypeNameFormatter.DisplayName(type)}.{member} is protected, but its subject id is not set: a protected value is "
       + "sealed under its subject's key, so the subject id must be set before the message is sent or stored.");

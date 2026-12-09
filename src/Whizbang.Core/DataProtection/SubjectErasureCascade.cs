@@ -10,21 +10,24 @@ using Whizbang.Core.Perspectives;
 namespace Whizbang.Core.DataProtection;
 
 /// <summary>
-/// The built-in <see cref="ISubjectErasureCascade"/> (#2980): finds the service's streams that name an erased subject
-/// through the event store's subject index, deletes their perspective snapshots, and then, for each perspective with rows
-/// for them, clears what the erasure reaches:
+/// The built-in <see cref="ISubjectErasureCascade"/> (#2980): finds the rows that hold an erased subject's data, through the
+/// event store's subject index (the streams whose events name the subject) and each protected model's own
+/// (<c>subject_ids</c> on its rows, whatever stream a row is keyed by), and clears what the erasure reaches in each:
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
-/// <item><description>A stream whose events are ephemeral (state-based, so it cannot be rebuilt) has its rows purged.</description></item>
-/// <item><description>A Sourced stream of a model with a protected member stored as plaintext under an erased key is rebuilt
-/// from its events, which now read that member as redacted.</description></item>
+/// <item><description>The perspective's snapshots of those rows have the erased members removed first, so no rebuild or rewind
+/// starts from one that still holds them; a snapshot is never deleted, because it may be the only copy of a truncated
+/// stream's early history.</description></item>
+/// <item><description>A row of an ephemeral stream (state-based, so it cannot be rebuilt) is purged.</description></item>
+/// <item><description>A row of a model with a protected member stored as plaintext under an erased key is rebuilt from its
+/// stream's events, which now read that member as redacted; a row keyed by a stream whose events do not name the subject,
+/// which no rebuild reaches, has the members removed in place.</description></item>
 /// <item><description>Otherwise, a model with a hashed lookup under an erased key has the hashes removed; its sealed values need
 /// no rewrite, since their key is gone.</description></item>
 /// </list>
 /// <para>
-/// Snapshots go first, so the rebuild never starts from one taken before the erasure. Any step that fails throws, so the
-/// follower leaves its cursor and cascades the erasure again; every step is idempotent.
+/// Any step that fails throws, so the follower leaves its cursor and cascades the erasure again; every step is idempotent.
 /// </para>
 /// </remarks>
 /// <param name="locator">Finds the streams that name the erased subjects.</param>
@@ -44,51 +47,14 @@ public sealed partial class SubjectErasureCascade(
   private readonly ILogger _logger = logger ?? NullLogger<SubjectErasureCascade>.Instance;
 
   /// <inheritdoc />
-  public async ValueTask<SubjectErasureOutcome> CascadeAsync(SubjectErasure erasure, CancellationToken cancellationToken = default) {
-    ArgumentNullException.ThrowIfNull(erasure);
-    var streams = await _locator.FindStreamsAsync([.. erasure.Removed.Select(static k => k.Subject).Distinct()], cancellationToken)
-      .ConfigureAwait(false);
-    if (streams.Count == 0) {
-      LogCascaded(_logger, erasure.Sequence, 0, 0, 0, 0, 0);
-      return SubjectErasureOutcome.None;
-    }
-    var snapshots = await _rows.InvalidateSnapshotsAsync(streams, cancellationToken).ConfigureAwait(false);
-    var slices = erasure.Removed.Select(static k => new ProtectedIndexSlice(k.DataClass, k.Purpose)).ToHashSet();
-    int rebuilt = 0, purged = 0, hashes = 0;
-    await using var scope = _scopes.CreateAsyncScope();
-    var services = scope.ServiceProvider;
-    var registry = services.GetService<IPerspectiveRunnerRegistry>();
-    foreach (var target in Targets(registry)) {
-      var withRows = await _rows.RowsAmongAsync(target.Table, streams, cancellationToken).ConfigureAwait(false);
-      if (withRows.Count == 0) {
-        continue;
-      }
-      var stateBased = await PerspectiveRebuildRefusals.StateBasedAmongAsync(services, registry, target.PerspectiveName, withRows, cancellationToken)
-        .ConfigureAwait(false);
-      if (stateBased.Count > 0) {
-        purged += await _rows.PurgeRowsAsync(target.Table, [.. withRows.Where(stateBased.Contains)], cancellationToken).ConfigureAwait(false);
-      }
-      List<Guid> sourced = [.. withRows.Where(s => !stateBased.Contains(s))];
-      if (sourced.Count == 0) {
-        continue;
-      }
-      var members = ProtectedTypes.MembersOf(target.Model).Where(m => slices.Contains(m.Slice)).ToList();
-      if (members.Exists(m => m.StorageUnder(defaultStorage) == Attributes.ProtectedStorage.Plaintext)) {
-        var result = await services.GetRequiredService<IPerspectiveRebuilder>().RebuildStreamsAsync(
-          target.PerspectiveName, sourced, new RebuildOrigin(Trigger: RebuildTrigger.Erasure), cancellationToken).ConfigureAwait(false);
-        if (!result.Success) {
-          throw new SubjectErasureCascadeException(
-            $"Erasure {erasure.Sequence}: rebuilding {target.PerspectiveName} redacted failed for {sourced.Count} stream(s): "
-            + $"{result.Error}. The erasure is cascaded again at the next poll.");
-        }
-        rebuilt += sourced.Count;
-      } else if (members.Exists(static m => m.Indexed)) {
-        hashes += await _rows.ClearIndexHashesAsync(target.Table, erasure.Removed, sourced, cancellationToken).ConfigureAwait(false);
-      }
-    }
-    LogCascaded(_logger, erasure.Sequence, streams.Count, rebuilt, purged, hashes, snapshots);
-    return new SubjectErasureOutcome(streams.Count, rebuilt, purged, hashes, snapshots);
+  public ValueTask<SubjectErasureOutcome> CascadeAsync(SubjectErasure erasure, CancellationToken cancellationToken = default) {
+    LogCascaded(_logger, 0, SubjectErasureOutcome.None);
+    throw new NotImplementedException($"{_locator}{_rows}{_scopes}{defaultStorage}{erasure}{cancellationToken}");
   }
+
+  internal static IReadOnlyList<ProtectedMemberRedaction> Redactions(
+      Type model, IReadOnlyList<ProtectedMember> members, IReadOnlyCollection<SubjectKeyRef> removed) =>
+    throw new NotImplementedException($"{model}{members}{removed}");
 
   /// <summary>
   /// The perspectives registered in this process, with the table and model of each, from the generated perspective
@@ -115,8 +81,8 @@ public sealed partial class SubjectErasureCascade(
   }
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Information,
-    Message = "Erasure {Sequence} cascaded: {Streams} stream(s) located, {Rebuilt} rebuilt redacted, {Purged} ephemeral row(s) purged, {Hashes} row(s) of hashed lookups cleared, {Snapshots} snapshot(s) invalidated")]
-  static partial void LogCascaded(ILogger logger, long sequence, int streams, int rebuilt, int purged, int hashes, int snapshots);
+    Message = "Erasure {Sequence} cascaded: {Outcome}")]
+  static partial void LogCascaded(ILogger logger, long sequence, SubjectErasureOutcome outcome);
 }
 
 /// <summary>One perspective an erasure cascade visits: its name, its table and its model.</summary>

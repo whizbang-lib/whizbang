@@ -43,12 +43,15 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
     }
   }
 
+  private static readonly DateTimeOffset _start = new(2026, 12, 9, 9, 30, 0, TimeSpan.Zero);
+  private readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider _clock = new(_start);
+
   private async Task<PostgresSubjectKeyStore> _readyStoreAsync(string schema = "public") {
     var store = new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
       ConnectionString = _keyConnectionString,
       Schema = schema,
       KeyEncryptionKey = _kek,
-    });
+    }, _clock);
     await store.EnsureSchemaAsync();
     return store;
   }
@@ -71,9 +74,9 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
     SubjectKeyRef aliceFinancial = new(alice, DataClass.Financial);
     SubjectKeyRef bobDefault = new(bob, DataClass.PersonalData);
     await store.GetOrCreateManyAsync([aliceContact, aliceDefault, aliceFinancial, bobDefault]);
-    var before = DateTimeOffset.UtcNow.AddMinutes(-5);
 
     await store.DestroyManyAsync(SubjectKeySelector.ForPurpose(alice, DataClass.PersonalData, null));
+    _clock.Advance(TimeSpan.FromMinutes(3));
     await store.DestroyManyAsync(new SubjectKeySelector { Subjects = [alice, bob], Classes = [DataClass.PersonalData], Purposes = ["Contact", null] });
 
     var feed = await store.ReadErasuresAsync(0, 10);
@@ -83,10 +86,10 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
     await Assert.That(feed[0].Selector.Subjects).IsEquivalentTo([alice]);
     await Assert.That(feed[0].Selector.Classes).IsEquivalentTo([DataClass.PersonalData]);
     await Assert.That(feed[0].Selector.Purposes).IsEquivalentTo(new string?[] { null });
-    await Assert.That(feed[0].ErasedAt).IsGreaterThan(before);
+    await Assert.That(feed[0].ErasedAt).IsEqualTo(_start).Because("an erasure is dated on the store's clock");
     await Assert.That(feed[1].Removed).IsEquivalentTo([aliceContact, bobDefault]);
     await Assert.That(feed[1].Selector.Purposes).IsEquivalentTo(["Contact", null]);
-    await Assert.That(feed[1].ErasedAt).IsGreaterThanOrEqualTo(feed[0].ErasedAt);
+    await Assert.That(feed[1].ErasedAt).IsEqualTo(_start.AddMinutes(3));
   }
 
   [Test]

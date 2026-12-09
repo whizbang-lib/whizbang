@@ -65,44 +65,54 @@ public class SubjectErasureCascadeTests {
   private static SubjectErasure _erasure(params SubjectKeyRef[] removed) =>
     new(7, SubjectKeySelector.ForSubject(_alice), removed, DateTimeOffset.UnixEpoch);
 
-  private sealed record Rig(SubjectErasureCascade Cascade, Rows Rows, Rebuilder Rebuilder);
+  private static readonly Guid _elsewhere = Guid.CreateVersion7();
 
-  private static Rig _rig(Dictionary<string, Guid[]>? rowsByTable = null, RebuildResult? rebuild = null, Guid[]? stateBased = null,
-      bool withRegistry = true) {
-    var rows = new Rows(rowsByTable ?? new() {
+  private sealed record Rig(SubjectErasureCascade Cascade, Rows Rows, List<string> Log);
+
+  private static Rig _rig(Dictionary<string, Guid[]>? rowsByTable = null, Dictionary<string, Guid[]>? rowsBySubject = null,
+      RebuildResult? rebuild = null, Guid[]? stateBased = null, Guid[]? locatedStreams = null) {
+    var log = new List<string>();
+    var rows = new Rows(log, rowsByTable ?? new() {
       [PLAIN_TABLE] = [_streamA, _ephemeral],
       [SEALED_TABLE] = [_streamA, _streamB],
       [FINANCE_TABLE] = [_streamA],
       [UNPROTECTED_TABLE] = [_streamA],
-    });
-    var rebuilder = new Rebuilder(rebuild);
+    }, rowsBySubject ?? new() { [PLAIN_TABLE] = [_elsewhere] });
     var services = new ServiceCollection();
-    if (withRegistry) {
-      services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(
-        PLAIN_PERSPECTIVE, SEALED_PERSPECTIVE, FINANCE_PERSPECTIVE, UNPROTECTED_PERSPECTIVE, "Tests.UnmappedPerspective"));
-    }
-    services.AddSingleton<IPerspectiveRebuilder>(rebuilder);
+    services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(
+      PLAIN_PERSPECTIVE, SEALED_PERSPECTIVE, FINANCE_PERSPECTIVE, UNPROTECTED_PERSPECTIVE, "Tests.UnmappedPerspective"));
+    services.AddSingleton<IPerspectiveRebuilder>(new Rebuilder(log, rebuild));
     services.AddSingleton<IWorkCoordinator>(new StateBasedCoordinator(stateBased ?? [_ephemeral]));
     var provider = services.BuildServiceProvider();
-    var locator = new FakeStreamLocator(new() { [_alice] = [_streamA, _streamB, _ephemeral] });
+    var locator = new FakeStreamLocator(new() { [_alice] = locatedStreams ?? [_streamA, _streamB, _ephemeral] });
     var cascade = new SubjectErasureCascade(locator, rows, provider.GetRequiredService<IServiceScopeFactory>(),
       ProtectedStorage.Ciphertext, null);
-    return new Rig(cascade, rows, rebuilder);
+    return new Rig(cascade, rows, log);
   }
 
+  private static string _ids(params Guid[] ids) => string.Join(',', ids);
+
   [Test]
-  public async Task AnErasure_InvalidatesSnapshotsFirst_ThenPurgesRebuildsAndClearsPerPerspectiveAsync() {
+  public async Task AnErasure_RedactsSnapshotsFirst_ThenPurgesRebuildsRedactsAndClearsPerPerspectiveAsync() {
     var rig = _rig();
 
     var outcome = await rig.Cascade.CascadeAsync(_erasure(_aliceContact));
 
-    await Assert.That(rig.Rows.Calls[0]).IsEqualTo($"snapshots:{string.Join(',', new[] { _streamA, _streamB, _ephemeral }.Order())}");
-    await Assert.That(rig.Rows.Calls).Contains($"purge:{PLAIN_TABLE}:{_ephemeral}");
-    await Assert.That(rig.Rebuilder.Rebuilt).IsEquivalentTo([(PLAIN_PERSPECTIVE, $"{_streamA}", RebuildTrigger.Erasure)]);
-    await Assert.That(rig.Rows.Calls).Contains($"hashes:{SEALED_TABLE}:{_aliceContact}:{_streamA},{_streamB}");
-    await Assert.That(rig.Rows.Calls.Count(c => c.StartsWith("hashes:", StringComparison.Ordinal))).IsEqualTo(1)
-      .Because("a perspective named twice in the registry is visited once, and the ledger's key was not erased");
-    await Assert.That(outcome).IsEqualTo(new SubjectErasureOutcome(3, 1, 1, 2, 3));
+    await Assert.That(rig.Log).IsEquivalentTo([
+      $"rows:{PLAIN_TABLE}:by-subject",
+      $"snapshots:{PLAIN_PERSPECTIVE}:{_ids(_streamA, _ephemeral, _elsewhere)}:Email<Id>",
+      $"purge:{PLAIN_TABLE}:{_ids(_ephemeral)}",
+      $"rebuild:{PLAIN_PERSPECTIVE}:{_ids(_streamA)}:Erasure",
+      $"redact:{PLAIN_TABLE}:{_ids(_elsewhere)}:Email<Id>",
+      $"rows:{SEALED_TABLE}:by-subject",
+      $"snapshots:{SEALED_PERSPECTIVE}:{_ids(_streamA, _streamB)}:Email<Id>",
+      $"hashes:{SEALED_TABLE}:{_aliceContact}:{_ids(_streamA, _streamB)}",
+      $"rows:{FINANCE_TABLE}:by-subject",
+      $"rows:{UNPROTECTED_TABLE}:by-stream",
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(rig.Rows.Redactions[0]).IsEquivalentTo([
+      new ProtectedMemberRedaction("Email", "Id", DataClass.PersonalData, "Contact", [_alice])]);
+    await Assert.That(outcome).IsEqualTo(new SubjectErasureOutcome(3, 1, 1, 1, 2, 5));
   }
 
   [Test]
@@ -111,31 +121,47 @@ public class SubjectErasureCascadeTests {
 
     var outcome = await rig.Cascade.CascadeAsync(_erasure(new SubjectKeyRef(_alice, DataClass.Financial)));
 
-    await Assert.That(rig.Rebuilder.Rebuilt).IsEquivalentTo([(FINANCE_PERSPECTIVE, $"{_streamA}", RebuildTrigger.Erasure)])
-      .Because("the plaintext member is rebuilt, which also rewrites its hash");
-    await Assert.That(rig.Rows.Calls.Any(c => c.StartsWith("purge:", StringComparison.Ordinal) || c.StartsWith("hashes:", StringComparison.Ordinal)))
-      .IsFalse();
-    await Assert.That(outcome).IsEqualTo(new SubjectErasureOutcome(3, 1, 0, 0, 3));
+    await Assert.That(rig.Log.Where(l => !l.StartsWith("rows:", StringComparison.Ordinal))).IsEquivalentTo([
+      $"snapshots:{FINANCE_PERSPECTIVE}:{_ids(_streamA)}:Balance<Id>",
+      $"rebuild:{FINANCE_PERSPECTIVE}:{_ids(_streamA)}:Erasure",
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(outcome).IsEqualTo(new SubjectErasureOutcome(3, 1, 0, 0, 0, 1));
   }
 
   [Test]
-  public async Task AnErasureWhoseSubjectsNameNoStream_DoesNothingAsync() {
-    var rig = _rig();
+  public async Task ARowKeyedByAStreamThatNamesNoSubject_IsFoundByItsModel_AndRedactedInPlaceAsync() {
+    // No event names the subject in this service; only the read model's own locator finds the row.
+    var rig = _rig(rowsByTable: [], locatedStreams: []);
+
+    var outcome = await rig.Cascade.CascadeAsync(_erasure(_aliceContact));
+
+    await Assert.That(rig.Log.Where(l => !l.StartsWith("rows:", StringComparison.Ordinal))).IsEquivalentTo([
+      $"snapshots:{PLAIN_PERSPECTIVE}:{_ids(_elsewhere)}:Email<Id>",
+      $"redact:{PLAIN_TABLE}:{_ids(_elsewhere)}:Email<Id>",
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(rig.Log).DoesNotContain($"rows:{UNPROTECTED_TABLE}:by-stream")
+      .Because("with no stream located, a model that records no subjects has nothing to look at");
+    await Assert.That(outcome).IsEqualTo(new SubjectErasureOutcome(0, 0, 0, 1, 0, 1));
+  }
+
+  [Test]
+  public async Task AnErasureWhoseSubjectsNameNothing_DoesNothingAsync() {
+    var rig = _rig(rowsBySubject: []);
 
     var outcome = await rig.Cascade.CascadeAsync(new SubjectErasure(
       8, SubjectKeySelector.ForSubject(Guid.Empty), [new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health)], DateTimeOffset.UnixEpoch));
 
     await Assert.That(outcome).IsEqualTo(SubjectErasureOutcome.None);
-    await Assert.That(rig.Rows.Calls).IsEmpty();
+    await Assert.That(rig.Log.Where(l => !l.StartsWith("rows:", StringComparison.Ordinal))).IsEmpty();
   }
 
   [Test]
   public async Task AStreamOnlyEphemeral_IsPurged_AndNotRebuiltAsync() {
-    var rig = _rig(rowsByTable: new() { [PLAIN_TABLE] = [_ephemeral] });
+    var rig = _rig(rowsByTable: new() { [PLAIN_TABLE] = [_ephemeral] }, rowsBySubject: []);
 
     var outcome = await rig.Cascade.CascadeAsync(_erasure(_aliceContact));
 
-    await Assert.That(rig.Rebuilder.Rebuilt).IsEmpty();
+    await Assert.That(rig.Log.Any(l => l.StartsWith("rebuild:", StringComparison.Ordinal))).IsFalse();
     await Assert.That(outcome.RowsPurged).IsEqualTo(1);
   }
 
@@ -147,6 +173,22 @@ public class SubjectErasureCascadeTests {
       .Throws<SubjectErasureCascadeException>();
 
     await Assert.That(thrown!.Message).Contains(PLAIN_PERSPECTIVE).And.Contains("a stream failed");
+  }
+
+  [Test]
+  public async Task Redactions_NameEachMembersSubject_AndOnlyTheSubjectsOfItsSlice_AndNoneForAModelWithNoMembersAsync() {
+    SubjectKeyRef bobContact = new(Guid.CreateVersion7(), DataClass.PersonalData, "Contact");
+    var members = ProtectedTypes.MembersOf(typeof(PlainProfile));
+
+    var redactions = SubjectErasureCascade.Redactions(typeof(PlainProfile), members,
+      [_aliceContact, bobContact, new SubjectKeyRef(_alice, DataClass.Financial)]);
+    var unnamed = SubjectErasureCascade.Redactions(typeof(Region),
+      [new ProtectedMember("Name", DataClass.PersonalData, null, 3)], [new SubjectKeyRef(_alice, DataClass.PersonalData)]);
+
+    await Assert.That(redactions).Count().IsEqualTo(1);
+    await Assert.That(redactions[0].Subjects).IsEquivalentTo([_alice, bobContact.Subject]);
+    await Assert.That(unnamed[0].SubjectJsonName).IsNull().Because("a model that names no subject id member has no name to give");
+    await Assert.That(SubjectErasureCascade.Redactions(typeof(Region), [], [_aliceContact])).IsEmpty();
   }
 
   [Test]
@@ -165,7 +207,7 @@ public class SubjectErasureCascadeTests {
 
   [Test]
   public async Task Arguments_AreCheckedAsync() {
-    var rows = new Rows([]);
+    var rows = new Rows([], [], []);
     var locator = new FakeStreamLocator([]);
     var scopes = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
 
@@ -178,35 +220,48 @@ public class SubjectErasureCascadeTests {
     await Assert.That(new SubjectErasureCascadeException("why", new InvalidOperationException()).InnerException).IsTypeOf<InvalidOperationException>();
   }
 
-  /// <summary>The service's rows: which streams each table has, and every call in order.</summary>
-  private sealed class Rows(Dictionary<string, Guid[]> rowsByTable) : ISubjectErasureRows {
-    public List<string> Calls { get; } = [];
+  /// <summary>The service's rows: which rows each table has by stream and by subject, and every call in order.</summary>
+  private sealed class Rows(List<string> log, Dictionary<string, Guid[]> rowsByTable, Dictionary<string, Guid[]> rowsBySubject) : ISubjectErasureRows {
+    public List<IReadOnlyList<ProtectedMemberRedaction>> Redactions { get; } = [];
 
-    public ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(string table, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
-      ValueTask.FromResult<IReadOnlyList<Guid>>([.. (rowsByTable.GetValueOrDefault(table) ?? []).Where(streams.Contains)]);
+    public ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(
+        string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid>? subjects, CancellationToken cancellationToken = default) {
+      log.Add($"rows:{table}:{(subjects is null ? "by-stream" : "by-subject")}");
+      var bySubject = subjects is null ? [] : rowsBySubject.GetValueOrDefault(table) ?? [];
+      return ValueTask.FromResult<IReadOnlyList<Guid>>(
+        [.. (rowsByTable.GetValueOrDefault(table) ?? []).Where(streams.Contains).Concat(bySubject).Distinct()]);
+    }
 
-    public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) {
-      Calls.Add($"purge:{table}:{string.Join(',', streams)}");
+    public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) {
+      log.Add($"purge:{table}:{string.Join(',', rows)}");
+      return ValueTask.FromResult(rows.Count);
+    }
+
+    public ValueTask<int> ClearIndexHashesAsync(string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) {
+      log.Add($"hashes:{table}:{string.Join(',', keys)}:{string.Join(',', rows)}");
+      return ValueTask.FromResult(rows.Count);
+    }
+
+    public ValueTask<int> RedactRowsAsync(string table, IReadOnlyCollection<Guid> rows, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) {
+      log.Add($"redact:{table}:{string.Join(',', rows)}:{_members(redactions)}");
+      Redactions.Add(redactions);
+      return ValueTask.FromResult(rows.Count);
+    }
+
+    public ValueTask<int> RedactSnapshotsAsync(string perspectiveName, IReadOnlyCollection<Guid> streams, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) {
+      log.Add($"snapshots:{perspectiveName}:{string.Join(',', streams)}:{_members(redactions)}");
+      Redactions.Add(redactions);
       return ValueTask.FromResult(streams.Count);
     }
 
-    public ValueTask<int> ClearIndexHashesAsync(string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) {
-      Calls.Add($"hashes:{table}:{string.Join(',', keys)}:{string.Join(',', streams)}");
-      return ValueTask.FromResult(streams.Count);
-    }
-
-    public ValueTask<int> InvalidateSnapshotsAsync(IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) {
-      Calls.Add($"snapshots:{string.Join(',', streams)}");
-      return ValueTask.FromResult(streams.Count);
-    }
+    private static string _members(IReadOnlyList<ProtectedMemberRedaction> redactions) =>
+      string.Join(',', redactions.Select(static r => $"{r.JsonName}<{r.SubjectJsonName}>"));
   }
 
   /// <summary>Records each rebuild of named streams and answers with the given result, or success.</summary>
-  private sealed class Rebuilder(RebuildResult? result) : IPerspectiveRebuilder {
-    public List<(string Perspective, string Streams, RebuildTrigger Trigger)> Rebuilt { get; } = [];
-
+  private sealed class Rebuilder(List<string> log, RebuildResult? result) : IPerspectiveRebuilder {
     public Task<RebuildResult> RebuildStreamsAsync(string perspectiveName, IEnumerable<Guid> streamIds, RebuildOrigin origin, CancellationToken ct = default) {
-      Rebuilt.Add((perspectiveName, string.Join(',', streamIds), origin.Trigger));
+      log.Add($"rebuild:{perspectiveName}:{string.Join(',', streamIds)}:{origin.Trigger}");
       return Task.FromResult(result ?? new RebuildResult(perspectiveName, 1, 1, TimeSpan.Zero, true, null));
     }
 
