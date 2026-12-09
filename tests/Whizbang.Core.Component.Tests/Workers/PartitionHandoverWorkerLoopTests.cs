@@ -79,6 +79,8 @@ public sealed class PartitionHandoverWorkerLoopTests {
     var bus = new SignalBus([], []);
     var passes = new PassRecorder();
     var worker = _worker(coordinator, time, signals: bus, backstop: _backstop);
+    var asks = new AsksAtEachPass(coordinator);
+    worker.PassCompleted += asks.Record;
     worker.PassCompleted += passes.Record;
 
     await worker.StartAsync(cancellationToken);
@@ -88,19 +90,20 @@ public sealed class PartitionHandoverWorkerLoopTests {
     time.Advance(_backstop - TimeSpan.FromMilliseconds(1));
     await bus.ReceiveAsync(new PartitionAssignmentPublishedSignal("1:1"), cancellationToken);
     await passes.WaitForAsync(2, cancellationToken);
-    var askedBeforeTheBackstop = coordinator.Asks;
     // The latest a jittered backstop comes due.
     time.Advance(_backstop * 1.25);
     await passes.WaitForAsync(3, cancellationToken);
     await worker.StopAsync(cancellationToken);
 
-    await Assert.That(askedBeforeTheBackstop).IsEqualTo(2)
+    // Each read at the pass it is about, not after the stop: the loop may wake again before the stop lands.
+    var firstThree = passes.All.Take(3).ToList();
+    await Assert.That(asks.Take(2)).IsEquivalentTo([1, 2])
       .Because("an idle instance asks once at start and once on the publish, never on its own inside the backstop");
-    await Assert.That(passes.Triggers).IsEquivalentTo(
+    await Assert.That(firstThree.Select(p => p.Trigger)).IsEquivalentTo(
       [PartitionHandoverTrigger.Start, PartitionHandoverTrigger.Signal, PartitionHandoverTrigger.Backstop])
       .Because("the backstop is the only clock an idle instance runs on, for a publish it missed");
-    await Assert.That(coordinator.Asks).IsEqualTo(3).Because("one call per pass, and one pass per wake");
-    await Assert.That(passes.All.All(p => p is { HandingOver: 0, Waiting: 0, Failure: null })).IsTrue();
+    await Assert.That(asks.Take(3)).IsEquivalentTo([1, 2, 3]).Because("one call per pass, and one pass per wake");
+    await Assert.That(firstThree.All(p => p is { HandingOver: 0, Waiting: 0, Failure: null })).IsTrue();
   }
 
   [Test]
@@ -148,7 +151,8 @@ public sealed class PartitionHandoverWorkerLoopTests {
     await passes.WaitForAsync(2, cancellationToken);
     await worker.StopAsync(cancellationToken);
 
-    await Assert.That(passes.Triggers).IsEquivalentTo([PartitionHandoverTrigger.Start, PartitionHandoverTrigger.Interval]);
+    // The two passes the test drove, not every pass up to the stop: the loop may wake again before the stop lands.
+    await Assert.That(passes.Triggers.Take(2)).IsEquivalentTo([PartitionHandoverTrigger.Start, PartitionHandoverTrigger.Interval]);
   }
 
   [Test]
@@ -183,6 +187,8 @@ public sealed class PartitionHandoverWorkerLoopTests {
     var passes = new PassRecorder();
     var worker = _worker(coordinator, time);
     worker.PassCompleted += _ => throw new InvalidOperationException("a monitoring handler failed");
+    var asks = new AsksAtEachPass(coordinator);
+    worker.PassCompleted += asks.Record;
     worker.PassCompleted += passes.Record;
 
     await worker.StartAsync(cancellationToken);
@@ -191,7 +197,11 @@ public sealed class PartitionHandoverWorkerLoopTests {
     await passes.WaitForAsync(2, cancellationToken);
     await worker.StopAsync(cancellationToken);
 
-    await Assert.That(coordinator.Asks).IsEqualTo(2).Because("the loop carried on past the handler that threw");
+    // Read at the second pass, not after the stop: the loop may wake again before the stop lands, and that is not what
+    // this test is about.
+    await Assert.That(asks.Take(2)).IsEquivalentTo([1, 2])
+      .Because("the loop carried on past the handler that threw: the pass after it asked the database again");
+    await Assert.That(passes.Triggers.Take(2)).IsEquivalentTo([PartitionHandoverTrigger.Start, PartitionHandoverTrigger.Interval]);
   }
 
   [Test]
@@ -365,6 +375,28 @@ public sealed class PartitionHandoverWorkerLoopTests {
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _waits.Add((count, reached));
         return reached.Task.WaitAsync(cancellationToken);
+      }
+    }
+  }
+
+  /// <summary>
+  /// The database calls made by the end of each pass, read as the pass is reported: the pass-completed event is raised
+  /// after the pass's one call and before the loop waits again, so the n-th entry is the calls up to the n-th pass
+  /// exactly, whatever the loop does after it.
+  /// </summary>
+  private sealed class AsksAtEachPass(SwitchableCoordinator coordinator) {
+    private readonly Lock _gate = new();
+    private readonly List<int> _asks = [];
+
+    public void Record(PartitionHandoverPass pass) {
+      lock (_gate) {
+        _asks.Add(coordinator.Asks);
+      }
+    }
+
+    public IReadOnlyList<int> Take(int count) {
+      lock (_gate) {
+        return [.. _asks.Take(count)];
       }
     }
   }
