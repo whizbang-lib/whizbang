@@ -233,7 +233,6 @@ fundamentals/messaging/composite-events#fanout-control | no such heading on v1.0
 fundamentals/messaging/composite-events#no-rebroadcast | no such heading on v1.0.0/fundamentals/messaging/composite-events.md
 fundamentals/messaging/composite-events#pre-fanout | no such heading on v1.0.0/fundamentals/messaging/composite-events.md
 fundamentals/messaging/composite-events#treatment-flags | no such heading on v1.0.0/fundamentals/messaging/composite-events.md
-fundamentals/messaging/message-priority#the-idle-band | no such heading on v1.0.0/fundamentals/messaging/message-priority.md
 fundamentals/offloads/providers/azure-blob#emulator | no such heading on v1.0.0/fundamentals/offloads/providers/azure-blob.md
 fundamentals/perspectives/perspective-sync#callbacks | no such heading on v1.0.0/fundamentals/perspectives/perspective-sync.md
 fundamentals/perspectives/perspective-sync#stream-based | no such heading on v1.0.0/fundamentals/perspectives/perspective-sync.md
