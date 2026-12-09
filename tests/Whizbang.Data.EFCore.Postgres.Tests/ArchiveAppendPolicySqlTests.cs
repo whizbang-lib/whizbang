@@ -4,6 +4,9 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using NpgsqlTypes;
 using TUnit.Assertions;
@@ -17,6 +20,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -272,24 +276,97 @@ public class ArchiveAppendPolicySqlTests : EFCoreTestBase {
       .IsEqualTo(1L).Because("the lease row is completed in place, so the claim never offers it again");
   }
 
+  // #2993: a repair is history this service never received. A stream archived here takes it through a restore whatever
+  // its type declares for an ordinary append, so the stream's history ends up complete and nothing is sealed over.
   [Test]
-  public async Task InboxAppend_ARepairChildOfAStreamArchivedUnderRefuse_IsSettledAsRefused_NotDeadLetteredAsync() {
+  [Arguments(null)]
+  [Arguments("Refuse")]
+  [Arguments("NewGeneration")]
+  public async Task InboxAppend_ARepairChildOfAStreamArchivedHere_WaitsForTheStreamsRestore_WhateverItsTypesPolicyAsync(string? policy) {
     await using var dbContext = CreateDbContext();
     var archived = (Guid)TrackedGuid.New();
-    await _receiveAsync(dbContext, _received(archived));
+    var first = await _receiveAsync(dbContext, _received(archived));
+    if (policy is not null) {
+      await _setPolicyAsync(first, await _streamTypeAsync(first, archived), policy);
+    }
     await _archiveWholeAsync(archived);
-    // #2722: a redelivery repair asked for. The stream cannot take it, and no later delivery of the same answer can.
     var child = _received(archived) with { RestoreIfMissing = true };
 
     var conn = await _receiveAsync(dbContext, child);
 
-    await Assert.That(await _storedCountAsync(conn, archived)).IsEqualTo(0L);
-    await Assert.That(await _deadLetterAsync(conn, child.MessageId)).IsNull()
-      .Because("a repair answer the archived stream refuses is an answer, not a failure for an operator to review");
+    var dead = await _deadLetterAsync(conn, child.MessageId);
+    await Assert.That(dead).IsNotNull().Because("the repair waits for the stream's restore instead of being refused");
+    await Assert.That(dead!.SourceTable).IsEqualTo("wh_inbox");
+    await Assert.That(dead.FailureReason).IsEqualTo(AWAITING_RESTORE_REASON);
+    await Assert.That(dead.RecoveryStatus).IsEqualTo(HOLD_FOR_REVIEW);
+    await Assert.That(dead.OperatorDisposition).IsEqualTo(HOLD_INDEFINITELY).Because("held while its restore is open");
+    await Assert.That(await _requestStateAsync(conn, archived)).IsEqualTo("Pending");
+    await Assert.That(await _storedCountAsync(conn, archived)).IsEqualTo(0L)
+      .Because("nothing is appended to the archived stream, and no new generation starts at its last version");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_inbox_state WHERE message_id = @id AND processed_at IS NOT NULL AND failure_reason = 27",
+        ("id", child.MessageId)))
+      .IsEqualTo(1L).Because("the lease row is settled with the reason, so no claim offers it until the dead letter is redriven");
+  }
+
+  [Test]
+  public async Task InboxAppend_ARepairChildArrivingTwice_WaitsForTheRestoreOnceAsync() {
+    await using var dbContext = CreateDbContext();
+    var archived = (Guid)TrackedGuid.New();
+    await _receiveAsync(dbContext, _received(archived));
+    await _archiveWholeAsync(archived);
+    var child = _received(archived) with { RestoreIfMissing = true };
+
+    await _receiveAsync(dbContext, child);
+    var conn = await _receiveAsync(dbContext, child);
+
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_dead_letters WHERE source_id = @id", ("id", child.MessageId)))
+      .IsEqualTo(1L).Because("a second answer carrying the same event finds it waiting already");
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_archive_restore_requests WHERE stream_id = @s", ("s", archived)))
+      .IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task InboxAppend_ARepairChildOfAStreamArchivedUnderRefuse_IsSettledAsRefused_NotDeadLetteredAsync() {
+    // #2722, and since #2993 only for an event the archive holds (shipped migrations link this name): that event is not
+    // missing, so the repair is settled with the reason the answer record reads, where the stored digest of the whole
+    // stream can heal the row, and the stream is not restored for nothing.
+    await using var dbContext = CreateDbContext();
+    var archived = (Guid)TrackedGuid.New();
+    var held = _received(archived);
+    await _receiveAsync(dbContext, held);
+    await _archiveWholeAsync(archived);
+    var child = held with { RestoreIfMissing = true };
+
+    var conn = await _receiveAsync(dbContext, child);
+
+    await Assert.That(await _deadLetterAsync(conn, child.MessageId)).IsNull();
+    await Assert.That(await _requestStateAsync(conn, archived)).IsNull().Because("the archive already holds what the repair brings");
     await Assert.That(await _scalarAsync(conn,
         "SELECT count(*) FROM wh_inbox_state WHERE message_id = @id AND processed_at IS NOT NULL AND error = 'repair refused: stream archived'",
         ("id", child.MessageId)))
-      .IsEqualTo(1L).Because("the refusal is settled on receipt with its reason, which the answer record reads");
+      .IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task ARepairChildOfAStreamArchivedUnderRefuse_IsRestored_RedrivenAndStoredInTheStreamAsync() {
+    await using var dbContext = CreateDbContext();
+    var archived = (Guid)TrackedGuid.New();
+    await _receiveAsync(dbContext, _received(archived));
+    await _archiveWholeAsync(archived);
+    var child = _received(archived) with { RestoreIfMissing = true };
+    var conn = await _receiveAsync(dbContext, child);
+
+    await _runRestoreStepAsync();
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(dbContext);
+    var due = (await recovery.FetchDueAsync(100)).Single(e => e.StreamId == archived);
+    await Assert.That(await recovery.RecoverAsync(due.DeadLetterId)).IsTrue();
+    await _drainAsync(conn, archived);
+
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_event_store WHERE event_id = @id", ("id", child.MessageId)))
+      .IsEqualTo(1L).Because("the stream came back and the repair landed in it: its history is complete");
+    await Assert.That(await _storedCountAsync(conn, archived)).IsEqualTo(2L);
+    await Assert.That(await _requestStateAsync(conn, archived)).IsEqualTo("Restored");
   }
 
   [Test]
@@ -350,6 +427,25 @@ public class ArchiveAppendPolicySqlTests : EFCoreTestBase {
       await conn.OpenAsync();
     }
     return conn;
+  }
+
+  private async Task _runRestoreStepAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
+    services.AddSingleton<IArchiveStore>(_store());
+    await using var provider = services.BuildServiceProvider();
+    var step = new ArchiveRestoreRequestStep(new FakeTimeProvider(_t0.AddHours(2)), NullLogger<ArchiveRestoreRequestStep>.Instance);
+    await step.RunAsync(provider, CancellationToken.None);
+  }
+
+  // Leases the stream's pending inbox rows to one instance and runs the claim's emit chain over them.
+  private static async Task _drainAsync(NpgsqlConnection conn, Guid stream) {
+    var instanceId = (Guid)TrackedGuid.New();
+    await _executeAsync(conn,
+      "UPDATE wh_inbox_state SET instance_id = @inst, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE stream_id = @s AND processed_at IS NULL",
+      ("inst", instanceId), ("s", stream));
+    await _executeAsync(conn, "SELECT _emit_event_store_chain_for_inbox(@inst, NOW() + INTERVAL '5 minutes', NOW(), 4)",
+      ("inst", instanceId));
   }
 
   private static Task _setPolicyAsync(NpgsqlConnection conn, string streamType, string policy) =>
