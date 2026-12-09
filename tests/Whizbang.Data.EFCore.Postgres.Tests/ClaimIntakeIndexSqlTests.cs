@@ -73,9 +73,10 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// The outbox and perspective intake windows (#2958, C7, 1143) read the claimer's own range and the range of no recorded
-  /// owner of their owner-led indexes, idx_outbox_intake_arrival and idx_perspective_event_intake_urgency, each once per
-  /// claim and never once per row of an outer read: a window run as a parameterized inner scan repeats its walk for every
+  /// The outbox and perspective intake windows (#2958, C7, 1143) read the claimer's own range through the owner-led index
+  /// (idx_outbox_owner_intake, idx_perspective_event_owner_intake) and the range of no recorded owner through its
+  /// arrival-led twin (idx_outbox_no_intake, idx_perspective_event_no_intake), each once per claim and never once per row
+  /// of an outer read: a window run as a parameterized inner scan repeats its walk for every
   /// outer row (a deployed database counted about 22 scans of the outbox arrival index per claim). Forced to nested loops
   /// (<paramref name="nestedLoopsOnly"/>), the bound still holds, because no window lane takes an outer row.
   /// </summary>
@@ -112,7 +113,7 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
     foreach (var index in _ownerLedWindowIndexes) {
       var scans = after.GetValueOrDefault(index + ":scans") - before.GetValueOrDefault(index + ":scans");
       await Assert.That(scans).IsLessThanOrEqualTo(2L)
-        .Because($"{index} is read once per owner range per claim, never once per outer row ({scans} scans)");
+        .Because($"{index} is read for its range once per claim, never once per outer row ({scans} scans)");
       var loops = _loopsOver(plans, index);
       await Assert.That(loops).IsNotEmpty().Because($"the claim's window reads {index}");
       await Assert.That(loops.All(l => l == 1)).IsTrue()
@@ -176,7 +177,8 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   /// <see cref="UNOWNED_ROWS_PER_BAND"/>; a window that sorts its range reads all 15,000 and their probes (about 51,000).
   /// </summary>
   private const long INBOX_UNOWNED_READ_BUDGET = 2000;
-  private static readonly string[] _ownerLedWindowIndexes = ["idx_outbox_intake_arrival", "idx_perspective_event_intake_urgency"];
+  private static readonly string[] _ownerLedWindowIndexes = [
+    "idx_outbox_owner_intake", "idx_outbox_no_intake", "idx_perspective_event_owner_intake", "idx_perspective_event_no_intake"];
 
   /// <summary>
   /// <paramref name="count"/> pending, unowned outbox rows and as many perspective events in the partition, one stream each,
