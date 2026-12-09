@@ -23,8 +23,8 @@
 --              3. _wh_row_subject_ids (new): the subject ids a stored perspective document names under the given member
 --                 names, as UUID[]; NULL when it names none.
 --              4. wh_perspective_row_subject_ids (new): the trigger function that keeps a perspective row's subject_ids
---                 from its document on every insert and every update of its data, whatever writes the row; its arguments
---                 are the model's subject id member names. The PerspectiveSubjectIds startup step adds the column, its
+--                 on every insert and every update of its data, whatever writes the row; each argument names where a
+--                 subject id is stored, in the document (j:name) or in a column of its own (c:column, a physical field). The PerspectiveSubjectIds startup step adds the column, its
 --                 GIN index and the trigger to each protected read model's table, so the read model is its own erasure
 --                 locator: the cascade finds a subject's rows by it, whatever stream a row is keyed by.
 --              5. wh_restore_archived_stream: 929's definition copied whole, with the delta: a restored event's
@@ -97,14 +97,28 @@ COMMENT ON FUNCTION __SCHEMA__._wh_row_subject_ids(JSONB, TEXT[]) IS
 -- <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs:ARowKeyedByAnotherStream_IsFoundByTheSubjectsItsModelNames_AndItsPlaintextIsGoneAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_perspective_row_subject_ids()
 RETURNS trigger AS $$
+DECLARE
+  v_row JSONB;
+  v_values JSONB := '{}'::jsonb;
+  v_source TEXT;
 BEGIN
-  NEW.subject_ids := __SCHEMA__._wh_row_subject_ids(NEW.data, TG_ARGV);
+  -- Each argument says where a subject id is stored: 'j:' and its name in the document, or 'c:' and its column (a
+  -- physical field kept out of the document). The row is turned to JSON only when a column is named.
+  FOREACH v_source IN ARRAY TG_ARGV LOOP
+    IF left(v_source, 2) = 'c:' THEN
+      v_row := COALESCE(v_row, to_jsonb(NEW));
+      v_values := v_values || jsonb_build_object(v_source, v_row -> substr(v_source, 3));
+    ELSE
+      v_values := v_values || jsonb_build_object(v_source, NEW.data -> substr(v_source, 3));
+    END IF;
+  END LOOP;
+  NEW.subject_ids := __SCHEMA__._wh_row_subject_ids(v_values, TG_ARGV);
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_perspective_row_subject_ids() IS
-  '1176 (#2980): keeps a protected read model row''s subject_ids from its document on every insert and update of its data; the arguments are the model''s subject id member names. The read model''s own erasure locator.';
+  '1176 (#2980): keeps a protected read model row''s subject_ids on every insert and update of its data; each argument is j:<name in the document> or c:<column> for a subject id kept in a column of its own. The read model''s own erasure locator.';
 
 -- ── wh_restore_archived_stream: last word 929, copied whole; 1176: subject_ids from the metadata ──
 

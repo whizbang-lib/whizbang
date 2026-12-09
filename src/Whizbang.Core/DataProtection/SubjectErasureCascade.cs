@@ -144,12 +144,14 @@ public sealed partial class SubjectErasureCascade(
         }
       }
     }
-    var subjectNames = ProtectedTypes.SubjectJsonNamesOf(model);
+    var sources = ProtectedTypes.SubjectSourcesOf(model);
     return [.. members.Select(m => new ProtectedMemberRedaction(
       stored.GetValueOrDefault(m.Name, m.Name),
-      m.SubjectIndex < subjectNames.Count ? subjectNames[m.SubjectIndex] : null,
+      m.SubjectIndex < sources.Count ? sources[m.SubjectIndex].JsonName : null,
       m.DataClass, m.Purpose,
-      [.. removed.Where(k => k.DataClass == m.DataClass && k.Purpose == m.Purpose).Select(static k => k.Subject).Distinct()]))];
+      [.. removed.Where(k => k.DataClass == m.DataClass && k.Purpose == m.Purpose).Select(static k => k.Subject).Distinct()]) {
+        SubjectColumn = m.SubjectIndex < sources.Count ? sources[m.SubjectIndex].Column : null,
+      })];
   }
 
   /// <summary>

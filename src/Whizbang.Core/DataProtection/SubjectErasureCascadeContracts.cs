@@ -140,7 +140,13 @@ public interface ISubjectErasureRows {
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureCascadeTests.cs</tests>
 public sealed record ProtectedMemberRedaction(
-  string JsonName, string? SubjectJsonName, string DataClass, string? Purpose, IReadOnlyCollection<Guid> Subjects);
+  string JsonName, string? SubjectJsonName, string DataClass, string? Purpose, IReadOnlyCollection<Guid> Subjects) {
+  /// <summary>
+  /// The column the subject id is stored in when it is a physical field kept out of the document; a row's plaintext value
+  /// is then matched by the column, a snapshot's still by <see cref="SubjectJsonName"/>.
+  /// </summary>
+  public string? SubjectColumn { get; init; }
+}
 
 /// <summary>What one service's cascade of one erasure did: the counts its audit tombstone records.</summary>
 /// <param name="StreamsLocated">The service's streams whose events name an erased subject.</param>
