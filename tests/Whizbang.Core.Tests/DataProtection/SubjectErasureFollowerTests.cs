@@ -49,6 +49,28 @@ public class SubjectErasureFollowerTests {
   }
 
   [Test]
+  public async Task ASequenceSeenAboveAnyHeadKnown_WakesTheFollower_AndOneAtOrBelowItDoesNotAsync() {
+    // #2852: a key store that reports its feed's head with each answer (the central service) hands it here, so the
+    // follower pulls at once rather than at its next poll; a head it already knows, or an older one, wakes nothing.
+    var rig = _rig(ledger: false);
+    await _erasedElsewhereAsync(rig);
+
+    var beforeAnyPoll = rig.Follower.SequenceSeen(0);
+    var above = rig.Follower.SequenceSeen(1);
+    var again = rig.Follower.SequenceSeen(1);
+    await rig.Follower.PollAsync();
+    await _erasedElsewhereAsync(rig);
+    var behind = rig.Follower.SequenceSeen(1);
+    var ahead = rig.Follower.SequenceSeen(2);
+
+    await Assert.That(beforeAnyPoll).IsFalse().Because("an empty feed's head is no news");
+    await Assert.That(above).IsTrue();
+    await Assert.That(again).IsFalse().Because("the same head is reported by every answer and wakes once");
+    await Assert.That(behind).IsFalse().Because("the poll read head 1");
+    await Assert.That(ahead).IsTrue();
+  }
+
+  [Test]
   public async Task APoll_DropsEveryNewErasuresKeysFromTheCache_PageByPageAsync() {
     var rig = _rig(ledger: false);
     var keys = new List<SubjectKeyRef>();

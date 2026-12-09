@@ -13,7 +13,7 @@ namespace Whizbang.Central.Client.Tests;
 internal sealed class FakeCentral : HttpMessageHandler {
   private readonly Dictionary<string, Queue<Func<HttpRequestMessage, string?, HttpResponseMessage>>> _answers = new(StringComparer.Ordinal);
 
-  internal List<(string Path, string? Authorization, string Body, Version Version)> Requests { get; } = [];
+  internal List<(string Path, string? Authorization, string Body, Version Version, string Query, HttpMethod Method)> Requests { get; } = [];
 
   internal static readonly Uri Address = new("https://central.test");
 
@@ -43,7 +43,7 @@ internal sealed class FakeCentral : HttpMessageHandler {
   protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
     var path = request.RequestUri!.AbsolutePath;
     var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
-    Requests.Add((path, request.Headers.Authorization?.ToString(), body, request.Version));
+    Requests.Add((path, request.Headers.Authorization?.ToString(), body, request.Version, request.RequestUri!.Query, request.Method));
     if (Gate is { } gate) {
       await gate.Task;
     }

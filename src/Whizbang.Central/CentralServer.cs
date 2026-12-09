@@ -11,33 +11,34 @@ using Whizbang.Core.OperatingMode;
 namespace Whizbang.Central;
 
 /// <summary>What the central service's endpoints work with, resolved once.</summary>
-internal sealed class CentralServer(
-    ICentralDirectory directory, CentralTokenService tokens, CentralSigningKeys signingKeys, ISubjectKeyStore store, CentralMetrics metrics,
-    IOperatingState operatingState, ILogger logger) {
-  internal ICentralDirectory Directory { get; } = directory;
+internal sealed class CentralServer {
+  internal required ICentralDirectory Directory { get; init; }
 
-  internal CentralTokenService Tokens { get; } = tokens;
+  internal required CentralTokenService Tokens { get; init; }
 
-  internal CentralSigningKeys SigningKeys { get; } = signingKeys;
+  internal required CentralSigningKeys SigningKeys { get; init; }
 
   /// <summary>The key store in process: the key database, behind the hosting service's own cache when it hosts the role.</summary>
-  internal ISubjectKeyStore Store { get; } = store;
+  internal required ISubjectKeyStore Store { get; init; }
 
-  internal CentralMetrics Metrics { get; } = metrics;
+  /// <summary>The audited destroy, which appends to the erasure feed in the same transaction.</summary>
+  internal required ICentralKeyDestroyer Destroyer { get; init; }
+
+  internal required CentralMetrics Metrics { get; init; }
 
   /// <summary>
   /// The operating state (registered with the central service's infrastructure clients): a destroy is a write, and follows
   /// the mode's rule for writes.
   /// </summary>
-  internal IOperatingState OperatingState { get; } = operatingState;
+  internal required IOperatingState OperatingState { get; init; }
 
-  internal ILogger Logger { get; } = logger;
+  internal required ILogger Logger { get; init; }
 }
 
 /// <summary>One destroy audit record on the enrollment endpoint.</summary>
 internal sealed record DestroyRecordWire(
   long Id, string Caller, string Identity, JsonElement Selector, DateTimeOffset RequestedAt, IReadOnlyList<KeyRefWire>? Removed,
-  DateTimeOffset? CompletedAt);
+  DateTimeOffset? CompletedAt, long? ErasureSequence);
 
 [JsonSourceGenerationOptions(WriteIndented = false, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
   DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

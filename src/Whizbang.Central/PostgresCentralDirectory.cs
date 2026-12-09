@@ -144,22 +144,39 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
 
   public async ValueTask<IReadOnlyList<CentralDestroyRecord>> ReadDestroyAuditAsync(int limit = 100, CancellationToken cancellationToken = default) {
     await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    // Each record joins the erasure its destroy appended, which names it (#2852): the feed entry is written in the
+    // destroy's own transaction, so a record whose completion was lost still reads what it removed, and when.
     await using var command = _dataSource.CreateCommand($"""
-      SELECT id, caller, identity, selector::text, requested_at, removed::text, completed_at
-      FROM {_schema}.wh_central_destroy_audit ORDER BY id DESC LIMIT $1
+      SELECT a.id, a.caller, a.identity, a.selector::text, a.requested_at, a.removed::text, a.completed_at,
+        e.sequence, e.removed_subjects, e.removed_classes, e.removed_purposes, e.erased_at
+      FROM {_schema}.wh_central_destroy_audit a
+      LEFT JOIN {_schema}.wh_subject_erasures e ON e.requested_by = 'central-audit:' || a.id
+      ORDER BY a.id DESC LIMIT $1
       """);
     command.Parameters.Add(new NpgsqlParameter { Value = limit });
     List<CentralDestroyRecord> records = [];
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      IReadOnlyList<SubjectKeyRef>? removed = reader.IsDBNull(5)
-        ? null
-        : [.. JsonSerializer.Deserialize(reader.GetString(5), CentralJsonContext.Default.RefsResponse)!.Refs.Select(static r => r.ToRef())];
+      long? sequence = reader.IsDBNull(7) ? null : reader.GetInt64(7);
+      // What the completion recorded; else, when the destroy's erasure exists, what the erasure recorded.
+      IReadOnlyList<SubjectKeyRef>? removed = null;
+      DateTimeOffset? completedAt = null;
+      if (sequence is not null) {
+        removed = _refs((Guid[])reader[8], (string[])reader[9], (string[])reader[10]);
+        completedAt = reader.GetFieldValue<DateTimeOffset>(11);
+      }
+      if (!reader.IsDBNull(5)) {
+        removed = [.. JsonSerializer.Deserialize(reader.GetString(5), CentralJsonContext.Default.RefsResponse)!.Refs.Select(static r => r.ToRef())];
+        completedAt = reader.GetFieldValue<DateTimeOffset>(6);
+      }
       records.Add(new CentralDestroyRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
-        reader.GetFieldValue<DateTimeOffset>(4), removed, reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6)));
+        reader.GetFieldValue<DateTimeOffset>(4), removed, completedAt) { ErasureSequence = sequence });
     }
     return records;
   }
+
+  private static List<SubjectKeyRef> _refs(Guid[] subjects, string[] classes, string[] purposes) =>
+    [.. subjects.Select((subject, i) => new SubjectKeyRef(subject, classes[i], purposes[i]))];
 
   public async ValueTask<CredentialRecord?> FindCredentialAsync(Guid credentialId, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand($"""

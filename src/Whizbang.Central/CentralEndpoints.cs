@@ -29,6 +29,11 @@ public static class CentralEndpoints {
   private const string OPERATION_DESCRIBE = "describe";
   private const string OPERATION_DESTROY = "destroy";
   private const string OPERATION_INDEX_KEYS = "index-keys";
+  private const string OPERATION_ERASURE_SEQUENCE = "erasure-sequence";
+  private const string OPERATION_ERASURES = "erasures";
+
+  /// <summary>The most erasures one feed read returns, whatever is asked.</summary>
+  internal const int MAX_ERASURES_PER_READ = 1000;
 
   // The error codes a refusal carries, and the outcomes the metrics count; each names the same thing in both places.
   private const string BAD_REQUEST = "bad_request";
@@ -44,7 +49,9 @@ public static class CentralEndpoints {
   /// <summary>
   /// Maps the token exchange (<c>POST /whizbang/central/token</c>), the public signing keys (<c>GET /whizbang/central/jwks</c>)
   /// and the key operations (<c>POST /whizbang/central/keys/get-or-create</c>, <c>get</c>, <c>describe</c>, <c>destroy</c>
-  /// and <c>index-keys</c>). Every key operation needs a valid access token and its grant; none is open by default. The
+  /// and <c>index-keys</c>), and the erasure feed (<c>GET /whizbang/central/keys/erasures/sequence</c>, and
+  /// <c>GET /whizbang/central/keys/erasures?after=&amp;max=</c>), whose head every key response also carries. Every key
+  /// operation needs a valid access token and its grant; none is open by default. The
   /// routes are exempt from the database availability gate, since they serve the key database, not the host's own.
   /// </summary>
   /// <param name="endpoints">The route builder.</param>
@@ -59,15 +66,27 @@ public static class CentralEndpoints {
     group.MapPost(CentralRoutes.TOKEN, _tokenAsync);
     group.MapGet(CentralRoutes.JWKS, _jwksAsync);
     group.MapPost(CentralRoutes.GET_OR_CREATE, _keys(OPERATION_GET_OR_CREATE, [CentralGrants.KEYS_READ, CentralGrants.KEYS_CREATE],
-      CentralJsonContext.Default.KeyRefsRequest, CentralJsonContext.Default.KeysResponse, _getOrCreateAsync));
+      static http => _readAsync(http, CentralJsonContext.Default.KeyRefsRequest), CentralJsonContext.Default.KeysResponse,
+      _getOrCreateAsync, static (r, head) => r with { ErasureSequence = head }));
     group.MapPost(CentralRoutes.GET, _keys(OPERATION_GET, [CentralGrants.KEYS_READ],
-      CentralJsonContext.Default.GetRequest, CentralJsonContext.Default.KeysResponse, _getAsync));
+      static http => _readAsync(http, CentralJsonContext.Default.GetRequest), CentralJsonContext.Default.KeysResponse,
+      _getAsync, static (r, head) => r with { ErasureSequence = head }));
     group.MapPost(CentralRoutes.DESCRIBE, _keys(OPERATION_DESCRIBE, [CentralGrants.KEYS_DESCRIBE],
-      CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.RefsResponse, _describeAsync));
+      static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
+      _describeAsync, static (r, head) => r with { ErasureSequence = head }));
     group.MapPost(CentralRoutes.DESTROY, _keys(OPERATION_DESTROY, [CentralGrants.KEYS_DESTROY],
-      CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.RefsResponse, _destroyAsync, static r => !r.DryRun));
+      static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
+      _destroyAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
     group.MapPost(CentralRoutes.INDEX_KEYS, _keys(OPERATION_INDEX_KEYS, [CentralGrants.KEYS_READ],
-      CentralJsonContext.Default.IndexKeysRequest, CentralJsonContext.Default.IndexKeysResponse, _indexKeysAsync));
+      static http => _readAsync(http, CentralJsonContext.Default.IndexKeysRequest), CentralJsonContext.Default.IndexKeysResponse,
+      _indexKeysAsync, static (r, head) => r with { ErasureSequence = head }));
+    // The erasure feed (#2852) needs keys:read, the grant every service that reads protected data holds: a service must
+    // follow the feed to drop and cascade what was erased, and the feed carries references, never key material.
+    _ = (CentralRoutes.ERASURE_SEQUENCE, _keys(OPERATION_ERASURE_SEQUENCE, [CentralGrants.KEYS_READ],
+      static _ => ValueTask.FromResult<FeedQuery?>(FeedQuery.None), CentralJsonContext.Default.ErasureSequenceResponse,
+      static (_, _, _, _) => ValueTask.FromResult((new ErasureSequenceResponse(0), 0)), static (r, head) => r with { ErasureSequence = head }));
+    _ = (CentralRoutes.ERASURES, _keys(OPERATION_ERASURES, [CentralGrants.KEYS_READ],
+      _readFeedQueryAsync, CentralJsonContext.Default.ErasuresResponse, _erasuresAsync, static (r, head) => r with { ErasureSequence = head }));
     return group;
   }
 
@@ -158,10 +177,32 @@ public static class CentralEndpoints {
       return (new RefsResponse([.. preview.Select(KeyRefWire.From)]), 0);
     }
     var audit = await server.Directory.BeginDestroyAsync(caller, selector, cancellationToken).ConfigureAwait(false);
-    var removed = await server.Store.DestroyManyAsync(selector, dryRun: false, cancellationToken).ConfigureAwait(false);
+    // The destroy names its audit record in the erasure it appends, in the destroy's own transaction, so the record and
+    // the feed cannot disagree: a record whose completion below is lost still reads its removed keys from the feed.
+    var removed = await server.Destroyer.DestroyAsync(selector, audit, cancellationToken).ConfigureAwait(false);
     await server.Directory.CompleteDestroyAsync(audit, removed, cancellationToken).ConfigureAwait(false);
     CentralLog.Destroyed(server.Logger, removed.Count, caller.Service, caller.Identity, audit);
     return (new RefsResponse([.. removed.Select(KeyRefWire.From)]), removed.Count);
+  }
+
+  private static async ValueTask<(ErasuresResponse, int)> _erasuresAsync(CentralServer server, CentralCaller caller, FeedQuery query, CancellationToken cancellationToken) {
+    var erasures = await server.Store.ReadErasuresAsync(query.After, query.Max, cancellationToken).ConfigureAwait(false);
+    return (new ErasuresResponse([.. erasures.Select(ErasureWire.From)], 0), erasures.Sum(static e => e.Removed.Count));
+  }
+
+  // ?after= (a sequence, default 0) and ?max= (1 to MAX_ERASURES_PER_READ, default 100); anything else is answered 400 here.
+  private static async ValueTask<FeedQuery?> _readFeedQueryAsync(HttpContext http) {
+    var after = http.Request.Query["after"].ToString();
+    var max = http.Request.Query["max"].ToString();
+    long afterSequence = 0;
+    var count = 100;
+    if ((after.Length == 0 || (long.TryParse(after, System.Globalization.CultureInfo.InvariantCulture, out afterSequence) && afterSequence >= 0))
+        && (max.Length == 0 || (int.TryParse(max, System.Globalization.CultureInfo.InvariantCulture, out count) && count > 0))) {
+      return new FeedQuery(afterSequence, Math.Min(count, MAX_ERASURES_PER_READ));
+    }
+    await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST,
+      "Read the feed with ?after= a sequence (0 or more) and ?max= a positive count.").ConfigureAwait(false);
+    return null;
   }
 
   private static async ValueTask<(IndexKeysResponse, int)> _indexKeysAsync(CentralServer server, CentralCaller caller, IndexKeysRequest request, CancellationToken cancellationToken) {
@@ -180,11 +221,12 @@ public static class CentralEndpoints {
   private static KeysResponse _keysResponse(IReadOnlyDictionary<SubjectKeyRef, SubjectKey> keys) =>
     new([.. keys.Select(static k => new KeyWire(KeyRefWire.From(k.Key), k.Value.DekId, k.Value.Version, k.Value.Material.ToArray()))]);
 
-  // Every key route goes through here: a valid access token, every grant the operation needs, then the operation.
+  // Every key route goes through here: a valid access token, every grant the operation needs, then the operation, whose
+  // answer carries the erasure feed's head as it stands after it (#2852).
   private static RequestDelegate _keys<TRequest, TResponse>(
-      string operation, string[] grants, JsonTypeInfo<TRequest> requestInfo, JsonTypeInfo<TResponse> responseInfo,
+      string operation, string[] grants, Func<HttpContext, ValueTask<TRequest?>> read, JsonTypeInfo<TResponse> responseInfo,
       Func<CentralServer, CentralCaller, TRequest, CancellationToken, ValueTask<(TResponse Response, int Keys)>> handle,
-      Func<TRequest, bool>? writes = null) where TRequest : class =>
+      Func<TResponse, long, TResponse> withHead, Func<TRequest, bool>? writes = null) where TRequest : class =>
     async http => {
       var server = _server(http);
       await server.Directory.EnsureReadyAsync(http.RequestAborted).ConfigureAwait(false);
@@ -204,7 +246,7 @@ public static class CentralEndpoints {
         await _errorAsync(http, StatusCodes.Status403Forbidden, FORBIDDEN, $"{caller.Service} lacks the {missing} grant {operation} needs.").ConfigureAwait(false);
         return;
       }
-      var request = await _readAsync(http, requestInfo).ConfigureAwait(false);
+      var request = await read(http).ConfigureAwait(false);
       if (request is null) {
         server.Metrics.Request(caller.Service, operation, BAD_REQUEST);
         return;
@@ -219,8 +261,9 @@ public static class CentralEndpoints {
       }
       try {
         var (response, keys) = await handle(server, caller, request, http.RequestAborted).ConfigureAwait(false);
+        var head = 0L;
         server.Metrics.Request(caller.Service, operation, OK, keys);
-        await _writeAsync(http, StatusCodes.Status200OK, response, responseInfo).ConfigureAwait(false);
+        await _writeAsync(http, StatusCodes.Status200OK, withHead(response, head), responseInfo).ConfigureAwait(false);
       } catch (ArgumentException ex) {
         server.Metrics.Request(caller.Service, operation, BAD_REQUEST);
         await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, ex.Message).ConfigureAwait(false);
@@ -279,7 +322,7 @@ public static class CentralEndpoints {
     var limit = int.TryParse(http.Request.Query["limit"], System.Globalization.CultureInfo.InvariantCulture, out var asked) && asked > 0 ? asked : 100;
     var records = await _server(http).Directory.ReadDestroyAuditAsync(limit, http.RequestAborted).ConfigureAwait(false);
     await _writeAsync(http, StatusCodes.Status200OK, [.. records.Select(static r => new DestroyRecordWire(r.Id, r.Caller, r.Identity,
-      JsonElement.Parse(r.Selector), r.RequestedAt, r.Removed?.Select(KeyRefWire.From).ToList(), r.CompletedAt))],
+      JsonElement.Parse(r.Selector), r.RequestedAt, r.Removed?.Select(KeyRefWire.From).ToList(), r.CompletedAt, r.ErasureSequence))],
       CentralServerJsonContext.Default.ListDestroyRecordWire).ConfigureAwait(false);
   }
 
@@ -306,4 +349,10 @@ public static class CentralEndpoints {
 
   private static Task _errorAsync(HttpContext http, int status, string error, string message) =>
     _writeAsync(http, status, new ErrorResponse(error, message), CentralJsonContext.Default.ErrorResponse);
+}
+
+/// <summary>A read of the erasure feed: the erasures after <paramref name="After"/>, at most <paramref name="Max"/>.</summary>
+internal sealed record FeedQuery(long After, int Max) {
+  /// <summary>The sequence endpoint's request: it takes none.</summary>
+  internal static FeedQuery None { get; } = new(0, 1);
 }

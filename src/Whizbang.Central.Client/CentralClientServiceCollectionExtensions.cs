@@ -20,7 +20,8 @@ public static class CentralClientServiceCollectionExtensions {
   /// Reaches subject keys through the central service (#2852): binds <see cref="CentralClientOptions"/> from
   /// <c>Whizbang:Central:Client</c>, then applies <paramref name="configure"/>; registers <see cref="CentralSubjectKeyStore"/>
   /// as the service's <see cref="ISubjectKeyStore"/> (with the key cache over it), the <see cref="ICentralTokenSource"/>, the
-  /// <c>whizbang-central</c> health check and the <c>CentralKeyStore</c> startup step. The HTTP client is Whizbang
+  /// <c>whizbang-central</c> health check and the <c>CentralKeyStore</c> startup step. The erasure feed's head that every
+  /// key response carries wakes the service's <see cref="SubjectErasureFollower"/>, so an erasure is pulled at once. The HTTP client is Whizbang
   /// infrastructure: no operating mode holds it, since a service that processes anything needs its keys.
   /// </summary>
   /// <remarks>
@@ -59,8 +60,12 @@ public static class CentralClientServiceCollectionExtensions {
       })
       .AsWhizbangInfrastructure();
     services.TryAddSingleton<ICentralTokenSource>(static sp => _tokenSource(sp));
+    // The feed's head each answer carries wakes the service's erasure follower (#2852), resolved when the first answer
+    // arrives: the follower reads the feed through this store, so it cannot be resolved while the store is built.
     services.AddWhizbangSubjectKeyStore(static sp =>
-      new CentralSubjectKeyStore(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ICentralTokenSource>()));
+      new CentralSubjectKeyStore(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ICentralTokenSource>()) {
+        ErasureSequenceSeen = sequence => sp.GetRequiredService<SubjectErasureFollower>().SequenceSeen(sequence),
+      });
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, CentralKeyStoreStartupStep>(static sp =>
       new CentralKeyStoreStartupStep(sp.GetRequiredService<ICentralTokenSource>(), sp.GetRequiredService<CentralClientOptions>())));
     services.AddHealthChecks().Add(new HealthCheckRegistration(CentralServiceHealthCheck.NAME,

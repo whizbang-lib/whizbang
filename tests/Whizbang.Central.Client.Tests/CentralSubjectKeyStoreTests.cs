@@ -28,10 +28,70 @@ public class CentralSubjectKeyStoreTests {
   private static string _keyJson(SubjectKeyRef reference, Guid dekId) =>
     $$"""{"ref":{"subject":"{{reference.Subject}}","class":"{{reference.DataClass}}","purpose":{{(reference.Purpose is null ? "null" : $"\"{reference.Purpose}\"")}}},"dekId":"{{dekId}}","version":1,"material":"{{Convert.ToBase64String(_material)}}"}""";
 
-  private static (CentralSubjectKeyStore Store, FakeCentral Central, CountingTokens Tokens) _store() {
+  private static (CentralSubjectKeyStore Store, FakeCentral Central, CountingTokens Tokens) _store(Action<long>? sequenceSeen = null) {
     var central = new FakeCentral();
     var tokens = new CountingTokens();
-    return (new CentralSubjectKeyStore(new FakeHttpClients(central), tokens), central, tokens);
+    return (new CentralSubjectKeyStore(new FakeHttpClients(central), tokens) { ErasureSequenceSeen = sequenceSeen }, central, tokens);
+  }
+
+  [Test]
+  public async Task TheFeedsHead_IsReadWithAToken_AndHandedOnAsync() {
+    List<long> seen = [];
+    var (store, central, _) = _store(seen.Add);
+    central.OnJson(CentralRoutes.ERASURE_SEQUENCE, """{"erasureSequence":7}""");
+
+    var head = await store.GetErasureSequenceAsync();
+
+    await Assert.That(head).IsEqualTo(7L);
+    await Assert.That(seen).IsEquivalentTo([7L]);
+    await Assert.That(central.Requests[0].Method).IsEqualTo(HttpMethod.Get);
+    await Assert.That(central.Requests[0].Authorization).IsEqualTo("Bearer cached");
+    await Assert.That(central.Requests[0].Version).IsEqualTo(HttpVersion.Version20);
+  }
+
+  [Test]
+  public async Task TheFeed_IsReadAfterACursor_InPagesOfAtMostMax_AsTheErasuresItHoldsAsync() {
+    var (store, central, _) = _store();
+    central.OnJson(CentralRoutes.ERASURES,
+      $$"""{"erasures":[{"sequence":4,"selector":{"subjects":["{{_subject}}"],"classes":["PersonalData"]},"removed":[{"subject":"{{_subject}}","class":"PersonalData","purpose":"Marketing"}],"erasedAt":"2031-06-01T12:00:00+00:00"}],"erasureSequence":9}""");
+
+    var erasures = await store.ReadErasuresAsync(3, 2);
+
+    var erasure = erasures.Single();
+    await Assert.That(central.Requests[0].Query).IsEqualTo("?after=3&max=2");
+    await Assert.That(erasure.Sequence).IsEqualTo(4L);
+    await Assert.That(erasure.Removed).IsEquivalentTo([_marketing]);
+    await Assert.That(erasure.Selector.Subjects).IsEquivalentTo([_subject]);
+    await Assert.That(erasure.Selector.Purposes).IsNull();
+    await Assert.That(erasure.ErasedAt).IsEqualTo(DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    await Assert.That(async () => await store.ReadErasuresAsync(0, 0)).Throws<ArgumentOutOfRangeException>();
+  }
+
+  [Test]
+  public async Task AFeedTheCentralServiceDoesNotAnswerFor_IsUnavailable_NeverNoErasuresAsync() {
+    var (store, central, _) = _store();
+    central.On(CentralRoutes.ERASURE_SEQUENCE, static (_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+    central.On(CentralRoutes.ERASURES, static (_, _) => throw new HttpRequestException("connection refused"));
+
+    await Assert.That(async () => await store.GetErasureSequenceAsync()).Throws<CentralServiceUnavailableException>();
+    await Assert.That(async () => await store.ReadErasuresAsync(0, 10)).Throws<CentralServiceUnavailableException>();
+  }
+
+  [Test]
+  public async Task EveryKeyAnswer_HandsOnTheFeedsHeadItCarries_AndWithNoListenerItIsIgnoredAsync() {
+    List<long> seen = [];
+    var (store, central, _) = _store(seen.Add);
+    var (quiet, quietCentral, _) = _store();
+    var personal = Guid.CreateVersion7();
+    central.OnJson(CentralRoutes.GET, $$"""{"keys":[{{_keyJson(_personal, personal)}}],"erasureSequence":5}""");
+    central.OnJson(CentralRoutes.DESTROY, """{"refs":[],"erasureSequence":6}""");
+    quietCentral.OnJson(CentralRoutes.GET, """{"keys":[],"erasureSequence":5}""");
+
+    await store.GetManyAsync([_personal]);
+    await store.DestroyManyAsync(SubjectKeySelector.ForSubject(_subject));
+    await quiet.GetManyAsync([_personal]);
+
+    await Assert.That(seen).IsEquivalentTo([5L, 6L]);
   }
 
   [Test]

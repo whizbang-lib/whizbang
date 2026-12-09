@@ -30,6 +30,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- A service's recorded ledger and cascade, shared with the component tests rather than copied. -->
+    <Compile Include="../Whizbang.Central.Component.Tests/ErasureFakes.cs" Link="ErasureFakes.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />

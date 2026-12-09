@@ -36,11 +36,19 @@ internal sealed record SelectorRequest(SelectorWire Selector, bool DryRun = fals
 /// <summary>One unwrapped key.</summary>
 internal sealed record KeyWire(KeyRefWire Ref, Guid DekId, int Version, byte[] Material);
 
-/// <summary>Keys found or created.</summary>
-internal sealed record KeysResponse(IReadOnlyList<KeyWire> Keys);
+/// <summary>
+/// A key response that carries the erasure feed's head when it was answered (#2852), so a service learns of an erasure
+/// with its next key call rather than at its next poll.
+/// </summary>
+internal interface IErasureSequenced {
+  long ErasureSequence { get; }
+}
 
-/// <summary>References found, or destroyed.</summary>
-internal sealed record RefsResponse(IReadOnlyList<KeyRefWire> Refs);
+/// <summary>Keys found or created, and the feed's head.</summary>
+internal sealed record KeysResponse(IReadOnlyList<KeyWire> Keys, long ErasureSequence = 0) : IErasureSequenced;
+
+/// <summary>References found, or destroyed, and the feed's head.</summary>
+internal sealed record RefsResponse(IReadOnlyList<KeyRefWire> Refs, long ErasureSequence = 0) : IErasureSequenced;
 
 /// <summary>One (class, purpose) an index key belongs to.</summary>
 internal sealed record IndexSliceWire(string Class, string? Purpose);
@@ -51,8 +59,22 @@ internal sealed record IndexKeysRequest(IReadOnlyList<IndexSliceWire> Slices);
 /// <summary>One index key.</summary>
 internal sealed record IndexKeyWire(IndexSliceWire Slice, Guid DekId, int Version, byte[] Material);
 
-/// <summary>The index keys found or created.</summary>
-internal sealed record IndexKeysResponse(IReadOnlyList<IndexKeyWire> Keys);
+/// <summary>The index keys found or created, and the feed's head.</summary>
+internal sealed record IndexKeysResponse(IReadOnlyList<IndexKeyWire> Keys, long ErasureSequence = 0) : IErasureSequenced;
+
+/// <summary>The erasure feed's head: the sequence of the last erasure appended, 0 before any.</summary>
+internal sealed record ErasureSequenceResponse(long ErasureSequence) : IErasureSequenced;
+
+/// <summary>One erasure of the feed.</summary>
+internal sealed record ErasureWire(long Sequence, SelectorWire Selector, IReadOnlyList<KeyRefWire> Removed, DateTimeOffset ErasedAt) {
+  internal static ErasureWire From(SubjectErasure erasure) =>
+    new(erasure.Sequence, SelectorWire.From(erasure.Selector), [.. erasure.Removed.Select(KeyRefWire.From)], erasure.ErasedAt);
+
+  internal SubjectErasure ToErasure() => new(Sequence, Selector.ToSelector(), [.. Removed.Select(static r => r.ToRef())], ErasedAt);
+}
+
+/// <summary>The erasures after a cursor, in sequence order, and the feed's head.</summary>
+internal sealed record ErasuresResponse(IReadOnlyList<ErasureWire> Erasures, long ErasureSequence) : IErasureSequenced;
 
 /// <summary>
 /// A token exchange: either a service's assertion signed with its credential's private key, or a token from a trusted
@@ -107,4 +129,6 @@ internal sealed record JwkWire(
 [JsonSerializable(typeof(EnrollmentResponse))]
 [JsonSerializable(typeof(ExternalIdentityRequest))]
 [JsonSerializable(typeof(JwksResponse))]
+[JsonSerializable(typeof(ErasureSequenceResponse))]
+[JsonSerializable(typeof(ErasuresResponse))]
 internal sealed partial class CentralJsonContext : JsonSerializerContext;

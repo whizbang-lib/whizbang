@@ -66,6 +66,18 @@ public class CentralClientRegistrationTests {
   }
 
   [Test]
+  public async Task AKeyAnswersFeedHead_WakesTheServicesErasureFollowerAsync() {
+    var central = new FakeCentral().OnToken().OnJson(CentralRoutes.GET, """{"keys":[],"erasureSequence":3}""");
+    await using var provider = _provider(central);
+
+    await provider.GetRequiredService<ISubjectKeyStore>().GetManyAsync([new SubjectKeyRef(Guid.CreateVersion7(), "PersonalData")]);
+    var follower = provider.GetRequiredService<SubjectErasureFollower>();
+
+    await Assert.That(follower.SequenceSeen(3)).IsFalse().Because("the answer already handed head 3 to the follower");
+    await Assert.That(follower.SequenceSeen(4)).IsTrue();
+  }
+
+  [Test]
   public async Task TheClientsHttpClient_IsInfrastructure_SoAnIsolatedServiceStillReachesItsKeysAsync() {
     // Fails if the client is gated: Isolated suppresses whizbang.external, which every unmapped client is held by.
     var central = new FakeCentral().OnToken().OnJson(CentralRoutes.GET, """{"keys":[]}""");

@@ -14,6 +14,8 @@ internal static class CentralRoutes {
   internal const string DESCRIBE = KEYS + "/describe";
   internal const string DESTROY = KEYS + "/destroy";
   internal const string INDEX_KEYS = KEYS + "/index-keys";
+  internal const string ERASURE_SEQUENCE = KEYS + "/erasures/sequence";
+  internal const string ERASURES = KEYS + "/erasures";
   internal const string ENROLLMENT = ROOT + "/enrollment";
 
   /// <summary>The name of the HTTP client the central-service client sends through.</summary>

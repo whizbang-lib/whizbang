@@ -18,6 +18,10 @@ namespace Whizbang.Central.Component.Tests;
 internal sealed class InMemorySubjectKeyStore : ISubjectKeyStore {
   private readonly Dictionary<SubjectKeyRef, SubjectKey> _keys = [];
   private readonly Dictionary<ProtectedIndexSlice, SubjectKey> _index = [];
+  private readonly List<SubjectErasure> _erasures = [];
+
+  /// <summary>Who asked for each erasure, by sequence: what the key database records beside the feed entry.</summary>
+  internal Dictionary<long, string?> RequestedBy { get; } = [];
 
   internal int Calls { get; private set; }
 
@@ -46,17 +50,30 @@ internal sealed class InMemorySubjectKeyStore : ISubjectKeyStore {
     return ValueTask.FromResult<IReadOnlyList<SubjectKeyRef>>([.. _keys.Keys.Where(selector.Matches)]);
   }
 
-  public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
+  public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
+    dryRun ? DescribeAsync(selector, cancellationToken) : Destroy(selector, requestedBy: null);
+
+  /// <summary>Destroys the matching keys and, when it removed any, appends the erasure, naming who asked.</summary>
+  internal ValueTask<IReadOnlyList<SubjectKeyRef>> Destroy(SubjectKeySelector selector, string? requestedBy) {
     Calls++;
     selector.ThrowIfOpen();
     List<SubjectKeyRef> matched = [.. _keys.Keys.Where(selector.Matches)];
-    if (!dryRun) {
-      foreach (var reference in matched) {
-        _keys.Remove(reference);
-      }
+    foreach (var reference in matched) {
+      _keys.Remove(reference);
+    }
+    if (matched.Count > 0) {
+      var erasure = new SubjectErasure(_erasures.Count + 1, selector, matched, DateTimeOffset.UnixEpoch);
+      _erasures.Add(erasure);
+      RequestedBy[erasure.Sequence] = requestedBy;
     }
     return ValueTask.FromResult<IReadOnlyList<SubjectKeyRef>>(matched);
   }
+
+  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+    ValueTask.FromResult((long)_erasures.Count);
+
+  public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
+    ValueTask.FromResult<IReadOnlyList<SubjectErasure>>([.. _erasures.Where(e => e.Sequence > afterSequence).Take(max)]);
 
   public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) {
     Calls++;
@@ -65,6 +82,12 @@ internal sealed class InMemorySubjectKeyStore : ISubjectKeyStore {
     }
     return ValueTask.FromResult<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>>(slices.Distinct().ToDictionary(s => s, s => _index[s]));
   }
+}
+
+/// <summary>The audited destroy over the in-memory store: the erasure names its audit record, as the key database's does.</summary>
+internal sealed class InMemoryKeyDestroyer(InMemorySubjectKeyStore store) : ICentralKeyDestroyer {
+  public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAsync(SubjectKeySelector selector, long auditId, CancellationToken cancellationToken) =>
+    store.Destroy(selector, PostgresCentralKeyDestroyer.RequestedBy(auditId));
 }
 
 /// <summary>
@@ -94,6 +117,7 @@ internal sealed class CentralHost : IAsyncDisposable {
     var directory = new InMemoryCentralDirectory();
     var store = new InMemorySubjectKeyStore();
     builder.Services.AddSingleton<ICentralDirectory>(directory);
+    builder.Services.AddSingleton<ICentralKeyDestroyer>(new InMemoryKeyDestroyer(store));
     builder.Services.AddWhizbangCentral(keyDatabase: static o => {
       o.ConnectionString = "Host=central-test-unused";
       o.KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

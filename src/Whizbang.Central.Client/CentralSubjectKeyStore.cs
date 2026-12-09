@@ -23,6 +23,12 @@ namespace Whizbang.Central.Client;
 /// A refused token is refreshed once and the call repeated; a second refusal, or a missing grant, is
 /// <see cref="CentralAccessDeniedException"/>.
 /// </para>
+/// <para>
+/// <b>The erasure feed.</b> The feed is read from the central service like the keys, and every key response carries the
+/// feed's head, which the store hands to <see cref="ErasureSequenceSeen"/>: the registration wires it to the service's
+/// <see cref="SubjectErasureFollower"/>, so an erasure is pulled with the service's next key call instead of at its next
+/// poll. A feed the central service does not answer for is unavailable, never an empty feed.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/security/central-service#the-client</docs>
 /// <tests>tests/Whizbang.Central.Client.Tests/CentralSubjectKeyStoreTests.cs</tests>
@@ -38,6 +44,28 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
     ArgumentNullException.ThrowIfNull(tokens);
     _httpClients = httpClients;
     _tokens = tokens;
+  }
+
+  /// <summary>
+  /// Called with the erasure feed's head each answer carries (#2852); the registration hands it to the service's
+  /// <see cref="SubjectErasureFollower.SequenceSeen"/>. <see langword="null"/> ignores it.
+  /// </summary>
+  /// <docs>fundamentals/security/central-service#the-erasure-feed</docs>
+  /// <tests>tests/Whizbang.Central.Client.Tests/CentralSubjectKeyStoreTests.cs</tests>
+  public Action<long>? ErasureSequenceSeen { get; init; }
+
+  /// <inheritdoc />
+  /// <remarks>Needs <c>keys:read</c>. A central service that does not answer is unavailable, never a head of 0.</remarks>
+  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
+
+  /// <inheritdoc />
+  /// <remarks>Needs <c>keys:read</c>. A central service that does not answer is unavailable, never an empty page.</remarks>
+  public async ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) {
+    throw new NotImplementedException();
+    var query = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{CentralRoutes.ERASURES}?after={afterSequence}&max={max}");
+    var response = await _getAsync(query, CentralJsonContext.Default.ErasuresResponse, cancellationToken).ConfigureAwait(false);
+    return [.. response.Erasures.Select(static e => e.ToErasure())];
   }
 
   /// <inheritdoc />
@@ -109,21 +137,32 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
   private static Dictionary<SubjectKeyRef, SubjectKey> _keys(KeysResponse response) =>
     response.Keys.ToDictionary(static k => k.Ref.ToRef(), static k => new SubjectKey(k.DekId, k.Version, k.Material));
 
-  // One call: with the cached token, and once more with a new one when the central service refuses it.
-  private async Task<TResponse> _callAsync<TRequest, TResponse>(
+  private Task<TResponse> _callAsync<TRequest, TResponse>(
       string path, TRequest request, JsonTypeInfo<TRequest> requestInfo, JsonTypeInfo<TResponse> responseInfo,
-      CancellationToken cancellationToken) where TResponse : class {
+      CancellationToken cancellationToken) where TResponse : class, IErasureSequenced =>
+    _sendAsync(path, (client, token, ct) => CentralHttp.PostAsync(client, path, request, requestInfo, responseInfo, token, ct), cancellationToken);
+
+  private Task<TResponse> _getAsync<TResponse>(string pathAndQuery, JsonTypeInfo<TResponse> responseInfo, CancellationToken cancellationToken)
+      where TResponse : class, IErasureSequenced =>
+    _sendAsync(pathAndQuery, (client, token, ct) => CentralHttp.GetAsync(client, pathAndQuery, responseInfo, token, ct), cancellationToken);
+
+  // One call: with the cached token, and once more with a new one when the central service refuses it. An answer hands
+  // the feed's head it carries on.
+  private async Task<TResponse> _sendAsync<TResponse>(
+      string path, Func<HttpClient, string, CancellationToken, Task<CentralReply<TResponse>>> send, CancellationToken cancellationToken)
+      where TResponse : class, IErasureSequenced {
     var client = _httpClients.CreateClient(CentralRoutes.HTTP_CLIENT);
     var token = await _tokens.GetAccessTokenAsync(refresh: false, cancellationToken).ConfigureAwait(false);
-    var reply = await CentralHttp.PostAsync(client, path, request, requestInfo, responseInfo, token, cancellationToken).ConfigureAwait(false);
+    var reply = await send(client, token, cancellationToken).ConfigureAwait(false);
     if (reply.Status == HttpStatusCode.Unauthorized) {
       token = await _tokens.GetAccessTokenAsync(refresh: true, cancellationToken).ConfigureAwait(false);
-      reply = await CentralHttp.PostAsync(client, path, request, requestInfo, responseInfo, token, cancellationToken).ConfigureAwait(false);
+      reply = await send(client, token, cancellationToken).ConfigureAwait(false);
     }
-    return reply switch {
-      { Value: { } value } => value,
+    var value = reply switch {
+      { Value: { } answered } => answered,
       { Status: HttpStatusCode.BadRequest } => throw new ArgumentException($"The central service refused the request: {reply.Refusal}."),
       _ => throw new CentralAccessDeniedException($"The central service refused {path}: {reply.Refusal}."),
     };
+    return value;
   }
 }

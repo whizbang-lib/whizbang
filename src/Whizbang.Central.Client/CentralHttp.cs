@@ -34,6 +34,19 @@ internal static class CentralHttp {
     return await SendAsync(client, request, responseInfo, cancellationToken).ConfigureAwait(false);
   }
 
+  internal static async Task<CentralReply<TResponse>> GetAsync<TResponse>(
+      HttpClient client, string pathAndQuery, JsonTypeInfo<TResponse> responseInfo, string? accessToken, CancellationToken cancellationToken)
+      where TResponse : class {
+    using var request = new HttpRequestMessage(HttpMethod.Get, pathAndQuery) {
+      Version = HttpVersion.Version20,
+      VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+    };
+    if (accessToken is not null) {
+      request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+    }
+    return await SendAsync(client, request, responseInfo, cancellationToken).ConfigureAwait(false);
+  }
+
   internal static async Task<CentralReply<TResponse>> SendAsync<TResponse>(
       HttpClient client, HttpRequestMessage request, JsonTypeInfo<TResponse> responseInfo, CancellationToken cancellationToken)
       where TResponse : class {

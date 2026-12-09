@@ -79,10 +79,10 @@ public class CentralServiceTests {
   }
 
   private static async Task<(ServiceProvider Service, CentralCredential Credential)> _enrolledAsync(
-      WebApplication central, string service, IReadOnlyCollection<string>? grants = null) {
+      WebApplication central, string service, IReadOnlyCollection<string>? grants = null, Action<IServiceCollection>? more = null) {
     using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     var credential = await central.Services.GetRequiredService<ICentralEnrollment>().EnrollAsync(service, key.ExportSubjectPublicKeyInfoPem(), grants);
-    return (_service(central, service, credential, key), credential);
+    return (_service(central, service, credential, key, more), credential);
   }
 
   [Test]
@@ -199,6 +199,99 @@ public class CentralServiceTests {
     // Holding the role and registering a client to reach keys elsewhere fails, whichever is registered first.
     await Assert.That(() => new ServiceCollection().AddWhizbangCentral().AddWhizbangCentralClient()).Throws<InvalidOperationException>();
     await Assert.That(() => new ServiceCollection().AddWhizbangCentralClient().AddWhizbangCentral()).Throws<InvalidOperationException>();
+  }
+
+  [Test]
+  public async Task AnErasureThroughOneService_ReachesAnother_AndAServiceThatWasDownCatchesUpWhenItStartsAsync() {
+    await using var database = await KeyDatabase.CreateAsync();
+    await using var central = await _centralAsync(database);
+    var billingErasures = new Component.Tests.ServiceErasures();
+    var reportsErasures = new Component.Tests.ServiceErasures();
+    var (orders, _) = await _enrolledAsync(central, "orders");
+    var (billing, _) = await _enrolledAsync(central, "billing", more: billingErasures.Register);
+    var (privacy, _) = await _enrolledAsync(central, "privacy", [CentralGrants.KEYS_DESTROY]);
+    // reports is enrolled, but down: its instances start only after the erasure.
+    using var reportsKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var reportsCredential = await central.Services.GetRequiredService<ICentralEnrollment>().EnrollAsync("reports", reportsKey.ExportSubjectPublicKeyInfoPem());
+    await using var o = orders;
+    await using var b = billing;
+    await using var p = privacy;
+    var subject = Guid.CreateVersion7();
+    var personal = new SubjectKeyRef(subject, "PersonalData");
+    await orders.GetRequiredService<ISubjectKeyStore>().GetOrCreateManyAsync([personal]);
+    await using (var lease = await billing.GetRequiredService<ISubjectKeyCache>().AcquireAsync([personal])) {
+      await Assert.That(lease[personal]).IsNotNull();
+    }
+
+    await privacy.GetRequiredService<ISubjectKeyStore>().DestroyAllAsync(subject);
+    var billingPoll = await billing.GetRequiredService<SubjectErasureFollower>().PollAsync();
+    await using var reports = _service(central, "reports", reportsCredential, reportsKey, reportsErasures.Register);
+    var reportsFollower = reports.GetRequiredService<SubjectErasureFollower>();
+    await reportsFollower.StartAsync(CancellationToken.None);
+    var caughtUp = await reportsErasures.CascadedAsync(1);
+    await reportsFollower.StopAsync(CancellationToken.None);
+
+    await Assert.That(billingPoll).IsEqualTo(new SubjectErasureFollowerProgress(1, 1, 1));
+    await Assert.That(billingErasures.Cascaded.Single().Removed).IsEquivalentTo([personal]);
+    await Assert.That(((SubjectKeyCache)billing.GetRequiredService<ISubjectKeyCache>()).Count).IsEqualTo(0).Because("the erased key left billing's cache");
+    await Assert.That(caughtUp.Removed).IsEquivalentTo([personal]);
+    await Assert.That(reportsErasures.Cursor).IsEqualTo(1L);
+    var audit = (await central.Services.GetRequiredService<ICentralEnrollment>().ReadDestroyAuditAsync()).Single();
+    await Assert.That(audit.ErasureSequence).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task AFollowerThatCannotReachTheCentralService_ChangesNothing_AndARevokedCredentialCannotReadTheFeedAsync() {
+    await using var database = await KeyDatabase.CreateAsync();
+    await using var central = await _centralAsync(database);
+    var erasures = new Component.Tests.ServiceErasures();
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var enrollment = central.Services.GetRequiredService<ICentralEnrollment>();
+    var credential = await enrollment.EnrollAsync("billing", key.ExportSubjectPublicKeyInfoPem());
+    var (privacy, _) = await _enrolledAsync(central, "privacy", [CentralGrants.KEYS_DESTROY]);
+    await using var p = privacy;
+    var (orders, _) = await _enrolledAsync(central, "orders");
+    await using var o = orders;
+    var subject = Guid.CreateVersion7();
+    await orders.GetRequiredService<ISubjectKeyStore>().GetOrCreateManyAsync([new SubjectKeyRef(subject, "PersonalData")]);
+    await privacy.GetRequiredService<ISubjectKeyStore>().DestroyAllAsync(subject);
+    // Nothing listens on port 1: every connection is refused.
+    await using var unreachable = _service(central, "billing", credential, key, erasures.Register, address: "http://127.0.0.1:1/");
+    var follower = unreachable.GetRequiredService<SubjectErasureFollower>();
+
+    var failed = await Assert.That(async () => await follower.PollAsync()).Throws<CentralServiceUnavailableException>();
+    await enrollment.RevokeAsync(credential.CredentialId);
+    await using var revoked = _service(central, "billing", credential, key);
+    var refused = await Assert.That(async () => await revoked.GetRequiredService<ISubjectKeyStore>().ReadErasuresAsync(0, 10))
+      .Throws<CentralAccessDeniedException>();
+
+    await Assert.That(failed).IsNotNull();
+    await Assert.That(erasures.Cascaded).IsEmpty().Because("unavailable is not erased");
+    await Assert.That(erasures.Cursor).IsEqualTo(0L);
+    await Assert.That(follower.EvictedThrough).IsEqualTo(-1L);
+    await Assert.That(follower.Fault!.Reason).Contains("could not be reached");
+    await Assert.That(refused!.Message).Contains("revoked");
+  }
+
+  [Test]
+  public async Task AnApplicationServiceHoldingTheRole_FollowsTheFeedInProcessAsync() {
+    await using var database = await KeyDatabase.CreateAsync();
+    var erasures = new Component.Tests.ServiceErasures();
+    await using var application = await _centralAsync(database, erasures.Register);
+    var (privacy, _) = await _enrolledAsync(application, "privacy", [CentralGrants.KEYS_DESTROY]);
+    await using var p = privacy;
+    var subject = Guid.CreateVersion7();
+    var personal = new SubjectKeyRef(subject, "PersonalData");
+    await application.Services.GetRequiredService<ISubjectKeyStore>().GetOrCreateManyAsync([personal]);
+
+    await privacy.GetRequiredService<ISubjectKeyStore>().DestroyAllAsync(subject);
+    var progress = await application.Services.GetRequiredService<SubjectErasureFollower>().PollAsync();
+
+    await Assert.That(progress).IsEqualTo(new SubjectErasureFollowerProgress(1, 1, 1));
+    await Assert.That(erasures.Cascaded.Single().Removed).IsEquivalentTo([personal]);
+    // In process: the application's store is the key database itself, and it registers no client to reach it over HTTP.
+    await Assert.That(application.Services.GetRequiredService<ISubjectKeyStore>()).IsNotTypeOf<CentralSubjectKeyStore>();
+    await Assert.That(application.Services.GetService<ICentralTokenSource>()).IsNull();
   }
 
   /// <summary>A cloud identity whose tokens the trusted issuer signs: RS256, for the configured audience.</summary>

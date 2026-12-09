@@ -27,8 +27,9 @@ public class CentralDirectoryTests {
   private static (PostgresCentralDirectory Directory, PostgresSubjectKeyStore Keys) _directory(KeyDatabase database, FakeTimeProvider? clock = null) {
     var options = new SubjectKeyDatabaseOptions();
     database.Configure(options);
-    var keys = new PostgresSubjectKeyStore(options);
-    return (new PostgresCentralDirectory(options, keys, clock ?? new FakeTimeProvider(_start)), keys);
+    clock ??= new FakeTimeProvider(_start);
+    var keys = new PostgresSubjectKeyStore(options, clock);
+    return (new PostgresCentralDirectory(options, keys, clock), keys);
   }
 
   [Test]
@@ -155,6 +156,45 @@ public class CentralDirectoryTests {
     await Assert.That(forgotten).IsTrue();
     await Assert.That(record.RequestedAt).IsEqualTo(_start);
     await Assert.That(record.CompletedAt).IsEqualTo(_start.AddMinutes(5));
+  }
+
+  [Test]
+  public async Task ADestroysErasureNamesItsAuditRecord_SoARecordWhoseCompletionWasLost_StillReadsWhatItRemovedAsync() {
+    await using var database = await KeyDatabase.CreateAsync();
+    var clock = new FakeTimeProvider(_start);
+    var (directory, keys) = _directory(database, clock);
+    await using var ownedDirectory = directory;
+    await using var ownedKeys = keys;
+    await directory.EnsureReadyAsync(CancellationToken.None);
+    var cache = new SubjectKeyCache(keys, Microsoft.Extensions.Options.Options.Create(new SubjectKeyCacheOptions()), clock);
+    var destroyer = new PostgresCentralKeyDestroyer(keys, cache);
+    var caller = new CentralCaller("privacy", [CentralGrants.KEYS_DESTROY], "credential:x");
+    var subject = Guid.CreateVersion7();
+    var personal = new SubjectKeyRef(subject, "PersonalData");
+    await using (var lease = await cache.AcquireOrCreateAsync([personal])) {
+      await Assert.That(lease[personal]).IsNotNull();
+    }
+
+    var lost = await directory.BeginDestroyAsync(caller, SubjectKeySelector.ForSubject(subject), CancellationToken.None);
+    clock.Advance(TimeSpan.FromMinutes(1));
+    var removed = await destroyer.DestroyAsync(SubjectKeySelector.ForSubject(subject), lost, CancellationToken.None);
+    // The process stops here: CompleteDestroyAsync never runs for this record.
+    var empty = await directory.BeginDestroyAsync(caller, SubjectKeySelector.ForSubject(subject), CancellationToken.None);
+    var nothing = await destroyer.DestroyAsync(SubjectKeySelector.ForSubject(subject), empty, CancellationToken.None);
+    var records = await directory.ReadDestroyAuditAsync();
+    var erasure = (await keys.ReadErasuresAsync(0, 10)).Single();
+
+    await Assert.That(removed).IsEquivalentTo([personal]);
+    await Assert.That(nothing).IsEmpty();
+    await Assert.That(cache.Count).IsEqualTo(0).Because("the destroy drops the keys from this instance's cache");
+    var recovered = records.Single(r => r.Id == lost);
+    await Assert.That(recovered.Removed).IsEquivalentTo([personal]);
+    await Assert.That(recovered.ErasureSequence).IsEqualTo(erasure.Sequence);
+    await Assert.That(recovered.CompletedAt).IsEqualTo(_start.AddMinutes(1));
+    var unremoved = records.Single(r => r.Id == empty);
+    await Assert.That(unremoved.Removed).IsNull();
+    await Assert.That(unremoved.ErasureSequence.HasValue).IsFalse();
+    await Assert.That(unremoved.CompletedAt.HasValue).IsFalse();
   }
 
   [Test]

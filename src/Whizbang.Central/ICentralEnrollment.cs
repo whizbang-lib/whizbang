@@ -80,7 +80,13 @@ public sealed record CentralCredential(string Service, Guid CredentialId, IReadO
 /// <tests>tests/Whizbang.Central.Integration.Tests/CentralDirectoryTests.cs</tests>
 public sealed record CentralDestroyRecord(
   long Id, string Caller, string Identity, string Selector, DateTimeOffset RequestedAt,
-  IReadOnlyList<Whizbang.Core.DataProtection.SubjectKeyRef>? Removed, DateTimeOffset? CompletedAt);
+  IReadOnlyList<Whizbang.Core.DataProtection.SubjectKeyRef>? Removed, DateTimeOffset? CompletedAt) {
+  /// <summary>
+  /// The erasure feed's sequence of the erasure this destroy appended (#2852), or <see langword="null"/> when it removed
+  /// nothing or has not run: the feed entry names this record, in the destroy's own transaction.
+  /// </summary>
+  public long? ErasureSequence { get; init; }
+}
 
 /// <summary>The checks every enrollment makes, whatever stores it.</summary>
 internal static class CentralEnrollmentRules {

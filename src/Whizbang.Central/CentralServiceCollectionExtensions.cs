@@ -67,11 +67,19 @@ public static class CentralServiceCollectionExtensions {
     services.TryAddSingleton(static sp => new CentralTokenService(
       sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralSigningKeys>(), sp.GetRequiredService<CentralTrustedIssuers>(),
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    services.TryAddSingleton<ICentralKeyDestroyer>(static sp => new PostgresCentralKeyDestroyer(
+      sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetRequiredService<ISubjectKeyCache>()));
     services.TryAddSingleton(static sp => new CentralMetrics(sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
-    services.TryAddSingleton(static sp => new CentralServer(
-      sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralTokenService>(), sp.GetRequiredService<CentralSigningKeys>(),
-      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<CentralMetrics>(), sp.GetRequiredService<IOperatingState>(),
-      sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Central") ?? NullLogger.Instance));
+    services.TryAddSingleton(static sp => new CentralServer {
+      Directory = sp.GetRequiredService<ICentralDirectory>(),
+      Tokens = sp.GetRequiredService<CentralTokenService>(),
+      SigningKeys = sp.GetRequiredService<CentralSigningKeys>(),
+      Store = sp.GetRequiredService<ISubjectKeyStore>(),
+      Destroyer = sp.GetRequiredService<ICentralKeyDestroyer>(),
+      Metrics = sp.GetRequiredService<CentralMetrics>(),
+      OperatingState = sp.GetRequiredService<IOperatingState>(),
+      Logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Central") ?? NullLogger.Instance,
+    });
     return services;
   }
 
