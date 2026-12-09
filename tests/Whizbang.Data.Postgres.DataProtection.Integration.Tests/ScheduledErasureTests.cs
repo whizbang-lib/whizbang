@@ -30,7 +30,12 @@ public class ScheduledErasureTests {
   private const string IBAN = "XX00SCHEDULED00000001";
 
   private static MemberRegistered _registration(Guid member) => new() {
-    MemberId = member, Email = EMAIL, Interests = INTERESTS, Iban = IBAN, Phone = "+1-555-0100", Region = "EU",
+    MemberId = member,
+    Email = EMAIL,
+    Interests = INTERESTS,
+    Iban = IBAN,
+    Phone = "+1-555-0100",
+    Region = "EU",
   };
 
   [Test]

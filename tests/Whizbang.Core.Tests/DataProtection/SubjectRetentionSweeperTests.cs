@@ -61,10 +61,10 @@ public class SubjectRetentionSweeperTests {
   [Test]
   public async Task ADryRun_ChangesNothing_AndReportsExactlyWhatTheSweepThenErasesAsync() {
     var harness = new Harness(_personal, _marketing);
+    var financial = await harness.KeyAsync(DataClass.Financial, null, TimeSpan.FromDays(400));
     var oldPersonal = await harness.KeyAsync(DataClass.PersonalData, null, TimeSpan.FromDays(25));
     var oldMarketing = await harness.KeyAsync(DataClass.PersonalData, "Marketing", TimeSpan.FromDays(11));
     var youngPersonal = await harness.KeyAsync(DataClass.PersonalData, null, TimeSpan.FromDays(1));
-    var financial = await harness.KeyAsync(DataClass.Financial, null, TimeSpan.FromDays(400));
 
     var preview = await harness.Sweeper.SweepAsync(dryRun: true);
     var heldAfterPreview = harness.Store.Held.Count;
@@ -98,7 +98,7 @@ public class SubjectRetentionSweeperTests {
 
     var effect = await harness.Sweeper.SweepAsync();
 
-    var destroys = harness.Store.Destroyed.Select(d => d.Selector).ToList();
+    var destroys = harness.Store.Destroyed.ConvertAll(d => d.Selector);
     await Assert.That(effect.Keys).IsEquivalentTo(keys);
     await Assert.That(effect.Policies.Single().Erasures).IsEqualTo(3);
     await Assert.That(destroys.Select(s => s.Subjects!.Count)).IsEquivalentTo([2, 2, 1]);
@@ -284,6 +284,22 @@ public class SubjectRetentionSweeperTests {
     await Assert.That(() => options.Validate()).Throws<InvalidOperationException>();
     await Assert.That(() => new SubjectRetentionPolicy("", null, _thirtyDays)).Throws<ArgumentException>();
     await Assert.That(() => new SubjectRetentionPolicy(DataClass.PersonalData, null, TimeSpan.Zero)).Throws<ArgumentOutOfRangeException>();
+  }
+
+  [Test]
+  public async Task ASweeper_OnTheSystemClock_WithALogger_SweepsTheSameWayAsync() {
+    var kit = new LockTestKit();
+    var store = new FakeSubjectKeyStore { Now = DateTimeOffset.UnixEpoch };
+    var key = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.PersonalData);
+    await store.GetOrCreateManyAsync([key]);
+    var options = new SubjectRetentionOptions();
+    options.Policies.Add(_personal);
+    var sweeper = new SubjectRetentionSweeper(store, new SubjectEraser(store, null, null), kit.Locks, Options.Create(options), timeProvider: null,
+      Microsoft.Extensions.Logging.Abstractions.NullLogger<SubjectRetentionSweeper>.Instance);
+
+    var effect = await sweeper.SweepAsync();
+
+    await Assert.That(effect.Keys).IsEquivalentTo([key]).Because("a key created in 1970 is older than any period today");
   }
 
   private static IConfiguration _configuration(params (string Key, string? Value)[] values) =>

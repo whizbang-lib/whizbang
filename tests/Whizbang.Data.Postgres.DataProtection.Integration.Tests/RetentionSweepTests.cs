@@ -29,7 +29,12 @@ public class RetentionSweepTests {
   private const string IBAN = "XX00RETENTION00000001";
 
   private static MemberRegistered _registration(Guid member, string email) => new() {
-    MemberId = member, Email = email, Interests = "retained-interests", Iban = IBAN, Phone = "+1-555-0101", Region = "EU",
+    MemberId = member,
+    Email = email,
+    Interests = "retained-interests",
+    Iban = IBAN,
+    Phone = "+1-555-0101",
+    Region = "EU",
   };
 
   [Test]

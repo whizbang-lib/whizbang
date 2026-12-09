@@ -206,4 +206,49 @@ public class DataProtectionServiceCollectionExtensionsTests {
     await Assert.That(leases.KeyFetchTimeout).IsEqualTo(TimeSpan.FromSeconds(10));
     await Assert.That(provider.GetServices<IStartupStep>().OfType<SubjectKeyStoreStartupStep>().Single().Leases).IsSameReferenceAs(leases);
   }
+
+  [Test]
+  public async Task AKeyStoreRegistration_BringsScheduling_AndRetentionFromConfigurationAndCodeAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      [$"{SubjectRetentionOptions.SECTION}:Policies:0:DataClass"] = DataClass.PersonalData,
+      [$"{SubjectRetentionOptions.SECTION}:Policies:0:Period"] = "30.00:00:00",
+    }).Build());
+    services.AddLogging();
+    services.AddWhizbangSubjectRetention(options => {
+      options.BatchSize = 25;
+      options.Policies.Add(new SubjectRetentionPolicy(DataClass.Financial, null, TimeSpan.FromDays(3650)));
+    });
+    services.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
+    await using var provider = services.BuildServiceProvider();
+
+    var options = provider.GetRequiredService<IOptions<SubjectRetentionOptions>>().Value;
+    var preview = await provider.GetRequiredService<ISubjectRetentionSweeper>().SweepAsync(dryRun: true);
+
+    await Assert.That(options.BatchSize).IsEqualTo(25);
+    await Assert.That(options.Policies.Select(p => p.DataClass)).IsEquivalentTo([DataClass.PersonalData, DataClass.Financial])
+      .Because("policies set in code are added to the configured ones");
+    await Assert.That(preview.Policies.Count).IsEqualTo(2);
+    await Assert.That(provider.GetRequiredService<ISubjectErasureScheduler>()).IsTypeOf<SubjectErasureScheduler>();
+    await Assert.That(async () => await provider.GetRequiredService<ISubjectErasureScheduler>().ListAsync()).Throws<InvalidOperationException>()
+      .Because("with no storage driver there is no temporal engine, and the scheduler says so");
+    await Assert.That(provider.GetRequiredService<SubjectRetentionWorker>()).IsNotNull();
+    await Assert.That(services.Count(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService))).IsGreaterThanOrEqualTo(2)
+      .Because("the erasure follower and the retention worker are hosted by the registration itself");
+    await Assert.That(() => services.AddWhizbangSubjectRetention(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => DataProtectionServiceCollectionExtensions.AddWhizbangSubjectRetention(null!, _ => { })).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TwoPoliciesForTheSameKeys_AcrossConfigurationAndCode_StopTheServiceAsync() {
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectRetention(options => {
+      options.Policies.Add(new SubjectRetentionPolicy(DataClass.PersonalData, null, TimeSpan.FromDays(30)));
+      options.Policies.Add(new SubjectRetentionPolicy(DataClass.PersonalData, null, TimeSpan.FromDays(60)));
+    });
+    services.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(() => provider.GetRequiredService<IOptions<SubjectRetentionOptions>>()).Throws<InvalidOperationException>();
+  }
 }

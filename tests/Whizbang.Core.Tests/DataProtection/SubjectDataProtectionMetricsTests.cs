@@ -153,8 +153,8 @@ public class SubjectDataProtectionMetricsTests {
     await using var provider = services.BuildServiceProvider();
     var metrics = provider.GetRequiredService<SubjectDataProtectionMetrics>();
     var follower = provider.GetRequiredService<SubjectErasureFollower>();
-    await backing.DestroyAllAsync(_alice);
-    await backing.DestroyAllAsync(_bob);
+    await backing.DestroyManyAsync(SubjectKeySelector.ForSubject(_alice));
+    await backing.DestroyManyAsync(SubjectKeySelector.ForSubject(_bob));
 
     await follower.PollAsync();
     var behind = metrics.CascadeLag;
@@ -212,10 +212,8 @@ public class SubjectDataProtectionMetricsTests {
     using var helper = new MetricAssertionHelper(_meterOf(provider));
     var cache = provider.GetRequiredService<ISubjectKeyCache>();
 
-    await using (await cache.AcquireAsync([_aliceDefault, _aliceMarketing])) {
-    }
-    await using (await cache.AcquireAsync([_aliceDefault, _bobDefault])) {
-    }
+    (await cache.AcquireAsync([_aliceDefault, _aliceMarketing])).Dispose();
+    (await cache.AcquireAsync([_aliceDefault, _bobDefault])).Dispose();
 
     await Assert.That(_value(helper, SubjectDataProtectionMetrics.KEY_CACHE_MISSES)).IsEqualTo(3);
     await Assert.That(_value(helper, SubjectDataProtectionMetrics.KEY_CACHE_HITS)).IsEqualTo(1);
@@ -248,6 +246,18 @@ public class SubjectDataProtectionMetricsTests {
 
     await Assert.That(_value(helper, SubjectDataProtectionMetrics.KEY_FETCH_WAITS)).IsEqualTo(leases.BlockingFetches);
     await Assert.That(provider.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout).IsEqualTo(leases.KeyFetchTimeout);
+  }
+
+  [Test]
+  public async Task ACountOrAReading_WithNothingToRead_IsRefusedAsync() {
+    using var factory = new TestMeterFactory();
+    var metrics = new SubjectDataProtectionMetrics(factory);
+    var cascade = new MeteredSubjectErasureCascade(new OutcomeCascade(SubjectErasureOutcome.None), metrics);
+
+    await Assert.That(() => metrics.CountCascade(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => metrics.ObserveKeyCache(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => metrics.ObserveKeyFetchWaits(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await cascade.CascadeAsync(null!)).Throws<ArgumentNullException>();
   }
 
   // The meter the provider's own factory created for subject data protection: other tests' meters are never read.

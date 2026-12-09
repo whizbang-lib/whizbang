@@ -126,7 +126,7 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
     var bob = Guid.CreateVersion7();
     await store.GetOrCreateManyAsync([new SubjectKeyRef(alice, DataClass.PersonalData), new SubjectKeyRef(bob, DataClass.PersonalData)]);
 
-    await store.DestroyAllAsync(alice);
+    await store.DestroyManyAsync(SubjectKeySelector.ForSubject(alice));
     await store.DestroyManyAsync(SubjectKeySelector.ForSubject(bob) with { Origin = SubjectErasureOrigin.Scheduled });
 
     var feed = await store.ReadErasuresAsync(0, 10);

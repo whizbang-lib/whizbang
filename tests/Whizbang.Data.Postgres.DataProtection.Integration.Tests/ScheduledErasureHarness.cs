@@ -65,7 +65,7 @@ internal static class ScheduledErasureHarness {
           p_instance_id => @i, p_lease_expiry => @lease, p_partition_count => @pc, p_limit => 100, p_now => @now)
         """, connection);
       claim.Parameters.AddWithValue("i", ProtectedDrainWorkers.Instance.InstanceId);
-      claim.Parameters.Add(new NpgsqlParameter("now", NpgsqlDbType.TimestampTz) { Value = now });
+      claim.Parameters.Add(new NpgsqlParameter(nameof(now), NpgsqlDbType.TimestampTz) { Value = now });
       claim.Parameters.Add(new NpgsqlParameter("lease", NpgsqlDbType.TimestampTz) { Value = now.AddMinutes(5) });
       claim.Parameters.Add(new NpgsqlParameter("pc", NpgsqlDbType.Integer) { Value = PARTITION_COUNT });
       await using var reader = await claim.ExecuteReaderAsync(ct);

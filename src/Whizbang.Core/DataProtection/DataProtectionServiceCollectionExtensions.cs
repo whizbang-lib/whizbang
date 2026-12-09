@@ -26,22 +26,82 @@ public static class DataProtectionServiceCollectionExtensions {
     ArgumentNullException.ThrowIfNull(store);
     services.AddSingleton(sp => new SubjectKeyStoreBacking(store(sp)));
     services.TryAddSingleton(sp => Options.Create(_cacheOptions(sp.GetService<IConfiguration>())));
-    services.AddSingleton<ISubjectKeyCache>(sp => new SubjectKeyCache(
-      sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
-      sp.GetRequiredService<IOptions<SubjectKeyCacheOptions>>(),
-      sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    _addMetrics(services);
+    services.AddSingleton<ISubjectKeyCache>(sp => {
+      var cache = new SubjectKeyCache(
+        sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
+        sp.GetRequiredService<IOptions<SubjectKeyCacheOptions>>(),
+        sp.GetService<TimeProvider>() ?? TimeProvider.System);
+      sp.GetRequiredService<SubjectDataProtectionMetrics>().ObserveKeyCache(() => (cache.Hits, cache.Misses));
+      return cache;
+    });
     services.AddSingleton<ISubjectKeyStore>(sp => new LocallyRevokingSubjectKeyStore(
       sp.GetRequiredService<SubjectKeyStoreBacking>().Store, sp.GetRequiredService<ISubjectKeyCache>()));
     AddProtectedPayloadDefaults(services);
     // The defaults may already hold leases built with no key store; these are the service's leases now.
-    services.Replace(ServiceDescriptor.Singleton(sp => new ProtectedPayloadLeases(
-      sp.GetRequiredService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
-      DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
-      KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
-      IndexKeyStore = sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
+    services.Replace(ServiceDescriptor.Singleton(sp => {
+      var leases = new ProtectedPayloadLeases(sp.GetRequiredService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
+        DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
+        KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
+        IndexKeyStore = sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
+      };
+      sp.GetRequiredService<SubjectDataProtectionMetrics>().ObserveKeyFetchWaits(() => leases.BlockingFetches);
+      return leases;
     }));
     _addErasure(services);
+    _addScheduling(services);
+    _addRetention(services);
     return services;
+  }
+
+  /// <summary>
+  /// Adds retention policies in code (#3009), beside any bound from <c>Whizbang:DataProtection:Retention</c>: the keys of
+  /// each policy's data class and purpose are erased once they are older than its period. The sweep itself is registered
+  /// with the key store; this only says what it sweeps.
+  /// </summary>
+  /// <param name="services">The service collection.</param>
+  /// <param name="configure">Adds policies, or changes the sweep interval or batch size; applied after configuration.</param>
+  /// <returns>The service collection.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#retention</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/DataProtectionServiceCollectionExtensionsTests.cs</tests>
+  public static IServiceCollection AddWhizbangSubjectRetention(this IServiceCollection services, Action<SubjectRetentionOptions> configure) {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(configure);
+    services.AddSingleton(new SubjectRetentionConfiguration(configure));
+    return services;
+  }
+
+  // #3009: the service's meters. AddMetrics is idempotent; a provider registered without AddWhizbang still gets a factory.
+  private static void _addMetrics(IServiceCollection services) {
+    services.AddMetrics();
+    services.TryAddSingleton(sp => new SubjectDataProtectionMetrics(
+      sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>(), sp.GetService<TimeProvider>()));
+  }
+
+  // #3009: scheduled erasure, over the temporal engine a storage driver registers. Without one the scheduler says so.
+  private static void _addScheduling(IServiceCollection services) =>
+    services.TryAddSingleton<ISubjectErasureScheduler>(sp => new SubjectErasureScheduler(
+      sp.GetService<Temporal.IScheduleManager>(), sp.GetService<IPendingSubjectErasureCatalog>(), sp.GetService<TimeProvider>()));
+
+  // #3009: the retention sweep and the worker that runs it on an interval; with no policy the worker ends at once.
+  private static void _addRetention(IServiceCollection services) {
+    services.TryAddSingleton(sp => {
+      var options = SubjectRetentionOptions.Read(sp.GetService<IConfiguration>());
+      foreach (var configuration in sp.GetServices<SubjectRetentionConfiguration>()) {
+        configuration.Configure(options);
+      }
+      return Options.Create(options.Validate());
+    });
+    Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
+    services.TryAddSingleton<ISubjectRetentionSweeper>(sp => new SubjectRetentionSweeper(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ISubjectEraser>(), sp.GetRequiredService<Locks.ILocks>(),
+      sp.GetRequiredService<IOptions<SubjectRetentionOptions>>(), sp.GetService<TimeProvider>(),
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectRetentionSweeper>>()));
+    services.TryAddSingleton(sp => new SubjectRetentionWorker(
+      sp.GetRequiredService<ISubjectRetentionSweeper>(), sp.GetRequiredService<IOptions<SubjectRetentionOptions>>(),
+      sp.GetService<TimeProvider>(), sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectRetentionWorker>>()));
+    Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
+      services, Startup.StartupStage.AcceptingCommands, static sp => sp.GetRequiredService<SubjectRetentionWorker>());
   }
 
   // #2980: the erase API, and the follower of the key store's erasure feed every instance runs. With a storage driver's
@@ -49,21 +109,28 @@ public static class DataProtectionServiceCollectionExtensions {
   private static void _addErasure(IServiceCollection services) {
     services.TryAddSingleton(sp => Options.Create(SubjectErasureFollowerOptions.Read(sp.GetService<IConfiguration>())));
     services.TryAddSingleton<ISubjectEraser>(sp => new SubjectEraser(
-      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<ISubjectStreamLocator>(), sp.GetService<Signals.ISignalBus>()));
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<ISubjectStreamLocator>(), sp.GetService<Signals.ISignalBus>(),
+      sp.GetRequiredService<SubjectDataProtectionMetrics>()));
     services.TryAddSingleton<ISubjectErasureCascade>(sp => new SubjectErasureCascade(
       sp.GetRequiredService<ISubjectStreamLocator>(), sp.GetRequiredService<ISubjectErasureRows>(),
       sp.GetRequiredService<IServiceScopeFactory>(),
       sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
       sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>()));
-    services.TryAddSingleton(sp => new SubjectErasureFollower(
-      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ISubjectKeyCache>(),
-      sp.GetRequiredService<IOptions<SubjectErasureFollowerOptions>>(),
-      sp.GetService<ISubjectErasureLedger>(),
-      sp.GetService<ISubjectErasureRows>() is null || sp.GetService<ISubjectStreamLocator>() is null
-        ? null
-        : sp.GetRequiredService<ISubjectErasureCascade>(),
-      sp.GetService<Signals.ISignalBus>(), sp.GetService<TimeProvider>(),
-      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureFollower>>()));
+    services.TryAddSingleton(sp => {
+      var metrics = sp.GetRequiredService<SubjectDataProtectionMetrics>();
+      var follower = new SubjectErasureFollower(
+        sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ISubjectKeyCache>(),
+        sp.GetRequiredService<IOptions<SubjectErasureFollowerOptions>>(),
+        sp.GetService<ISubjectErasureLedger>(),
+        sp.GetService<ISubjectErasureRows>() is null || sp.GetService<ISubjectStreamLocator>() is null
+          ? null
+          // #3009: whichever cascade is registered, what it clears is counted, and a failing one shows as stalled.
+          : new MeteredSubjectErasureCascade(sp.GetRequiredService<ISubjectErasureCascade>(), metrics),
+        sp.GetService<Signals.ISignalBus>(), sp.GetService<TimeProvider>(),
+        sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureFollower>>());
+      follower.Polled += metrics.RecordPoll;
+      return follower;
+    });
     // A stalled cascade, or a feed it cannot read, shows in the service's health as degraded.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Health.IWhizbangHealthSource, SubjectErasureHealthSource>(
       static sp => new SubjectErasureHealthSource(sp.GetRequiredService<SubjectErasureFollower>())));
@@ -102,6 +169,9 @@ public static class DataProtectionServiceCollectionExtensions {
 
   /// <summary>The provider's own store, which the cache reads through; applications see the revoking one.</summary>
   private sealed record SubjectKeyStoreBacking(ISubjectKeyStore Store);
+
+  /// <summary>One <c>AddWhizbangSubjectRetention</c> callback, applied to the options after configuration.</summary>
+  private sealed record SubjectRetentionConfiguration(Action<SubjectRetentionOptions> Configure);
 }
 
 /// <summary>

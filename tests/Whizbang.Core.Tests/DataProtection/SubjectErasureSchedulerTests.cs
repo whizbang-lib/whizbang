@@ -50,7 +50,7 @@ public class SubjectErasureSchedulerTests {
 
   [Test]
   public async Task SchedulingTheSameTargetAgain_MovesIt_AndEachLevelIsATargetOfItsOwnAsync() {
-    var (scheduler, schedules) = _scheduler();
+    var (scheduler, _) = _scheduler();
 
     var first = await scheduler.ScheduleSubjectAsync(_alice, _due, _operator);
     var moved = await scheduler.ScheduleSubjectAsync(_alice, _due.AddDays(1), _operator);
@@ -141,7 +141,9 @@ public class SubjectErasureSchedulerTests {
     var (scheduler, schedules) = _scheduler();
     var pending = await scheduler.ScheduleSubjectAsync(_alice, _due, _operator);
     var foreign = (await schedules.CreateAsync(new ScheduleDefinition {
-      EventType = "Some.Other.Occurrence, Some.Assembly", AuthorityPrincipalId = _operator, StartAt = _due,
+      EventType = "Some.Other.Occurrence, Some.Assembly",
+      AuthorityPrincipalId = _operator,
+      StartAt = _due,
     })).ScheduleId;
 
     var canceledForeign = await scheduler.CancelAsync(foreign);
@@ -165,6 +167,16 @@ public class SubjectErasureSchedulerTests {
     await Assert.That(async () => await noCatalog.ListAsync()).Throws<InvalidOperationException>();
     await Assert.That(async () => await noCatalog.RescheduleAsync(_alice, DateTimeOffset.MaxValue)).Throws<InvalidOperationException>();
     await Assert.That(async () => await noCatalog.CancelAsync(_alice)).Throws<InvalidOperationException>();
+  }
+
+  [Test]
+  public async Task AStoredPayload_ReadsBackAsItsTarget_AndOneThatNamesNoneIsRefusedAsync() {
+    var target = new ScheduledSubjectErasure(_alice, DataClass.Health, "Care");
+
+    await Assert.That(SubjectErasureSchedule.TargetOf(SubjectErasureSchedule.PayloadOf(target))).IsEqualTo(target);
+    await Assert.That(() => SubjectErasureSchedule.TargetOf("null")).Throws<JsonException>();
+    await Assert.That(() => SubjectErasureSchedule.PayloadOf(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => SubjectErasureSchedule.KeyOf(null!)).Throws<ArgumentNullException>();
   }
 
   private static System.Text.Json.Serialization.Metadata.JsonTypeInfo<ScheduledSubjectErasure> _info() =>
