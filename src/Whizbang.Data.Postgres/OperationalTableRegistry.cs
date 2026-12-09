@@ -198,6 +198,8 @@ public static class OperationalTableRegistry {
     _state("wh_origin_position_walk", "origins: one position-fill cursor each (#2544)"),
     _state("wh_outbox", WORK_IN_FLIGHT_REMOVED_ON_COMPLETION),
     _state("wh_packed_vector_paths", "configuration: each vector path stored bodies may hold packed, one row per path (#2625)"),
+    _state("wh_partition_flips",
+      "instances: one row per instance that lost a partition, removed a day after its last flip by the lapsed-lease sweep (#2958)"),
     _state("wh_partition_ownership", "partitions: one row per partition (10,000)"),
     _rolling("wh_perspective_applied", OperationalCategory.Deliveries, "own retention: one hour"),
     _state("wh_perspective_cursors", "streams and perspectives"),
