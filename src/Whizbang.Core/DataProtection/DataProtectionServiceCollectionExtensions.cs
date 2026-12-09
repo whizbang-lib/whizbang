@@ -94,10 +94,10 @@ internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISu
     inner.DescribeAsync(selector, cancellationToken);
 
   public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    inner.GetErasureSequenceAsync(cancellationToken);
 
   public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    inner.ReadErasuresAsync(afterSequence, max, cancellationToken);
 
   public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
       IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) =>

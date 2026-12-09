@@ -29,6 +29,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   private readonly IMessageBodyKeyWrapper _wrapper;
   private readonly string _table;
   private readonly string _indexTable;
+  private readonly string _erasureTable;
+  private readonly string _erasureHeadTable;
 
   /// <summary>Creates the store over its own data source.</summary>
   /// <param name="options">The key database settings.</param>
@@ -47,6 +49,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     Schema = options.Schema;
     _table = $"{SqlText.Identifier(options.Schema)}.wh_subjects";
     _indexTable = $"{SqlText.Identifier(options.Schema)}.wh_index_keys";
+    _erasureTable = $"{SqlText.Identifier(options.Schema)}.wh_subject_erasures";
+    _erasureHeadTable = $"{SqlText.Identifier(options.Schema)}.wh_subject_erasure_head";
     _dataSource = NpgsqlDataSource.Create(options.ConnectionString.Reveal());
   }
 
@@ -54,8 +58,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   public string Schema { get; }
 
   /// <summary>
-  /// Creates <c>wh_subjects</c>, and <c>wh_index_keys</c> (one key per class and purpose for hashed lookups, #2918), when
-  /// they do not exist. Idempotent.
+  /// Creates <c>wh_subjects</c>, <c>wh_index_keys</c> (one key per class and purpose for hashed lookups, #2918), and the
+  /// erasure feed (<c>wh_subject_erasures</c> and its head, #2980), when they do not exist. Idempotent.
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the table exists.</returns>
@@ -84,6 +88,19 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         wrap_algorithm TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (data_class, purpose));
+      CREATE TABLE IF NOT EXISTS {_erasureTable} (
+        sequence BIGINT PRIMARY KEY,
+        selector_subjects UUID[],
+        selector_classes TEXT[],
+        selector_purposes TEXT[],
+        removed_subjects UUID[] NOT NULL,
+        removed_classes TEXT[] NOT NULL,
+        removed_purposes TEXT[] NOT NULL,
+        erased_at TIMESTAMPTZ NOT NULL DEFAULT now());
+      CREATE TABLE IF NOT EXISTS {_erasureHeadTable} (
+        id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
+        sequence BIGINT NOT NULL);
+      INSERT INTO {_erasureHeadTable} (id, sequence) VALUES (true, 0) ON CONFLICT (id) DO NOTHING;
       """);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -255,19 +272,61 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     if (dryRun) {
       return await DescribeAsync(selector, cancellationToken).ConfigureAwait(false);
     }
-    await using var command = _dataSource.CreateCommand(
-      $"DELETE FROM {_table} WHERE {SELECTOR_FILTER} RETURNING subject_id, data_class, purpose");
+    // One statement, so one transaction: the keys go and the feed entry is appended together or not at all. The head row
+    // is locked by the update until commit, so concurrent destroys take the next number in commit order, with no gap and
+    // no number a follower can read before an earlier one commits. A destroy that removed nothing touches neither.
+    await using var command = _dataSource.CreateCommand($"""
+      WITH removed AS (
+        DELETE FROM {_table} WHERE {SELECTOR_FILTER} RETURNING subject_id, data_class, purpose),
+      head AS (
+        UPDATE {_erasureHeadTable} SET sequence = sequence + 1 WHERE id AND EXISTS (SELECT 1 FROM removed) RETURNING sequence),
+      appended AS (
+        INSERT INTO {_erasureTable}
+          (sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes, removed_purposes)
+        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose)
+        FROM head CROSS JOIN removed r GROUP BY head.sequence
+        RETURNING sequence)
+      SELECT subject_id, data_class, purpose FROM removed
+      """);
     _addSelector(command, selector);
     return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
-  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+  public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
+    await using var command = _dataSource.CreateCommand($"SELECT sequence FROM {_erasureHeadTable} WHERE id");
+    return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
 
   /// <inheritdoc />
-  public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+  public async ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) {
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+    await using var command = _dataSource.CreateCommand($"""
+      SELECT sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes,
+        removed_purposes, erased_at
+      FROM {_erasureTable} WHERE sequence > $1 ORDER BY sequence LIMIT $2
+      """);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = afterSequence });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
+    List<SubjectErasure> erasures = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      var subjects = (Guid[])reader[4];
+      var classes = (string[])reader[5];
+      var purposes = (string[])reader[6];
+      var removed = new SubjectKeyRef[subjects.Length];
+      for (var i = 0; i < subjects.Length; i++) {
+        removed[i] = new SubjectKeyRef(subjects[i], classes[i], purposes[i]);
+      }
+      var selector = new SubjectKeySelector {
+        Subjects = reader.IsDBNull(1) ? null : (Guid[])reader[1],
+        Classes = reader.IsDBNull(2) ? null : (string[])reader[2],
+        Purposes = reader.IsDBNull(3) ? null : [.. ((string[])reader[3]).Select(static p => p.Length == 0 ? null : p)],
+      };
+      erasures.Add(new SubjectErasure(reader.GetInt64(0), selector, removed, reader.GetFieldValue<DateTimeOffset>(7)));
+    }
+    return erasures;
+  }
 
   /// <inheritdoc />
   public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
