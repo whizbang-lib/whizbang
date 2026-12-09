@@ -218,6 +218,41 @@ public partial class ArchivedRedeliverySourceTests {
     await Assert.That(indexed.StreamsAwaitingPositions).IsEmpty();
   }
 
+  [Test]
+  public async Task Read_CanceledWhileReadingAnObject_IsNotTakenForAnUnreadableObjectAsync() {
+    var (stream, _, objects, _) = await _archivedToObjectsAsync(2);
+    var source = _source(_coordinator(objects));
+    var all = (await source.SelectAsync(_selection(streams: [stream]))).Positions;
+    using var shutdown = new CancellationTokenSource();
+    objects.Faults = (operation, _) => operation == "get" ? throw new OperationCanceledException(shutdown.Token) : InMemoryArchiveObjectStore.Fault.None;
+
+    await Assert.That(async () => await source.ReadAsync(all, _selection(streams: [stream]), new ArchivedRedeliveryBudget(10, long.MaxValue)))
+      .Throws<OperationCanceledException>().Because("a canceled read is a shutdown, never an object reported lost");
+  }
+
+  [Test]
+  public async Task Read_AStorageFailureWhileTheAnswerIsCanceled_IsNotTakenForAnUnreadableObjectAsync() {
+    var (stream, _, objects, _) = await _archivedToObjectsAsync(2);
+    var source = _source(_coordinator(objects));
+    var all = (await source.SelectAsync(_selection(streams: [stream]))).Positions;
+    using var shutdown = new CancellationTokenSource();
+    objects.Faults = (operation, _) => {
+      if (operation != "get") {
+        return InMemoryArchiveObjectStore.Fault.None;
+      }
+      shutdown.Cancel();
+      return InMemoryArchiveObjectStore.Fault.Before;
+    };
+
+    await Assert.That(async () => await source.ReadAsync(all, _selection(streams: [stream]), new ArchivedRedeliveryBudget(10, long.MaxValue), shutdown.Token))
+      .Throws<ArchiveObjectStoreException>().Because("a failure that lands as the answer is canceled is the shutdown's, not the object's");
+  }
+
+  [Test]
+  public async Task SelectSql_ForARequestNamingNoEventStreamOrType_IsRefusedAsync() {
+    await Assert.That(() => _source().SelectSql(_selection())).Throws<ArgumentException>();
+  }
+
   /// <summary>Writes <paramref name="count"/> events and archives the stream whole, two events to an object.</summary>
   private async Task<(Guid Stream, Guid[] Ids, InMemoryArchiveObjectStore Objects, Dictionary<Guid, long> Seq)> _archivedToObjectsAsync(int count) {
     var (stream, ids) = await _seedAsync(count);

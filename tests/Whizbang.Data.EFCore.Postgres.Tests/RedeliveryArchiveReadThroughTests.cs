@@ -150,7 +150,10 @@ public class RedeliveryArchiveReadThroughTests {
     _ = archive.Hold(_s3, version: 1, seq: 3, firstVersion: 1);
     var coordinator = new FakeCoordinator { Events = [_evt(_s3, version: 2, seq: 4)] };
     var serializer = new CaptureSerializer();
-    await using var sp = _provider(coordinator, serializer, archive, new RedeliveryPumpOptions { MaxEventsPerRequest = 2 });
+    var metrics = _metrics(out var meters);
+    await using var ownedMeters = meters;
+    using var capped = new MetricProbe(metrics.RedeliveryAnswersCapped.Instrument, "kind");
+    await using var sp = _provider(coordinator, serializer, archive, new RedeliveryPumpOptions { MaxEventsPerRequest = 2 }, metrics);
 
     await _receptor(sp).HandleAsync(_request(types: [TYPE]));
 
@@ -159,6 +162,7 @@ public class RedeliveryArchiveReadThroughTests {
     await Assert.That(serializer.Composites.SelectMany(c => c.AnsweredPartialStreamIds ?? []).Distinct()).IsEquivalentTo([_s1, _s2])
       .Because("more archived history lies past the bound, so no stream the answer carried can be shown whole");
     await Assert.That(coordinator.Requests).IsEmpty().Because("the bound is spent: the live store is not read");
+    await Assert.That(capped.Total("ordinary")).IsEqualTo(1L).Because("an answer stopped at the bound is counted (#2098)");
   }
 
   [Test]
