@@ -197,6 +197,29 @@ public class ErasureCascadeTests {
 
   [Test]
   [Timeout(300_000)]
+  public async Task AnUnreachableKeyStore_HoldsTheDrain_AndNeverWritesARedactedRowAsync(CancellationToken cancellationToken) {
+    await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
+    var member = (Guid)TrackedGuid.New();
+    await pair.First.CommitAndDrainAsync(member, _registration(member), cancellationToken);
+    await pair.Second.StopAsync();
+    var outage = new KeyStoreOutage();
+    var unreachable = await ErasureService.StartAsync(pair.Second.Databases, cancellationToken, store => outage.Wrap(store), withWorkers: true);
+
+    await using (unreachable) {
+      outage.Down = true;
+      var askedTwice = outage.Rejections.WaitAsync(rejections => rejections.Count >= 2, cancellationToken);
+      await unreachable.CommitAsync(member, _registration(member), pair.First.Services, cancellationToken);
+      // The drain asked for the event's keys, was refused, and came back for them: the stream is held, not given up.
+      await askedTwice;
+
+      await Assert.That(await unreachable.TextOfAsync<ContactCardModel>(cancellationToken)).IsEmpty()
+        .Because("a key the store cannot answer for holds the stream; it is never read as erased and projected redacted");
+      await Assert.That(await unreachable.TextOfAsync<DirectoryEntryModel>(cancellationToken)).IsEmpty();
+    }
+  }
+
+  [Test]
+  [Timeout(300_000)]
   public async Task TwoInstancesOfAService_CascadeEachErasureOnce_AndBothDropTheKeysAsync(CancellationToken cancellationToken) {
     await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
     var member = (Guid)TrackedGuid.New();
@@ -227,10 +250,19 @@ public class ErasureCascadeTests {
   private sealed class KeyStoreOutage {
     public bool Down { get; set; }
 
+    /// <summary>Every call refused while down.</summary>
+    public Recorder<string> Rejections { get; } = new();
+
     public ISubjectKeyStore Wrap(ISubjectKeyStore inner) => new Store(this, inner);
 
     private sealed class Store(KeyStoreOutage outage, ISubjectKeyStore inner) : ISubjectKeyStore {
-      private T _up<T>(Func<T> call) => outage.Down ? throw new TimeoutException("the key store did not answer") : call();
+      private T _up<T>(Func<T> call, [System.Runtime.CompilerServices.CallerMemberName] string caller = "") {
+        if (!outage.Down) {
+          return call();
+        }
+        outage.Rejections.Add(caller);
+        throw new TimeoutException("the key store did not answer");
+      }
 
       public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
         _up(() => inner.GetOrCreateManyAsync(refs, cancellationToken));

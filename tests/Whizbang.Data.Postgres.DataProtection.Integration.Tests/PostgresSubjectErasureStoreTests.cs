@@ -24,7 +24,7 @@ public class PostgresSubjectErasureStoreTests {
     await using var databases = await ProtectedDrainDatabases.CreateAsync();
     var store = new PostgresSubjectErasureStore(_opener(databases.ConnectionString), "public");
     var missing = new PostgresSubjectErasureStore(_opener(databases.ConnectionString), "no_such_schema");
-    var erasure = new SubjectErasure(3, new SubjectKeySelector { Classes = [DataClass.Health] },
+    var erasure = new SubjectErasure(3, new SubjectKeySelector { Classes = [DataClass.Health], Purposes = [null, "Care"] },
       [new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health)], DateTimeOffset.UtcNow);
 
     var none = await store.FindStreamsAsync([], cancellationToken);

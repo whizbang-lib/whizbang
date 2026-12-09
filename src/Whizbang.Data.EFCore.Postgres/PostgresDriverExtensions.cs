@@ -396,6 +396,9 @@ public static class PostgresDriverExtensions {
         // TURNKEY: #2913: heavy maintenance and integrity work is admitted server-wide, through the same data source.
         // <docs>operations/infrastructure/storage-maintenance#server-wide-admission-of-heavy-work</docs>
         PostgresHeavyWorkAdmission.Register(selector.Services);
+        // TURNKEY: the erasure cascade's work in this database (#2980), over the same data source.
+        // <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
+        Whizbang.Data.Postgres.DataProtection.PostgresSubjectErasureRegistration.Register(selector.Services);
         // TURNKEY: what a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
         // <docs>fundamentals/perspectives/rebuild#archived-data</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>

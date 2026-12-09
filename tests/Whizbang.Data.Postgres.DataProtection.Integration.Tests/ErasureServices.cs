@@ -106,6 +106,10 @@ internal sealed class ErasureService : IAsyncDisposable {
     await applied;
   }
 
+  /// <summary>Commits the registration, sealed by <paramref name="sealedBy"/>: another instance, so this one has nothing cached.</summary>
+  public Task CommitAsync(Guid member, MemberRegistered registration, IServiceProvider sealedBy, CancellationToken ct) =>
+    ProtectedDrainDatabases.CommitAsync(sealedBy, _connection, ProtectedDrainWorkers.Instance, member, registration, ct);
+
   /// <summary>Text the service database holds anywhere in <typeparamref name="TModel"/>'s table.</summary>
   public async Task<string> TextOfAsync<TModel>(CancellationToken ct) where TModel : class =>
     await Databases.TextOfAsync(await Databases.TableAsync<TModel>(), ct);

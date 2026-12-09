@@ -142,6 +142,9 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
       services, typeof(ProtectedDrainDbContext), typeof(DirectoryEntryModel), await TableAsync<DirectoryEntryModel>(), new PostgresUpsertStrategy());
     services.TryAddSingleton<IPerspectiveRebuilder, PerspectiveRebuilder>();
+    // A rebuild flushes the write-behind models of the perspective worker the container registers; this harness builds its
+    // workers by hand (ProtectedDrainWorkers), so the container's own, never started, is not registered.
+    services.RemoveAll<PerspectiveWorker>();
     // The erasure cascade's work in this service's database (#2980), as both drivers register it.
     var erasureStore = new PostgresSubjectErasureStore(async ct => {
       var connection = new NpgsqlConnection(_service.ConnectionString);
@@ -219,6 +222,12 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
       Payload = sealedPayload,
     };
     var envelopeJson = JsonSerializer.Serialize(envelope, jsonOptions.GetTypeInfo(typeof(MessageEnvelope<JsonElement>)));
+    // The subjects a protected event names, stamped as the dispatcher stamps them ("ds"), which the store copies into
+    // wh_event_store.subject_ids: the erasure cascade's locator (#2980).
+    var subjects = ProtectedTypes.SubjectIdsOf(payload) ?? [];
+    var metadata = subjects.Count == 0
+      ? "{}"
+      : "{\"ds\": [" + string.Join(", ", subjects.Select(s => "\"" + s + "\"")) + "]}";
     var request = $$"""
       {
         "instance_id": "{{instance.InstanceId}}",
@@ -231,7 +240,7 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
           "MessageType": "{{TypeNameFormatter.Format(typeof(TEvent))}}",
           "EnvelopeType": null,
           "Envelope": {{envelopeJson}},
-          "Metadata": {},
+          "Metadata": {{metadata}},
           "Scope": null,
           "StreamId": "{{streamId}}",
           "IsEvent": true
