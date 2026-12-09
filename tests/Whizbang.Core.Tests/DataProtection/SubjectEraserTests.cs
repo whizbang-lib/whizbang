@@ -126,6 +126,16 @@ public class SubjectEraserTests {
   }
 
   [Test]
+  public async Task TheRing_CarriesOnlyTheFeedSequence_AndRoundTripsItsPayloadAsync() {
+    var ring = SubjectErasedSignal.FromPayload("42");
+
+    await Assert.That(ring.Sequence).IsEqualTo("42");
+    await Assert.That(ring.Payload).IsEqualTo("42");
+    await Assert.That(SubjectErasedSignal.DeliveryClass).IsEqualTo(Whizbang.Core.Signals.SignalDeliveryClass.Durable);
+    await Assert.That(SubjectErasedSignal.Targeting).IsEqualTo(Whizbang.Core.Signals.SignalTargeting.Broadcast);
+  }
+
+  [Test]
   public async Task Arguments_AreCheckedAsync() {
     var store = await _storeAsync();
     var eraser = new SubjectEraser(store, null, null);

@@ -30,42 +30,30 @@ namespace Whizbang.Core.DataProtection;
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureFollowerTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/DataProtection/SubjectErasureFollowerLoopTests.cs</tests>
-public sealed partial class SubjectErasureFollower : BackgroundService {
-  private readonly ISubjectKeyStore _store;
-  private readonly ISubjectKeyCache _cache;
-  private readonly SubjectErasureFollowerOptions _options;
-  private readonly ISubjectErasureLedger? _ledger;
-  private readonly ISubjectErasureCascade? _cascade;
-  private readonly ISignalBus? _signals;
-  private readonly TimeProvider _time;
-  private readonly ILogger _logger;
+/// <param name="store">The service's key store, which keeps the feed.</param>
+/// <param name="cache">This instance's key cache, which each erasure's keys are dropped from.</param>
+/// <param name="options">How often to poll, and how many entries a read takes.</param>
+/// <param name="ledger">The service's ledger, or <see langword="null"/> when the storage driver keeps none: then the
+/// follower only drops cached keys.</param>
+/// <param name="cascade">The service's cascade, or <see langword="null"/> when there is none.</param>
+/// <param name="signals">The signal bus that rings the service's other instances, or <see langword="null"/>.</param>
+/// <param name="timeProvider">The clock the poll interval runs on.</param>
+/// <param name="logger">Logs each failed poll.</param>
+public sealed partial class SubjectErasureFollower(
+    ISubjectKeyStore store, ISubjectKeyCache cache, IOptions<SubjectErasureFollowerOptions> options,
+    ISubjectErasureLedger? ledger, ISubjectErasureCascade? cascade, ISignalBus? signals, TimeProvider? timeProvider,
+    ILogger<SubjectErasureFollower>? logger) : BackgroundService {
+  private readonly ISubjectKeyStore _store = store ?? throw new ArgumentNullException(nameof(store));
+  private readonly ISubjectKeyCache _cache = cache ?? throw new ArgumentNullException(nameof(cache));
+  private readonly SubjectErasureFollowerOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
+  private readonly ISubjectErasureLedger? _ledger = ledger;
+  private readonly ISubjectErasureCascade? _cascade = cascade;
+  private readonly ISignalBus? _signals = signals;
+  private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+  private readonly ILogger _logger = logger ?? NullLogger<SubjectErasureFollower>.Instance;
   private readonly SemaphoreSlim _pollGate = new(1, 1);
   private readonly Async.WakeSignal _ring = new();
   private long _evictedThrough = -1;
-
-  /// <summary>Creates the follower.</summary>
-  /// <param name="store">The service's key store, which keeps the feed.</param>
-  /// <param name="cache">This instance's key cache, which each erasure's keys are dropped from.</param>
-  /// <param name="options">How often to poll, and how many entries a read takes.</param>
-  /// <param name="ledger">The service's ledger, or <see langword="null"/> when the storage driver keeps none: then the
-  /// follower only drops cached keys.</param>
-  /// <param name="cascade">The service's cascade, or <see langword="null"/> when there is none.</param>
-  /// <param name="signals">The signal bus that rings the service's other instances, or <see langword="null"/>.</param>
-  /// <param name="timeProvider">The clock the poll interval runs on.</param>
-  /// <param name="logger">Logs each failed poll.</param>
-  public SubjectErasureFollower(
-      ISubjectKeyStore store, ISubjectKeyCache cache, IOptions<SubjectErasureFollowerOptions> options,
-      ISubjectErasureLedger? ledger, ISubjectErasureCascade? cascade, ISignalBus? signals, TimeProvider? timeProvider,
-      ILogger<SubjectErasureFollower>? logger) {
-    _store = store ?? throw new ArgumentNullException(nameof(store));
-    _cache = cache ?? throw new ArgumentNullException(nameof(cache));
-    _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
-    _ledger = ledger;
-    _cascade = cascade;
-    _signals = signals;
-    _time = timeProvider ?? TimeProvider.System;
-    _logger = logger ?? NullLogger<SubjectErasureFollower>.Instance;
-  }
 
   /// <summary>The last feed sequence whose keys this instance has dropped from its cache; -1 before the first poll.</summary>
   public long EvictedThrough => Interlocked.Read(ref _evictedThrough);
@@ -163,8 +151,8 @@ public sealed partial class SubjectErasureFollower : BackgroundService {
         }
         var erasure = next[0];
         // The service's other instances drop the keys before the rebuild reads them.
-        if (_signals is { IsConfigured: true } signals) {
-          await signals.PublishAsync(new SubjectErasedSignal(
+        if (_signals is { IsConfigured: true } bus) {
+          await bus.PublishAsync(new SubjectErasedSignal(
             erasure.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)), cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         var outcome = await cascade.CascadeAsync(erasure, cancellationToken).ConfigureAwait(false);

@@ -322,7 +322,7 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
     }
     var envelopes = await DestructionStageReceptors.LoadAsync(services, targets, lookup, cancellationToken).ConfigureAwait(false);
     List<DataProtection.SubjectKeyRef> refs = [.. envelopes
-      .SelectMany(static e => DataProtection.ProtectedTypes.ReadRefsFor(e.Payload.GetType(), DataProtection.ProtectedTypes.SubjectIdsOf(e.Payload) ?? []))
+      .SelectMany(static e => DataProtection.ProtectedTypes.ReadRefsFor(e.Payload.GetType(), DataProtection.ProtectedTypes.SubjectIdsOf(e.Payload)!))
       .Distinct()];
     var live = envelopes.Count < protectedTargets || services.GetService<DataProtection.ISubjectKeyStore>() is not { } keys
       ? protectedTargets

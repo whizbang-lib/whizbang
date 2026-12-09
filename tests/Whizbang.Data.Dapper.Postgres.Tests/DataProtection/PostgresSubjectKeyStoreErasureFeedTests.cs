@@ -85,7 +85,7 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
     await Assert.That(feed[0].Selector.Purposes).IsEquivalentTo(new string?[] { null });
     await Assert.That(feed[0].ErasedAt).IsGreaterThan(before);
     await Assert.That(feed[1].Removed).IsEquivalentTo([aliceContact, bobDefault]);
-    await Assert.That(feed[1].Selector.Purposes).IsEquivalentTo(new string?[] { "Contact", null });
+    await Assert.That(feed[1].Selector.Purposes).IsEquivalentTo(["Contact", null]);
     await Assert.That(feed[1].ErasedAt).IsGreaterThanOrEqualTo(feed[0].ErasedAt);
   }
 

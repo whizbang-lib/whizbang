@@ -64,6 +64,28 @@ public class SubjectErasureFollowerLoopTests {
     await Assert.That(recovered.Head).IsEqualTo(0L);
   }
 
+  [Test]
+  public async Task StoppingDuringAPoll_EndsTheWorker_AndAFailedPollWithNoListenerIsOnlyLoggedAsync() {
+    var store = new FeedStore { Failure = new TimeoutException("the key store did not answer") };
+    var clock = new FakeTimeProvider();
+    var options = Options.Create(new SubjectErasureFollowerOptions { PollInterval = TimeSpan.FromSeconds(10) });
+    var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), clock);
+    using var follower = new SubjectErasureFollower(store, cache, options, null, null, null, clock, null);
+
+    await follower.StartAsync(CancellationToken.None);
+    // The first poll fails with no PollFailed listener; the next one, on the interval, waits on the store until stopped.
+    await store.FailedOnce.Task.WaitAsync(_deadline);
+    store.Failure = null;
+    store.Hold = true;
+    clock.Advance(TimeSpan.FromSeconds(10));
+    await store.Holding.Task.WaitAsync(_deadline);
+    await follower.StopAsync(CancellationToken.None);
+
+    await Assert.That(follower.ExecuteTask!.IsCompletedSuccessfully).IsTrue()
+      .Because("a poll canceled by the stop ends the worker quietly");
+    await Assert.That(follower.EvictedThrough).IsEqualTo(-1L);
+  }
+
   /// <summary>Completes a wait as soon as the follower has completed the given number of polls.</summary>
   private sealed class PollRecorder {
     private readonly Lock _gate = new();
@@ -75,8 +97,8 @@ public class SubjectErasureFollowerLoopTests {
     private void _add(SubjectErasureFollowerProgress progress) {
       lock (_gate) {
         _polls.Add(progress);
-        foreach (var waiter in _waiters.Where(w => w.Count == _polls.Count)) {
-          waiter.Signal.TrySetResult(progress);
+        foreach (var (_, signal) in _waiters.Where(w => w.Count == _polls.Count)) {
+          signal.TrySetResult(progress);
         }
       }
     }
@@ -119,8 +141,26 @@ public class SubjectErasureFollowerLoopTests {
     public long Head { get; set; }
     public Exception? Failure { get; set; }
 
-    public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
-      Failure is { } failure ? ValueTask.FromException<long>(failure) : ValueTask.FromResult(Head);
+    /// <summary>When set, the head read waits until it is canceled.</summary>
+    public bool Hold { get; set; }
+
+    public TaskCompletionSource FailedOnce { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Holding { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
+      if (Failure is { } failure) {
+        FailedOnce.TrySetResult();
+        throw failure;
+      }
+      if (Hold) {
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using (cancellationToken.Register(() => canceled.TrySetCanceled(cancellationToken))) {
+          Holding.TrySetResult();
+          await canceled.Task;
+        }
+      }
+      return Head;
+    }
 
     public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
       ValueTask.FromResult<IReadOnlyList<SubjectErasure>>([.. Enumerable.Range((int)afterSequence + 1, (int)Math.Max(0, Head - afterSequence))

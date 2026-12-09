@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 933. Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: 1092 (after S3). Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -200,6 +200,39 @@ cache and locates its streams via `subject_ids`: Sourced plaintext fields rebuil
 hashed-index columns are nulled, snapshots at or below the erasure are invalidated; audit tombstone. Decide the
 meaning of `Disposition.CryptoShred` for streams here and remove its refusal. **Locks:** the proposal's (a)-(e),
 across two services sharing a key store.
+
+**S3 decisions (#2980, 2026-12-09):**
+- **The erasure feed is gap-free per key database.** A destroy deletes its keys and appends its entry in one statement,
+  numbered from a head row (`wh_subject_erasure_head`) that the statement locks until it commits. Sequences are therefore
+  gap-free and in commit order, so a follower that has applied `n` has seen every erasure at or below it and never has to
+  tolerate a gap (a database sequence would let `n + 1` commit before `n`, and a follower would skip `n`). Destroys are
+  rare, so serializing them on one row costs nothing that matters. A dry run, and a destroy that removed nothing, append
+  nothing. The contract (`SubjectErasure(Sequence, Selector, Removed, ErasedAt)`, `GetErasureSequenceAsync`,
+  `ReadErasuresAsync(afterSequence, max)`) is what the central service (#2852) serves over its API.
+- **Exactly one instance per service cascades each erasure through a row lock, not a named lock.** The cascading instance
+  holds the service's cursor row (`wh_subject_erasure_cursor`, migration 1091) `FOR UPDATE SKIP LOCKED` in an open
+  transaction, and the tombstone and the cursor's move commit in it. The claim ends with its connection, so it cannot
+  outlive a crashed instance and needs no lease renewal or lock definition; a named lock (#1390) would add both for no
+  gain here. Every instance drops cached keys itself, before any cascade: the cascading instance evicts first and rings
+  the others with the durable `SubjectErasedSignal`, whose payload is the feed sequence only (no subject id on the wire).
+- **What the cascade clears.** Streams come from `subject_ids` (GIN). Snapshots of those streams are deleted first, so a
+  rebuild never starts from one taken before the erasure. A Sourced projection whose model stores a member under an
+  erased key as plaintext is rebuilt (`RebuildTrigger.Erasure`); a model that only seals members under an erased key gets
+  its keyed hashes removed (the sealed values need no rewrite); rows of ephemeral (state-based) streams are purged. Rows
+  are found by stream id, so a projection keyed otherwise is reached only by the key destroy (documented limit).
+- **Unavailable is not erased.** A failed poll or cascade step throws, changes nothing it had not finished and leaves the
+  cursor; the next poll retries. A perspective whose fold throws on a redacted value holds its service's cascade at that
+  erasure until it is fixed; the key destroy has already erased the data.
+- **`Disposition.CryptoShred` for streams:** the prefix truncate discards the range as `Delete` does once every subject
+  key its protected events are sealed under is destroyed, and keeps it (`crypto_shred_keys_live`) while one is held or
+  cannot be checked; an unanswered key store aborts the truncate. Reason: keys belong to subjects, not streams, so a
+  stream cannot destroy them for itself; a stream's data is shredded by erasing its subjects, after which what is left of
+  the range is unreadable and can go (the body-locator plan's "Shredded" case at range granularity, without a locator
+  change). The ephemeral reaper and the scheduled disposition still hold or defer it (follow-up).
+- Next migration after S3: 1092.
+
+### S3 status
+Shipped on `feat/2980-erasure-cascade`.
 
 ### S4. Scheduled, bulk and retention erasure; telemetry
 Per-(subject, class, purpose) schedules on the temporal engine, retention sweeps as bulk selector erasures, OTel
