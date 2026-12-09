@@ -21,20 +21,39 @@ public sealed class SubjectEraser(ISubjectKeyStore store, ISubjectStreamLocator?
 
   /// <inheritdoc />
   public ValueTask<SubjectErasureResult> EraseSubjectAsync(Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    EraseManyAsync(SubjectKeySelector.ForSubject(subject), dryRun, cancellationToken);
 
   /// <inheritdoc />
   public ValueTask<SubjectErasureResult> EraseSubjectClassAsync(
-      Guid subject, string dataClass, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+      Guid subject, string dataClass, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrEmpty(dataClass);
+    return EraseManyAsync(SubjectKeySelector.ForClass(subject, dataClass), dryRun, cancellationToken);
+  }
 
   /// <inheritdoc />
   public ValueTask<SubjectErasureResult> EraseSubjectPurposeAsync(
-      Guid subject, string dataClass, string purpose, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+      Guid subject, string dataClass, string purpose, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrEmpty(dataClass);
+    ArgumentException.ThrowIfNullOrEmpty(purpose);
+    return EraseManyAsync(SubjectKeySelector.ForPurpose(subject, dataClass, purpose), dryRun, cancellationToken);
+  }
 
   /// <inheritdoc />
-  public ValueTask<SubjectErasureResult> EraseManyAsync(
-      SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException($"{_store}{locator}{signals}");
+  public async ValueTask<SubjectErasureResult> EraseManyAsync(
+      SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(selector);
+    selector.ThrowIfOpen();
+    // The dry run and the destroy ask the store the same question, so the preview is exactly the effect.
+    var keys = await _store.DestroyManyAsync(selector, dryRun, cancellationToken).ConfigureAwait(false);
+    IReadOnlyList<Guid> streams = locator is null || keys.Count == 0
+      ? []
+      : await locator.FindStreamsAsync([.. keys.Select(static k => k.Subject).Distinct()], cancellationToken).ConfigureAwait(false);
+    if (!dryRun && keys.Count > 0 && signals is { IsConfigured: true } bus) {
+      // Every instance of this service drops the keys and the cascade starts now, rather than at the next poll.
+      var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
+      await bus.PublishAsync(new SubjectErasedSignal(head.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+    return new SubjectErasureResult(dryRun, keys, streams);
+  }
 }

@@ -88,7 +88,10 @@ public class DataProtectionServiceCollectionExtensionsTests {
     await Assert.That(erased.Keys).IsEquivalentTo([reference]);
     await Assert.That(progress).IsEqualTo(new SubjectErasureFollowerProgress(1, 1, null))
       .Because("with no storage driver there is no ledger: the follower only drops cached keys");
-    await Assert.That(provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+    var hostOnly = new ServiceCollection();
+    hostOnly.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var host = hostOnly.BuildServiceProvider();
+    await Assert.That(host.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
       .OfType<Startup.StartupStageGatedService<SubjectErasureFollower>>().Single().Stage).IsEqualTo(Startup.StartupStage.Coordinate);
     await Assert.That(provider.GetRequiredService<IOptions<SubjectErasureFollowerOptions>>().Value.PollInterval)
       .IsEqualTo(TimeSpan.FromSeconds(30));

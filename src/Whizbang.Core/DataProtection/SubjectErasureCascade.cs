@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -43,13 +44,75 @@ public sealed partial class SubjectErasureCascade(
   private readonly ILogger _logger = logger ?? NullLogger<SubjectErasureCascade>.Instance;
 
   /// <inheritdoc />
-  public ValueTask<SubjectErasureOutcome> CascadeAsync(SubjectErasure erasure, CancellationToken cancellationToken = default) {
-    LogCascaded(_logger, 0, 0, 0, 0, 0, 0);
-    throw new NotImplementedException($"{_locator}{_rows}{_scopes}{defaultStorage}");
+  public async ValueTask<SubjectErasureOutcome> CascadeAsync(SubjectErasure erasure, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(erasure);
+    var streams = await _locator.FindStreamsAsync([.. erasure.Removed.Select(static k => k.Subject).Distinct()], cancellationToken)
+      .ConfigureAwait(false);
+    if (streams.Count == 0) {
+      LogCascaded(_logger, erasure.Sequence, 0, 0, 0, 0, 0);
+      return SubjectErasureOutcome.None;
+    }
+    var snapshots = await _rows.InvalidateSnapshotsAsync(streams, cancellationToken).ConfigureAwait(false);
+    var slices = erasure.Removed.Select(static k => new ProtectedIndexSlice(k.DataClass, k.Purpose)).ToHashSet();
+    int rebuilt = 0, purged = 0, hashes = 0;
+    await using var scope = _scopes.CreateAsyncScope();
+    var services = scope.ServiceProvider;
+    var registry = services.GetService<IPerspectiveRunnerRegistry>();
+    foreach (var target in Targets(registry)) {
+      var withRows = await _rows.RowsAmongAsync(target.Table, streams, cancellationToken).ConfigureAwait(false);
+      if (withRows.Count == 0) {
+        continue;
+      }
+      var stateBased = await PerspectiveRebuildRefusals.StateBasedAmongAsync(services, registry, target.PerspectiveName, withRows, cancellationToken)
+        .ConfigureAwait(false);
+      if (stateBased.Count > 0) {
+        purged += await _rows.PurgeRowsAsync(target.Table, [.. withRows.Where(stateBased.Contains)], cancellationToken).ConfigureAwait(false);
+      }
+      List<Guid> sourced = [.. withRows.Where(s => !stateBased.Contains(s))];
+      if (sourced.Count == 0) {
+        continue;
+      }
+      var members = ProtectedTypes.MembersOf(target.Model).Where(m => slices.Contains(m.Slice)).ToList();
+      if (members.Exists(m => m.StorageUnder(defaultStorage) == Attributes.ProtectedStorage.Plaintext)) {
+        var result = await services.GetRequiredService<IPerspectiveRebuilder>().RebuildStreamsAsync(
+          target.PerspectiveName, sourced, new RebuildOrigin(Trigger: RebuildTrigger.Erasure), cancellationToken).ConfigureAwait(false);
+        if (!result.Success) {
+          throw new SubjectErasureCascadeException(
+            $"Erasure {erasure.Sequence}: rebuilding {target.PerspectiveName} redacted failed for {sourced.Count} stream(s): "
+            + $"{result.Error}. The erasure is cascaded again at the next poll.");
+        }
+        rebuilt += sourced.Count;
+      } else if (members.Exists(static m => m.Indexed)) {
+        hashes += await _rows.ClearIndexHashesAsync(target.Table, erasure.Removed, sourced, cancellationToken).ConfigureAwait(false);
+      }
+    }
+    LogCascaded(_logger, erasure.Sequence, streams.Count, rebuilt, purged, hashes, snapshots);
+    return new SubjectErasureOutcome(streams.Count, rebuilt, purged, hashes, snapshots);
   }
 
-  internal static IReadOnlyList<SubjectErasureTarget> Targets(IPerspectiveRunnerRegistry? registry) =>
-    throw new NotImplementedException(registry?.ToString());
+  /// <summary>
+  /// The perspectives registered in this process, with the table and model of each, from the generated perspective
+  /// registry: the ones <paramref name="registry"/> runs when one is given.
+  /// </summary>
+  /// <param name="registry">The service's perspective registry, or <see langword="null"/> for every registered perspective.</param>
+  /// <returns>Each perspective's name, table and model, once.</returns>
+  internal static IReadOnlyList<SubjectErasureTarget> Targets(IPerspectiveRunnerRegistry? registry) {
+    var models = PerspectiveDocumentModels.GetRegistered().ToDictionary(static m => m.Table, static m => m.Model, StringComparer.Ordinal);
+    var runs = registry?.GetRegisteredPerspectives().Select(static p => p.ClrTypeName).ToHashSet(StringComparer.Ordinal);
+    var targets = new List<SubjectErasureTarget>();
+    foreach (var payload in PerspectiveRegistryPayloads.Registered) {
+      using var document = JsonDocument.Parse(payload.Json);
+      foreach (var entry in document.RootElement.EnumerateArray()) {
+        var perspective = entry.GetProperty("PerspectiveName").GetString()!;
+        var table = entry.GetProperty("TableName").GetString()!;
+        if (runs?.Contains(perspective) != false && models.TryGetValue(table, out var model)
+            && !targets.Exists(t => t.PerspectiveName == perspective && t.Table == table)) {
+          targets.Add(new SubjectErasureTarget(perspective, table, model));
+        }
+      }
+    }
+    return targets;
+  }
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Information,
     Message = "Erasure {Sequence} cascaded: {Streams} stream(s) located, {Rebuilt} rebuilt redacted, {Purged} ephemeral row(s) purged, {Hashes} row(s) of hashed lookups cleared, {Snapshots} snapshot(s) invalidated")]

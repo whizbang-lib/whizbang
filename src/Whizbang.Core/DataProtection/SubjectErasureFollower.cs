@@ -40,7 +40,7 @@ public sealed partial class SubjectErasureFollower : BackgroundService {
   private readonly TimeProvider _time;
   private readonly ILogger _logger;
   private readonly SemaphoreSlim _pollGate = new(1, 1);
-  private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+  private readonly Async.WakeSignal _ring = new();
   private long _evictedThrough = -1;
 
   /// <summary>Creates the follower.</summary>
@@ -79,19 +79,107 @@ public sealed partial class SubjectErasureFollower : BackgroundService {
   /// <summary>Raised after every poll that failed, with why; the next poll tries again.</summary>
   public event Action<Exception>? PollFailed;
 
-  /// <summary>Runs one poll.</summary>
+  /// <summary>
+  /// Runs one poll: drops the keys of every erasure this instance has not seen from its cache, then cascades every
+  /// erasure the service has not cascaded, while this instance holds the service's claim. Polls never overlap.
+  /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Where this instance and the service stand after the poll.</returns>
-  public Task<SubjectErasureFollowerProgress> PollAsync(CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException($"{_store}{_cache}{_options}{_ledger}{_cascade}{_signals}{_time}{_logger}{_pollGate}{_wake}");
+  public async Task<SubjectErasureFollowerProgress> PollAsync(CancellationToken cancellationToken = default) {
+    await _pollGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
+      await _evictAsync(head, cancellationToken).ConfigureAwait(false);
+      long? cursor = null;
+      if (_ledger is not null) {
+        cursor = _cascade is null
+          ? await _ledger.GetCursorAsync(cancellationToken).ConfigureAwait(false)
+          : await _cascadeAsync(_ledger, _cascade, head, cancellationToken).ConfigureAwait(false);
+      }
+      var progress = new SubjectErasureFollowerProgress(head, EvictedThrough, cursor);
+      Polled?.Invoke(progress);
+      return progress;
+    } finally {
+      _pollGate.Release();
+    }
+  }
 
   /// <inheritdoc />
-  protected override Task ExecuteAsync(CancellationToken stoppingToken) {
-    LogPollFailed(_logger, new NotImplementedException(), 0);
-    Polled?.Invoke(new SubjectErasureFollowerProgress(0, 0, null));
-    PollFailed?.Invoke(new NotImplementedException());
-    throw new NotImplementedException();
+  protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+    using var subscription = _signals?.Subscribe<SubjectErasedSignal>(_onErased);
+    using var wakes = new Async.WakeSet(_time, stoppingToken);
+    wakes.Add(_ring);
+    while (true) {
+      // The interval runs from the poll's start, and a ring that arrives while the poll runs ends the wait after it.
+      wakes.StartTimeout(_options.PollInterval);
+      try {
+        await PollAsync(stoppingToken).ConfigureAwait(false);
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
+        return;
+      } catch (Exception ex) {
+        LogPollFailed(_logger, ex, _options.PollInterval.TotalSeconds);
+        PollFailed?.Invoke(ex);
+      }
+      if ((await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
+        return;
+      }
+    }
   }
+
+  // Drops the keys of every erasure after the last one seen, up to the head. The first poll starts from the service's
+  // cursor (the cache was empty before it), or from the start of the feed when there is no ledger.
+  private async Task _evictAsync(long head, CancellationToken cancellationToken) {
+    var through = EvictedThrough;
+    if (through < 0) {
+      through = _ledger is null ? 0 : await _ledger.GetCursorAsync(cancellationToken).ConfigureAwait(false);
+    }
+    while (through < head) {
+      var page = await _store.ReadErasuresAsync(through, _options.BatchSize, cancellationToken).ConfigureAwait(false);
+      if (page.Count == 0) {
+        break;
+      }
+      foreach (var erasure in page) {
+        _cache.Revoke(erasure.Removed);
+        through = erasure.Sequence;
+      }
+    }
+    Interlocked.Exchange(ref _evictedThrough, Math.Max(through, 0));
+  }
+
+  // Cascades each erasure after the service's cursor, one claim per erasure, while this instance wins the claim.
+  private async Task<long> _cascadeAsync(ISubjectErasureLedger ledger, ISubjectErasureCascade cascade, long head, CancellationToken cancellationToken) {
+    while (true) {
+      var claim = await ledger.TryClaimAsync(cancellationToken).ConfigureAwait(false);
+      if (claim is null) {
+        return await ledger.GetCursorAsync(cancellationToken).ConfigureAwait(false);
+      }
+      await using (claim.ConfigureAwait(false)) {
+        if (claim.Cursor >= head) {
+          return claim.Cursor;
+        }
+        var next = await _store.ReadErasuresAsync(claim.Cursor, 1, cancellationToken).ConfigureAwait(false);
+        if (next.Count == 0) {
+          return claim.Cursor;
+        }
+        var erasure = next[0];
+        // The service's other instances drop the keys before the rebuild reads them.
+        if (_signals is { IsConfigured: true } signals) {
+          await signals.PublishAsync(new SubjectErasedSignal(
+            erasure.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)), cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        var outcome = await cascade.CascadeAsync(erasure, cancellationToken).ConfigureAwait(false);
+        await claim.CompleteAsync(erasure, outcome, cancellationToken).ConfigureAwait(false);
+      }
+    }
+  }
+
+  private ValueTask _onErased(SubjectErasedSignal signal) {
+    _ = signal;
+    _ring.Set();
+    return ValueTask.CompletedTask;
+  }
+
+
 
   /// <inheritdoc />
   public override void Dispose() {

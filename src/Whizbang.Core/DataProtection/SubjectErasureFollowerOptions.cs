@@ -26,8 +26,22 @@ public sealed class SubjectErasureFollowerOptions {
   /// <param name="configuration">The configuration, or <see langword="null"/>.</param>
   /// <returns>The options.</returns>
   /// <exception cref="InvalidOperationException">A value is not a positive time span or count.</exception>
-  public static SubjectErasureFollowerOptions Read(IConfiguration? configuration) =>
-    throw new NotImplementedException(POLL_INTERVAL_KEY + BATCH_SIZE_KEY + configuration);
+  public static SubjectErasureFollowerOptions Read(IConfiguration? configuration) {
+    var options = new SubjectErasureFollowerOptions();
+    if (configuration?[POLL_INTERVAL_KEY] is { } interval) {
+      options.PollInterval = TimeSpan.TryParse(interval, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+        && parsed > TimeSpan.Zero
+        ? parsed
+        : throw new InvalidOperationException($"{POLL_INTERVAL_KEY} is '{interval}', which is not a positive time span.");
+    }
+    if (configuration?[BATCH_SIZE_KEY] is { } batch) {
+      options.BatchSize = int.TryParse(batch, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var size)
+        && size > 0
+        ? size
+        : throw new InvalidOperationException($"{BATCH_SIZE_KEY} is '{batch}', which is not a positive count.");
+    }
+    return options;
+  }
 
   private const string POLL_INTERVAL_KEY = SECTION + ":" + nameof(PollInterval);
   private const string BATCH_SIZE_KEY = SECTION + ":" + nameof(BatchSize);

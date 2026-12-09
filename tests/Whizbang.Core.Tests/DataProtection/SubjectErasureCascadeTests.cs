@@ -96,7 +96,7 @@ public class SubjectErasureCascadeTests {
 
     var outcome = await rig.Cascade.CascadeAsync(_erasure(_aliceContact));
 
-    await Assert.That(rig.Rows.Calls[0]).IsEqualTo($"snapshots:{_streamA},{_streamB},{_ephemeral}");
+    await Assert.That(rig.Rows.Calls[0]).IsEqualTo($"snapshots:{string.Join(',', new[] { _streamA, _streamB, _ephemeral }.Order())}");
     await Assert.That(rig.Rows.Calls).Contains($"purge:{PLAIN_TABLE}:{_ephemeral}");
     await Assert.That(rig.Rebuilder.Rebuilt).IsEquivalentTo([(PLAIN_PERSPECTIVE, $"{_streamA}", RebuildTrigger.Erasure)]);
     await Assert.That(rig.Rows.Calls).Contains($"hashes:{SEALED_TABLE}:{_aliceContact}:{_streamA},{_streamB}");

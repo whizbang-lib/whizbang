@@ -150,6 +150,8 @@ Whizbang:DatabaseAvailability:RefusalFloor
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
 Whizbang:DataProtection:DefaultProjectionStorage
+Whizbang:DataProtection:Erasure:BatchSize
+Whizbang:DataProtection:Erasure:PollInterval
 Whizbang:DataProtection:KeyCache:Ttl
 Whizbang:DataProtection:KeyDatabase:ConnectionString
 Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
