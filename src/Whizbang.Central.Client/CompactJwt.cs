@@ -47,20 +47,38 @@ internal static class CompactJwt {
     if (parts.Length != 3) {
       return null;
     }
-    JsonDocument? header = null;
+    if (_bytes(parts[2]) is not { } signature || _document(parts[0]) is not { } header) {
+      return null;
+    }
+    if (_document(parts[1]) is not { } payload) {
+      header.Dispose();
+      return null;
+    }
+    if (header.RootElement.ValueKind != JsonValueKind.Object || payload.RootElement.ValueKind != JsonValueKind.Object) {
+      header.Dispose();
+      payload.Dispose();
+      return null;
+    }
+    return new JwtToken(header, payload, Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}"), signature);
+  }
+
+  // A base64url part's bytes, or null when it is not base64url.
+  private static byte[]? _bytes(string part) {
     try {
-      var signature = Base64Url.DecodeFromChars(parts[2]);
-      var payloadBytes = Base64Url.DecodeFromChars(parts[1]);
-      header = JsonDocument.Parse(Base64Url.DecodeFromChars(parts[0]));
-      var payload = JsonDocument.Parse(payloadBytes);
-      if (header.RootElement.ValueKind != JsonValueKind.Object || payload.RootElement.ValueKind != JsonValueKind.Object) {
-        header.Dispose();
-        payload.Dispose();
-        return null;
-      }
-      return new JwtToken(header, payload, Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}"), signature);
-    } catch (Exception ex) when (ex is FormatException or JsonException) {
-      header?.Dispose();
+      return Base64Url.DecodeFromChars(part);
+    } catch (FormatException) {
+      return null;
+    }
+  }
+
+  // A base64url part as JSON, or null when it is not base64url JSON.
+  private static JsonDocument? _document(string part) {
+    if (_bytes(part) is not { } bytes) {
+      return null;
+    }
+    try {
+      return JsonDocument.Parse(bytes);
+    } catch (JsonException) {
       return null;
     }
   }

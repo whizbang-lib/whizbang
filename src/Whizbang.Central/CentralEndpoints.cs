@@ -30,6 +30,17 @@ public static class CentralEndpoints {
   private const string OPERATION_DESTROY = "destroy";
   private const string OPERATION_INDEX_KEYS = "index-keys";
 
+  // The error codes a refusal carries, and the outcomes the metrics count; each names the same thing in both places.
+  private const string BAD_REQUEST = "bad_request";
+  private const string UNAUTHENTICATED = "unauthenticated";
+  private const string FORBIDDEN = "forbidden";
+  private const string OPERATING_MODE = "operating_mode";
+  private const string TOKEN_REFUSED = "token_refused";
+  private const string ISSUER_UNAVAILABLE = "issuer_unavailable";
+  private const string REFUSED = "refused";
+  private const string ISSUED = "issued";
+  private const string OK = "ok";
+
   /// <summary>
   /// Maps the token exchange (<c>POST /whizbang/central/token</c>), the public signing keys (<c>GET /whizbang/central/jwks</c>)
   /// and the key operations (<c>POST /whizbang/central/keys/get-or-create</c>, <c>get</c>, <c>describe</c>, <c>destroy</c>
@@ -99,17 +110,17 @@ public static class CentralEndpoints {
     try {
       var (token, refusal) = await server.Tokens.ExchangeAsync(request, http.RequestAborted).ConfigureAwait(false);
       if (token is null) {
-        server.Metrics.Token("refused");
+        server.Metrics.Token(REFUSED);
         CentralLog.TokenRefused(server.Logger, refusal!);
-        await _errorAsync(http, StatusCodes.Status401Unauthorized, "token_refused", refusal!).ConfigureAwait(false);
+        await _errorAsync(http, StatusCodes.Status401Unauthorized, TOKEN_REFUSED, refusal!).ConfigureAwait(false);
         return;
       }
-      server.Metrics.Token("issued");
+      server.Metrics.Token(ISSUED);
       await _writeAsync(http, StatusCodes.Status200OK, token, CentralJsonContext.Default.TokenResponse).ConfigureAwait(false);
     } catch (HttpRequestException ex) {
-      server.Metrics.Token("issuer_unavailable");
+      server.Metrics.Token(ISSUER_UNAVAILABLE);
       CentralLog.IssuerUnavailable(server.Logger, ex);
-      await _errorAsync(http, StatusCodes.Status503ServiceUnavailable, "issuer_unavailable",
+      await _errorAsync(http, StatusCodes.Status503ServiceUnavailable, ISSUER_UNAVAILABLE,
         "The trusted issuer's signing keys could not be fetched.").ConfigureAwait(false);
     }
   }
@@ -182,37 +193,37 @@ public static class CentralEndpoints {
         ? await server.Tokens.ValidateAsync(bearer["Bearer ".Length..].Trim(), http.RequestAborted).ConfigureAwait(false)
         : null;
       if (caller is null) {
-        server.Metrics.Request("anonymous", operation, "unauthenticated");
+        server.Metrics.Request("anonymous", operation, UNAUTHENTICATED);
         http.Response.Headers.WWWAuthenticate = "Bearer";
-        await _errorAsync(http, StatusCodes.Status401Unauthorized, "unauthenticated", "A valid central-service access token is required.").ConfigureAwait(false);
+        await _errorAsync(http, StatusCodes.Status401Unauthorized, UNAUTHENTICATED, "A valid central-service access token is required.").ConfigureAwait(false);
         return;
       }
       if (grants.FirstOrDefault(g => !caller.Holds(g)) is { } missing) {
-        server.Metrics.Request(caller.Service, operation, "forbidden");
+        server.Metrics.Request(caller.Service, operation, FORBIDDEN);
         CentralLog.Forbidden(server.Logger, operation, caller.Service, missing);
-        await _errorAsync(http, StatusCodes.Status403Forbidden, "forbidden", $"{caller.Service} lacks the {missing} grant {operation} needs.").ConfigureAwait(false);
+        await _errorAsync(http, StatusCodes.Status403Forbidden, FORBIDDEN, $"{caller.Service} lacks the {missing} grant {operation} needs.").ConfigureAwait(false);
         return;
       }
       var request = await _readAsync(http, requestInfo).ConfigureAwait(false);
       if (request is null) {
-        server.Metrics.Request(caller.Service, operation, "bad_request");
+        server.Metrics.Request(caller.Service, operation, BAD_REQUEST);
         return;
       }
       // A destroy is a write: it follows the operating mode's rule for writes, as any other mutation does.
       if (writes?.Invoke(request) == true && !server.OperatingState.Can(OperatingCapabilities.COMMANDS_ACCEPT)) {
-        server.Metrics.Request(caller.Service, operation, "operating_mode");
+        server.Metrics.Request(caller.Service, operation, OPERATING_MODE);
         http.Response.Headers[OperatingModeHttpHandler.HEADER] = server.OperatingState.Mode;
-        await _errorAsync(http, StatusCodes.Status503ServiceUnavailable, "operating_mode",
+        await _errorAsync(http, StatusCodes.Status503ServiceUnavailable, OPERATING_MODE,
           $"The central service is in {server.OperatingState.Mode}, which accepts no writes: destroys wait for a mode that does.").ConfigureAwait(false);
         return;
       }
       try {
         var (response, keys) = await handle(server, caller, request, http.RequestAborted).ConfigureAwait(false);
-        server.Metrics.Request(caller.Service, operation, "ok", keys);
+        server.Metrics.Request(caller.Service, operation, OK, keys);
         await _writeAsync(http, StatusCodes.Status200OK, response, responseInfo).ConfigureAwait(false);
       } catch (ArgumentException ex) {
-        server.Metrics.Request(caller.Service, operation, "bad_request");
-        await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+        server.Metrics.Request(caller.Service, operation, BAD_REQUEST);
+        await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, ex.Message).ConfigureAwait(false);
       }
     };
 
@@ -226,7 +237,7 @@ public static class CentralEndpoints {
       await _writeAsync(http, StatusCodes.Status201Created, new EnrollmentResponse(credential.Service, credential.CredentialId, credential.Grants),
         CentralJsonContext.Default.EnrollmentResponse).ConfigureAwait(false);
     } catch (ArgumentException ex) {
-      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+      await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, ex.Message).ConfigureAwait(false);
     }
   }
 
@@ -246,9 +257,9 @@ public static class CentralEndpoints {
       await _server(http).Directory.MapExternalIdentityAsync(request.Issuer, request.Subject, request.Service, http.RequestAborted).ConfigureAwait(false);
       http.Response.StatusCode = StatusCodes.Status204NoContent;
     } catch (ArgumentException ex) {
-      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+      await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, ex.Message).ConfigureAwait(false);
     } catch (InvalidOperationException ex) {
-      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+      await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, ex.Message).ConfigureAwait(false);
     }
   }
 
@@ -256,7 +267,7 @@ public static class CentralEndpoints {
     var issuer = http.Request.Query["issuer"].ToString();
     var subject = http.Request.Query["subject"].ToString();
     if (issuer.Length == 0 || subject.Length == 0) {
-      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", "Name the identity: ?issuer=...&subject=...").ConfigureAwait(false);
+      await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, "Name the identity: ?issuer=...&subject=...").ConfigureAwait(false);
       return;
     }
     http.Response.StatusCode = await _server(http).Directory.UnmapExternalIdentityAsync(issuer, subject, http.RequestAborted).ConfigureAwait(false)
@@ -283,7 +294,7 @@ public static class CentralEndpoints {
     } catch (JsonException) {
       // Answered below, like an empty body.
     }
-    await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", "The body is not this endpoint's JSON request.").ConfigureAwait(false);
+    await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, "The body is not this endpoint's JSON request.").ConfigureAwait(false);
     return null;
   }
 
