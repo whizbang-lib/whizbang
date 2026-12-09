@@ -4003,11 +4003,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>#2964 (migration 1172): read through <c>wh_integrity_history_rewrite_scope</c>, which answers 408's floor and,
+  /// over the same log rows, the rewrites since by type (<see cref="IntegrityHistoryRewrite.Scope"/>).</remarks>
   public Task<IntegrityHistoryRewrite?> GetIntegrityHistoryRewriteAsync(long sinceGeneration, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
       cmd.CommandText =
-        $"SELECT vouched, rewritten_from FROM {BuildSchemaQualifiedName(schema, "wh_integrity_history_rewrite")}(@p_since)";
+        "SELECT vouched, rewritten_from, unscoped_from, rewritten_types, type_floors " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_history_rewrite_scope")}(@p_since)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceGeneration));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -4016,7 +4019,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
         return null;   // the rewrite log does not reach back to the asked generation.
       }
       long? rewrittenFrom = reader.IsDBNull(1) ? null : reader.GetInt64(1);
-      return new IntegrityHistoryRewrite(sinceGeneration, rewrittenFrom);
+      // #2964: the rewrites since by type; no row since names none.
+      string[] types = reader.IsDBNull(3) ? [] : reader.GetFieldValue<string[]>(3);
+      long[] floors = reader.IsDBNull(4) ? [] : reader.GetFieldValue<long[]>(4);
+      return new IntegrityHistoryRewrite(sinceGeneration, rewrittenFrom) {
+        Scope = new IntegrityRewriteScope {
+          UnscopedFrom = reader.IsDBNull(2) ? null : reader.GetInt64(2),
+          Types = [.. types.Zip(floors, (type, floor) => new IntegrityTypeRewrite(type, floor))],
+        },
+      };
     }, cancellationToken);
 
   /// <inheritdoc />
