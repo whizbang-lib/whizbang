@@ -520,7 +520,8 @@ public sealed class OriginPositionStore {
     IReadOnlyList<string>? renderings = null;
     if (catalog is not null) {
       var render = LegacyCompositeChildIds.LegacyTypeNames(catalog);
-      renderings = [.. stored.Select(s => s.Type).Distinct(StringComparer.Ordinal).Select(render).OfType<string>()];
+      // A type stored under more than one name (with and without its version) renders once.
+      renderings = [.. stored.Select(s => s.Type).Distinct(StringComparer.Ordinal).Select(render).OfType<string>().Distinct(StringComparer.Ordinal)];
     }
     List<AskedEventsOfType> asked = [.. stored
       .GroupBy(s => EventTypeMatchingHelper.NormalizeTypeName(s.Type), StringComparer.Ordinal)
