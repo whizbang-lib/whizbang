@@ -35,13 +35,14 @@ public sealed class OperatingModeHttpOptions {
   /// <returns>Whether it is infrastructure.</returns>
   /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
   /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
-  public bool IsInfrastructure(string? clientName) => InfrastructureClients.Contains("\0" + clientName);
+  public bool IsInfrastructure(string? clientName) => InfrastructureClients.Contains(clientName ?? string.Empty);
 }
 
 /// <summary>
 /// Gates every client <c>IHttpClientFactory</c> creates (#2714): a request is sent only when the client's capability
 /// allows it (whizbang.external, unless the client is mapped with
-/// <see cref="OperatingModeHttpClientBuilderExtensions.RequiresCapability"/>). Registered by the operating state, so a new
+/// <see cref="OperatingModeHttpClientBuilderExtensions.RequiresCapability"/>). A client marked as Whizbang's own
+/// infrastructure (<see cref="OperatingModeHttpClientBuilderExtensions.AsWhizbangInfrastructure"/>, #2852) is not gated. Registered by the operating state, so a new
 /// client is gated without anyone remembering to: default-deny, since whizbang.external suppresses in Isolated.
 /// </summary>
 /// <param name="gate">The external-effect gate.</param>
@@ -58,6 +59,9 @@ public sealed class OperatingModeHttpMessageHandlerBuilderFilter(ExternalEffectG
     ArgumentNullException.ThrowIfNull(next);
     return builder => {
       next(builder);
+      if (_options.IsInfrastructure(builder.Name)) {
+        return;
+      }
       // First, so the operating state is decided before any retry or other handler the client adds.
       builder.AdditionalHandlers.Insert(0, new OperatingModeHttpHandler(_gate, _options.CapabilityOf(builder.Name)));
     };
@@ -142,6 +146,9 @@ public static class OperatingModeHttpClientBuilderExtensions {
   /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
   public static IHttpClientBuilder AsWhizbangInfrastructure(this IHttpClientBuilder builder) {
     ArgumentNullException.ThrowIfNull(builder);
+    var name = builder.Name;
+    builder.Services.AddWhizbangOperatingState();
+    builder.Services.Configure<OperatingModeHttpOptions>(options => options.InfrastructureClients.Add(name));
     return builder;
   }
 }
