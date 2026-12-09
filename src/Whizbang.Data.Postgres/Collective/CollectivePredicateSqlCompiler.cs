@@ -62,7 +62,8 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// <c>[Indexed]</c> index is built over, for an equality, a <c>Contains</c>, an ordering and a null test alike, so the
 /// index answers each (#2823): <c>((data -&gt;&gt; 'X')::integer)</c> for an int, <c>::uuid</c> for a Guid,
 /// <c>::boolean</c> for a bool, <c>::bigint</c> for a temporal, and so on; the value binds as the scalar the document
-/// stores. A string, and a type no index is built for, is compared as text.
+/// stores. A string, and a type no index is built for, is compared as text; a <c>char</c> binds as the one-character
+/// string it is stored as, not as the code point C# compares it by (#2954).
 /// </para>
 /// <para>
 /// <strong>Ordering.</strong> A jsonb member is compared as a number, because <c>-&gt;&gt;</c> is text and text orders
@@ -491,7 +492,15 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     // An id binds as its Guid; a Guid compared with an id (which converts to one implicitly) binds as itself.
     { Kind: ColumnKind.StrongId } => value is IWhizbangId id ? id.ToGuid() : value,
     { Kind: ColumnKind.JsonTyped } => _toStoredScalar(value),
+    { MemberType: var member } when (Nullable.GetUnderlyingType(member!) ?? member) == typeof(char) => _toCharText(value),
     _ => _toJsonbText(value),
+  };
+
+  // A char is stored as the one-character string it is (#2954). C# compares two chars as their code points, so a
+  // comparison carries the code point, as whatever integer type the author wrote; Contains carries the chars.
+  private static string? _toCharText(object? value) => value switch {
+    null or char => _toJsonbText(value),
+    _ => ((char)Convert.ToInt32(value, CultureInfo.InvariantCulture)).ToString(),
   };
 
   // The scalar a typed read compares with: a bool and a Guid as themselves, a strong id compared with a Guid member as its
