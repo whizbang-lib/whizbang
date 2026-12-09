@@ -192,6 +192,12 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>#2704: the reason a redelivered event was refused: it alone is over the transport's message size limit.</summary>
   public const string REFUSED_TOO_LARGE = "too_large";
 
+  /// <summary>#2970: an archived event left out because its archive object could not be read (not built yet).</summary>
+  public const string REFUSED_ARCHIVE_UNREADABLE = "archive_unreadable";
+
+  /// <summary>#2970: a redelivery answer stopped at the origin's archive read budget (not built yet).</summary>
+  public const string CAPPED_ARCHIVE_BUDGET = "archive_budget";
+
   /// <summary>
   /// #2704: events an origin left out of a redelivery answer because they cannot be shipped: tagged by reason
   /// (<c>too_large</c>: the event alone serializes over the transport's message size limit and no body offload is

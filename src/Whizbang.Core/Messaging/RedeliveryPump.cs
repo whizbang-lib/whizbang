@@ -72,6 +72,12 @@ public sealed class RedeliveryPumpOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
   public int TransportHeadroomBytes { get; set; } = 16_384;
+
+  /// <summary>#2970: the most archive objects one redelivery answer reads through (not built yet).</summary>
+  public int MaxArchiveObjectsPerAnswer { get; set; }
+
+  /// <summary>#2970: the most stored archive bytes one redelivery answer reads (not built yet).</summary>
+  public long MaxArchiveBytesPerAnswer { get; set; }
 }
 
 /// <summary>
