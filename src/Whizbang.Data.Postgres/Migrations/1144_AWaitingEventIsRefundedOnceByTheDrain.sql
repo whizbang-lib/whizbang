@@ -12,14 +12,16 @@
 --              own: it ran with the latest lease of its streams, which a lease renewed in place (462, no charge) also
 --              carries, so a waiting row could be refunded again for a charge that was never made.
 --
---              * _wh_emit_received_events: 1143's definition copied whole, with the delta: in the drain's pass (streams
---                named) a row is refunded only as it goes into the waiting state, and every waiting row of the streams
---                held under a live lease is re-marked (its wait reason kept current) with its attempts left as they are.
---                The claim's pass is unchanged. The waiting state, failure_reason IN (30, 32) with chain_emitted_at
---                NULL, is the marker a claim reads so it never charges a waiting row: written by this same statement,
---                cleared by the stamp when the row is stored.
+--              * _wh_emit_received_events: 1143's definition copied whole, with the delta: in either pass a row is
+--                refunded only as it goes into the waiting state, since a claim does not charge a row already waiting
+--                (1121's no-charge rule); in the drain's pass (streams named) every waiting row of the streams held
+--                under a live lease is re-marked (its wait reason kept current) with its attempts left as they are.
+--                The waiting state, failure_reason IN (30, 32) with chain_emitted_at NULL, is the marker a claim reads
+--                so it never charges a waiting row: written by this same statement, cleared by the stamp when the row
+--                is stored.
 --
---              Rolling deploy: one definition for every caller; the claim's pass behaves as before.
+--              Rolling deploy: one definition for every caller, and the claim's no-charge rule is SQL in the same
+--              database, so the charge and the refund never disagree across versions.
 --
 --              Cost: none added; the same statement, on the same rows.
 --
@@ -767,13 +769,11 @@ BEGIN
   -- nothing else a row recorded: that failure is the better diagnostic. Once a row shows it waits, the claim's
   -- lapsed-lease branch (guarded on error IS NULL) leaves it as it is. The stamps above clear the state when the row is
   -- stored. The same statement as the refund, on the same rows: no extra read.
-  -- 1144 (#2958): the drain's pass (p_stream_ids named) gives back only the charge of a row going into the held-back
-  -- state; a row already waiting (30 or 32) was refunded when it went in, and a claim does not charge it again, so a
-  -- second refund would undercount attempts that really ran. The claim's own pass keeps its rule: the rows its lease
-  -- names.
+  -- 1144 (#2958): either pass (the claim's or the drain's) gives back only the charge of a row going into the held-back
+  -- state; a row already waiting (30 or 32) was refunded when it went in, and no claim charges it again (1121's
+  -- no-charge rule for a re-acquired held-back row), so a second refund would undercount attempts that really ran.
   SET attempts = CASE
-        WHEN p_stream_ids IS NOT NULL
-             AND ist.failure_reason IN (c_reason_awaiting_stream_head, c_reason_awaiting_predecessor)
+        WHEN ist.failure_reason IN (c_reason_awaiting_stream_head, c_reason_awaiting_predecessor)
         THEN ist.attempts
         ELSE GREATEST(ist.attempts - 1, 0)
       END,
@@ -1091,4 +1091,4 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._wh_emit_received_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, UUID[]) IS
   'Copies the received events an instance holds into the event store in receive order and queues their perspective '
   'work (the store pass); 1142 (#2958): only the named streams when given. 1143 (#2958): each work row records the '
-  'owner of its partition as its intake owner in map mode. 1144 (#2958): the drain''s pass refunds a held-back row only as it goes into the waiting state (30 or 32), never again.';
+  'owner of its partition as its intake owner in map mode. 1144 (#2958): either pass refunds a held-back row only as it goes into the waiting state (30 or 32), never again.';
