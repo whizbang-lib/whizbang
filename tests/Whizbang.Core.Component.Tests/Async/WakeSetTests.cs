@@ -375,6 +375,54 @@ public class WakeSetTests {
     await Assert.That(wake.IsStopped).IsTrue();
   }
 
+  /// <summary>
+  /// A stop that lands while a pass arms its sources cancels the waits armed after it, and a canceled wait is complete:
+  /// the pass is a stop, never a wake by a source the stop itself completed (#2975). Here the channel's wait raises the
+  /// stop as it is made, so the signal's wait, armed next, is made on a canceled token.
+  /// </summary>
+  [Test]
+  public async Task AStopThatLandsWhileThePassArmsItsSources_IsAStop_NotAWakeByAWaitItCanceledAsync() {
+    using var stopping = new CancellationTokenSource();
+    var reader = new CountingChannelReader<int>(Channel.CreateUnbounded<int>().Reader, _ => stopping.Cancel());
+    var signal = new WakeSignal();
+    using var set = new WakeSet(new FakeTimeProvider(), stopping.Token);
+    set.Add(reader);
+    var signalSource = set.Add(signal);
+
+    var wake = await set.WaitAsync(_poll);
+
+    await Assert.That(reader.WaitCalls).IsEqualTo(1).Because("the stop landed after the pass checked for one");
+    await Assert.That(wake.IsStopped).IsTrue()
+      .Because("a loop woken by a wait its own stop canceled would run one more pass on a canceled token");
+    await Assert.That(wake.Woke(signalSource)).IsFalse();
+  }
+
+  /// <summary>
+  /// A timer that fires once the stop is requested, before the set has heard it, ends the parked pass as a stop, not a
+  /// timeout (#2975): a timeout would have the loop run one more pass after its stop.
+  /// </summary>
+  [Test]
+  public async Task ATimerThatFiresOnceTheStopIsRequested_EndsThePassAsAStop_NotATimeoutAsync() {
+    var clock = new ManualClock();
+    using var stopping = new CancellationTokenSource();
+    using var set = new WakeSet(clock, stopping.Token);
+    set.Add(Channel.CreateUnbounded<int>().Reader);
+    var waiting = set.WaitAsync(_poll);
+    var parkedAtFire = false;
+    // Registered after the set's own, so it runs first: the stop is requested and the set has not yet heard it.
+    await using var fireOnStop = set.Token.Register(() => {
+      parkedAtFire = !waiting.IsCompleted;
+      clock.Timer!.Fire();
+    });
+
+    await stopping.CancelAsync();
+    var wake = await waiting;
+
+    await Assert.That(parkedAtFire).IsTrue().Because("the timer fired before the set heard the stop");
+    await Assert.That(wake.IsStopped).IsTrue();
+    await Assert.That(wake.IsTimeout).IsFalse();
+  }
+
   // ============== The timer ==============
 
   [Test]
