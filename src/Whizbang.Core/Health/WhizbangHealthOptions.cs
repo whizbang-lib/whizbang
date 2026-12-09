@@ -38,6 +38,9 @@ public sealed class WhizbangHealthOptions {
   /// </remarks>
   public TimeSpan SourceTimeout { get; set; } = TimeSpan.FromSeconds(2);
 
+  /// <summary>Not yet implemented (#2960).</summary>
+  public TimeSpan FaultAfter { get; set; }
+
   /// <summary>
   /// Per-component policy overrides keyed by <see cref="IWhizbangHealthSource.Component"/> — e.g. keep
   /// <c>"offload"</c> Strict while everything else is Lenient.

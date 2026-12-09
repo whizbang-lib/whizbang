@@ -43,7 +43,10 @@ public enum ComponentState {
 /// human-readable detail (e.g. "migrating: step 7/12, 420k/1.35M rows").
 /// </summary>
 /// <docs>resilience/managed-resource-health</docs>
-public readonly record struct ComponentHealth(ComponentState State, string? Detail = null);
+public readonly record struct ComponentHealth(ComponentState State, string? Detail = null) {
+  /// <summary>Not yet implemented (#2960).</summary>
+  public bool IsObservation { get; init; }
+}
 
 /// <summary>
 /// Which Kubernetes-style probe a health evaluation is answering. The mapping from

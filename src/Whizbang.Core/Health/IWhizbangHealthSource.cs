@@ -24,4 +24,7 @@ public interface IWhizbangHealthSource {
 
   /// <summary>Reports this resource's current state. Must not throw for an intentional state.</summary>
   ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken);
+
+  /// <summary>Not yet implemented (#2960).</summary>
+  ComponentState WorstState => ComponentState.Faulted;
 }
