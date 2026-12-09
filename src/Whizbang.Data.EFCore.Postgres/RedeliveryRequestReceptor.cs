@@ -375,7 +375,7 @@ public sealed partial class RedeliveryRequestReceptor(
     while (i < ordered.Count) {
       var key = ordered[i].ObjectKey;
       var end = i + 1;
-      while (key is not null && end < ordered.Count && ordered[end].ObjectKey == key) {
+      while (key is not null && end < ordered.Count && Nullable.Equals(ordered[end].ObjectKey, key)) {
         end++;
       }
       if (page.Count > 0 && page.Count + (end - i) > pageSize) {

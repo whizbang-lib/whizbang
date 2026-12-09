@@ -166,6 +166,20 @@ public class RedeliveryArchiveReadThroughTests {
   }
 
   [Test]
+  public async Task Ordinary_ArchivedPositionsPastTheBound_OnAHostWithoutMetrics_StillStopTheAnswerAsync() {
+    var archive = new FakeArchive();
+    var e1 = archive.Hold(_s1, version: 1, seq: 1, firstVersion: 1);
+    _ = archive.Hold(_s2, version: 1, seq: 2, firstVersion: 1);
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator(), serializer, archive, new RedeliveryPumpOptions { MaxEventsPerRequest = 1 });
+
+    await _receptor(sp).HandleAsync(_request(types: [TYPE]));
+
+    await Assert.That(serializer.Composites.SelectMany(c => c.InnerEventIds)).IsEquivalentTo([e1]);
+    await Assert.That(serializer.Composites.Single().AnsweredPartialStreamIds).IsEquivalentTo([_s1]);
+  }
+
+  [Test]
   public async Task Ordinary_ANamedStreamWhoseArchiveAwaitsItsPositions_IsCarriedOnlyInPartAsync() {
     var archive = new FakeArchive();
     var held = archive.Hold(_s1, version: 1, seq: 1, firstVersion: 1);
