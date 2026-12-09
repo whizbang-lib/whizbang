@@ -86,12 +86,30 @@ public sealed record CentralDestroyRecord(
 internal static class CentralEnrollmentRules {
   /// <summary>The public key as SubjectPublicKeyInfo DER, refusing anything but an ECDSA P-256 public key.</summary>
   internal static byte[] PublicKey(string publicKeyPem) {
-    throw new NotImplementedException();
+    ArgumentException.ThrowIfNullOrWhiteSpace(publicKeyPem);
+    if (!PemEncoding.TryFind(publicKeyPem, out var pem) || publicKeyPem.AsSpan()[pem.Label] is not "PUBLIC KEY") {
+      throw new ArgumentException(
+        "The credential's public key must be a PEM \"PUBLIC KEY\". Only the public half is enrolled: the private key never leaves the service.",
+        nameof(publicKeyPem));
+    }
+    using var key = ECDsa.Create();
+    try {
+      key.ImportFromPem(publicKeyPem);
+    } catch (ArgumentException ex) {
+      throw new ArgumentException($"The credential's public key is not a PEM ECDSA key: {ex.Message}", nameof(publicKeyPem), ex);
+    } catch (CryptographicException ex) {
+      throw new ArgumentException($"The credential's public key is not a PEM ECDSA key: {ex.Message}", nameof(publicKeyPem), ex);
+    }
+    if (key.KeySize != 256) {
+      throw new ArgumentException($"The credential's key is {key.KeySize} bits; the central service accepts ECDSA P-256 keys.", nameof(publicKeyPem));
+    }
+    return key.ExportSubjectPublicKeyInfo();
   }
 
   /// <summary>The service name, refusing an empty one.</summary>
   internal static string Service(string service) {
-    throw new NotImplementedException();
+    ArgumentException.ThrowIfNullOrWhiteSpace(service);
+    return service.Trim();
   }
 
   /// <summary>The grants a new service takes.</summary>

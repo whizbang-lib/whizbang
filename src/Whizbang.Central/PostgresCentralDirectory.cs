@@ -32,67 +32,233 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   }
 
   public async ValueTask EnsureReadyAsync(CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    if (_ready) {
+      return;
+    }
+    await _readyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      if (_ready) {
+        return;
+      }
+      await _keys.EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+      await using var command = _dataSource.CreateCommand($"""
+        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_services (
+          service TEXT PRIMARY KEY,
+          grants TEXT[] NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_credentials (
+          credential_id UUID PRIMARY KEY,
+          service TEXT NOT NULL REFERENCES {_schema}.wh_central_services (service),
+          public_key BYTEA NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          revoked_at TIMESTAMPTZ NULL);
+        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_external_identities (
+          issuer TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          service TEXT NOT NULL REFERENCES {_schema}.wh_central_services (service),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (issuer, subject));
+        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_signing_keys (
+          key_id TEXT PRIMARY KEY,
+          wrapped_private_key BYTEA NOT NULL,
+          kek_id TEXT NOT NULL,
+          public_key BYTEA NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL);
+        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_assertions (
+          assertion_id TEXT PRIMARY KEY,
+          expires_at TIMESTAMPTZ NOT NULL);
+        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_destroy_audit (
+          id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+          caller TEXT NOT NULL,
+          identity TEXT NOT NULL,
+          selector JSONB NOT NULL,
+          requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          removed JSONB NULL,
+          completed_at TIMESTAMPTZ NULL);
+        """);
+      await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      _ready = true;
+    } finally {
+      _readyGate.Release();
+    }
   }
 
   public async ValueTask<CentralCredential> EnrollAsync(string service, string publicKeyPem, IReadOnlyCollection<string>? grants = null,
       CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    var name = CentralEnrollmentRules.Service(service);
+    var publicKey = CentralEnrollmentRules.PublicKey(publicKeyPem);
+    var asked = CentralEnrollmentRules.Grants(grants);
+    var credentialId = (Guid)TrackedGuid.New();
+    await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    await using var batch = _dataSource.CreateBatch();
+    batch.BatchCommands.Add(_command($"""
+      INSERT INTO {_schema}.wh_central_services (service, grants) VALUES ($1, $2)
+      ON CONFLICT (service) DO UPDATE SET grants = CASE WHEN $3 THEN EXCLUDED.grants ELSE {_schema}.wh_central_services.grants END
+      RETURNING grants
+      """, name, asked.ToArray(), grants is not null));
+    batch.BatchCommands.Add(_command(
+      $"INSERT INTO {_schema}.wh_central_credentials (credential_id, service, public_key) VALUES ($1, $2, $3)",
+      credentialId, name, publicKey));
+    string[] stored;
+    await using (var reader = await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+      await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      stored = reader.GetFieldValue<string[]>(0);
+    }
+    return new CentralCredential(name, credentialId, stored);
   }
 
   public async ValueTask<bool> RevokeAsync(Guid credentialId, CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateCommand(
+      $"UPDATE {_schema}.wh_central_credentials SET revoked_at = now() WHERE credential_id = $1 AND revoked_at IS NULL");
+    command.Parameters.Add(new NpgsqlParameter { Value = credentialId });
+    return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
   }
 
   public async ValueTask MapExternalIdentityAsync(string issuer, string subject, string service, CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+    ArgumentException.ThrowIfNullOrWhiteSpace(subject);
+    var name = CentralEnrollmentRules.Service(service);
+    await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateCommand($"""
+      INSERT INTO {_schema}.wh_central_external_identities (issuer, subject, service)
+      SELECT $1, $2, service FROM {_schema}.wh_central_services WHERE service = $3
+      ON CONFLICT (issuer, subject) DO UPDATE SET service = EXCLUDED.service
+      """);
+    _add(command, issuer, subject, name);
+    if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0) {
+      throw new InvalidOperationException(
+        $"'{name}' is not an enrolled service: enroll it (whizbang central enroll) before mapping an external identity to it.");
+    }
   }
 
   public async ValueTask<bool> UnmapExternalIdentityAsync(string issuer, string subject, CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateCommand(
+      $"DELETE FROM {_schema}.wh_central_external_identities WHERE issuer = $1 AND subject = $2");
+    _add(command, issuer, subject);
+    return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
   }
 
   public async ValueTask<IReadOnlyList<CentralDestroyRecord>> ReadDestroyAuditAsync(int limit = 100, CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateCommand($"""
+      SELECT id, caller, identity, selector::text, requested_at, removed::text, completed_at
+      FROM {_schema}.wh_central_destroy_audit ORDER BY id DESC LIMIT $1
+      """);
+    command.Parameters.Add(new NpgsqlParameter { Value = limit });
+    List<CentralDestroyRecord> records = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      IReadOnlyList<SubjectKeyRef>? removed = reader.IsDBNull(5)
+        ? null
+        : [.. JsonSerializer.Deserialize(reader.GetString(5), CentralJsonContext.Default.RefsResponse)!.Refs.Select(static r => r.ToRef())];
+      records.Add(new CentralDestroyRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+        reader.GetFieldValue<DateTimeOffset>(4), removed, reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6)));
+    }
+    return records;
   }
 
   public async ValueTask<CredentialRecord?> FindCredentialAsync(Guid credentialId, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await using var command = _dataSource.CreateCommand($"""
+      SELECT c.service, s.grants, c.public_key, c.revoked_at IS NOT NULL
+      FROM {_schema}.wh_central_credentials c JOIN {_schema}.wh_central_services s ON s.service = c.service
+      WHERE c.credential_id = $1
+      """);
+    command.Parameters.Add(new NpgsqlParameter { Value = credentialId });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+      ? new CredentialRecord(credentialId, reader.GetString(0), reader.GetFieldValue<string[]>(1), (byte[])reader[2], reader.GetBoolean(3))
+      : null;
   }
 
   public async ValueTask<ServiceRecord?> FindExternalIdentityAsync(string issuer, string subject, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await using var command = _dataSource.CreateCommand($"""
+      SELECT s.service, s.grants
+      FROM {_schema}.wh_central_external_identities e JOIN {_schema}.wh_central_services s ON s.service = e.service
+      WHERE e.issuer = $1 AND e.subject = $2
+      """);
+    _add(command, issuer, subject);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+      ? new ServiceRecord(reader.GetString(0), reader.GetFieldValue<string[]>(1))
+      : null;
   }
 
   public async ValueTask<bool> RecordAssertionAsync(string assertionId, DateTimeOffset expiresAt, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    // Expired ids go as new ones arrive: an expired assertion is refused for its expiry, so its id need not be kept.
+    await using var batch = _dataSource.CreateBatch();
+    batch.BatchCommands.Add(_command($"DELETE FROM {_schema}.wh_central_assertions WHERE expires_at < now() - interval '1 hour'"));
+    batch.BatchCommands.Add(_command(
+      $"INSERT INTO {_schema}.wh_central_assertions (assertion_id, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      assertionId, expiresAt));
+    await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    return batch.BatchCommands[1].RecordsAffected == 1;
   }
 
   public async ValueTask<IReadOnlyList<SigningKeyRecord>> SigningKeysAsync(DateTimeOffset since, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await using var command = _dataSource.CreateCommand($"""
+      SELECT key_id, wrapped_private_key, kek_id, public_key, created_at
+      FROM {_schema}.wh_central_signing_keys WHERE created_at > $1 ORDER BY created_at DESC, key_id
+      """);
+    command.Parameters.Add(new NpgsqlParameter { Value = since });
+    List<SigningKeyRecord> keys = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      keys.Add(new SigningKeyRecord(reader.GetString(0), (byte[])reader[1], reader.GetString(2), (byte[])reader[3],
+        reader.GetFieldValue<DateTimeOffset>(4)));
+    }
+    return keys;
   }
 
   public async ValueTask AddSigningKeyIfDueAsync(SigningKeyRecord key, DateTimeOffset dueBefore, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await using var command = _dataSource.CreateCommand($"""
+      INSERT INTO {_schema}.wh_central_signing_keys (key_id, wrapped_private_key, kek_id, public_key, created_at)
+      SELECT $1, $2, $3, $4, $5
+      WHERE NOT EXISTS (SELECT 1 FROM {_schema}.wh_central_signing_keys WHERE created_at > $6)
+      """);
+    _add(command, key.KeyId, key.WrappedPrivateKey, key.KekId, key.PublicKey, key.CreatedAt, dueBefore);
+    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   public async ValueTask<long> BeginDestroyAsync(CentralCaller caller, SubjectKeySelector selector, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await using var command = _dataSource.CreateCommand(
+      $"INSERT INTO {_schema}.wh_central_destroy_audit (caller, identity, selector) VALUES ($1, $2, $3) RETURNING id");
+    _add(command, caller.Service, caller.Identity);
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Jsonb,
+      Value = JsonSerializer.Serialize(SelectorWire.From(selector), CentralJsonContext.Default.SelectorWire),
+    });
+    return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   public async ValueTask CompleteDestroyAsync(long id, IReadOnlyList<SubjectKeyRef> removed, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await using var command = _dataSource.CreateCommand(
+      $"UPDATE {_schema}.wh_central_destroy_audit SET removed = $2, completed_at = now() WHERE id = $1");
+    command.Parameters.Add(new NpgsqlParameter { Value = id });
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Jsonb,
+      Value = JsonSerializer.Serialize(new RefsResponse([.. removed.Select(KeyRefWire.From)]), CentralJsonContext.Default.RefsResponse),
+    });
+    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   public async ValueTask DisposeAsync() {
-    throw new NotImplementedException();
+    _readyGate.Dispose();
+    await _dataSource.DisposeAsync().ConfigureAwait(false);
   }
 
   private static NpgsqlBatchCommand _command(string sql, params object[] values) {
-    throw new NotImplementedException();
+    var command = new NpgsqlBatchCommand(sql);
+    foreach (var value in values) {
+      command.Parameters.Add(new NpgsqlParameter { Value = value });
+    }
+    return command;
   }
 
   private static void _add(NpgsqlCommand command, params object[] values) {
-    throw new NotImplementedException();
+    foreach (var value in values) {
+      command.Parameters.Add(new NpgsqlParameter { Value = value });
+    }
   }
 }

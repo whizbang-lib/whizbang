@@ -29,7 +29,10 @@ internal sealed class CentralMetrics {
   }
 
   internal void Request(string caller, string operation, string outcome, int keys = 0) {
-    throw new NotImplementedException();
+    _requests?.Add(1, new("caller", caller), new("operation", operation), new("outcome", outcome));
+    if (keys > 0) {
+      _keys?.Add(keys, new("caller", caller), new("operation", operation));
+    }
   }
 
   internal void Token(string outcome) => _tokens?.Add(1, new KeyValuePair<string, object?>("outcome", outcome));

@@ -40,7 +40,24 @@ public static class CentralEndpoints {
   /// <returns>The routes' group, for conventions such as rate limiting.</returns>
   /// <exception cref="InvalidOperationException">The central service is not registered (<c>AddWhizbangCentral</c>).</exception>
   public static RouteGroupBuilder MapWhizbangCentral(this IEndpointRouteBuilder endpoints) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(endpoints);
+    _ = endpoints.ServiceProvider.GetService<CentralServer>()
+      ?? throw new InvalidOperationException("MapWhizbangCentral needs the central service: call AddWhizbangCentral() first.");
+    endpoints.ServiceProvider.GetService<WhizbangAvailabilityExemptions>()?.Add(CentralRoutes.ROOT);
+    var group = endpoints.MapGroup(string.Empty);
+    group.MapPost(CentralRoutes.TOKEN, _tokenAsync);
+    group.MapGet(CentralRoutes.JWKS, _jwksAsync);
+    group.MapPost(CentralRoutes.GET_OR_CREATE, _keys(OPERATION_GET_OR_CREATE, [CentralGrants.KEYS_READ, CentralGrants.KEYS_CREATE],
+      CentralJsonContext.Default.KeyRefsRequest, CentralJsonContext.Default.KeysResponse, _getOrCreateAsync));
+    group.MapPost(CentralRoutes.GET, _keys(OPERATION_GET, [CentralGrants.KEYS_READ],
+      CentralJsonContext.Default.GetRequest, CentralJsonContext.Default.KeysResponse, _getAsync));
+    group.MapPost(CentralRoutes.DESCRIBE, _keys(OPERATION_DESCRIBE, [CentralGrants.KEYS_DESCRIBE],
+      CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.RefsResponse, _describeAsync));
+    group.MapPost(CentralRoutes.DESTROY, _keys(OPERATION_DESTROY, [CentralGrants.KEYS_DESTROY],
+      CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.RefsResponse, _destroyAsync, static r => !r.DryRun));
+    group.MapPost(CentralRoutes.INDEX_KEYS, _keys(OPERATION_INDEX_KEYS, [CentralGrants.KEYS_READ],
+      CentralJsonContext.Default.IndexKeysRequest, CentralJsonContext.Default.IndexKeysResponse, _indexKeysAsync));
+    return group;
   }
 
   /// <summary>
@@ -56,39 +73,97 @@ public static class CentralEndpoints {
   /// <returns>The routes' group, for authorization.</returns>
   /// <exception cref="InvalidOperationException">The central service is not registered (<c>AddWhizbangCentral</c>).</exception>
   public static RouteGroupBuilder MapWhizbangCentralEnrollment(this IEndpointRouteBuilder endpoints, string pattern = CentralRoutes.ENROLLMENT) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(endpoints);
+    ArgumentException.ThrowIfNullOrEmpty(pattern);
+    _ = endpoints.ServiceProvider.GetService<CentralServer>()
+      ?? throw new InvalidOperationException("MapWhizbangCentralEnrollment needs the central service: call AddWhizbangCentral() first.");
+    endpoints.ServiceProvider.GetService<WhizbangAvailabilityExemptions>()?.Add(pattern);
+    var group = endpoints.MapGroup(pattern);
+    group.MapPost(string.Empty, _enrollAsync);
+#pragma warning disable ASP0018 // The RequestDelegate reads it from RouteValues: no parameter binding, so nothing needs runtime code generation (AOT).
+    group.MapDelete("/credentials/{credentialId:guid}", _revokeAsync);
+#pragma warning restore ASP0018
+    group.MapPost("/external-identities", _mapIdentityAsync);
+    group.MapDelete("/external-identities", _unmapIdentityAsync);
+    group.MapGet("/destroys", _destroysAsync);
+    return group;
   }
 
   private static async Task _tokenAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var server = _server(http);
+    await server.Directory.EnsureReadyAsync(http.RequestAborted).ConfigureAwait(false);
+    var request = await _readAsync(http, CentralJsonContext.Default.TokenRequest).ConfigureAwait(false);
+    if (request is null) {
+      return;
+    }
+    try {
+      var (token, refusal) = await server.Tokens.ExchangeAsync(request, http.RequestAborted).ConfigureAwait(false);
+      if (token is null) {
+        server.Metrics.Token("refused");
+        CentralLog.TokenRefused(server.Logger, refusal!);
+        await _errorAsync(http, StatusCodes.Status401Unauthorized, "token_refused", refusal!).ConfigureAwait(false);
+        return;
+      }
+      server.Metrics.Token("issued");
+      await _writeAsync(http, StatusCodes.Status200OK, token, CentralJsonContext.Default.TokenResponse).ConfigureAwait(false);
+    } catch (HttpRequestException ex) {
+      server.Metrics.Token("issuer_unavailable");
+      CentralLog.IssuerUnavailable(server.Logger, ex);
+      await _errorAsync(http, StatusCodes.Status503ServiceUnavailable, "issuer_unavailable",
+        "The trusted issuer's signing keys could not be fetched.").ConfigureAwait(false);
+    }
   }
 
   private static async Task _jwksAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var server = _server(http);
+    await server.Directory.EnsureReadyAsync(http.RequestAborted).ConfigureAwait(false);
+    var keys = await server.SigningKeys.PublishedAsync(http.RequestAborted).ConfigureAwait(false);
+    await _writeAsync(http, StatusCodes.Status200OK, keys, CentralJsonContext.Default.JwksResponse).ConfigureAwait(false);
   }
 
   private static async ValueTask<(KeysResponse, int)> _getOrCreateAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var keys = await server.Store.GetOrCreateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    return (_keysResponse(keys), keys.Count);
   }
 
   private static async ValueTask<(KeysResponse, int)> _getAsync(CentralServer server, CentralCaller caller, GetRequest request, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    IReadOnlyDictionary<SubjectKeyRef, SubjectKey> keys = request switch {
+      { Refs: { } refs, Selector: null } => await server.Store.GetManyAsync([.. refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false),
+      { Refs: null, Selector: { } selector } => await server.Store.GetManyAsync(_closed(selector), cancellationToken).ConfigureAwait(false),
+      _ => throw new ArgumentException("A get names either refs or a selector."),
+    };
+    return (_keysResponse(keys), keys.Count);
   }
 
   private static async ValueTask<(RefsResponse, int)> _describeAsync(CentralServer server, CentralCaller caller, SelectorRequest request, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var refs = await server.Store.DescribeAsync(request.Selector.ToSelector(), cancellationToken).ConfigureAwait(false);
+    return (new RefsResponse([.. refs.Select(KeyRefWire.From)]), refs.Count);
   }
 
   private static async ValueTask<(RefsResponse, int)> _destroyAsync(CentralServer server, CentralCaller caller, SelectorRequest request, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var selector = _closed(request.Selector);
+    if (request.DryRun) {
+      var preview = await server.Store.DestroyManyAsync(selector, dryRun: true, cancellationToken).ConfigureAwait(false);
+      return (new RefsResponse([.. preview.Select(KeyRefWire.From)]), 0);
+    }
+    var audit = await server.Directory.BeginDestroyAsync(caller, selector, cancellationToken).ConfigureAwait(false);
+    var removed = await server.Store.DestroyManyAsync(selector, dryRun: false, cancellationToken).ConfigureAwait(false);
+    await server.Directory.CompleteDestroyAsync(audit, removed, cancellationToken).ConfigureAwait(false);
+    CentralLog.Destroyed(server.Logger, removed.Count, caller.Service, caller.Identity, audit);
+    return (new RefsResponse([.. removed.Select(KeyRefWire.From)]), removed.Count);
   }
 
   private static async ValueTask<(IndexKeysResponse, int)> _indexKeysAsync(CentralServer server, CentralCaller caller, IndexKeysRequest request, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var keys = await server.Store.GetOrCreateIndexKeysAsync(
+      [.. request.Slices.Select(static s => new ProtectedIndexSlice(s.Class, s.Purpose))], cancellationToken).ConfigureAwait(false);
+    return (new IndexKeysResponse([.. keys.Select(static k =>
+      new IndexKeyWire(new IndexSliceWire(k.Key.DataClass, k.Key.Purpose), k.Value.DekId, k.Value.Version, k.Value.Material.ToArray()))]), keys.Count);
   }
 
   private static SubjectKeySelector _closed(SelectorWire wire) {
-    throw new NotImplementedException();
+    var selector = wire.ToSelector();
+    selector.ThrowIfOpen();
+    return selector;
   }
 
   private static KeysResponse _keysResponse(IReadOnlyDictionary<SubjectKeyRef, SubjectKey> keys) =>
@@ -142,23 +217,57 @@ public static class CentralEndpoints {
     };
 
   private static async Task _enrollAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var request = await _readAsync(http, CentralJsonContext.Default.EnrollmentRequest).ConfigureAwait(false);
+    if (request is null) {
+      return;
+    }
+    try {
+      var credential = await _server(http).Directory.EnrollAsync(request.Service, request.PublicKey, request.Grants, http.RequestAborted).ConfigureAwait(false);
+      await _writeAsync(http, StatusCodes.Status201Created, new EnrollmentResponse(credential.Service, credential.CredentialId, credential.Grants),
+        CentralJsonContext.Default.EnrollmentResponse).ConfigureAwait(false);
+    } catch (ArgumentException ex) {
+      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+    }
   }
 
   private static async Task _revokeAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var credentialId = Guid.Parse((string)http.Request.RouteValues["credentialId"]!, System.Globalization.CultureInfo.InvariantCulture);
+    http.Response.StatusCode = await _server(http).Directory.RevokeAsync(credentialId, http.RequestAborted).ConfigureAwait(false)
+      ? StatusCodes.Status204NoContent
+      : StatusCodes.Status404NotFound;
   }
 
   private static async Task _mapIdentityAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var request = await _readAsync(http, CentralJsonContext.Default.ExternalIdentityRequest).ConfigureAwait(false);
+    if (request is null) {
+      return;
+    }
+    try {
+      await _server(http).Directory.MapExternalIdentityAsync(request.Issuer, request.Subject, request.Service, http.RequestAborted).ConfigureAwait(false);
+      http.Response.StatusCode = StatusCodes.Status204NoContent;
+    } catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) {
+      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+    }
   }
 
   private static async Task _unmapIdentityAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var issuer = http.Request.Query["issuer"].ToString();
+    var subject = http.Request.Query["subject"].ToString();
+    if (issuer.Length == 0 || subject.Length == 0) {
+      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", "Name the identity: ?issuer=...&subject=...").ConfigureAwait(false);
+      return;
+    }
+    http.Response.StatusCode = await _server(http).Directory.UnmapExternalIdentityAsync(issuer, subject, http.RequestAborted).ConfigureAwait(false)
+      ? StatusCodes.Status204NoContent
+      : StatusCodes.Status404NotFound;
   }
 
   private static async Task _destroysAsync(HttpContext http) {
-    throw new NotImplementedException();
+    var limit = int.TryParse(http.Request.Query["limit"], System.Globalization.CultureInfo.InvariantCulture, out var asked) && asked > 0 ? asked : 100;
+    var records = await _server(http).Directory.ReadDestroyAuditAsync(limit, http.RequestAborted).ConfigureAwait(false);
+    await _writeAsync(http, StatusCodes.Status200OK, [.. records.Select(static r => new DestroyRecordWire(r.Id, r.Caller, r.Identity,
+      JsonElement.Parse(r.Selector), r.RequestedAt, r.Removed?.Select(KeyRefWire.From).ToList(), r.CompletedAt))],
+      CentralServerJsonContext.Default.ListDestroyRecordWire).ConfigureAwait(false);
   }
 
   private static CentralServer _server(HttpContext http) => http.RequestServices.GetRequiredService<CentralServer>();
@@ -177,7 +286,9 @@ public static class CentralEndpoints {
   }
 
   private static async Task _writeAsync<T>(HttpContext http, int status, T value, JsonTypeInfo<T> info) {
-    throw new NotImplementedException();
+    http.Response.StatusCode = status;
+    http.Response.ContentType = "application/json";
+    await JsonSerializer.SerializeAsync(http.Response.Body, value, info, http.RequestAborted).ConfigureAwait(false);
   }
 
   private static Task _errorAsync(HttpContext http, int status, string error, string message) =>

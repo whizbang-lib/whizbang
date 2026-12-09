@@ -45,7 +45,24 @@ public sealed class WhizbangCentralOptions {
   /// <param name="configuration">The configuration, or <see langword="null"/>.</param>
   /// <returns>The options.</returns>
   internal static WhizbangCentralOptions Read(IConfiguration? configuration) {
-    throw new NotImplementedException();
+    var options = new WhizbangCentralOptions();
+    if (configuration?.GetSection(SECTION) is not { } section) {
+      return options;
+    }
+    options.Issuer = section["Issuer"] ?? options.Issuer;
+    options.AccessTokenLifetime = _time(section["AccessTokenLifetime"]) ?? options.AccessTokenLifetime;
+    options.SigningKeyRotation = _time(section["SigningKeyRotation"]) ?? options.SigningKeyRotation;
+    options.ClockSkew = _time(section["ClockSkew"]) ?? options.ClockSkew;
+    foreach (var issuer in section.GetSection("TrustedIssuers").GetChildren()) {
+      options.TrustedIssuers.Add(new CentralTrustedIssuer {
+        Issuer = issuer["Issuer"] ?? string.Empty,
+        Audience = issuer["Audience"] ?? string.Empty,
+        JwksUri = issuer["JwksUri"] is { Length: > 0 } uri ? new Uri(uri, UriKind.Absolute) : null,
+        Jwks = issuer["Jwks"],
+        SubjectClaim = issuer["SubjectClaim"] ?? CentralTrustedIssuer.DEFAULT_SUBJECT_CLAIM,
+      });
+    }
+    return options;
   }
 
   private static TimeSpan? _time(string? value) =>

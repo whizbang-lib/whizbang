@@ -26,12 +26,31 @@ internal sealed class CentralTrustedIssuers(WhizbangCentralOptions options, IHtt
 
   /// <summary>The issuer's key <paramref name="keyId"/>, or <see langword="null"/> when it publishes none by that id.</summary>
   internal async ValueTask<JwkWire?> FindKeyAsync(CentralTrustedIssuer issuer, string keyId, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      var now = timeProvider.GetUtcNow();
+      if (!_keys.TryGetValue(issuer.Issuer, out var known)
+          || (known.Keys.All(k => k.Kid != keyId) && now - known.FetchedAt >= _refetchAfter)) {
+        known = (await _fetchAsync(issuer, cancellationToken).ConfigureAwait(false), now);
+        _keys[issuer.Issuer] = known;
+      }
+      return known.Keys.FirstOrDefault(k => k.Kid == keyId);
+    } finally {
+      _gate.Release();
+    }
   }
 
   public void Dispose() => _gate.Dispose();
 
   private async ValueTask<IReadOnlyList<JwkWire>> _fetchAsync(CentralTrustedIssuer issuer, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    if (!string.IsNullOrWhiteSpace(issuer.Jwks)) {
+      return JsonSerializer.Deserialize(issuer.Jwks, CentralJsonContext.Default.JwksResponse)?.Keys ?? [];
+    }
+    if (issuer.JwksUri is null) {
+      throw new InvalidOperationException(
+        $"Trusted issuer {issuer.Issuer} has neither Jwks nor JwksUri: set one in {WhizbangCentralOptions.SECTION}:TrustedIssuers.");
+    }
+    var client = httpClients.CreateClient(HTTP_CLIENT);
+    return (await client.GetFromJsonAsync(issuer.JwksUri, CentralJsonContext.Default.JwksResponse, cancellationToken).ConfigureAwait(false))?.Keys ?? [];
   }
 }

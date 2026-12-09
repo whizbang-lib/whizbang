@@ -64,48 +64,136 @@ internal static class CentralCommand {
   internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, Func<HttpMessageHandler> createHandler,
       Func<string, string, CancellationToken, Task> writePrivateKey, Func<string, CancellationToken, Task<string>> readFile,
       CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    if (args.Length == 0 || args[0] is "--help" or "-h") {
+      await output.WriteAsync(HELP.AsMemory(), cancellationToken);
+      return args.Length == 0 ? EXIT_FAILED : EXIT_OK;
+    }
+    try {
+      return args[0].ToLowerInvariant() switch {
+        "keygen" => await _keygenAsync(args, output, writePrivateKey, cancellationToken),
+        "enroll" => await _enrollAsync(args, output, createHandler, readFile, cancellationToken),
+        "revoke" => await _revokeAsync(args, output, createHandler, cancellationToken),
+        _ => throw new ArgumentException($"Unknown central subcommand: {args[0]}"),
+      };
+    } catch (Exception ex) when (ex is ArgumentException or HttpRequestException or IOException or InvalidOperationException) {
+      await error.WriteLineAsync($"whizbang central: {ex.Message}".AsMemory(), cancellationToken);
+      await error.WriteLineAsync("Run 'whizbang central --help' for usage.".AsMemory(), cancellationToken);
+      return EXIT_FAILED;
+    }
   }
 
   private static async Task<int> _keygenAsync(string[] args, TextWriter output, Func<string, string, CancellationToken, Task> writePrivateKey,
       CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var path = _option(args, "--out") ?? throw new ArgumentException("keygen needs --out <file> for the private key.");
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    await writePrivateKey(path, key.ExportPkcs8PrivateKeyPem(), cancellationToken);
+    await output.WriteLineAsync(key.ExportSubjectPublicKeyInfoPem().AsMemory(), cancellationToken);
+    return EXIT_OK;
   }
 
   private static async Task<int> _enrollAsync(string[] args, TextWriter output, Func<HttpMessageHandler> createHandler,
       Func<string, CancellationToken, Task<string>> readFile, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var service = _option(args, "--service") ?? throw new ArgumentException("enroll needs --service <name>.");
+    var publicKeyPath = _option(args, "--public-key") ?? throw new ArgumentException("enroll needs --public-key <file>.");
+    var grants = _options(args, "--grant");
+    var publicKey = await readFile(publicKeyPath, cancellationToken);
+    var body = _json(writer => {
+      writer.WriteString("service", service);
+      writer.WriteString("publicKey", publicKey);
+      if (grants.Count > 0) {
+        writer.WriteStartArray("grants");
+        foreach (var grant in grants) {
+          writer.WriteStringValue(grant);
+        }
+        writer.WriteEndArray();
+      }
+    });
+    using var client = _client(args, createHandler);
+    using var content = new StringContent(body, Encoding.UTF8, "application/json");
+    using var response = await client.PostAsync(_path(args), content, cancellationToken);
+    var text = await response.Content.ReadAsStringAsync(cancellationToken);
+    if (!response.IsSuccessStatusCode) {
+      throw new InvalidOperationException($"the central service refused the enrollment ({(int)response.StatusCode}): {_message(text)}");
+    }
+    using var credential = JsonDocument.Parse(text);
+    var root = credential.RootElement;
+    await output.WriteLineAsync($"Enrolled {root.GetProperty("service").GetString()} with grants "
+      + $"{string.Join(", ", root.GetProperty("grants").EnumerateArray().Select(static g => g.GetString()))}.".AsMemory(), cancellationToken);
+    await output.WriteLineAsync($"Credential id: {root.GetProperty("credentialId").GetGuid()}".AsMemory(), cancellationToken);
+    await output.WriteLineAsync("Configure the service with Whizbang:Central:Client:Service, :CredentialId and :PrivateKey.".AsMemory(), cancellationToken);
+    return EXIT_OK;
   }
 
   private static async Task<int> _revokeAsync(string[] args, TextWriter output, Func<HttpMessageHandler> createHandler, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var credential = _option(args, "--credential") is { } value && Guid.TryParse(value, CultureInfo.InvariantCulture, out var id)
+      ? id
+      : throw new ArgumentException("revoke needs --credential <id>, the id enroll printed.");
+    using var client = _client(args, createHandler);
+    using var response = await client.DeleteAsync($"{_path(args)}/credentials/{credential}", cancellationToken);
+    if (response.StatusCode == System.Net.HttpStatusCode.NotFound) {
+      throw new InvalidOperationException($"no credential {credential} that is not already revoked.");
+    }
+    if (!response.IsSuccessStatusCode) {
+      throw new InvalidOperationException($"the central service refused the revocation ({(int)response.StatusCode}): "
+        + _message(await response.Content.ReadAsStringAsync(cancellationToken)));
+    }
+    await output.WriteLineAsync($"Revoked {credential}: no new token is issued for it; tokens already issued expire within their lifetime.".AsMemory(), cancellationToken);
+    return EXIT_OK;
   }
 
   private static HttpClient _client(string[] args, Func<HttpMessageHandler> createHandler) {
-    throw new NotImplementedException();
+    var url = _option(args, "--url") ?? throw new ArgumentException("name the central service with --url <address>.");
+    var client = new HttpClient(createHandler()) { BaseAddress = new Uri(url, UriKind.Absolute) };
+    if (_option(args, "--bearer") is { } bearer) {
+      client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+    }
+    return client;
   }
 
   private static string _path(string[] args) => (_option(args, "--path") ?? "/whizbang/central/enrollment").TrimEnd('/');
 
   // The central service's refusal message, or the body as it came when it is not one (a proxy's page, for example).
   private static string _message(string body) {
-    throw new NotImplementedException();
+    try {
+      using var document = JsonDocument.Parse(body);
+      return document.RootElement.TryGetProperty("message", out var message) ? message.GetString() ?? body : body;
+    } catch (JsonException) {
+      return body;
+    }
   }
 
   private static string _json(Action<Utf8JsonWriter> write) {
-    throw new NotImplementedException();
+    using var stream = new MemoryStream();
+    using (var writer = new Utf8JsonWriter(stream)) {
+      writer.WriteStartObject();
+      write(writer);
+      writer.WriteEndObject();
+    }
+    return Encoding.UTF8.GetString(stream.ToArray());
   }
 
   private static string? _option(string[] args, string name) {
-    throw new NotImplementedException();
+    var index = Array.IndexOf(args, name);
+    return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
   }
 
   private static List<string> _options(string[] args, string name) {
-    throw new NotImplementedException();
+    List<string> values = [];
+    for (var i = 0; i < args.Length - 1; i++) {
+      if (args[i] == name) {
+        values.Add(args[i + 1]);
+      }
+    }
+    return values;
   }
 
   // Created, never overwritten, and on Unix readable by its owner only: it is the service's private key.
   private static async Task _writePrivateKeyAsync(string path, string pem, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+    if (!OperatingSystem.IsWindows()) {
+      options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    }
+    await using var stream = new FileStream(path, options);
+    await stream.WriteAsync(Encoding.ASCII.GetBytes(pem), cancellationToken);
   }
 }

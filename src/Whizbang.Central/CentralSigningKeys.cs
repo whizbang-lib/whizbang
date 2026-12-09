@@ -25,21 +25,57 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
 
   /// <summary>The key to sign with now, creating one when none is younger than the rotation period.</summary>
   internal async ValueTask<(string KeyId, ECDsa Key)> CurrentAsync(CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var now = timeProvider.GetUtcNow();
+    if (_current is { } current && _newest() is { } newest && newest.KeyId == current.KeyId && !_due(newest, now)) {
+      return current;
+    }
+    await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      await _reloadAsync(now, cancellationToken).ConfigureAwait(false);
+      if (_newest() is not { } signing || _due(signing, now)) {
+        await directory.AddSigningKeyIfDueAsync(await _createAsync(now, cancellationToken).ConfigureAwait(false),
+          now - options.SigningKeyRotation, cancellationToken).ConfigureAwait(false);
+        await _reloadAsync(now, cancellationToken).ConfigureAwait(false);
+        signing = _newest()!;
+      }
+      if (_current?.KeyId != signing.KeyId) {
+        var material = await wrapper.UnwrapAsync(signing.WrappedPrivateKey, signing.KekId, _associatedData(signing.KeyId), cancellationToken)
+          .ConfigureAwait(false);
+        var key = ECDsa.Create();
+        key.ImportPkcs8PrivateKey(material.Span, out _);
+        _current?.Key.Dispose();
+        _current = (signing.KeyId, key);
+      }
+      return _current.Value;
+    } finally {
+      _gate.Release();
+    }
   }
 
   /// <summary>Every key a token still alive may have been signed by, as a JSON Web Key Set.</summary>
   internal async ValueTask<JwksResponse> PublishedAsync(CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var now = timeProvider.GetUtcNow();
+    await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      await _reloadAsync(now, cancellationToken).ConfigureAwait(false);
+      return new JwksResponse([.. _keys.Select(static k => _jwk(k))]);
+    } finally {
+      _gate.Release();
+    }
   }
 
   /// <summary>The published key <paramref name="keyId"/> names, reloading once when it is not loaded; <see langword="null"/> when none.</summary>
   internal async ValueTask<JwkWire?> FindAsync(string keyId, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    if (_keys.FirstOrDefault(k => k.KeyId == keyId) is { } loaded) {
+      return _jwk(loaded);
+    }
+    var keys = await PublishedAsync(cancellationToken).ConfigureAwait(false);
+    return keys.Keys.FirstOrDefault(k => k.Kid == keyId);
   }
 
   public void Dispose() {
-    throw new NotImplementedException();
+    _current?.Key.Dispose();
+    _gate.Dispose();
   }
 
   // The oldest a published key can be: signing for the rotation period, then verifying for a token's life and the skew.
@@ -52,11 +88,21 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
   private bool _due(SigningKeyRecord key, DateTimeOffset now) => now >= key.CreatedAt + options.SigningKeyRotation;
 
   private async ValueTask<SigningKeyRecord> _createAsync(DateTimeOffset now, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var keyId = ((Guid)TrackedGuid.New()).ToString("N");
+    var privateKey = key.ExportPkcs8PrivateKey();
+    try {
+      var wrapped = await wrapper.WrapAsync(privateKey, _associatedData(keyId), cancellationToken).ConfigureAwait(false);
+      return new SigningKeyRecord(keyId, wrapped.ToArray(), wrapper.KeyId, key.ExportSubjectPublicKeyInfo(), now);
+    } finally {
+      CryptographicOperations.ZeroMemory(privateKey);
+    }
   }
 
   private static JwkWire _jwk(SigningKeyRecord record) {
-    throw new NotImplementedException();
+    using var key = ECDsa.Create();
+    key.ImportSubjectPublicKeyInfo(record.PublicKey, out _);
+    return CompactJwt.PublicJwk(key, record.KeyId);
   }
 
   private static byte[] _associatedData(string keyId) => Encoding.UTF8.GetBytes($"{WRAP_CONTEXT}|{keyId}");

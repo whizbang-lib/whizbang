@@ -39,7 +39,39 @@ public static class CentralServiceCollectionExtensions {
   /// <exception cref="InvalidOperationException">The service also registers a central-service client.</exception>
   public static IServiceCollection AddWhizbangCentral(this IServiceCollection services, Action<WhizbangCentralOptions>? configure = null,
       Action<SubjectKeyDatabaseOptions>? keyDatabase = null) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(services);
+    if (services.Any(static d => d.ServiceType == typeof(CentralClientRegistration))) {
+      throw new InvalidOperationException(CentralClientRegistration.CONFLICT);
+    }
+    if (services.Any(static d => d.ServiceType == typeof(CentralServiceRole))) {
+      return services;
+    }
+    services.AddSingleton(CentralServiceRole.Instance);
+    services.AddWhizbangSubjectKeyDatabase(keyDatabase);
+    services.AddSingleton(sp => {
+      var options = WhizbangCentralOptions.Read(sp.GetService<IConfiguration>());
+      configure?.Invoke(options);
+      return options;
+    });
+    services.AddHttpClient(CentralTrustedIssuers.HTTP_CLIENT).AsWhizbangInfrastructure();
+    services.TryAddSingleton(static sp => new PostgresCentralDirectory(
+      sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetRequiredService<PostgresSubjectKeyStore>()));
+    services.TryAddSingleton<ICentralDirectory>(static sp => sp.GetRequiredService<PostgresCentralDirectory>());
+    services.TryAddSingleton<ICentralEnrollment>(static sp => sp.GetRequiredService<ICentralDirectory>());
+    services.TryAddSingleton(static sp => new CentralSigningKeys(
+      sp.GetRequiredService<ICentralDirectory>(), KeyWrapperOf(sp.GetRequiredService<SubjectKeyDatabaseOptions>()),
+      sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    services.TryAddSingleton(static sp => new CentralTrustedIssuers(
+      sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetRequiredService<IHttpClientFactory>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    services.TryAddSingleton(static sp => new CentralTokenService(
+      sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralSigningKeys>(), sp.GetRequiredService<CentralTrustedIssuers>(),
+      sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    services.TryAddSingleton(static sp => new CentralMetrics(sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    services.TryAddSingleton(static sp => new CentralServer(
+      sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralTokenService>(), sp.GetRequiredService<CentralSigningKeys>(),
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<CentralMetrics>(), sp.GetService<IOperatingState>(),
+      sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Central") ?? NullLogger.Instance));
+    return services;
   }
 
   /// <summary>The key database's key encryption key, which wraps the signing keys as it wraps every data key.</summary>
