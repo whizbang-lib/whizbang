@@ -176,39 +176,6 @@ public sealed class DispatchOutboxCollector {
   internal bool HoldsStream(Guid streamId) => _collected.Exists(m => m.StreamId is { } held && held == streamId);
 
   /// <summary>
-  /// Throws when a lens read of the row <paramref name="id"/> found nothing because the write that creates it is still held
-  /// by the open unit of work (#2783). A receptor handling's outbox writes are written only when its receptor returns (so a
-  /// refusal can drop them), so a row the handling creates cannot exist inside it: a read for it finds nothing, and a poll
-  /// for it waits out its whole timeout. The read fails at once instead, naming the receptor and the held message. Every
-  /// collector the open work holds writes in is asked, so a receptor invoked locally sees what the one around it holds; a
-  /// collector whose step already ended and released its writes is not.
-  /// Outside a handling, or when nothing held is on that stream, it returns and the read's "not found" stands.
-  /// </summary>
-  /// <remarks>Called by every lens read by id that finds nothing; a read that finds its row is never refused.</remarks>
-  /// <param name="id">The id the read looked for: the row's stream id.</param>
-  /// <param name="modelType">The read model the read looked in.</param>
-  /// <exception cref="ArgumentNullException"><paramref name="modelType"/> is null.</exception>
-  /// <exception cref="InvalidOperationException">The open unit of work holds a write on stream <paramref name="id"/>.</exception>
-  /// <docs>fundamentals/receptors/command-refusal#reading-what-the-receptor-wrote</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LensReadOfAHeldWriteTests.cs</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWriteReadTests.cs</tests>
-  public static void ThrowIfReadMissesAHeldWrite(Guid id, Type modelType) {
-    ArgumentNullException.ThrowIfNull(modelType);
-    // Released collectors are skipped (#2944): what a handling released is written, no longer held
-    for (var holding = Current; holding is not null; holding = holding.OpenOuter) {
-      if (holding._collected.Find(m => m.StreamId == id) is { } held) {
-        var who = holding.ReceptorId is { } receptor ? $"Receptor {receptor}" : "A receptor";
-        throw new InvalidOperationException(
-          $"{who} read {TypeNameFormatter.ForLog(modelType)} {id} through a lens and found nothing, but the write that creates it " +
-          $"is still held: its handling holds {held.MessageType} {held.MessageId} on stream {id}. A receptor's outbox writes " +
-          "are written only when it returns (so a refusal can drop them), so the row cannot exist inside the receptor and " +
-          "waiting for it can never succeed. Read it after the receptor returns (at PostAllPerspectivesInline, or in the " +
-          "caller), use the state the receptor computed, or do long work as one handling per item, chained by events.");
-      }
-    }
-  }
-
-  /// <summary>
   /// Names <paramref name="version"/> on the open work's first held event on <paramref name="streamId"/> (#2659), looking
   /// through every collector the work still holds writes in, outermost first.
   /// </summary>

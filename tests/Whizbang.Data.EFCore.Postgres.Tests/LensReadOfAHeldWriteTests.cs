@@ -22,14 +22,12 @@ using Whizbang.Data.EFCore.Postgres;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// A lens read inside a receptor handling fails fast when it looks for a row whose write the same handling still holds
-/// (#2783). Since #2653 a handling's outbox writes are held until its body returns, so a row it creates cannot exist
-/// before then: a read by the row's id found nothing and a poll for it ran out its timeout with no hint why. Every lens
-/// read by id that finds nothing now throws, naming the held message, when the open unit of work holds a write on that
-/// stream. A read that finds its row, or a read of a stream nothing holds, is unchanged.
+/// A lens read by id inside a receptor handling reports what is committed. Since #2653 a handling's outbox writes are
+/// held until its body returns, so a row whose creating write the handling still holds reads as missing, which is what
+/// an existence check ("does it exist yet? if not, create it") needs. #2783 briefly made that read throw, which broke
+/// such checks in a consumer; a wait on perspective sync for a held write still fails fast, since it can never succeed.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/LensRowReads.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Core/Messaging/DispatchOutboxCollector.cs</code-under-test>
 [Category("EFCore")]
 [Category("Lenses")]
 [Category("Unit")]
@@ -51,19 +49,31 @@ public class LensReadOfAHeldWriteTests {
 
   [Test]
   [MethodDataSource(nameof(Reads))]
-  public async Task GetByIdAsync_RowMissingAndItsWriteHeld_ThrowsNamingTheHeldMessageAsync(Read read) {
+  public async Task GetByIdAsync_RowMissingWhileTheHandlingHoldsItsCreatingWrite_ReturnsNull_SoAnExistenceCheckWorksAsync(Read read) {
+    // "Does it exist yet? If not, create it": a receptor that initializes a row on the first event for its stream reads
+    // by id, finds nothing, and writes. That read must answer null even though the handling (or one around it) already
+    // holds the event that creates the row; failing it broke legitimate existence checks in a consumer.
     await using var context = _context();
     var streamId = Guid.CreateVersion7();
     using var holding = DispatchOutboxCollector.BeginCollecting();
-    var held = _outbox(streamId);
-    holding.Collector.Add(held);
+    holding.Collector.Add(_outbox(streamId));
 
-    var thrown = await Assert.That(async () => await _readAsync(read, context, streamId)).ThrowsExactly<InvalidOperationException>()
-      .Because("the row cannot exist until the handling returns, so waiting for it can never succeed");
+    var result = await _readAsync(read, context, streamId);
 
-    await Assert.That(thrown!.Message)
-      .Contains(nameof(TestModel)).And.Contains(streamId.ToString()).And.Contains(held.MessageId.ToString())
-      .And.Contains("TestApp.OrderCreated");
+    await Assert.That(result).IsNull().Because("nothing is committed for that stream yet, and a read reports what is committed");
+  }
+
+  [Test]
+  public async Task GetByIdAsync_RowMissingWhileTheHandlingAroundANestedOneHoldsItsCreatingWrite_ReturnsNullAsync() {
+    await using var context = _context();
+    var streamId = Guid.CreateVersion7();
+    using var outer = DispatchOutboxCollector.BeginCollecting();
+    outer.Collector.Add(_outbox(streamId));
+    using var nested = DispatchOutboxCollector.BeginCollecting();
+
+    var result = await _readAsync(Read.LensDefaultScope, context, streamId);
+
+    await Assert.That(result).IsNull();
   }
 
   [Test]
@@ -101,18 +111,6 @@ public class LensReadOfAHeldWriteTests {
 
     await Assert.That(result).IsNotNull();
     await Assert.That(result!.Name).IsEqualTo("existing");
-  }
-
-  [Test]
-  public async Task GetByIdAsync_WriteHeldByTheHandlingAroundANestedOne_ThrowsAsync() {
-    // A receptor invoked locally holds its writes in its own unit of work while the one around it still holds its own.
-    await using var context = _context();
-    var streamId = Guid.CreateVersion7();
-    using var outer = DispatchOutboxCollector.BeginCollecting();
-    outer.Collector.Add(_outbox(streamId));
-    using var nested = DispatchOutboxCollector.BeginCollecting();
-
-    await Assert.That(async () => await _readAsync(Read.LensDefaultScope, context, streamId)).ThrowsExactly<InvalidOperationException>();
   }
 
   // ========================================
