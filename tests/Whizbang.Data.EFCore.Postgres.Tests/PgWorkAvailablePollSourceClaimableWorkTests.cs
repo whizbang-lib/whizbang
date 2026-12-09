@@ -5,6 +5,7 @@ using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -311,19 +312,19 @@ public class PgWorkAvailablePollSourceClaimableWorkTests : EFCoreTestBase {
 
   private PgOutboxWorkAvailablePollSource _outboxSource() {
     var (opts, cfg, instance) = _sourceParts();
-    return new PgOutboxWorkAvailablePollSource(TimeProvider.System, Options.Create(opts), cfg, instance,
+    return new PgOutboxWorkAvailablePollSource(new FakeTimeProvider(), Options.Create(opts), cfg, instance,
       NullLogger<PgOutboxWorkAvailablePollSource>.Instance);
   }
 
   private PgInboxWorkAvailablePollSource _inboxSource() {
     var (opts, cfg, instance) = _sourceParts();
-    return new PgInboxWorkAvailablePollSource(TimeProvider.System, Options.Create(opts), cfg, instance,
+    return new PgInboxWorkAvailablePollSource(new FakeTimeProvider(), Options.Create(opts), cfg, instance,
       NullLogger<PgInboxWorkAvailablePollSource>.Instance);
   }
 
   private PgPerspectiveWorkAvailablePollSource _perspectiveSource() {
     var (opts, cfg, instance) = _sourceParts();
-    return new PgPerspectiveWorkAvailablePollSource(TimeProvider.System, Options.Create(opts), cfg, instance,
+    return new PgPerspectiveWorkAvailablePollSource(new FakeTimeProvider(), Options.Create(opts), cfg, instance,
       NullLogger<PgPerspectiveWorkAvailablePollSource>.Instance);
   }
 
