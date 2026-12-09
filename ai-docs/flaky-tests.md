@@ -563,9 +563,19 @@ failure names itself, so runtime work never reads as an allocation, and a real a
 `new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). For a call whose warm-up is more than
 a call of itself, warm it through the same delegate and use `ThreadAllocationMeter.Count`.
 
+To measure what a collection costs a call that allocates for other reasons too (a weakly held type name or namespace
+rebuilt after each collection, #2548), use `ThreadAllocationMeter.ExtraAfterCollectionBy`: it counts the call once
+inside a no-GC region (`GC.TryStartNoGCRegion`), so no collection from any thread can empty the value before that
+count, and once right after a full collection it confirms by its signal (an unreferenced sentinel object is gone). The
+difference is the rebuild. A region that a forced collection or an over-budget allocation ended fails as itself; it
+is never measured again. This replaced `WeakNameCacheProbe`, which took the median of 25 pairs and remade any pair a
+foreign collection reached. Tests that force collections run under `[NotInParallel("AllocationMeasurement")]` with the
+allocation tests, so none ends another's region.
+
 ### Rule
-Never compare an allocation count against a tolerance or retry it: count with the meter, assert the exact value, and
-keep collections out of the counted window.
+Never compare an allocation count against a tolerance, take a median, or retry it: count with the meter, assert the
+exact value, keep collections out of the counted window, and hold collections off where one landing would change the
+answer.
 
 ---
 
