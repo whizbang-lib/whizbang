@@ -135,7 +135,36 @@ public static partial class ConcurrentIndexBuild {
       PENDING_ROWS,
       "Pending perspective work by urgency (157), covering each row's stream version (#2800): the claim's window reads the version its ordering probe compares without a heap fetch, so the window stays index-only. Replaces idx_perspective_event_urgency. Built concurrently after the migrations.",
       Replaces: "idx_perspective_event_urgency"),
+    // #2970: a redelivery answer reads the origin's archive through, by position, one index range per named type or
+    // stream in commit order under its limit, from the archive table and from the index of events archived into objects.
+    new ConcurrentIndexDefinition(
+      "wh_event_archive",
+      "idx_event_archive_written_type_commit",
+      "(event_type, commit_sequence)",
+      ARCHIVED_HERE_WITH_A_POSITION,
+      "The archived events this service wrote, one type in commit order (#2970): a redelivery answer reads a type's archived history through it under a limit. Built concurrently after the migrations."),
+    new ConcurrentIndexDefinition(
+      "wh_event_archive",
+      "idx_event_archive_written_stream_commit",
+      "(stream_id, commit_sequence)",
+      ARCHIVED_HERE_WITH_A_POSITION,
+      "The archived events this service wrote, one stream in commit order (#2970): a redelivery answer reads a named stream's archived history through it under a limit. Built concurrently after the migrations."),
+    new ConcurrentIndexDefinition(
+      "wh_archived_event_positions",
+      "idx_archived_event_positions_type_commit",
+      "(event_type, commit_sequence)",
+      null,
+      "The events archived into objects, one type in commit order (#2970): a redelivery answer finds a type's archived events through it under a limit, then reads only the objects holding them. Built concurrently after the migrations."),
+    new ConcurrentIndexDefinition(
+      "wh_archived_event_positions",
+      "idx_archived_event_positions_stream_commit",
+      "(stream_id, commit_sequence)",
+      null,
+      "The events archived into objects, one stream in commit order (#2970): a redelivery answer finds a named stream's archived events through it under a limit. Built concurrently after the migrations."),
   ];
+
+  // #2970: the archive table's rows this service wrote with a commit sequence: the only rows a redelivery answer serves.
+  private const string ARCHIVED_HERE_WITH_A_POSITION = "origin_service_id IS NULL AND commit_sequence IS NOT NULL";
 
   /// <summary>Ensures <paramref name="index"/> exists in <paramref name="schema"/> and is valid, building it concurrently.</summary>
   /// <param name="connection">An open connection, outside any transaction, that the caller owns.</param>

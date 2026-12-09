@@ -112,23 +112,23 @@ public sealed class ArchivedRedeliveryBudget {
   /// <param name="maxObjects">The most objects the answer reads; 0 or less reads none.</param>
   /// <param name="maxBytes">The most stored bytes the answer reads, past its first object.</param>
   public ArchivedRedeliveryBudget(int maxObjects, long maxBytes) {
-    ObjectsLeft = maxObjects;
-    _maxBytes = maxBytes;
+    ObjectsLeft = Math.Max(0, maxObjects);
+    _bytesLeft = maxBytes;
   }
 
-  private readonly long _maxBytes;
+  private long _bytesLeft;
 
   /// <summary>Objects the answer may still read.</summary>
-  public int ObjectsLeft { get; }
+  public int ObjectsLeft { get; private set; }
 
   /// <summary>Objects read so far.</summary>
-  public int ObjectsRead { get; }
+  public int ObjectsRead { get; private set; }
 
   /// <summary>Stored bytes read so far.</summary>
-  public long BytesRead { get; }
+  public long BytesRead { get; private set; }
 
   /// <summary>True once an object was turned away: the answer stopped at its budget.</summary>
-  public bool Exhausted { get; }
+  public bool Exhausted { get; private set; }
 
   /// <summary>
   /// Takes one object of <paramref name="bytes"/> stored bytes from the budget when it fits: an object left, and the bytes
@@ -137,5 +137,15 @@ public sealed class ArchivedRedeliveryBudget {
   /// </summary>
   /// <param name="bytes">The object's stored size.</param>
   /// <returns>True when the object may be read.</returns>
-  public bool TryTake(long bytes) => throw new NotImplementedException($"{ObjectsLeft} {_maxBytes} {bytes}");
+  public bool TryTake(long bytes) {
+    if (Exhausted || ObjectsLeft == 0 || (ObjectsRead > 0 && bytes > _bytesLeft)) {
+      Exhausted = true;
+      return false;
+    }
+    ObjectsLeft--;
+    ObjectsRead++;
+    BytesRead += bytes;
+    _bytesLeft -= bytes;
+    return true;
+  }
 }
