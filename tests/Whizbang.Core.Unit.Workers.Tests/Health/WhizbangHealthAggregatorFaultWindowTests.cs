@@ -428,8 +428,9 @@ public class WhizbangHealthAggregatorFaultWindowTests {
 
     /// <summary>Waits until its token is canceled, then stops: a query that observes cancellation.</summary>
     public static Func<CancellationToken, Task<ComponentHealth>> HangsUntilCanceled() => async cancellationToken => {
-      await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
-      return new ComponentHealth(ComponentState.Operational);
+      var canceled = new TaskCompletionSource<ComponentHealth>(TaskCreationOptions.RunContinuationsAsynchronously);
+      await using var registration = cancellationToken.Register(() => canceled.TrySetCanceled(cancellationToken));
+      return await canceled.Task.ConfigureAwait(false);
     };
   }
 
