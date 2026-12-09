@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,13 +29,13 @@ public partial class IntegrityManifestReceptorTests {
   private const int CHUNKS_PER_PAGE = 6;
 
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor) _chunkedFixture(
-      int maxPages, StreamIntegrityMetrics? metrics = null) {
+      int maxPages, StreamIntegrityMetrics? metrics = null, TimeProvider? clock = null) {
     var coordinator = new AuditCoordinator();
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
     var sp = _provider(coordinator, transport,
       new StreamIntegrityOptions { MaxManifestPagesPerAudit = maxPages, PublishReportEvents = false }, tracker: tracker,
-      metrics: metrics);
+      metrics: metrics, clock: clock);
     tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor);
@@ -119,6 +120,27 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(_streamAsks(transport).Select(a => a.ResumeAfterStreamId)).IsEquivalentTo(new Guid?[] { cursor, cursor })
       .Because("each answer is followed once; two answers are two walks");
+  }
+
+  [Test]
+  public async Task CursorFollow_AWalkIdleForAnAuditInterval_StartsOverWithAFreshBudgetAsync() {
+    // The budget bounds one audit's burst of pages; a walk idle for a whole audit interval belongs to an earlier audit, so
+    // what it spent, and the answers it handled, do not carry over.
+    var clock = new FakeTimeProvider(_fixedNow);
+    var (coordinator, transport, receptor) = _chunkedFixture(maxPages: 1, clock: clock);
+    var requestId = TrackedGuid.New().Value;
+    var cursor = TrackedGuid.New().Value;
+
+    await _deliverPageInChunksAsync(coordinator, receptor, requestId, cursor);
+    await _deliverPageInChunksAsync(coordinator, receptor, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    await Assert.That(_streamAsks(transport).Length).IsEqualTo(1)
+      .Because("the second page is past a budget of one while the walk is in its audit's burst");
+
+    clock.Advance(TimeSpan.FromMinutes(new StreamIntegrityOptions().AuditIntervalMinutes));
+    await _deliverPageInChunksAsync(coordinator, receptor, requestId, cursor);
+
+    await Assert.That(_streamAsks(transport).Select(a => a.ResumeAfterStreamId)).IsEquivalentTo(new Guid?[] { cursor, cursor })
+      .Because("an audit interval later the walk starts over: its budget is fresh and the answer it handled is forgotten");
   }
 
   private static long _counterTotal(Instrument instrument) {
