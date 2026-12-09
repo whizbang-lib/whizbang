@@ -43,6 +43,7 @@ namespace ECommerce.RabbitMQ.Integration.Tests.Fixtures;
 /// </summary>
 public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
   private readonly string _rabbitMqConnection;
+  private readonly string _virtualHost;
   private readonly string _inventoryPostgresConnection;
   private readonly string _bffPostgresConnection;
   private readonly Uri _managementApiUri;
@@ -148,7 +149,14 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     Uri managementApiUri,
     string testId
   ) {
-    _rabbitMqConnection = rabbitMqConnection;
+    // A virtual host of this fixture's own on the shared broker: the shared container outlives every test process, and
+    // its default virtual host carries whatever other suites left on it. A control-plane broadcast another suite sent
+    // there (an operating-mode fleet request, say) lands in the durable queues an earlier run of this fixture bound, and
+    // the next run's hosts read it at start: a fleet "Isolated" request held their relay, the warm-up dispatch never
+    // reached the broker, and the fixture timed out. Nothing outside this fixture reaches its virtual host, and nothing
+    // it leaves outlives it.
+    _virtualHost = $"ecom-{testId}";
+    _rabbitMqConnection = new UriBuilder(rabbitMqConnection) { Path = "/" + Uri.EscapeDataString(_virtualHost) }.Uri.ToString();
     _inventoryPostgresConnection = inventoryPostgresConnection;
     _bffPostgresConnection = bffPostgresConnection;
     _managementApiUri = managementApiUri;
@@ -166,6 +174,9 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
   /// </summary>
   public async Task InitializeAsync(CancellationToken ct = default) {
     Console.WriteLine($"[RabbitMqFixture] InitializeAsync START (testId={_testId})");
+
+    Console.WriteLine($"[RabbitMqFixture] Creating virtual host {_virtualHost}...");
+    await _createVirtualHostAsync(ct);
 
     // Create hosts
     Console.WriteLine("[RabbitMqFixture] Creating InventoryWorker host...");
@@ -380,7 +391,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
   private async Task _purgeQueueAsync(string queueName, CancellationToken ct = default) {
     try {
-      var response = await _managementClient.DeleteAsync($"/api/queues/%2F/{queueName}/contents", ct);
+      var response = await _managementClient.DeleteAsync($"/api/queues/{_virtualHostPath}/{queueName}/contents", ct);
       // 204 = purged, 404 = queue doesn't exist — both are fine
     } catch {
       // Queue might not exist, ignore
@@ -886,9 +897,36 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     await _waitForWorkersReadyAsync(default);
   }
 
+  /// <summary>The fixture's virtual host as the management API's paths name it.</summary>
+  private string _virtualHostPath => Uri.EscapeDataString(_virtualHost);
+
+  /// <summary>Creates the fixture's virtual host and grants the fixture's user everything in it. A failure is fatal: a
+  /// fixture that fell back to the shared default virtual host would inherit what other suites left there.</summary>
+  private async Task _createVirtualHostAsync(CancellationToken ct) {
+    using (var created = await _managementClient.PutAsync($"/api/vhosts/{_virtualHostPath}", content: null, ct)) {
+      created.EnsureSuccessStatusCode();
+    }
+    using var permissions = new StringContent("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
+    using var granted = await _managementClient.PutAsync($"/api/permissions/{_virtualHostPath}/guest", permissions, ct);
+    granted.EnsureSuccessStatusCode();
+  }
+
+  /// <summary>Deletes the fixture's virtual host. A failure is logged with the host's name, so a leftover is traceable;
+  /// it is not thrown, so disposing never masks the result of the test that just ran.</summary>
+  private async Task _deleteVirtualHostAsync() {
+    try {
+      using var deleted = await _managementClient.DeleteAsync($"/api/vhosts/{_virtualHostPath}");
+      if (!deleted.IsSuccessStatusCode && deleted.StatusCode != System.Net.HttpStatusCode.NotFound) {
+        Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost} answered {(int)deleted.StatusCode}; it is left on the broker");
+      }
+    } catch (HttpRequestException ex) {
+      Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost} failed ({ex.Message}); it is left on the broker");
+    }
+  }
+
   private async Task _deleteQueueAsync(string queueName, CancellationToken ct = default) {
     try {
-      var response = await _managementClient.DeleteAsync($"/api/queues/%2F/{queueName}", ct);
+      var response = await _managementClient.DeleteAsync($"/api/queues/{_virtualHostPath}/{queueName}", ct);
       response.EnsureSuccessStatusCode();
     } catch {
       // Queue might not exist, ignore
@@ -897,7 +935,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
   private async Task _deleteExchangeAsync(string exchangeName, CancellationToken ct = default) {
     try {
-      var response = await _managementClient.DeleteAsync($"/api/exchanges/%2F/{exchangeName}", ct);
+      var response = await _managementClient.DeleteAsync($"/api/exchanges/{_virtualHostPath}/{exchangeName}", ct);
       response.EnsureSuccessStatusCode();
     } catch {
       // Exchange might not exist, ignore
@@ -1240,13 +1278,10 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       _bffHost.Dispose();
     }
 
-    // Clean up RabbitMQ resources for this test to prevent stale messages bleeding into subsequent tests
-    Console.WriteLine($"[RabbitMqFixture] Cleaning up RabbitMQ resources for testId={_testId}...");
-    await _deleteQueueAsync($"bff-products-queue-{_testId}");
-    await _deleteQueueAsync($"inventory-products-queue-{_testId}");
-    await _deleteQueueAsync($"bff-inventory-queue-{_testId}");
-    await _deleteExchangeAsync($"products-{_testId}");
-    await _deleteExchangeAsync($"inventory-{_testId}");
+    // Clean up RabbitMQ resources for this test to prevent stale messages bleeding into subsequent tests: the fixture's
+    // virtual host goes, with every queue and exchange its hosts declared in it.
+    Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost}...");
+    await _deleteVirtualHostAsync();
     Console.WriteLine("[RabbitMqFixture] RabbitMQ resources cleaned up.");
 
     // Clear connection pools to ensure all DB connections are closed
