@@ -12,7 +12,7 @@ namespace Whizbang.Core.Tests.Health;
 /// <summary>
 /// Coverage-round-23 targets for <see cref="WhizbangHealthAggregator"/>'s per-source exception
 /// handling. A health aggregator decides what a probe reports — if a single misbehaving source's
-/// exception escaped <c>_reportBoundedAsync</c> instead of being turned into a Faulted report, the
+/// exception escaped <c>_reportBoundedAsync</c> instead of being turned into a failed report, the
 /// <see cref="Task.WhenAll"/> in <c>EvaluateAsync</c> would fault the WHOLE evaluation, turning one
 /// noisy dependency into a failed probe for every other, healthy component too.
 /// </summary>
