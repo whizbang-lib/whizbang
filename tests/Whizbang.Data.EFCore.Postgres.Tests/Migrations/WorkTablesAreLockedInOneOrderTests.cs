@@ -442,6 +442,8 @@ public partial class WorkTablesAreLockedInOneOrderTests {
     // 1140 (#2958): the reap and the deregistration release a holder's leases through the one release function, which
     // takes every table they used to take themselves, in the same order.
     await Assert.That(found.Keys).Contains("wh_release_holder_leases");
+    // 1143 (#2958): the intake-owner rewrite takes the outbox, the inbox and the perspective work, in that order.
+    await Assert.That(found.Keys).Contains("_wh_rewrite_intake_owner");
     await Assert.That(found.Keys).Contains("renew_leases");
     await Assert.That(found.Keys).Contains("store_inbox_messages");
   }
